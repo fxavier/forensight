@@ -128,8 +128,9 @@ mod tests {
             CaseSummary, CaseView, CommandError, CommandErrorCode, CreateCaseInput,
             CreateUserInput, CustodyBreak, CustodyEntry, CustodyView, DisableUserInput, KeyStatus,
             KeyVerification, LoginInput, ReauthenticateInput, RecoveryKeyCreated,
-            RecoveryKeyStatus, SessionStatus, SetPasswordInput, SetUserRoleInput, StorageState,
-            TestRecoveryKeyInput, UserCreated, UserSummary, VerifyUserKeyInput,
+            RecoveryKeyStatus, ReopenCaseInput, SessionStatus, SetCaseMemberInput,
+            SetPasswordInput, SetUserRoleInput, StorageState, TestRecoveryKeyInput, UserCreated,
+            UserDisabled, UserSummary, VerifyUserKeyInput,
         },
     };
 
@@ -185,6 +186,9 @@ mod tests {
             BreakKind::decl(&config),
             CustodyBreak::decl(&config),
             CustodyView::decl(&config),
+            SetCaseMemberInput::decl(&config),
+            ReopenCaseInput::decl(&config),
+            UserDisabled::decl(&config),
         ];
         let mut generated = "// Gerado a partir de crates/app-services. Não editar.\n".to_owned();
         for declaration in types {

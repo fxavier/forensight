@@ -7,13 +7,13 @@ use std::io::{self, Write};
 use keys::{CaseCopy, CaseKey, KeyError, Owner, PrivateKey};
 use platform_keystore::{KeyStore, Secret, Unavailable};
 use protocol::{
-    CASE_CREATE_KEY, CASE_OPEN, CheckPasswordRequest, CheckRecoveryKeyRequest,
+    CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN, CheckPasswordRequest, CheckRecoveryKeyRequest,
     CreateCaseKeyRequest, CreateCaseKeyResponse, CreateKeyRequest, CreateRecoveryKeyResponse,
-    DecodeError, ErrorCode, Id, IssuePasswordRequest, IssuePasswordResponse, OpenCaseRequest,
-    OpenCaseResponse, Payload, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, STORAGE_UNLOCK,
-    StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY,
-    USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest,
-    from_payload, to_payload,
+    DecodeError, ErrorCode, GrantCaseRequest, GrantCaseResponse, Id, IssuePasswordRequest,
+    IssuePasswordResponse, OpenCaseRequest, OpenCaseResponse, Payload, RECOVERY_CHECK_KEY,
+    RECOVERY_CREATE_KEY, STORAGE_UNLOCK, StorageUnlockRequest, StorageUnlockResponse,
+    USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK,
+    VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
 };
 
 /// Chave da `app.db`.
@@ -62,6 +62,7 @@ impl<S: KeyStore> Identities<S> {
             }
             CASE_CREATE_KEY => create_case_key(&parse(payload)?),
             CASE_OPEN => self.open_case(&parse(payload)?),
+            CASE_GRANT => self.grant_case(&parse(payload)?),
             RECOVERY_CREATE_KEY if payload.is_empty() => create_recovery_key(),
             RECOVERY_CHECK_KEY => check_recovery_key(&parse(payload)?),
             _ => Err(ErrorCode::ProtocolViolation),
@@ -152,24 +153,36 @@ impl<S: KeyStore> Identities<S> {
 
     /// Só com a chave privada que a sessão abriu: a aplicação não diz de quem é a cópia.
     fn open_case(&self, request: &OpenCaseRequest) -> Result<Payload, ErrorCode> {
-        let unlocked = self.unlocked.as_ref().ok_or(ErrorCode::NotAuthenticated)?;
         let case_id = String::from(request.case_id);
+        let key = self.case_key(&case_id, request.case_key_version, &request.wrapped_key)?;
+        reply(&OpenCaseResponse {
+            database_key: database_key(&key, &case_id)?,
+        })
+    }
+
+    /// Só quem abre o caso o pode partilhar. Se o pode fazer decide-o a aplicação.
+    fn grant_case(&self, request: &GrantCaseRequest) -> Result<Payload, ErrorCode> {
+        let case_id = String::from(request.case_id);
+        let version = request.case_key_version;
+        let key = self.case_key(&case_id, version, &request.wrapped_key)?;
+        reply(&GrantCaseResponse {
+            wrapped_key: wrap_case_key(&key, &case_id, version, &request.recipient)?,
+        })
+    }
+
+    /// A chave de um caso, a partir da cópia do utilizador da sessão.
+    fn case_key(&self, case_id: &str, version: u32, wrapped: &str) -> Result<CaseKey, ErrorCode> {
+        let unlocked = self.unlocked.as_ref().ok_or(ErrorCode::NotAuthenticated)?;
         let copy = CaseCopy {
-            case_id: &case_id,
-            case_key_version: request.case_key_version,
+            case_id,
+            case_key_version: version,
             recipient_id: &String::from(unlocked.user_id),
             recipient_key_version: unlocked.key_version,
         };
-        let wrapped = from_hex(&request.wrapped_key)?;
-        let key =
-            CaseKey::unwrap(&unlocked.private_key, copy, &wrapped).map_err(
-                |error| match error {
-                    KeyError::Rejected => ErrorCode::IntegrityCheckFailed,
-                    other => code(other),
-                },
-            )?;
-        reply(&OpenCaseResponse {
-            database_key: database_key(&key, &case_id)?,
+        let wrapped = from_hex(wrapped)?;
+        CaseKey::unwrap(&unlocked.private_key, copy, &wrapped).map_err(|error| match error {
+            KeyError::Rejected => ErrorCode::IntegrityCheckFailed,
+            other => code(other),
         })
     }
 
@@ -190,22 +203,28 @@ impl<S: KeyStore> Identities<S> {
 const FIRST_CASE_KEY: u32 = 1;
 
 /// A chave do caso é esquecida logo a seguir: quem a quiser tem de abrir a sua cópia.
+fn wrap_case_key(
+    key: &CaseKey,
+    case_id: &str,
+    case_key_version: u32,
+    recipient: &protocol::CaseKeyRecipient,
+) -> Result<String, ErrorCode> {
+    let copy = CaseCopy {
+        case_id,
+        case_key_version,
+        recipient_id: &String::from(recipient.id),
+        recipient_key_version: recipient.key_version,
+    };
+    // Aqui, uma chave pública recusada é um pedido inválido, e não uma palavra-passe errada.
+    key.wrap(copy, &public_key(&recipient.public_key)?)
+        .map(hex::encode)
+        .map_err(|_| ErrorCode::ProtocolViolation)
+}
+
 fn create_case_key(request: &CreateCaseKeyRequest) -> Result<Payload, ErrorCode> {
     let case_id = String::from(request.case_id);
     let key = CaseKey::generate().map_err(code)?;
-    let wrap = |recipient: &protocol::CaseKeyRecipient| {
-        let copy = CaseCopy {
-            case_id: &case_id,
-            case_key_version: FIRST_CASE_KEY,
-            recipient_id: &String::from(recipient.id),
-            recipient_key_version: recipient.key_version,
-        };
-        let public_key = public_key(&recipient.public_key)?;
-        // Aqui, uma chave pública recusada é um pedido inválido, e não uma palavra-passe errada.
-        key.wrap(copy, &public_key)
-            .map(hex::encode)
-            .map_err(|_| ErrorCode::ProtocolViolation)
-    };
+    let wrap = |recipient| wrap_case_key(&key, &case_id, FIRST_CASE_KEY, recipient);
     reply(&CreateCaseKeyResponse {
         database_key: database_key(&key, &case_id)?,
         wrapped_keys: request
@@ -558,6 +577,48 @@ mod tests {
     }
 
     #[test]
+    fn only_who_opens_a_case_can_share_it() {
+        const CASE: &str = "0194f2c0-7a8a-7b00-a000-0000000000aa";
+        let mut broker = installed();
+        let ana = create(&mut broker, ANA, "one");
+        let rui = create(&mut broker, RUI, "two");
+        let to = |id: &str, key: &Value| json!({"id": id, "keyVersion": 1, "publicKey": key["publicKey"]});
+        let request = json!({"caseId": CASE, "recipients": [to(ANA, &ana)]});
+        let created = ask(&mut broker, CASE_CREATE_KEY, request).unwrap();
+        let grant = |broker: &mut Broker, recipient: Value| {
+            let own = &created["wrappedKeys"][0];
+            let request = json!({"caseId": CASE, "caseKeyVersion": 1, "wrappedKey": own,
+                "recipient": recipient});
+            ask(broker, CASE_GRANT, request)
+        };
+        let closed = Err(ErrorCode::NotAuthenticated);
+        assert_eq!(grant(&mut broker, to(RUI, &rui)), closed);
+        unlock(&mut broker, RUI, "two", &rui).unwrap();
+        let refused = Err(ErrorCode::IntegrityCheckFailed);
+        assert_eq!(grant(&mut broker, to(RUI, &rui)), refused, "not a member");
+
+        unlock(&mut broker, ANA, "one", &ana).unwrap();
+        let unusable = json!({"publicKey": "00".repeat(32)});
+        let violation = Err(ErrorCode::ProtocolViolation);
+        assert_eq!(grant(&mut broker, to(RUI, &unusable)), violation);
+        let granted = grant(&mut broker, to(RUI, &rui)).unwrap();
+        assert_eq!(
+            granted.as_object().unwrap().len(),
+            1,
+            "only the copy leaves"
+        );
+        let open = |broker: &mut Broker| {
+            let request = json!({"caseId": CASE, "caseKeyVersion": 1,
+                "wrappedKey": granted["wrappedKey"]});
+            ask(broker, CASE_OPEN, request)
+        };
+        assert_eq!(open(&mut broker), refused, "it is not hers");
+        unlock(&mut broker, RUI, "two", &rui).unwrap();
+        let key = json!({"databaseKey": created["databaseKey"]});
+        assert_eq!(open(&mut broker), Ok(key));
+    }
+
+    #[test]
     fn a_failed_unlock_keeps_the_previous_state() {
         let mut broker = installed();
         let ana = create(&mut broker, ANA, "one");
@@ -639,7 +700,8 @@ mod tests {
                 json!({"caseId": ANA, "recipients": [
                     {"id": ANA, "keyVersion": 1, "publicKey": "00".repeat(32)}]}),
             ),
-            ("case.grant", json!({})),
+            (CASE_GRANT, json!({"caseId": ANA})),
+            ("case.unknown", json!({})),
         ];
         for (kind, payload) in cases {
             assert_eq!(

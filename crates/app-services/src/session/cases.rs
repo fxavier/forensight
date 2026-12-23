@@ -1,24 +1,29 @@
-//! Casos: criar, listar e consultar. A pertença a um caso é ter uma cópia da sua chave.
+//! Casos: criar, consultar, membros e estado.
+//!
+//! Quem é membro e o estado estão na `case.db`, com a custódia. A `app.db` tem as cópias da chave e
+//! o estado para a lista. Não há transação que abranja as duas: a ordem das escritas é a que, se
+//! for interrompida, não dá acesso a mais ninguém, e ao abrir o caso a `app.db` é acertada.
 
 use domain_cases::{
     Candidate, CaseDetails, CaseStatus, MembersError, case_number, case_number_prefix,
-    check_first_members,
+    check_first_members, check_new_member, check_remaining,
 };
 use domain_identity::{Role, key_code};
 use protocol::{CaseKeyRecipient, ErrorCode, Id};
 use serde_json::{Value, json};
 use storage_sqlite::{
-    AppDb, CaseCopy, CaseDb, CaseEntry, CustodyEvent, NewCase, NewCaseCopy, NewCaseFile, Recipient,
-    StorageError, StoredPublicKey, UserRecord,
+    AppDb, AuditEvent, CaseChange, CaseCopy, CaseDb, CaseEntry, CaseFileChange, CaseInfo,
+    CustodyEvent, NewCase, NewCaseCopy, NewCaseFile, Recipient, StorageError, StoredPublicKey,
+    UserRecord,
 };
 use uuid::Uuid;
 
-use super::{Core, Work, action};
+use super::{Core, Work, action, report};
 use crate::{
     broker::RequestError,
     command::{
         CaseCreated, CaseHeader, CaseMember, CaseSummary, CaseView, CommandError, CommandErrorCode,
-        CreateCaseInput, CustodyBreak, CustodyEntry, CustodyView,
+        CreateCaseInput, CustodyBreak, CustodyEntry, CustodyView, SetCaseMemberInput,
     },
     keys,
 };
@@ -32,6 +37,14 @@ const RECOVERY_KEY_VERSION: u32 = 1;
 struct Founder<'a> {
     user: &'a UserRecord,
     key: &'a StoredPublicKey,
+}
+
+/// Um caso aberto por um dos seus membros.
+struct OpenCase {
+    file: CaseDb,
+    info: CaseInfo,
+    members: Vec<String>,
+    copy: CaseCopy,
 }
 
 impl Core {
@@ -76,16 +89,7 @@ impl Core {
         ];
         let created = keys::create_case(&*self.broker, &id, recipients)?;
 
-        let members = [&creator, &second].map(|founder| {
-            json!({
-                "userId": founder.user.id,
-                "username": founder.user.username,
-                "displayName": founder.user.display_name,
-                "role": founder.user.role.as_str(),
-                "keyVersion": founder.key.version,
-                "keyCode": key_code(&founder.user.id, founder.key.version, &founder.key.public_key),
-            })
-        });
+        let members = [&creator, &second].map(|founder| with_key(founder.user, founder.key));
         let member_ids = [creator.user.id.as_str(), second.user.id.as_str()];
         let event = self.event(
             Some(&creator.user.id),
@@ -93,12 +97,10 @@ impl Core {
             None,
             json!({"caseId": id, "caseNumber": number, "members": member_ids}),
         )?;
-        let custody = CustodyEvent {
-            id: Uuid::now_v7().to_string(),
-            actor_id: creator.user.id.clone(),
-            actor_name: person(creator.user),
-            action: action::CASE_CREATED,
-            detail: json!({
+        let custody = custody_event(
+            creator.user,
+            &event,
+            json!({
                 "caseNumber": number,
                 "reference": details.reference,
                 "title": details.title,
@@ -111,8 +113,7 @@ impl Core {
                     "createdAt": recovery.created_at,
                 },
             }),
-            occurred_at: event.occurred_at.clone(),
-        };
+        );
         CaseDb::create(
             &self.folder,
             created.database_key.expose(),
@@ -177,20 +178,27 @@ impl Core {
         let mut cases = Vec::new();
         for copy in self.own_copies(db)? {
             // Um caso danificado não esconde os outros. Sem broker, nenhum se pode ler.
-            let header = match self
-                .open_copy(&copy)
-                .and_then(|case| case.info().map_err(case_error))
-            {
-                Ok(info) => Some(CaseHeader {
-                    reference: info.details.reference,
-                    title: info.details.title,
-                }),
+            let entry = copy.case.clone();
+            let header = match self.open_copy(db, copy) {
+                Ok(case) => Some((
+                    CaseHeader {
+                        reference: case.info.details.reference,
+                        title: case.info.details.title,
+                    },
+                    case.info.status,
+                )),
+                // Foi retirado, e a cópia que sobrava já não conta.
+                Err(error) if error.code == CommandErrorCode::CaseNotFound => continue,
                 Err(error) if error.code == CommandErrorCode::BrokerUnavailable => {
                     return Err(error);
                 }
                 Err(_) => None,
             };
-            cases.push(summary(copy.case, header)?);
+            cases.push(match header {
+                // O estado que conta é o do caso.
+                Some((header, status)) => summary(CaseEntry { status, ..entry }, Some(header))?,
+                None => summary(entry, None)?,
+            });
         }
         Ok(cases)
     }
@@ -198,13 +206,13 @@ impl Core {
     pub(super) fn case(&self, work: &mut Work, case_id: &str) -> Result<CaseView, CommandError> {
         let db = self.db(&mut work.db)?;
         let case = self.open_case(db, case_id)?;
-        let info = case.info().map_err(case_error)?;
+        let info = case.info;
         let users = db.users()?;
-        let members = case.members().map_err(case_error)?;
-        let members = members.iter().map(|id| {
+        let members = case.members.iter().map(|id| {
             // As contas nunca são apagadas: um membro desconhecido não se esconde.
             let user = users.iter().find(|user| user.id == *id);
             user.map(|user| CaseMember {
+                id: user.id.clone(),
                 name: person(user),
                 role: user.role,
             })
@@ -229,7 +237,11 @@ impl Core {
         case_id: &str,
     ) -> Result<CustodyView, CommandError> {
         let db = self.db(&mut work.db)?;
-        let (events, intact) = self.open_case(db, case_id)?.custody().map_err(case_error)?;
+        let (events, intact) = self
+            .open_case(db, case_id)?
+            .file
+            .custody()
+            .map_err(case_error)?;
         let events = events.into_iter().map(|event| {
             // Num evento alterado pode faltar qualquer campo.
             let text = |name: &str| {
@@ -241,6 +253,7 @@ impl Core {
                 action: text("action"),
                 actor: text("actorName"),
                 occurred_at: text("occurredAt"),
+                detail: subject(&event.payload["detail"]),
             }
         });
         Ok(CustodyView {
@@ -260,13 +273,13 @@ impl Core {
     }
 
     /// Abre um caso do dono da sessão. Um caso alheio e um que não existe dão a mesma resposta.
-    fn open_case(&self, db: &AppDb, case_id: &str) -> Result<CaseDb, CommandError> {
+    fn open_case(&self, db: &mut AppDb, case_id: &str) -> Result<OpenCase, CommandError> {
         let copies = self.own_copies(db)?;
-        let copy = copies.iter().find(|copy| copy.case.id == case_id);
-        self.open_copy(copy.ok_or(CommandErrorCode::CaseNotFound)?)
+        let copy = copies.into_iter().find(|copy| copy.case.id == case_id);
+        self.open_copy(db, copy.ok_or(CommandErrorCode::CaseNotFound)?)
     }
 
-    fn open_copy(&self, copy: &CaseCopy) -> Result<CaseDb, CommandError> {
+    fn open_copy(&self, db: &mut AppDb, copy: CaseCopy) -> Result<OpenCase, CommandError> {
         let id = &copy.case.id;
         let key = keys::open_case(&*self.broker, id, copy.key_version, &copy.wrapped_key);
         let key = key.map_err(|error| match error {
@@ -275,7 +288,190 @@ impl Core {
             }
             error => CommandError::from(error),
         })?;
-        CaseDb::open(&self.folder, id, key.expose()).map_err(case_error)
+        let file = CaseDb::open(&self.folder, id, key.expose()).map_err(case_error)?;
+        let case = OpenCase {
+            info: file.info().map_err(case_error)?,
+            members: file.members().map_err(case_error)?,
+            file,
+            copy,
+        };
+        // Falhar aqui não dá acesso a ninguém: quem decide é a lista de membros, a seguir.
+        if let Err(error) = self.reconcile(db, &case) {
+            report("case not reconciled", &error);
+        }
+        if !case.members.contains(&self.session()?.user_id) {
+            return Err(CommandErrorCode::CaseNotFound.into());
+        }
+        Ok(case)
+    }
+
+    /// Acerta a `app.db` pelo que está no caso, se uma mudança tiver sido interrompida.
+    fn reconcile(&self, db: &mut AppDb, case: &OpenCase) -> Result<(), CommandError> {
+        let entry = &case.copy.case;
+        let detail = json!({"caseId": entry.id, "caseNumber": entry.number});
+        if entry.status != case.info.status {
+            let event = self.event(None, action::CASE_RECONCILED, None, detail.clone())?;
+            db.change_case(&entry.id, &CaseChange::Status(&case.info.status), &event)?;
+        }
+        for user in db.case_users(&entry.id)? {
+            if !case.members.contains(&user) {
+                let target = Some(user.as_str());
+                let event = self.event(None, action::CASE_RECONCILED, target, detail.clone())?;
+                db.change_case(&entry.id, &CaseChange::Revoke(&user), &event)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Inclui ou retira um membro. Retirar não apaga o que a pessoa já possa ter copiado.
+    pub(super) fn set_case_member(
+        &self,
+        work: &mut Work,
+        input: &SetCaseMemberInput,
+    ) -> Result<(), CommandError> {
+        let manager = self.session()?.user_id;
+        let db = self.db(&mut work.db)?;
+        let case = self.open_case(db, &input.case_id)?;
+        let users = db.users()?;
+        let find = |id: &str| users.iter().find(|user| user.id == id);
+        let manager = find(&manager).ok_or(CommandErrorCode::AccountChanged)?;
+        let person = find(&input.user_id).ok_or(CommandErrorCode::MemberNotEligible)?;
+        if case.members.contains(&person.id) == input.member {
+            return Err(CommandErrorCode::CaseChanged.into());
+        }
+        if input.member {
+            return self.add_member(db, case, manager, person);
+        }
+        let remaining: Vec<_> = case
+            .members
+            .iter()
+            .filter(|id| **id != person.id)
+            .filter_map(|id| find(id))
+            .map(|user| (user.role, user.enabled))
+            .collect();
+        check_remaining(&remaining).map_err(members_error)?;
+
+        let event = self.case_event(manager, action::CASE_MEMBER_REMOVED, &case, Some(person))?;
+        let custody = custody_event(manager, &event, member(person));
+        let mut file = case.file;
+        // Primeiro o caso: a partir daqui a cópia já não serve, mesmo que não chegue a ser revogada.
+        file.change(&CaseFileChange::RemoveMember(&person.id), &custody)
+            .map_err(change_error)?;
+        follow(db, &input.case_id, &CaseChange::Revoke(&person.id), &event);
+        Ok(())
+    }
+
+    fn add_member(
+        &self,
+        db: &mut AppDb,
+        case: OpenCase,
+        manager: &UserRecord,
+        person: &UserRecord,
+    ) -> Result<(), CommandError> {
+        if !person.enabled {
+            return Err(CommandErrorCode::MemberNotEligible.into());
+        }
+        check_new_member(Candidate {
+            user_id: &person.id,
+            role: person.role,
+            key_verified: verified_key(person).is_some(),
+        })
+        .map_err(members_error)?;
+        let key = verified_key(person).ok_or(CommandErrorCode::MemberNotVerified)?;
+        let id = &case.copy.case.id;
+        let version = case.copy.key_version;
+        let copy = NewCaseCopy {
+            recipient: Recipient::User,
+            recipient_id: person.id.clone(),
+            recipient_key_version: key.version,
+            wrapped_key: keys::grant_case(
+                &*self.broker,
+                id,
+                version,
+                &case.copy.wrapped_key,
+                recipient(&person.id, key.version, &key.public_key)?,
+            )?,
+        };
+        let event = self.case_event(manager, action::CASE_MEMBER_ADDED, &case, Some(person))?;
+        let custody = custody_event(manager, &event, with_key(person, key));
+        // Primeiro a cópia: enquanto a pessoa não constar do caso, não lhe serve de nada.
+        db.change_case(id, &CaseChange::Grant(&copy, version), &event)?;
+        let mut file = case.file;
+        let added = file.change(&CaseFileChange::AddMember(&person.id), &custody);
+        if added.is_err() {
+            // Se isto também falhar, é revogada da próxima vez que alguém abrir o caso.
+            let undone = self
+                .event(
+                    None,
+                    action::CASE_RECONCILED,
+                    Some(&person.id),
+                    event.payload,
+                )
+                .and_then(|event| {
+                    Ok(db.change_case(id, &CaseChange::Revoke(&person.id), &event)?)
+                });
+            if let Err(error) = undone {
+                report("case copy not revoked", &error);
+            }
+        }
+        added.map_err(change_error)
+    }
+
+    pub(super) fn set_case_status(
+        &self,
+        work: &mut Work,
+        case_id: &str,
+        next: CaseStatus,
+        reason: Option<&str>,
+    ) -> Result<(), CommandError> {
+        let manager = self.session()?.user_id;
+        let db = self.db(&mut work.db)?;
+        let case = self.open_case(db, case_id)?;
+        if !status(&case.info.status)?.can_become(next) {
+            return Err(CommandErrorCode::CaseChanged.into());
+        }
+        let users = db.users()?;
+        let manager = users.iter().find(|user| user.id == manager);
+        let manager = manager.ok_or(CommandErrorCode::AccountChanged)?;
+        let action = match next {
+            CaseStatus::Open => action::CASE_REOPENED,
+            CaseStatus::Closed => action::CASE_CLOSED,
+            CaseStatus::Archived => action::CASE_ARCHIVED,
+        };
+        let event = self.case_event(manager, action, &case, None)?;
+        // O motivo pode falar do caso: fica só na custódia.
+        let detail = reason.map_or_else(|| json!({}), |reason| json!({"reason": reason}));
+        let change = CaseFileChange::Status {
+            from: &case.info.status,
+            to: next.as_str(),
+        };
+        let mut file = case.file;
+        file.change(&change, &custody_event(manager, &event, detail))
+            .map_err(change_error)?;
+        follow(db, case_id, &CaseChange::Status(next.as_str()), &event);
+        Ok(())
+    }
+
+    /// Evento da auditoria sobre um caso, só com o que se pode saber fora dele.
+    fn case_event(
+        &self,
+        actor: &UserRecord,
+        action: &'static str,
+        case: &OpenCase,
+        target: Option<&UserRecord>,
+    ) -> Result<AuditEvent, CommandError> {
+        let entry = &case.copy.case;
+        let detail = json!({"caseId": entry.id, "caseNumber": entry.number});
+        let target = target.map(|user| user.id.as_str());
+        self.event(Some(&actor.id), action, target, detail)
+    }
+}
+
+/// Leva à `app.db` uma mudança que já está no caso e na custódia. Se falhar, a mudança está feita na
+/// mesma: dizer o contrário levava a pessoa a repeti-la. É acertada da próxima vez que se abrir o caso.
+fn follow(db: &mut AppDb, case_id: &str, change: &CaseChange<'_>, event: &AuditEvent) {
+    if let Err(error) = db.change_case(case_id, change, event) {
+        report("case change not followed", &error.into());
     }
 }
 
@@ -303,16 +499,65 @@ fn founders<'a>(
         role: user.role,
         key_verified: verified_key(user).is_some(),
     });
-    check_first_members(first, other).map_err(|error| match error {
-        MembersError::NotEligible => CommandErrorCode::MemberNotEligible,
-        MembersError::KeyNotVerified => CommandErrorCode::MemberNotVerified,
-        MembersError::NoManager => CommandErrorCode::ManagerRequired,
-    })?;
+    check_first_members(first, other).map_err(members_error)?;
     let founder = |user: &'a UserRecord| -> Result<Founder<'a>, CommandError> {
         let key = verified_key(user).ok_or(CommandErrorCode::MemberNotVerified)?;
         Ok(Founder { user, key })
     };
     Ok([founder(pair[0])?, founder(pair[1])?])
+}
+
+fn members_error(error: MembersError) -> CommandErrorCode {
+    match error {
+        MembersError::NotEligible => CommandErrorCode::MemberNotEligible,
+        MembersError::KeyNotVerified => CommandErrorCode::MemberNotVerified,
+        MembersError::NoManager => CommandErrorCode::ManagerRequired,
+        MembersError::TooFew => CommandErrorCode::TwoMembersRequired,
+    }
+}
+
+fn change_error(error: StorageError) -> CommandError {
+    match error {
+        StorageError::Conflict => CommandErrorCode::CaseChanged.into(),
+        error => case_error(error),
+    }
+}
+
+/// Uma pessoa, como fica na custódia.
+fn member(user: &UserRecord) -> Value {
+    json!({
+        "userId": user.id,
+        "username": user.username,
+        "displayName": user.display_name,
+        "role": user.role.as_str(),
+    })
+}
+
+/// Uma pessoa e a chave para que se cifrou a do caso.
+fn with_key(user: &UserRecord, key: &StoredPublicKey) -> Value {
+    let mut member = member(user);
+    member["keyVersion"] = json!(key.version);
+    member["keyCode"] = json!(key_code(&user.id, key.version, &key.public_key));
+    member
+}
+
+/// O evento de custódia que acompanha um da auditoria: a mesma ação, à mesma hora.
+fn custody_event(actor: &UserRecord, event: &AuditEvent, detail: Value) -> CustodyEvent {
+    CustodyEvent {
+        id: Uuid::now_v7().to_string(),
+        actor_id: actor.id.clone(),
+        actor_name: person(actor),
+        action: event.action,
+        detail,
+        occurred_at: event.occurred_at.clone(),
+    }
+}
+
+/// O que se mostra do conteúdo de um evento: o motivo, ou a pessoa a que diz respeito.
+fn subject(detail: &Value) -> Option<String> {
+    let text = |name: &str| detail.get(name).and_then(Value::as_str);
+    let person = || Some(format!("{} ({})", text("displayName")?, text("username")?));
+    text("reason").map(str::to_owned).or_else(person)
 }
 
 fn verified_key(user: &UserRecord) -> Option<&StoredPublicKey> {

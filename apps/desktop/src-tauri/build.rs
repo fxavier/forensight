@@ -22,6 +22,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "create_case",
         "get_case",
         "list_custody",
+        "set_case_member",
+        "close_case",
+        "reopen_case",
+        "archive_case",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())

@@ -1,18 +1,21 @@
 use std::{sync::mpsc, thread};
 
 use protocol::{
-    CASE_CREATE_KEY, CASE_OPEN, CheckPasswordRequest, CheckRecoveryKeyRequest,
+    CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN, CheckPasswordRequest, CheckRecoveryKeyRequest,
     CreateCaseKeyRequest, CreateCaseKeyResponse, CreateKeyRequest, CreateRecoveryKeyResponse,
-    ErrorCode, IssuePasswordRequest, IssuePasswordResponse, OpenCaseRequest, OpenCaseResponse,
-    Payload, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, STORAGE_UNLOCK, StorageUnlockRequest,
-    StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey,
-    VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
+    ErrorCode, GrantCaseRequest, GrantCaseResponse, IssuePasswordRequest, IssuePasswordResponse,
+    OpenCaseRequest, OpenCaseResponse, Payload, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY,
+    STORAGE_UNLOCK, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
+    USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK,
+    VaultUnlockRequest, from_payload, to_payload,
 };
 use tempfile::TempDir;
 use time::OffsetDateTime;
 
 use super::*;
-use crate::command::{CaseCreated, CaseInput, CreateCaseInput};
+use crate::command::{
+    CaseCreated, CaseInput, CreateCaseInput, ReopenCaseInput, SetCaseMemberInput,
+};
 
 mod cases;
 
@@ -195,6 +198,35 @@ impl Channel for Mutex<FakeBroker> {
                 };
                 let database_key = copy.database_key.clone().into();
                 Ok(to_payload(&OpenCaseResponse { database_key }).unwrap())
+            }
+            CASE_GRANT => {
+                let request: GrantCaseRequest = from_payload(payload).unwrap();
+                let Some(user) = fake.vault_open else {
+                    return refused(ErrorCode::NotAuthenticated);
+                };
+                let recipient = request.recipient;
+                let known = fake
+                    .users
+                    .iter()
+                    .any(|(key, id, _)| *key == recipient.public_key && *id == recipient.id);
+                assert!(known && recipient.key_version == 1);
+                let own = fake.cases.iter().find(|copy| {
+                    copy.wrapped == request.wrapped_key
+                        && copy.case_id == request.case_id
+                        && copy.recipient == user
+                });
+                let Some(own) = own else {
+                    return refused(ErrorCode::IntegrityCheckFailed);
+                };
+                let wrapped_key = String::from(Id::random());
+                let copy = FakeCopy {
+                    wrapped: wrapped_key.clone(),
+                    case_id: own.case_id,
+                    recipient: recipient.id,
+                    database_key: own.database_key.clone(),
+                };
+                fake.cases.push(copy);
+                Ok(to_payload(&GrantCaseResponse { wrapped_key }).unwrap())
             }
             VAULT_LOCK => {
                 assert!(payload.is_empty());
@@ -469,6 +501,21 @@ fn create_case() -> Command {
     })
 }
 
+fn set_member(case_id: &str, user_id: &str, member: bool) -> Command {
+    Command::SetCaseMember(SetCaseMemberInput {
+        case_id: case_id.to_owned(),
+        user_id: user_id.to_owned(),
+        member,
+    })
+}
+
+fn reopen(case_id: &str, reason: &str) -> Command {
+    Command::ReopenCase(ReopenCaseInput {
+        case_id: case_id.to_owned(),
+        reason: reason.to_owned(),
+    })
+}
+
 fn case(case_id: &str) -> CaseInput {
     CaseInput {
         case_id: case_id.to_owned(),
@@ -496,7 +543,11 @@ fn every_command() -> Vec<Command> {
         Command::ListCases => Some(create_case()),
         Command::CreateCase(_) => Some(Command::GetCase(case("x"))),
         Command::GetCase(_) => Some(Command::ListCustody(case("x"))),
-        Command::ListCustody(_) => None,
+        Command::ListCustody(_) => Some(set_member("x", "x", true)),
+        Command::SetCaseMember(_) => Some(Command::CloseCase(case("x"))),
+        Command::CloseCase(_) => Some(reopen("x", "x")),
+        Command::ReopenCase(_) => Some(Command::ArchiveCase(case("x"))),
+        Command::ArchiveCase(_) => None,
     };
     let mut commands = vec![Command::GetAppStatus];
     while let Some(next) = after(commands.last().unwrap()) {
@@ -535,7 +586,8 @@ fn each_state_only_runs_its_commands() {
     };
     // Pela ordem: get_app_status, bootstrap, login, logout, lock, reauthenticate, set_password,
     // list_users, create_user, set_user_role, disable_user, verify_user_key, get_recovery_key,
-    // create_recovery_key, test_recovery_key, list_cases, create_case, get_case, list_custody.
+    // create_recovery_key, test_recovery_key, list_cases, create_case, get_case, list_custody,
+    // set_case_member, close_case, reopen_case, archive_case.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
     assert_eq!(
@@ -559,6 +611,10 @@ fn each_state_only_runs_its_commands() {
             no,
             no,
             no,
+            no,
+            no,
+            no,
+            no,
             no
         ]
     );
@@ -566,7 +622,8 @@ fn each_state_only_runs_its_commands() {
     assert_eq!(
         run(locked),
         [
-            None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no
+            None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
+            no, no, no
         ]
     );
     let no = Some(SessionActive);
@@ -577,7 +634,7 @@ fn each_state_only_runs_its_commands() {
         run(App::logged_in),
         [
             None, no, no, None, None, None, no, None, None, missing, missing, unknown, None, never,
-            never, None, never, never, never
+            never, None, never, never, never, never, never, never, never
         ]
     );
     let own = Some(VerifierNotAllowed);
@@ -586,7 +643,7 @@ fn each_state_only_runs_its_commands() {
         run(examiner),
         [
             None, no, no, None, None, None, no, None, never, never, never, own, None, never, never,
-            None, never, absent, absent
+            None, never, absent, absent, never, never, never, never
         ]
     );
     let manager = || {
@@ -599,14 +656,15 @@ fn each_state_only_runs_its_commands() {
         run(manager)[8..],
         [
             never, never, never, own, None, unverified, unverified, None, unverified, absent,
-            absent
+            absent, absent, absent, absent, absent
         ]
     );
     let no = Some(PasswordRequired);
     assert_eq!(
         run(temporary),
         [
-            None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no
+            None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
+            no, no, no
         ]
     );
 }

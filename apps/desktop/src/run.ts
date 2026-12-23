@@ -15,10 +15,13 @@ import type {
   ReauthenticateInput,
   RecoveryKeyCreated,
   RecoveryKeyStatus,
+  ReopenCaseInput,
+  SetCaseMemberInput,
   SetPasswordInput,
   SetUserRoleInput,
   TestRecoveryKeyInput,
   UserCreated,
+  UserDisabled,
   UserSummary,
   VerifyUserKeyInput,
 } from "./generated";
@@ -35,7 +38,7 @@ export interface Commands {
   list_users: [undefined, UserSummary[]];
   create_user: [CreateUserInput, UserCreated];
   set_user_role: [SetUserRoleInput, null];
-  disable_user: [DisableUserInput, null];
+  disable_user: [DisableUserInput, UserDisabled];
   verify_user_key: [VerifyUserKeyInput, null];
   get_recovery_key: [undefined, RecoveryKeyStatus | null];
   create_recovery_key: [undefined, RecoveryKeyCreated];
@@ -44,6 +47,10 @@ export interface Commands {
   create_case: [CreateCaseInput, CaseCreated];
   get_case: [CaseInput, CaseView];
   list_custody: [CaseInput, CustodyView];
+  set_case_member: [SetCaseMemberInput, null];
+  close_case: [CaseInput, null];
+  reopen_case: [ReopenCaseInput, null];
+  archive_case: [CaseInput, null];
 }
 
 /**

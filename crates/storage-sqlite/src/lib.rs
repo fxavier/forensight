@@ -8,8 +8,9 @@ mod connection;
 mod ledger;
 
 pub use app_db::{
-    Account, AppDb, AuditEvent, CaseCopy, CaseEntry, Credential, NewAccount, NewCase, NewCaseCopy,
-    NewUser, Recipient, RecoveryRecord, StoredKey, StoredPublicKey, TemporaryPassword, UserRecord,
+    Account, AppDb, AuditEvent, CaseChange, CaseCopy, CaseEntry, Credential, NewAccount, NewCase,
+    NewCaseCopy, NewUser, Recipient, RecoveryRecord, StoredKey, StoredPublicKey, TemporaryPassword,
+    UserRecord,
 };
-pub use case_db::{CaseDb, CaseInfo, CustodyEvent, NewCaseFile};
+pub use case_db::{CaseDb, CaseFileChange, CaseInfo, CustodyEvent, NewCaseFile};
 pub use connection::StorageError;

@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useId, useState } from "react";
+import {
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useState,
+} from "react";
 
 import { CredentialsForm, TextField, focus } from "./form";
 import type {
@@ -34,12 +40,42 @@ function candidatesFor(session: SessionStatus, users: UserSummary[]) {
   );
 }
 
+/** Escolha de uma pessoa, sem ninguém já escolhido: um descuido daria o caso à pessoa errada. */
+function PersonField(props: {
+  name: string;
+  label: string;
+  choose: string;
+  hint: string;
+  people: { id: string; name: string; role: Role }[];
+}) {
+  const id = useId();
+  return (
+    <div className="field">
+      <label htmlFor={id}>{props.label}</label>
+      <select id={id} name={props.name} aria-describedby={`${id}-hint`}>
+        <option value="">{props.choose}</option>
+        {props.people.map((person) => (
+          <option key={person.id} value={person.id}>
+            {`${person.name}, ${messages.roles[person.role]}`}
+          </option>
+        ))}
+      </select>
+      <small id={`${id}-hint`}>{props.hint}</small>
+    </div>
+  );
+}
+
+const named = (user: UserSummary) => ({
+  id: user.id,
+  name: `${user.displayName} (${user.username})`,
+  role: user.role,
+});
+
 function CreateCaseForm(props: {
   preparation: Preparation;
   onCancel: () => void;
   onValues: (values: Map<string, string>) => Promise<string | null>;
 }) {
-  const id = useId();
   const { recovery, candidates } = props.preparation;
   return (
     <CredentialsForm
@@ -61,19 +97,13 @@ function CreateCaseForm(props: {
         hint={text.classificationHint}
       />
       <TextField name="processNumber" label={text.processNumberOptional} />
-      <div className="field">
-        <label htmlFor={id}>{text.secondMember}</label>
-        <select id={id} name="secondMemberId" aria-describedby={`${id}-hint`}>
-          {/* Sem ninguém já escolhido: um descuido daria o caso à pessoa errada. */}
-          <option value="">{text.choose}</option>
-          {candidates.map((user) => (
-            <option key={user.id} value={user.id}>
-              {`${user.displayName} (${user.username}), ${messages.roles[user.role]}`}
-            </option>
-          ))}
-        </select>
-        <small id={`${id}-hint`}>{text.secondMemberHint}</small>
-      </div>
+      <PersonField
+        name="secondMemberId"
+        label={text.secondMember}
+        choose={text.choose}
+        hint={text.secondMemberHint}
+        people={candidates.map(named)}
+      />
       <button type="button" onClick={props.onCancel}>
         {messages.users.cancel}
       </button>
@@ -81,9 +111,110 @@ function CreateCaseForm(props: {
   );
 }
 
+/** Membros e estado, para o responsável de laboratório. Os comandos voltam a confirmar tudo. */
+function ManageCase(props: {
+  view: CaseView;
+  users: UserSummary[];
+  run: Run;
+  /** Mostra o caso como ficou. */
+  onChanged: () => Promise<void>;
+}) {
+  const { view, run } = props;
+  const caseId = view.id;
+  const outsiders = props.users.filter(
+    (user) =>
+      user.enabled &&
+      user.key?.verified &&
+      user.role !== "ADMIN" &&
+      !view.members.some((member) => member.id === user.id),
+  );
+  const change = async (work: Promise<string | null>) => {
+    const failure = await work;
+    if (failure === null) await props.onChanged();
+    return failure;
+  };
+  const setMember = (values: Map<string, string>, member: boolean) => {
+    const userId = values.get("userId") ?? "";
+    return userId === ""
+      ? Promise.resolve(text.choosePerson)
+      : change(run("set_case_member", { caseId, userId, member }));
+  };
+  const person = {
+    name: "userId",
+    label: text.person,
+    choose: text.choosePerson,
+  };
+  return (
+    <details>
+      <summary>{text.manage}</summary>
+      {outsiders.length === 0 ? (
+        <p>{text.noOneToAdd}</p>
+      ) : (
+        <CredentialsForm
+          title={text.addMember}
+          submit={text.addMember}
+          onValues={(values) => setMember(values, true)}
+        >
+          <PersonField
+            {...person}
+            hint={text.addMemberHint}
+            people={outsiders.map(named)}
+          />
+        </CredentialsForm>
+      )}
+      <CredentialsForm
+        title={text.removeMember}
+        submit={text.removeMember}
+        onValues={(values) => setMember(values, false)}
+      >
+        <PersonField
+          {...person}
+          hint={text.removeMemberHint}
+          people={view.members}
+        />
+      </CredentialsForm>
+      {view.status === "OPEN" ? (
+        <CredentialsForm
+          title={text.closeCase}
+          submit={text.closeCase}
+          onValues={() => change(run("close_case", { caseId }))}
+        >
+          <p>{text.closeCaseHint}</p>
+        </CredentialsForm>
+      ) : (
+        <CredentialsForm
+          title={text.reopenCase}
+          submit={text.reopenCase}
+          onValues={(values) =>
+            change(
+              run("reopen_case", {
+                caseId,
+                reason: values.get("reason") ?? "",
+              }),
+            )
+          }
+        >
+          <TextField name="reason" label={text.reason} hint={text.reasonHint} />
+        </CredentialsForm>
+      )}
+      {view.status === "CLOSED" && (
+        <CredentialsForm
+          title={text.archiveCase}
+          submit={text.archiveCase}
+          onValues={() => change(run("archive_case", { caseId }))}
+        >
+          <p>{text.archiveCaseHint}</p>
+        </CredentialsForm>
+      )}
+    </details>
+  );
+}
+
 function CaseDetails(props: {
   view: CaseView;
   custody: CustodyView;
+  /** Só para quem gere o caso. */
+  children: ReactNode;
   onClose: () => void;
 }) {
   const { view, custody } = props;
@@ -141,11 +272,12 @@ function CaseDetails(props: {
                   : messages.dateTime(event.occurredAt)}
               </td>
               <td>{event.actor ?? text.unknown}</td>
-              <td>{text.action(event.action)}</td>
+              <td className="free">{text.action(event.action, event.detail)}</td>
             </tr>
           ))}
         </tbody>
       </table>
+      {props.children}
       <button type="button" onClick={props.onClose}>
         {text.close}
       </button>
@@ -169,7 +301,9 @@ export function CasesPanel({
   const [opened, setOpened] = useState<{
     view: CaseView;
     custody: CustodyView;
+    users: UserSummary[];
   } | null>(null);
+  const [left, setLeft] = useState(false);
   const isAdmin = session.role === "ADMIN";
 
   const load = useCallback(
@@ -183,6 +317,7 @@ export function CasesPanel({
   /** Um botão de cada vez; o erro de um não fica depois do seguinte. */
   const execute = async (work: () => Promise<string | null>) => {
     if (busy) return;
+    setLeft(false);
     setError(null);
     setBusy(true);
     const failure = await work();
@@ -192,14 +327,36 @@ export function CasesPanel({
 
   const open = async (caseId: string) => {
     let view: CaseView | undefined;
+    let users: UserSummary[] = [];
     return (
       (await run("get_case", { caseId }, (reply) => {
         view = reply;
       })) ??
+      (session.role === "LAB_MANAGER"
+        ? await run("list_users", undefined, (reply) => {
+            users = reply;
+          })
+        : null) ??
       (await run("list_custody", { caseId }, (custody) => {
-        if (view) setOpened({ view, custody });
+        if (view) setOpened({ view, custody, users });
       }))
     );
+  };
+
+  /** A mudança já está feita: o que falhar a seguir não pode parecer uma mudança falhada. */
+  const reopen = async (caseId: string) => {
+    let mine: CaseSummary[] = [];
+    const failure = await run("list_cases", undefined, (next) => {
+      setCases(next);
+      mine = next;
+    });
+    const left =
+      failure === null && !mine.some((item) => item.id === caseId);
+    const unseen = left ? null : (failure ?? (await open(caseId)));
+    // Não se mostra o caso como estava antes da mudança.
+    if (left || unseen !== null) setOpened(null);
+    setLeft(left);
+    setError(unseen && text.changedButUnseen(unseen));
   };
 
   // Lido na altura: a chave de recuperação ou a lista podem ter mudado nos outros painéis.
@@ -256,6 +413,11 @@ export function CasesPanel({
     <section className="panel">
       <h3>{text.heading}</h3>
       {error !== null && <p role="alert">{error}</p>}
+      {left && (
+        <p role="status" tabIndex={-1} ref={focus}>
+          {text.left}
+        </p>
+      )}
       {cases?.length === 0 && <p>{isAdmin ? text.noneAdmin : text.empty}</p>}
       {cases !== null && cases.length > 0 && (
         <table>
@@ -311,14 +473,23 @@ export function CasesPanel({
       </button>
       {opened && (
         <CaseDetails
-          // Outro caso volta a receber o foco.
-          key={opened.view.id}
+          // Outro caso, ou o mesmo depois de mudar, volta a receber o foco.
+          key={`${opened.view.id} ${String(opened.custody.events.length)}`}
           view={opened.view}
           custody={opened.custody}
           onClose={() => {
             setOpened(null);
           }}
-        />
+        >
+          {session.role === "LAB_MANAGER" && (
+            <ManageCase
+              view={opened.view}
+              users={opened.users}
+              run={run}
+              onChanged={() => reopen(opened.view.id)}
+            />
+          )}
+        </CaseDetails>
       )}
       {CREATORS.includes(session.role) &&
         (!session.key?.verified ? (

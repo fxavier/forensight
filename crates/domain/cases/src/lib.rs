@@ -30,6 +30,17 @@ impl CaseStatus {
             Self::Archived => "ARCHIVED",
         }
     }
+
+    /// Só se arquiva um caso fechado. Um arquivado também se pode reabrir, com motivo.
+    #[must_use]
+    pub fn can_become(self, next: Self) -> bool {
+        matches!(
+            (self, next),
+            (Self::Open, Self::Closed)
+                | (Self::Closed, Self::Archived)
+                | (Self::Closed | Self::Archived, Self::Open)
+        )
+    }
 }
 
 /// O que a pessoa escreve sobre um caso. Só fica na `case.db`.
@@ -64,6 +75,12 @@ impl CaseDetails {
     }
 }
 
+/// Motivo para reabrir um caso: 1 a 500 caracteres visíveis.
+#[must_use]
+pub fn reason(text: &str) -> Option<String> {
+    visible_text(text, 500)
+}
+
 /// Número neutro de um caso, como `FS-2026-0042`.
 #[must_use]
 pub fn case_number(year: i32, number: u32) -> String {
@@ -90,8 +107,10 @@ pub enum MembersError {
     NotEligible,
     /// Uma das chaves está por verificar.
     KeyNotVerified,
-    /// Nenhum dos dois é responsável de laboratório.
+    /// Nenhum membro é responsável de laboratório.
     NoManager,
+    /// Ficaria só um membro.
+    TooFew,
 }
 
 /// Se estas duas pessoas podem começar um caso (`docs/07-SECURITY.md`, secção 3).
@@ -116,9 +135,91 @@ pub fn check_first_members(
     Ok(())
 }
 
+/// Se esta pessoa pode ser incluída num caso que já existe.
+///
+/// # Errors
+/// A primeira regra que falha.
+pub fn check_new_member(person: Candidate<'_>) -> Result<(), MembersError> {
+    if person.role == Role::Admin {
+        return Err(MembersError::NotEligible);
+    }
+    if !person.key_verified {
+        return Err(MembersError::KeyNotVerified);
+    }
+    Ok(())
+}
+
+/// Se um caso pode ficar só com estes membros, dados por perfil e se a conta está ativa.
+///
+/// # Errors
+/// [`MembersError::NoManager`] sem um responsável com a conta ativa; [`MembersError::TooFew`] com
+/// menos de dois membros.
+pub fn check_remaining(members: &[(Role, bool)]) -> Result<(), MembersError> {
+    if !members.contains(&(Role::LabManager, true)) {
+        return Err(MembersError::NoManager);
+    }
+    if members.len() < 2 {
+        return Err(MembersError::TooFew);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_case_is_archived_only_after_it_is_closed() {
+        use CaseStatus::{Archived, Closed, Open};
+        let mut allowed = Vec::new();
+        for from in CaseStatus::ALL {
+            for to in CaseStatus::ALL {
+                if from.can_become(to) {
+                    allowed.push((from, to));
+                }
+            }
+        }
+        let expected = [
+            (Open, Closed),
+            (Closed, Open),
+            (Closed, Archived),
+            (Archived, Open),
+        ];
+        assert_eq!(allowed, expected);
+    }
+
+    /// CASE-002.
+    #[test]
+    fn two_members_and_an_active_manager_always_remain() {
+        let manager = (Role::LabManager, true);
+        let operator = (Role::Operator, true);
+        assert_eq!(check_remaining(&[manager, operator]), Ok(()));
+        assert_eq!(check_remaining(&[manager]), Err(MembersError::TooFew));
+        let no_manager = Err(MembersError::NoManager);
+        assert_eq!(check_remaining(&[operator, operator]), no_manager);
+        let disabled = (Role::LabManager, false);
+        assert_eq!(check_remaining(&[disabled, operator]), no_manager);
+        assert_eq!(check_remaining(&[]), no_manager);
+    }
+
+    #[test]
+    fn only_verified_people_who_open_cases_can_be_added() {
+        for role in Role::ALL {
+            let person = |key_verified| Candidate {
+                user_id: "x",
+                role,
+                key_verified,
+            };
+            let admin = role == Role::Admin;
+            let expected = if admin {
+                Err(MembersError::NotEligible)
+            } else {
+                Ok(())
+            };
+            assert_eq!(check_new_member(person(true)), expected);
+            assert!(check_new_member(person(false)).is_err());
+        }
+    }
 
     #[test]
     fn only_the_process_number_is_optional() {

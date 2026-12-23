@@ -52,6 +52,14 @@ pub struct NewCaseFile<'a> {
     pub members: &'a [&'a str],
 }
 
+/// Mudança num caso aberto. Fica na custódia, na mesma transação.
+#[derive(Debug)]
+pub enum CaseFileChange<'a> {
+    Status { from: &'a str, to: &'a str },
+    AddMember(&'a str),
+    RemoveMember(&'a str),
+}
+
 pub struct CaseDb {
     connection: Connection,
     chain: Chain,
@@ -193,6 +201,38 @@ impl CaseDb {
             self.chain.verify(events.iter().cloned())
         };
         Ok((events, intact))
+    }
+
+    /// Muda o caso e regista o evento.
+    ///
+    /// # Errors
+    /// [`StorageError::Conflict`] se o caso já não estiver como a mudança espera; ou se a escrita
+    /// falhar.
+    pub fn change(
+        &mut self,
+        change: &CaseFileChange<'_>,
+        event: &CustodyEvent,
+    ) -> Result<(), StorageError> {
+        self.write(event, |transaction| {
+            let changed = match change {
+                CaseFileChange::Status { from, to } => transaction.execute(
+                    "UPDATE case_info SET status = ?2 WHERE status = ?1",
+                    [from, to],
+                )?,
+                CaseFileChange::AddMember(user_id) => transaction.execute(
+                    "INSERT OR IGNORE INTO case_member (user_id, added_at) VALUES (?1, ?2)",
+                    [user_id, event.occurred_at.as_str()],
+                )?,
+                CaseFileChange::RemoveMember(user_id) => {
+                    transaction.execute("DELETE FROM case_member WHERE user_id = ?1", [user_id])?
+                }
+            };
+            if changed == 1 {
+                Ok(())
+            } else {
+                Err(StorageError::Conflict)
+            }
+        })
     }
 
     /// Única escrita no caso: o estado muda na mesma transação que o seu evento.
@@ -374,6 +414,32 @@ mod tests {
         db.write(&event("2"), close).unwrap();
         assert_eq!(db.info().unwrap().status, "CLOSED");
         assert_eq!(db.custody().unwrap().0.len(), 2);
+    }
+
+    #[test]
+    fn a_change_that_no_longer_applies_leaves_no_event() {
+        let (_folder, mut db) = database();
+        let close = CaseFileChange::Status {
+            from: "OPEN",
+            to: "CLOSED",
+        };
+        db.change(&CaseFileChange::AddMember("eva"), &event("2"))
+            .unwrap();
+        db.change(&CaseFileChange::RemoveMember("rui"), &event("3"))
+            .unwrap();
+        db.change(&close, &event("4")).unwrap();
+        for change in [
+            CaseFileChange::AddMember("eva"),
+            CaseFileChange::RemoveMember("rui"),
+            close,
+        ] {
+            let refused = db.change(&change, &event("5"));
+            assert_eq!(refused, Err(StorageError::Conflict), "{change:?}");
+        }
+        assert_eq!(db.members().unwrap(), ["ana", "eva"]);
+        assert_eq!(db.info().unwrap().status, "CLOSED");
+        let (events, intact) = db.custody().unwrap();
+        assert_eq!((events.len(), intact), (4, Ok(())));
     }
 
     #[test]

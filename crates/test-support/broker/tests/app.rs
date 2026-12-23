@@ -13,7 +13,8 @@ use std::{
 use app_services::{
     AppStatus, BootstrapInput, Broker, BrokerState, CaseInput, Command, CommandErrorCode,
     CreateCaseInput, CreateUserInput, Dispatcher, LoginInput, ReauthenticateInput, Reply, Role,
-    SetPasswordInput, StorageState, TestRecoveryKeyInput, Timeouts, VerifyUserKeyInput,
+    SetCaseMemberInput, SetPasswordInput, StorageState, TestRecoveryKeyInput, Timeouts,
+    VerifyUserKeyInput,
 };
 use tempfile::TempDir;
 
@@ -192,7 +193,12 @@ fn a_new_user_sets_a_password_and_a_third_person_verifies_the_key() {
         let password = password.to_owned().into();
         run(&app, Command::SetPassword(SetPasswordInput { password }))
     };
-    let temporary = [("rui", Role::LabManager), ("eva", Role::Operator)].map(|(username, role)| {
+    let people = [
+        ("rui", Role::LabManager),
+        ("eva", Role::Operator),
+        ("ivo", Role::Examiner),
+    ];
+    let temporary = people.map(|(username, role)| {
         let created = app.dispatch(Command::CreateUser(CreateUserInput {
             username: username.to_owned(),
             display_name: username.to_owned(),
@@ -207,7 +213,7 @@ fn a_new_user_sets_a_password_and_a_third_person_verifies_the_key() {
 
     let wrong = Err(CommandErrorCode::InvalidCredentials);
     assert_eq!(enter("rui", &temporary[1]), wrong, "it is for one person");
-    for (username, temporary) in ["rui", "eva"].into_iter().zip(&temporary) {
+    for ((username, _), temporary) in people.into_iter().zip(&temporary) {
         enter(username, temporary).unwrap();
         assert_eq!(set(temporary), Err(CommandErrorCode::PasswordReused));
         set(&format!("frase comprida de {username}")).unwrap();
@@ -267,8 +273,12 @@ fn a_new_user_sets_a_password_and_a_third_person_verifies_the_key() {
     let username = "rui".to_owned();
     let verify = VerifyUserKeyInput { username, password };
     run(&app, Command::VerifyUserKey(verify)).unwrap();
-    let rui = match app.dispatch(Command::ListUsers) {
-        Ok(Reply::Users(users)) => users.into_iter().find(|user| user.username == "rui"),
+    let id_of = |username: &str| match app.dispatch(Command::ListUsers) {
+        Ok(Reply::Users(users)) => users
+            .into_iter()
+            .find(|user| user.username == username)
+            .map(|user| user.id)
+            .unwrap(),
         other => panic!("unexpected {other:?}"),
     };
     let id = match app.dispatch(Command::CreateCase(CreateCaseInput {
@@ -276,7 +286,7 @@ fn a_new_user_sets_a_password_and_a_third_person_verifies_the_key() {
         title: "Título marcado".to_owned(),
         classification: "Classificação marcada".to_owned(),
         process_number: "Processo marcado".to_owned(),
-        second_member_id: rui.unwrap().id,
+        second_member_id: id_of("rui"),
     })) {
         Ok(Reply::CaseCreated(created)) => created.id,
         other => panic!("unexpected {other:?}"),
@@ -300,6 +310,37 @@ fn a_new_user_sets_a_password_and_a_third_person_verifies_the_key() {
         }
         other => panic!("unexpected {other:?}"),
     }
+
+    // CASE-001 e CASE-002: quem entra passa a abrir o caso com a sua chave; quem sai deixa de o abrir.
+    let set_member = |username: &str, member| {
+        run(
+            &app,
+            Command::SetCaseMember(SetCaseMemberInput {
+                case_id: id.clone(),
+                user_id: id_of(username),
+                member,
+            }),
+        )
+    };
+    let unverified = Err(CommandErrorCode::MemberNotVerified);
+    assert_eq!(set_member("ivo", true), unverified);
+    run(&app, Command::Logout).unwrap();
+    enter("ivo");
+    let password = "frase comprida de rui".to_owned().into();
+    let username = "rui".to_owned();
+    let verify = VerifyUserKeyInput { username, password };
+    run(&app, Command::VerifyUserKey(verify)).unwrap();
+    assert_eq!(open(&app), Err(CommandErrorCode::CaseNotFound));
+    run(&app, Command::Logout).unwrap();
+    enter("rui");
+    set_member("ivo", true).unwrap();
+    set_member("eva", false).unwrap();
+    run(&app, Command::Logout).unwrap();
+    enter("eva");
+    assert_eq!(open(&app), Err(CommandErrorCode::CaseNotFound));
+    run(&app, Command::Logout).unwrap();
+    enter("ivo");
+    assert_eq!(open(&app).as_deref(), Ok("Referência marcada"));
 
     // KEY-001 e DB-001: nada do caso está em claro, com a aplicação aberta ou fechada.
     let folder = machine.data().join("cases").join(&id);

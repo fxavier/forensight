@@ -73,7 +73,15 @@ function RoleField({ value }: { value?: Role }) {
 /** Os valores vêm das opções de `RoleField`; o comando recusa qualquer outro. */
 const roleOf = (values: Map<string, string>) => values.get("role") as Role;
 
-function ManageUser({ user, run }: { user: UserSummary; run: Run }) {
+function ManageUser({
+  user,
+  run,
+  onDisabled,
+}: {
+  user: UserSummary;
+  run: Run;
+  onDisabled: (casesWithoutManager: string[]) => void;
+}) {
   const [confirming, setConfirming] = useState(false);
   return (
     <details>
@@ -96,7 +104,11 @@ function ManageUser({ user, run }: { user: UserSummary; run: Run }) {
         <CredentialsForm
           title={messages.users.disable}
           submit={messages.users.confirmDisable}
-          onValues={() => run("disable_user", { userId: user.id })}
+          onValues={() =>
+            run("disable_user", { userId: user.id }, (reply) => {
+              onDisabled(reply.casesWithoutManager);
+            })
+          }
         >
           <button
             type="button"
@@ -133,6 +145,7 @@ export function UsersPanel({
 }) {
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [orphans, setOrphans] = useState<string[]>([]);
   const [created, setCreated] = useState<{
     name: string;
     password: string;
@@ -149,7 +162,11 @@ export function UsersPanel({
   /** Depois de uma mudança, a lista é lida de novo. */
   const change: Run = async (command, input, onReply) => {
     const failure = await run(command, input, onReply);
-    if (failure === null) await load();
+    if (failure === null) {
+      // Pode ter dado um responsável aos casos que não o tinham.
+      if (command === "set_user_role") setOrphans([]);
+      await load();
+    }
     return failure;
   };
 
@@ -157,6 +174,9 @@ export function UsersPanel({
     <section className="panel">
       <h3>{messages.users.title}</h3>
       {error !== null && <p role="alert">{error}</p>}
+      {orphans.length > 0 && (
+        <p role="alert">{messages.users.withoutManager(orphans)}</p>
+      )}
       <table>
         <thead>
           <tr>
@@ -186,7 +206,18 @@ export function UsersPanel({
               </td>
               {isAdmin && (
                 <td>
-                  {user.enabled && <ManageUser user={user} run={change} />}
+                  {user.enabled && (
+                    <ManageUser
+                      user={user}
+                      run={change}
+                      onDisabled={(numbers) => {
+                        // Um aviso anterior não se perde por desativar outra conta.
+                        setOrphans((known) => [
+                          ...new Set([...known, ...numbers]),
+                        ]);
+                      }}
+                    />
+                  )}
                 </td>
               )}
             </tr>

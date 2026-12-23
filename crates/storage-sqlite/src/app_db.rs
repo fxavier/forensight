@@ -160,6 +160,16 @@ pub struct CaseCopy {
     pub wrapped_key: String,
 }
 
+/// Mudança num caso já registado.
+#[derive(Debug)]
+pub enum CaseChange<'a> {
+    Status(&'a str),
+    /// Nova cópia de um membro, com a versão da chave do caso. Substitui uma que já tenha.
+    Grant(&'a NewCaseCopy, u32),
+    /// Utilizador que deixa de ter acesso.
+    Revoke(&'a str),
+}
+
 /// Evento de auditoria, ainda sem lugar na cadeia.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditEvent {
@@ -505,23 +515,110 @@ impl AppDb {
                 [case.id, case.number, &event.occurred_at],
             )?;
             for copy in case.copies {
-                transaction.execute(
-                    "INSERT INTO wrapped_case_key (case_id, recipient_id, recipient_kind,
-                       recipient_key_version, key_version, wrapped_key, granted_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![
-                        case.id,
-                        copy.recipient_id,
-                        copy.recipient.as_str(),
-                        copy.recipient_key_version,
-                        case.key_version,
-                        copy.wrapped_key,
-                        event.occurred_at,
-                    ],
+                insert_copy(
+                    transaction,
+                    case.id,
+                    case.key_version,
+                    copy,
+                    &event.occurred_at,
                 )?;
             }
             append(transaction, event)
         })
+    }
+
+    /// Muda o que a `app.db` sabe de um caso.
+    ///
+    /// # Errors
+    /// [`StorageError::Conflict`] se o caso não existir ou se não houver cópia para revogar; ou se
+    /// a escrita falhar.
+    pub fn change_case(
+        &mut self,
+        case_id: &str,
+        change: &CaseChange<'_>,
+        event: &AuditEvent,
+    ) -> Result<(), StorageError> {
+        self.write(|transaction| {
+            let at = &event.occurred_at;
+            match change {
+                CaseChange::Status(status) => one(transaction.execute(
+                    "UPDATE case_directory SET status = ?2 WHERE id = ?1",
+                    [case_id, status],
+                )?)?,
+                CaseChange::Grant(copy, key_version) => {
+                    // Quem foi retirado e volta a entrar já tem uma linha.
+                    transaction.execute(
+                        "DELETE FROM wrapped_case_key
+                         WHERE case_id = ?1 AND recipient_id = ?2 AND key_version = ?3",
+                        params![case_id, copy.recipient_id, key_version],
+                    )?;
+                    insert_copy(transaction, case_id, *key_version, copy, at)?;
+                }
+                CaseChange::Revoke(user_id) => {
+                    let revoked = transaction.execute(
+                        "UPDATE wrapped_case_key SET revoked_at = ?3
+                         WHERE case_id = ?1 AND recipient_id = ?2 AND recipient_kind = 'USER'
+                           AND revoked_at IS NULL",
+                        [case_id, user_id, at],
+                    )?;
+                    if revoked == 0 {
+                        return Err(StorageError::Conflict);
+                    }
+                }
+            }
+            append(transaction, event)
+        })
+    }
+
+    /// Utilizadores com uma cópia por revogar da chave de um caso.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn case_users(&self, case_id: &str) -> Result<Vec<String>, StorageError> {
+        self.texts(
+            "SELECT DISTINCT recipient_id FROM wrapped_case_key
+             WHERE case_id = ?1 AND recipient_kind = 'USER' AND revoked_at IS NULL
+             ORDER BY recipient_id",
+            case_id,
+        )
+    }
+
+    /// Números dos casos de um utilizador, por ordem.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn cases_of(&self, user_id: &str) -> Result<Vec<String>, StorageError> {
+        self.texts(
+            "SELECT DISTINCT case_number FROM case_directory JOIN wrapped_case_key ON case_id = id
+             WHERE recipient_id = ?1 AND recipient_kind = 'USER' AND revoked_at IS NULL
+             ORDER BY case_number",
+            user_id,
+        )
+    }
+
+    /// Números dos casos de um utilizador que não têm outro responsável com a conta ativa.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn cases_without_other_manager(&self, user_id: &str) -> Result<Vec<String>, StorageError> {
+        self.texts(
+            "SELECT DISTINCT case_number FROM case_directory JOIN wrapped_case_key AS own
+               ON own.case_id = case_directory.id
+             WHERE own.recipient_id = ?1 AND own.recipient_kind = 'USER'
+               AND own.revoked_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM wrapped_case_key AS other
+                 JOIN user ON user.id = other.recipient_id
+                 WHERE other.case_id = case_directory.id AND other.revoked_at IS NULL
+                   AND user.id <> ?1 AND user.enabled = 1 AND user.role = 'LAB_MANAGER')
+             ORDER BY case_number",
+            user_id,
+        )
+    }
+
+    fn texts(&self, query: &str, value: &str) -> Result<Vec<String>, StorageError> {
+        let mut query = self.connection.prepare(query)?;
+        let texts = query.query_map([value], |row| row.get(0))?;
+        Ok(texts.collect::<Result<_, _>>()?)
     }
 
     /// Todos os casos, por número: só o que se pode mostrar a quem não é membro.
@@ -816,6 +913,31 @@ fn insert_key(
                 key.wrapped_private_key,
                 key.kdf_params,
                 created_at,
+            ],
+        )
+        .map(|_| ())
+}
+
+fn insert_copy(
+    transaction: &Transaction<'_>,
+    case_id: &str,
+    key_version: u32,
+    copy: &NewCaseCopy,
+    granted_at: &str,
+) -> rusqlite::Result<()> {
+    transaction
+        .execute(
+            "INSERT INTO wrapped_case_key (case_id, recipient_id, recipient_kind,
+               recipient_key_version, key_version, wrapped_key, granted_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                case_id,
+                copy.recipient_id,
+                copy.recipient.as_str(),
+                copy.recipient_key_version,
+                key_version,
+                copy.wrapped_key,
+                granted_at,
             ],
         )
         .map(|_| ())
@@ -1350,6 +1472,90 @@ mod tests {
         assert_eq!(db.case_copies(USER, 1), Ok(vec![]));
     }
 
+    fn copy_for(user_id: &str) -> NewCaseCopy {
+        NewCaseCopy {
+            recipient: Recipient::User,
+            recipient_id: user_id.to_owned(),
+            recipient_key_version: 1,
+            wrapped_key: format!("nova para {user_id}"),
+        }
+    }
+
+    #[test]
+    fn members_and_state_change_only_where_they_exist() {
+        let (_folder, mut db) = database();
+        let done = event("X");
+        create_case(&mut db, "c1", "FS-2026-0001").unwrap();
+        create_case(&mut db, "c2", "FS-2026-0002").unwrap();
+        db.change_case("c1", &CaseChange::Status("CLOSED"), &done)
+            .unwrap();
+        let states: Vec<_> = db
+            .cases()
+            .unwrap()
+            .into_iter()
+            .map(|case| case.status)
+            .collect();
+        assert_eq!(states, ["OPEN", "CLOSED"]);
+        let refused = Err(StorageError::Conflict);
+        let status = CaseChange::Status("OPEN");
+        assert_eq!(db.change_case("x", &status, &done), refused);
+        assert!(
+            db.change_case("c1", &CaseChange::Status("X"), &done)
+                .is_err()
+        );
+
+        let copy = copy_for(OTHER);
+        let revoke = CaseChange::Revoke(OTHER);
+        assert_eq!(db.change_case("c1", &revoke, &done), refused);
+        // A cópia da recuperação nunca é revogada por engano.
+        assert_eq!(
+            db.change_case("c1", &CaseChange::Revoke("papel"), &done),
+            refused
+        );
+        for _ in 0..2 {
+            db.change_case("c1", &CaseChange::Grant(&copy, 1), &done)
+                .unwrap();
+            let copies = db.case_copies(OTHER, 1).unwrap();
+            assert_eq!(copies.len(), 1);
+            assert_eq!(copies[0].wrapped_key, copy.wrapped_key);
+            assert_eq!(db.case_users("c1").unwrap().len(), 2);
+            assert_eq!(db.case_users("c2").unwrap(), [USER]);
+            assert_eq!(db.cases_of(OTHER).unwrap(), ["FS-2026-0001"]);
+            db.change_case("c1", &revoke, &done).unwrap();
+            assert_eq!(db.case_copies(OTHER, 1), Ok(vec![]));
+            assert_eq!(db.case_users("c1").unwrap(), [USER]);
+            assert!(db.cases_of(OTHER).unwrap().is_empty());
+        }
+        assert_eq!(db.case_copies(USER, 1).unwrap().len(), 2);
+    }
+
+    /// AUTH-003.
+    #[test]
+    fn only_another_active_manager_of_the_same_case_counts() {
+        let (_folder, mut db) = database();
+        create_user(&mut db, OTHER, "rui").unwrap();
+        create_case(&mut db, "c1", "FS-2026-0001").unwrap();
+        create_case(&mut db, "c2", "FS-2026-0002").unwrap();
+        let both = ["FS-2026-0001", "FS-2026-0002"];
+        db.set_role(OTHER, Role::LabManager, &event("X")).unwrap();
+        assert_eq!(db.cases_without_other_manager(USER).unwrap(), both);
+        assert!(db.cases_without_other_manager(OTHER).unwrap().is_empty());
+
+        let copy = copy_for(OTHER);
+        let grant = CaseChange::Grant(&copy, 1);
+        db.change_case("c1", &grant, &event("X")).unwrap();
+        assert_eq!(db.cases_without_other_manager(USER).unwrap(), both[1..]);
+        db.change_case("c1", &CaseChange::Revoke(OTHER), &event("X"))
+            .unwrap();
+        assert_eq!(db.cases_without_other_manager(USER).unwrap(), both);
+        db.change_case("c1", &grant, &event("X")).unwrap();
+        db.set_role(OTHER, Role::Operator, &event("X")).unwrap();
+        assert_eq!(db.cases_without_other_manager(USER).unwrap(), both);
+        db.set_role(OTHER, Role::LabManager, &event("X")).unwrap();
+        db.disable_user(OTHER, &event("X")).unwrap();
+        assert_eq!(db.cases_without_other_manager(USER).unwrap(), both);
+    }
+
     #[test]
     fn case_numbers_follow_the_last_one_of_the_year() {
         let (_folder, mut db) = database();
@@ -1379,6 +1585,7 @@ mod tests {
             db.use_temporary_password(OTHER, &[]).unwrap();
             db.create_recovery_key("a", "pa", USER, &event("X"))
                 .unwrap();
+            create_case(&mut db, "c0", "FS-2026-0000").unwrap();
             (folder, db)
         };
         let state = |db: &AppDb| {
@@ -1389,10 +1596,20 @@ mod tests {
                 db.account_by_id(THIRD),
                 throttle,
                 recovery,
-                db.cases().unwrap(),
+                (db.cases().unwrap(), db.case_users("c0").unwrap()),
             )
         };
-        let changes: [(&str, Change); 11] = [
+        let changes: [(&str, Change); 14] = [
+            ("change_case status", |db| {
+                db.change_case("c0", &CaseChange::Status("CLOSED"), &event("X"))
+            }),
+            ("change_case grant", |db| {
+                let copy = copy_for(OTHER);
+                db.change_case("c0", &CaseChange::Grant(&copy, 1), &event("X"))
+            }),
+            ("change_case revoke", |db| {
+                db.change_case("c0", &CaseChange::Revoke(USER), &event("X"))
+            }),
             ("create_case", |db| create_case(db, "c", "FS-2026-0001")),
             ("create_recovery_key", |db| {
                 db.create_recovery_key("b", "pb", USER, &event("X"))

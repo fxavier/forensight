@@ -30,6 +30,10 @@ pub enum Command {
     CreateCase(CreateCaseInput),
     GetCase(CaseInput),
     ListCustody(CaseInput),
+    SetCaseMember(SetCaseMemberInput),
+    CloseCase(CaseInput),
+    ReopenCase(ReopenCaseInput),
+    ArchiveCase(CaseInput),
 }
 
 /// Primeira conta, sempre de administrador.
@@ -135,6 +139,24 @@ pub struct CaseInput {
     pub case_id: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SetCaseMemberInput {
+    pub case_id: String,
+    pub user_id: String,
+    /// `true` para incluir, `false` para retirar.
+    pub member: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ReopenCaseInput {
+    pub case_id: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionState {
     None,
@@ -169,7 +191,12 @@ impl Command {
             Self::CreateUser(_) | Self::SetUserRole(_) | Self::DisableUser(_) => {
                 only(&[Role::Admin])?
             }
-            Self::CreateRecoveryKey | Self::TestRecoveryKey(_) => only(&[Role::LabManager])?,
+            Self::CreateRecoveryKey
+            | Self::TestRecoveryKey(_)
+            | Self::SetCaseMember(_)
+            | Self::CloseCase(_)
+            | Self::ReopenCase(_)
+            | Self::ArchiveCase(_) => only(&[Role::LabManager])?,
             Self::CreateCase(_) => only(&[Role::Operator, Role::LabManager])?,
             // A pertença ao caso é verificada a seguir, pela cópia da chave.
             Self::GetCase(_) | Self::ListCustody(_) => only(&[
@@ -199,6 +226,7 @@ pub enum Reply {
     AppStatus(AppStatus),
     Users(Vec<UserSummary>),
     UserCreated(UserCreated),
+    UserDisabled(UserDisabled),
     RecoveryKey(Option<RecoveryKeyStatus>),
     RecoveryKeyCreated(RecoveryKeyCreated),
     Cases(Vec<CaseSummary>),
@@ -303,6 +331,15 @@ pub struct UserCreated {
     pub temporary_password: Secret,
 }
 
+/// Resultado de desativar uma conta. Pode ser urgente: avisa-se, mas não se impede.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UserDisabled {
+    /// Números dos casos que ficaram sem um responsável com a conta ativa.
+    pub cases_without_manager: Vec<String>,
+}
+
 /// Quem gerou a chave de recuperação, quando, e se já se provou que a cópia guardada funciona.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -372,6 +409,7 @@ pub struct CaseView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CaseMember {
+    pub id: String,
     /// Nome da pessoa e, entre parênteses, o nome de utilizador.
     pub name: String,
     #[cfg_attr(test, ts(type = "Role"))]
@@ -397,6 +435,8 @@ pub struct CustodyEntry {
     pub action: Option<String>,
     pub actor: Option<String>,
     pub occurred_at: Option<String>,
+    /// A pessoa incluída ou retirada, ou o motivo de reabrir.
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -484,12 +524,22 @@ pub enum CommandErrorCode {
     RecoveryKeyMissing,
     /// Falta um texto obrigatório do caso, ou um deles não serve.
     InvalidCaseDetails,
-    /// O segundo membro é quem cria o caso, um administrador, ou uma conta que não está ativa.
+    /// O membro é quem cria o caso, um administrador, ou uma conta que não está ativa.
     MemberNotEligible,
-    /// A chave do segundo membro está por verificar.
+    /// A chave do novo membro está por verificar.
     MemberNotVerified,
-    /// Nenhum dos dois membros é responsável de laboratório.
+    /// Nenhum membro ficaria a ser responsável de laboratório com a conta ativa.
     ManagerRequired,
+    /// Um caso não pode ficar só com um membro.
+    TwoMembersRequired,
+    /// O estado ou os membros do caso mudaram entretanto, ou não permitem esta mudança.
+    CaseChanged,
+    /// Falta o motivo, ou não serve.
+    InvalidReason,
+    /// É o único responsável de laboratório de algum caso.
+    LastManager,
+    /// Um administrador não pode ter a chave de nenhum caso.
+    MemberOfCases,
     /// O caso não existe, ou quem pergunta não é membro.
     CaseNotFound,
     /// A base ou a chave do caso está danificada.
