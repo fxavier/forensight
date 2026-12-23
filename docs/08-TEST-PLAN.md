@@ -28,17 +28,24 @@ Wine results do not count as Windows certification. Windows 10 is supported only
 
 ### Identity and keys
 - `AUTH-001`: no command except `get_app_status`, `bootstrap` and `login` runs without a session.
-- `AUTH-002`: every role × command pair matches the permission table.
+- `AUTH-002`: every role × command pair matches the permission table in `07-SECURITY.md`, section 3.
+- `AUTH-003`: changing the role of a case's last lab manager is refused; disabling that account succeeds with a warning.
 - `KEY-001`: a non-member cannot decrypt a case, even with full disk access.
 - `KEY-002`: full recovery on a new machine using only backup and offline key.
 - `KEY-003`: an administrator cannot open case content.
-- `KEY-004`: no case can be created before the recovery key is tested.
+- `KEY-004`: no case can be created before the recovery key is tested; only a lab manager with a verified key can create it, never an administrator.
+- `KEY-005`: a reset account opens no case until a member restores it; any member can restore, only a lab manager can add; restoring a removed member is refused, as is any grant while the user still has a temporary password.
+- `KEY-006`: an unverified key receives no case, at creation, add or restore; whoever created or reset the account cannot verify its key.
+- `KEY-007`: a temporary password works once, expires after 24 hours and allows only setting a new one; no key pair exists before that; a reset ends open sessions and revokes the previous key version.
 
 ### Cases
-- `CASE-001`: create, close, reopen with reason, archive; unique reference; every change in custody.
+- `CASE-001`: create, close, reopen with reason, archive; unique generated case number; every change in custody.
+- `CASE-002`: creation without a second member or without a lab manager is refused, as is removing the last manager; the second member need not be logged in.
+- `CASE-003`: `list_cases` returns only the user's own cases; an administrator gets number and status only; `app.db` contains no reference, title or process number.
 
 ### Ingest and evidence
 - `IMP-001`: import of files and folders with provenance; no device required.
+- `IMP-002`: a voided import opens nowhere and enters no report or evidence package; the report declares it; objects and custody are intact; reversal works; only a lab manager can do either.
 - `EVD-001`: SHA-256 matches a known fixture.
 - `EVD-002`: sealed evidence cannot be modified through the application.
 - `EVD-003`: verification detects altered, truncated, swapped and reordered segments.
@@ -50,6 +57,7 @@ Wine results do not count as Windows certification. Windows 10 is supported only
 - `CUST-001`: intact chain validates; altered, removed or inserted event is located.
 - `CUST-002`: tail truncation and database rollback are detected with an external checkpoint.
 - `CUST-003`: broker refuses to sign a sequence lower than the last one.
+- `CUST-004`: a signed checkpoint stays unanchored until a user declares it; case and report show the count and age of unanchored events.
 - `EXPORT-001`: export requires confirmation and reauthentication, and creates event and checkpoint.
 - `EXPORT-002`: `forensight-verify` accepts a valid package and rejects every tampered variant, on a machine without the product.
 - `REPORT-001`: report contains method, scope, free-text authorisation reference when present, item outcomes, interactions, clock offset, hashes, versions, limitations and custody.

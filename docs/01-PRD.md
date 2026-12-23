@@ -27,7 +27,7 @@ Equipas de investigação necessitam de:
 - Importar ficheiros, backups e exportações com hash, cifra e custódia.
 - Registar operador, âmbito, finalidade e referência da autorização, em texto livre.
 - Identificar dispositivos Android e mostrar capacidades observadas sem iniciar aquisição.
-- Adquirir Android por ADB previamente ativado e autorizado, com plano aprovado, progresso, cancelamento e resultado por item.
+- Adquirir Android por ADB previamente ativado e aceite no telefone, com plano aprovado, progresso, cancelamento e resultado por item.
 - Selar evidência num repositório local cifrado e verificá-la posteriormente.
 - Produzir relatório JSON com metodologia, limitações, hashes e custódia, verificável por uma ferramenta independente.
 
@@ -83,8 +83,8 @@ Destinatários fora do sistema: quem recebe os relatórios e pacotes exportados,
 
 ### J1 — Criar caso
 1. O operador autentica-se localmente.
-2. Cria o caso com referência, descrição, número de processo opcional e classificação.
-3. O sistema gera identificador imutável, chave do caso e evento de custódia inicial.
+2. Cria o caso com referência, descrição, número de processo opcional e classificação, e escolhe o segundo membro, que não precisa de estar presente.
+3. O sistema gera identificador imutável, número de caso neutro, chave do caso e evento de custódia inicial.
 
 ### J2 — Importar evidência
 1. O operador seleciona ficheiros ou uma pasta e descreve a origem.
@@ -109,7 +109,7 @@ Destinatários fora do sistema: quem recebe os relatórios e pacotes exportados,
 ### J6 — Relatar e exportar
 1. O utilizador escolhe relatório ou pacote de evidência e seleciona o que incluir.
 2. O sistema mostra o conteúdo incluído e excluído.
-3. A exportação exige reautenticação e cria uma âncora externa da custódia.
+3. A exportação exige reautenticação e assina um checkpoint, que fica ancorado quando o utilizador declara que o tirou da máquina.
 
 ## 7. Requisitos funcionais
 
@@ -137,11 +137,12 @@ Destinatários fora do sistema: quem recebe os relatórios e pacotes exportados,
 | FR-021 | Resultado por item do plano, incluindo `NOT_ATTEMPTED` | P0 | 0.2 |
 | FR-022 | Registo de todas as interações com o dispositivo e impacto conhecido | P0 | 0.2 |
 | FR-023 | Registo do desvio de relógio no início e no fim da sessão | P0 | 0.2 |
-| FR-024 | Recuperação de chave offline, testada no bootstrap | P0 | 0.1 |
-| FR-025 | Âncora externa da custódia em selagem de sessão, exportação e fecho | P0 | 0.1 |
+| FR-024 | Recuperação de chave offline, gerada e testada por um responsável de laboratório antes do primeiro caso | P0 | 0.1 |
+| FR-025 | Checkpoint assinado em selagem de sessão, exportação e fecho; ancoragem externa declarada pelo utilizador, com os eventos por ancorar sempre visíveis | P0 | 0.1 |
 | FR-026 | Backup e restauro de caso com verificação | P1 | 0.3 |
 | FR-027 | Verificador independente do pacote exportado (CLI separada) | P0 | 0.1 |
 | FR-028 | Bookmarks e notas do examinador, separados da evidência | P1 | 0.3 |
+| FR-032 | Anular uma importação feita por engano, com motivo e sem apagar nada; reversível | P0 | 0.1 |
 
 Os IDs FR-020, FR-029, FR-030 e FR-031 foram retirados na versão 2.1 e não são reutilizados.
 
@@ -172,11 +173,14 @@ Valores propostos, a confirmar com o hardware do cliente. Hardware mínimo assum
 ## 9. Regras de domínio
 
 - Um `Case` não é apagado por utilizadores normais. Reabrir exige motivo e evento de custódia.
+- Um `Case` tem sempre pelo menos dois membros, e pelo menos um é responsável de laboratório. O último responsável não pode ser retirado.
+- Cada utilizador vê na lista apenas os casos de que é membro. O administrador vê só o número gerado e o estado de cada caso. O sistema não avisa de números de processo repetidos, porque isso revelaria casos a quem não é membro.
 - `EvidenceObject` é imutável depois de selado.
-- Uma sessão de ingestão é `IMPORT` ou `ACQUISITION`. Só a segunda exige dispositivo e plano.
-- Estados: `DRAFT → PLANNED → AUTHORIZED → RUNNING → COMPLETED | PARTIAL | FAILED | CANCELLED`, com `CANCELLING` e `INTERRUPTED`. Diagrama no `04-ERD.md`.
-- A autorização incide sobre o hash do plano. Alterar o plano invalida a aprovação.
+- Uma sessão de ingestão é `IMPORT` ou `ACQUISITION`. Ambas têm plano. Só a segunda exige dispositivo e aprovação; na importação, basta o operador confirmar o plano.
+- Estados: `DRAFT → PLANNED → READY → RUNNING → COMPLETED | PARTIAL | FAILED | CANCELLED`, com `CANCELLING` e `INTERRUPTED`. Diagrama no `04-ERD.md`.
+- A aprovação ou confirmação incide sobre o hash do plano. Alterar o plano invalida-a.
 - `INTERRUPTED` nunca passa a `COMPLETED`.
+- Um responsável de laboratório pode anular uma importação selada, com motivo. O conteúdo deixa de abrir e não entra em relatórios nem pacotes de evidência; ficheiros e custódia mantêm-se e o relatório declara a anulação. É um bloqueio da aplicação, não criptográfico.
 - `PARTIAL` é um resultado válido e distinto de `COMPLETED`.
 - O utilizador decide o que entra num relatório ou pacote. O que ficar excluído é declarado.
 - Timestamps guardam o valor original em bruto, UTC calculado, origem do timezone e precisão. Nenhuma correção é silenciosa.
@@ -190,7 +194,7 @@ Valores propostos, a confirmar com o hardware do cliente. Hardware mínimo assum
 4. Importar ficheiro, selar, verificar e exportar; o verificador independente confirma o pacote.
 5. Matar o processo em cada passo da selagem sem produzir falso sucesso.
 6. Bloquear aquisição sem plano aprovado ou fora do âmbito do plano.
-7. Ligar Android com ADB autorizado; mostrar identificação e capacidades, sem adquirir.
+7. Ligar Android com ADB aceite no telefone; mostrar identificação e capacidades, sem adquirir.
 8. Executar aquisição de amostra; apresentar resultado por item, erros, limitações, interações e desvio de relógio.
 9. Interromper a aquisição e recuperar a sessão como parcial ou falhada.
 10. Detetar truncagem e rollback da custódia com um checkpoint externo.

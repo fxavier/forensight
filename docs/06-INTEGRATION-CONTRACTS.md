@@ -15,15 +15,15 @@
 
 | Area | Commands |
 |---|---|
-| Session | `get_app_status`, `bootstrap`, `login`, `logout`, `lock`, `reauthenticate` |
-| Users | `list_users`, `create_user`, `set_user_role`, `disable_user` |
+| Session | `get_app_status`, `bootstrap`, `login`, `set_password`, `logout`, `lock`, `reauthenticate` |
+| Users | `list_users`, `create_user`, `set_user_role`, `disable_user`, `reset_user`, `verify_user_key` |
 | Recovery | `create_recovery_key`, `test_recovery_key`, `recover_case_access` |
-| Cases | `list_cases`, `create_case`, `get_case`, `close_case`, `reopen_case`, `archive_case`, `set_case_member` |
-| Import | `select_import_source`, `start_import` |
+| Cases | `list_cases`, `create_case`, `get_case`, `close_case`, `reopen_case`, `archive_case`, `set_case_member`, `restore_case_member` |
+| Import | `select_import_source`, `start_import`, `void_import`, `restore_voided_import` |
 | Devices | `discover_devices`, `get_device_capabilities` |
 | Acquisition | `create_plan`, `approve_plan`, `start_session`, `cancel_session`, `get_session` |
 | Evidence | `list_evidence`, `get_evidence`, `verify_evidence` |
-| Custody | `list_custody`, `verify_custody`, `create_checkpoint` |
+| Custody | `list_custody`, `verify_custody`, `create_checkpoint`, `anchor_checkpoint` |
 | Processing | `start_processing`, `get_job`, `cancel_job`, `search_artifacts`, `get_timeline` |
 | Export | `preview_export`, `export_package` |
 
@@ -48,7 +48,7 @@ Lifecycle:
 | Request | Purpose |
 |---|---|
 | `vault.unlock`, `vault.lock` | Session keys |
-| `case.create_key`, `case.grant`, `case.revoke` | Case key wrapping |
+| `case.create_key`, `case.grant`, `case.restore`, `case.revoke` | Case key wrapping |
 | `ingest.start`, `ingest.cancel` | Import or acquisition, with a grant |
 | `object.verify`, `object.commit` | Rehash; confirm that `case.db` recorded the seal |
 | `parse.start`, `parse.cancel` | Parser job |
@@ -63,7 +63,7 @@ Lifecycle:
 
 ## 4. Execution grant
 
-Created by the app after checking session, permission and plan approval. The pipe already authenticates the peer, so the grant is not signed; its hash is recorded in custody.
+Created by the app after checking session, permission and plan approval (for an import, the operator's confirmation). The pipe already authenticates the peer, so the grant is not signed; its hash is recorded in custody.
 
 ```json
 {

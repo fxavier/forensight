@@ -12,6 +12,30 @@ Prioridade: P0 = bloqueia o MVP (0.1 + 0.2); P1 = primeira release utilizável; 
 | Lista dos modelos mais apreendidos, SO das workstations e hardware | Cliente | DF-009, metas de desempenho |
 | Responsável pela chave de recuperação e pelos checkpoints | Cliente | Piloto |
 
+## Estimativa da 0.1
+
+Condição 2 do ADR-013. Valores em dias de trabalho, preenchidos por Xavier e congelados antes do DF-001. **Domínio** é o código em `crates/domain` e `crates/app-services`, com os seus testes; tudo o resto, incluindo a interface, é **resto**. Âmbito acrescentado depois de congelar entra em linhas novas e não conta como desvio.
+
+**Congelada em:** por preencher
+
+| História | Definido em 2026-12-23 | Domínio, estimado | Resto, estimado | Domínio, real | Resto, real |
+|---|---|--:|--:|--:|--:|
+| DF-001.1 Workspace e CI | — | | | | |
+| DF-001.2 Instalador | — | | | | |
+| DF-002.1 Biblioteca de protocolo | — | | | | |
+| DF-002.2 Ciclo de vida | — | | | | |
+| DF-003.1 Hierarquia e recuperação | Chaves verificadas, restauro de membros | | | | |
+| DF-003.2 Objetos segmentados e journal | — | | | | |
+| DF-004.1 Bases cifradas | Número de caso neutro em `app.db` | | | | |
+| DF-004.2 Ledger | Ancoragem declarada, eventos por ancorar | | | | |
+| DF-005.1 Autenticação | Reposição de conta, verificação de chaves | | | | |
+| DF-005.2 Casos e permissões | Tabela de permissões, mínimo de dois membros, visibilidade | | | | |
+| DF-007.1 Importar | Confirmação do plano, anulação | | | | |
+| DF-007.2 Verificar | — | | | | |
+| DF-008.1 Exportação | Relatório declara anulações e eventos por ancorar | | | | |
+| DF-008.2 `forensight-verify` | — | | | | |
+| **Total** | | 5 no conjunto, por dividir | | | |
+
 ## Épicos e sequência
 
 | Épico | Release | Prioridade | Objetivo | Dependências |
@@ -81,6 +105,7 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 **Aceitação**
 - Chave por caso, cifrada por membro e para a recuperação.
 - Nenhum caso é criado antes de a recuperação ser testada.
+- A chave de recuperação é gerada por um responsável de laboratório com chave verificada, nunca pelo administrador.
 - Keystore indisponível falha de forma segura.
 
 ### DF-003.2 Objetos segmentados e journal
@@ -108,11 +133,16 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 **Aceitação**
 - Argon2id no broker, limitação de tentativas, bloqueio por inatividade, reautenticação.
 - Sem credenciais por defeito; eventos auditados.
+- Repor uma conta revoga a chave, termina as sessões e emite uma palavra-passe temporária de uso único, válida por 24 horas; as chaves novas só são geradas com a palavra-passe definitiva.
+- A reposição não dá acesso a casos; qualquer membro do caso restaura o colega.
+- Uma chave nova só recebe casos depois de verificada presencialmente por quem não criou nem repôs a conta.
 
 ### DF-005.2 Casos e permissões
 **Aceitação**
 - Criar, fechar, reabrir com motivo e arquivar.
-- Tabela perfil × comando testada por completo.
+- Mínimo de dois membros por caso, um deles responsável de laboratório.
+- Referência, título e número de processo só em `case.db`; a lista mostra apenas os casos do próprio.
+- Tabela perfil × comando (`07-SECURITY.md`, secção 3) testada por completo.
 - O administrador não abre conteúdo; o revisor não altera nada.
 
 ## DF-007 — Importação e verificação
@@ -123,6 +153,7 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 - Ficheiros e pastas, com descrição da origem; grupos `db`/`-wal`/`-shm` mantidos.
 - Links simbólicos e caminhos inválidos rejeitados com aviso.
 - Item ilegível gera `PARTIAL`, nunca omissão.
+- Importação por engano anulada com motivo, sem apagar nada e com reversão.
 
 ### DF-007.2 Verificar
 **Aceitação**
@@ -134,7 +165,7 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 **Aceitação**
 - Relatório e pacote de evidência, com seleção pelo utilizador e pré-visualização do que fica excluído.
 - `report.json` idêntico para a mesma entrada.
-- Checkpoint externo criado em cada exportação.
+- Checkpoint assinado em cada exportação; o relatório declara a última âncora e os eventos por ancorar.
 
 ### DF-008.2 `forensight-verify`
 **Aceitação**
@@ -196,8 +227,8 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 
 | Requisito | Épico | Testes |
 |---|---|---|
-| FR-001 | DF-005 | CASE-001 |
-| FR-002 | DF-005 | AUTH-001, AUTH-002, KEY-003 |
+| FR-001 | DF-005 | CASE-001, CASE-002, CASE-003 |
+| FR-002 | DF-005 | AUTH-001, AUTH-002, AUTH-003, KEY-003, KEY-005, KEY-006, KEY-007 |
 | FR-003 | DF-009 | DEVICE-001 |
 | FR-004 | DF-009 | DEVICE-002 |
 | FR-005 | DF-007, DF-010 | REPORT-001 |
@@ -219,10 +250,11 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 | FR-022 | DF-010 | ACQ-004 |
 | FR-023 | DF-010 | TIME-001 |
 | FR-024 | DF-003 | KEY-002, KEY-004 |
-| FR-025 | DF-004, DF-008 | CUST-002, CUST-003 |
+| FR-025 | DF-004, DF-008 | CUST-002, CUST-003, CUST-004 |
 | FR-026 | DF-013 | BACKUP-001 |
 | FR-027 | DF-008 | EXPORT-002 |
 | FR-028 | DF-012 | A definir |
+| FR-032 | DF-007 | IMP-002 |
 | Não funcionais | DF-001, DF-002 | OFFLINE-001, IPC-001, PROC-003, INST-001, I18N-001 |
 
 ## Definition of Done

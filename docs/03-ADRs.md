@@ -154,6 +154,7 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 **Decisão.** Cada chave de caso é também cifrada para uma chave pública de recuperação. A privada é gerada no bootstrap, sai da máquina e tem de ser testada antes do primeiro caso.
 **Alternativas.** Só keystore do SO: perda definitiva. Partilha M-de-N: melhor separação de poderes, com mais complexidade operacional; fica para evolução.
 **Consequências.** Quem detém a chave de recuperação consegue ler todos os casos. O cliente tem de nomear o responsável e guardá-la fisicamente.
+**Amended 2026-12-23:** a chave de recuperação deixa de ser gerada no bootstrap. É gerada e testada por um responsável de laboratório com chave verificada, antes do primeiro caso. A instalação pode ser feita só pelo administrador, que de outro modo ficaria com uma chave que abre todos os casos (ADR-021).
 
 ## ADR-016 — Transporte ADB
 
@@ -198,3 +199,40 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 **Mantém-se,** por razões técnicas: operador identificado, plano aprovado, custódia, integridade e registo opcional, em texto livre, da finalidade e da referência da autorização.
 **Alternativa rejeitada.** Perfil de jurisdição com regras e prazos: acoplava o produto a leis locais em mudança e aumentava o âmbito do MVP.
 **Consequências.** Produto mais simples e independente do país. O cumprimento legal depende inteiramente do procedimento do cliente: o sistema não avisa quando um prazo ou uma formalidade falha. O ADR-009 mantém-se: não há bypass nem exploits.
+
+## ADR-021 — Acesso aos casos
+
+**Status:** Accepted (2026-12-23)
+
+**Contexto.** O acesso a um caso depende de possuir a sua chave, e o administrador não a tem. Faltava definir o que acontece quando alguém perde a palavra-passe e como impedir que a reposição de uma conta dê acesso indevido. A chave offline do ADR-015 abre todos os casos e não deve servir para incidentes banais.
+
+**Decisão.**
+- Quando alguém perde a palavra-passe, o administrador repõe a mesma conta. O identificador do utilizador mantém-se e nunca é reutilizado.
+- A reposição revoga a chave atual, termina as sessões abertas e emite uma palavra-passe temporária aleatória, de uso único e com validade de 24 horas.
+- No primeiro login, a pessoa é obrigada a definir uma palavra-passe nova. Até lá, a aplicação não permite mais nenhuma operação. A mesma regra aplica-se às contas criadas de raiz.
+- O novo par de chaves só é gerado depois dessa mudança, e a chave privada fica protegida pela palavra-passe definitiva. A reposição não dá acesso a nenhum caso.
+- As chaves são versionadas por utilizador. As versões públicas anteriores são conservadas, marcadas como revogadas, para preservar a auditoria.
+- Uma chave nova só recebe casos depois de verificada presencialmente, com a pessoa autenticada, por quem não criou nem repôs a conta.
+- Cada caso tem pelo menos dois membros, um deles responsável de laboratório, escolhidos por quem o cria.
+- Só um responsável *inclui* membros novos. Qualquer membro *restaura* quem já consta como membro, cifrando a chave do caso para a nova chave verificada e removendo a cópia cifrada para a anterior.
+- Reposição, primeiro login, geração, revogação e verificação de chaves, inclusão e restauro ficam registados na auditoria, com o utilizador e a versão da chave.
+- `app.db` guarda apenas um número de caso neutro; a referência fica em `case.db`.
+
+**Alternativas.**
+- Reposição do acesso pelo administrador: cómoda, mas dá-lhe acesso ao conteúdo.
+- Conta nova em substituição da anterior: separa as chaves por conta, mas divide a identidade da pessoa na cadeia de custódia e obriga a manter uma ligação entre contas.
+- Gerar as chaves no momento da reposição: mais simples, mas ficariam protegidas por uma palavra-passe que o administrador conhece.
+- Chave offline para todas as reposições: simples, mas tira do cofre a chave mais poderosa por rotina.
+- Inclusão automática de todos os responsáveis: nenhum caso ficaria reservado perante eles.
+- Confirmação do código em cada inclusão: mais rigorosa, mas impede incluir quem está ausente.
+
+**Consequências.**
+- A instalação pode ser feita por uma só pessoa. O primeiro caso só pode ser criado quando os seus dois membros tiverem chaves verificadas, por alguém que não criou as contas.
+- Quem perde a palavra-passe fica sem acesso aos casos até outro membro o restaurar em cada um.
+- O administrador pode interromper o acesso de alguém ao repor a conta, mas não ganha acesso aos casos, e a reposição fica registada.
+- Se o administrador usar a palavra-passe temporária primeiro, a pessoa não consegue entrar e o abuso é detetado. A chave gerada não recebe casos sem verificação presencial.
+- Se o único outro membro de um caso tiver reposto a conta, a verificação exige uma terceira pessoa.
+- Revogar a chave não anula cópias antigas. Se houver suspeita de compromisso, e não apenas esquecimento, é necessário trocar também a chave de cada caso afetado.
+- `app.db` continua a revelar que um caso existe, quem são os membros e o histórico de chaves de cada um.
+- Se todos os membros de um caso perderem o acesso, resta a chave offline.
+- Não protege contra um administrador que altere o programa ou instale malware.

@@ -34,6 +34,34 @@ Confidentiality, integrity, provenance, availability and accountability of evide
 - Policy option: plan approver must differ from operator.
 - Auto-lock after inactivity discards keys in the broker. Running sessions keep only the keys of their case.
 - Login throttling; no default accounts or passwords.
+- Forgotten password: an administrator resets the same account (ADR-021). This revokes the current key, ends open sessions, grants no case and issues a random, single-use temporary password valid for 24 hours. Any member of a case may *restore* a colleague who is still listed as a member; only a `LAB_MANAGER` may *add* someone new. A removed member cannot be restored. The offline recovery key is used only for cases with no other working member. Every step is audited.
+- Every new public key, from account creation or reset, starts *unverified* and cannot receive any case. Another user compares its short code with the owner, in person and with the owner logged in, and marks it *verified*; whoever created or reset the account cannot do so. Without this, an administrator could reset an account, log in as that user and wait to be added or restored. One person can install the product, but no case can be created until both of its members have verified keys.
+- Every case has at least two members, one of them a `LAB_MANAGER`, chosen by the creator. Removing the last manager is refused. Managers are never added automatically, so a case can be kept from a conflicted one.
+- With a temporary password, on a new or reset account, the only permitted operation is setting a definitive one. The key pair is generated after that, so it is never protected by a password the administrator knows.
+- Revoking a user key does not undo copies already made. If compromise is suspected, not just forgetting, rotate the key of every affected case.
+
+### Permission table (0.1)
+
+Case actions also require case membership. Commands for later releases are added with their epic.
+
+| Commands | OPERATOR | EXAMINER | LAB_MANAGER | REVIEWER | ADMIN |
+|---|:-:|:-:|:-:|:-:|:-:|
+| `create_case` | ✓ | – | ✓ | – | – |
+| `close_case`, `reopen_case`, `archive_case` | – | – | ✓ | – | – |
+| `set_case_member` | – | – | ✓ | – | – |
+| `restore_case_member` | ✓ | ✓ | ✓ | ✓ | – |
+| `select_import_source`, `start_import` | ✓ | – | ✓ | – | – |
+| `void_import`, `restore_voided_import` | – | – | ✓ | – | – |
+| `get_case`, `list_evidence`, `get_evidence`, `verify_evidence`, `list_custody`, `verify_custody` | ✓ | ✓ | ✓ | ✓ | – |
+| `create_checkpoint`, `anchor_checkpoint` | ✓ | ✓ | ✓ | – | – |
+| `preview_export`, `export_package` (`REPORT`) | ✓ | ✓ | ✓ | – | – |
+| `preview_export`, `export_package` (`EVIDENCE_PACKAGE`) | – | ✓ | ✓ | – | – |
+| `verify_user_key` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `create_user`, `reset_user`, `disable_user`, `set_user_role` | – | – | – | – | ✓ |
+| `create_recovery_key`, `test_recovery_key`, `recover_case_access` | – | – | ✓ | – | – |
+
+- `list_cases` is open to every role: members see their own cases, `ADMIN` sees number and status only.
+- `set_user_role` is refused while the user is the last lab manager of any case. `disable_user` is allowed, because it may be urgent, and warns which case numbers are left without a manager.
 
 ## 4. Cryptography and key management
 
@@ -49,7 +77,7 @@ CaseKey ──HKDF──► K_db ──► case.db
 - Use maintained implementations. Do not design new constructions.
 - Unauthenticated plaintext never leaves the vault crate.
 - The OS key store binds keys to the workstation. Its loss is recoverable with the offline key; it is never the only copy.
-- Recovery key: generated at bootstrap, stored outside the machine under the client's custody, and tested before the first case can be created.
+- Recovery key: generated and tested by a `LAB_MANAGER` with a verified key, never by the administrator, before the first case can be created. It is stored outside the machine under the client's custody. Who generated it and when is audited and shown when a case is created.
 - Removing a member prevents future unwraps. It does not erase keys that person already obtained; rotate the case key when required.
 - `app.db` is encrypted with a key held by the OS key store. It contains no case content.
 - Algorithm and version identifiers are stored with every object. No secrets in logs.
@@ -60,7 +88,8 @@ Neither vault nor disk encryption protects data while a session is unlocked on a
 
 - Seal sequence and reconciliation: `06-INTEGRATION-CONTRACTS.md`, section 7.
 - Custody chain: one per case, sequence without gaps, canonical JSON, domain-separated SHA-256.
-- **External checkpoint** at session seal, export and case closure: sequence, hash and signature leave the machine, at least printed on the report and included in the package.
+- A **checkpoint** (sequence, hash, signature) is signed at session seal, export and case closure. It becomes **anchored**, and only then external, when a user takes it off the machine, printed or on removable media, and records where it was kept.
+- Anchoring never blocks work. The case always shows how many events are unanchored and since when, and reports state it. The system cannot verify that the copy exists, so reports say that the user *declared* it.
 - Optional RFC 3161 timestamp through a request file carried to a connected machine.
 - Assurance statement for reports and marketing: *"tampering is detectable up to the last external checkpoint"*.
 - Checkpoint signatures prove which installation signed. They do not stop the owner of the machine from rewriting later events.
