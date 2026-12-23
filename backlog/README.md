@@ -13,29 +13,7 @@ Prioridade: P0 = bloqueia o MVP (0.1 + 0.2); P1 = primeira release utilizável; 
 
 ## Estimativa da 0.1
 
-Condição 2 do ADR-013. Valores em dias de trabalho, preenchidos por Xavier e congelados antes do DF-001. **Domínio** é o código em `crates/domain` e `crates/app-services`, com os seus testes; tudo o resto, incluindo a interface, é **resto**. Âmbito acrescentado depois de congelar entra em linhas novas e não conta como desvio.
-
-**Congelada em:** 2026-12-23. São 8 dias de trabalho de Xavier (decidir, rever e testar), com agentes a escrever o código; valor proposto pelo Claude e aceite por Xavier. Não inclui a espera pelo certificado de assinatura. Estimada só no total: as linhas por história servem para registar os valores reais.
-
-**Limite da condição 2:** mais de 12 dias no total, com mais de metade do desvio em domínio.
-
-| História | Definido em 2026-12-23 | Domínio, estimado | Resto, estimado | Domínio, real | Resto, real |
-|---|---|--:|--:|--:|--:|
-| DF-001.1 Workspace e CI | — | | | | |
-| DF-001.2 Instalador | — | | | | |
-| DF-002.1 Biblioteca de protocolo | — | | | | |
-| DF-002.2 Ciclo de vida | — | | | | |
-| DF-003.1 Hierarquia e recuperação | Chaves verificadas, restauro de membros | | | | |
-| DF-003.2 Objetos segmentados e journal | — | | | | |
-| DF-004.1 Bases cifradas | Número de caso neutro em `app.db` | | | | |
-| DF-004.2 Ledger | Ancoragem declarada, eventos por ancorar | | | | |
-| DF-005.1 Autenticação | Reposição de conta, verificação de chaves | | | | |
-| DF-005.2 Casos e permissões | Tabela de permissões, mínimo de dois membros, visibilidade | | | | |
-| DF-007.1 Importar | Confirmação do plano, anulação | | | | |
-| DF-007.2 Verificar | — | | | | |
-| DF-008.1 Exportação | Relatório declara anulações e eventos por ancorar | | | | |
-| DF-008.2 `forensight-verify` | — | | | | |
-| **Total** | | **3** | **5** | | |
+Em [`ESTIMATIVA-0.1.md`](ESTIMATIVA-0.1.md), por história. Congelada em 2026-12-23: 8 dias, 3 de domínio e 5 de resto.
 
 ## Épicos e sequência
 
@@ -78,9 +56,10 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 **Aceitação**
 - Estrutura igual a `docs/05-MONOREPO.md`; `.claude/CLAUDE.md` atualizado com os comandos de build e teste.
 - fmt, clippy, testes, `cargo-deny`, lint e typecheck de TypeScript na CI.
-- Build em Windows, Linux e macOS; testes em Windows e Linux.
+- Build em Windows, Linux e macOS; testes em Windows e Linux. Em macOS, só no branch principal ou a pedido.
 - A CI falha se `domain/*` depender de Tauri, SQLite, Tokio ou `platform/*`.
 - A CI falha se surgir `unsafe` fora das crates permitidas.
+- A CI valida os exemplos de `contracts/` contra os schemas.
 
 ### DF-001.2 Instalador
 **Aceitação**

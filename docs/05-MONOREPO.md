@@ -31,12 +31,12 @@ forensight/
 │   │   ├── provider-api/
 │   │   └── android/
 │   ├── parsers/                  # compiled to wasm32-unknown-unknown
-│   │   ├── parser-api/
+│   │   ├── parser-api/           # guest binding; the only unsafe outside platform/
 │   │   ├── sqlite/
 │   │   ├── structured-text/      # JSON, XML, plist
 │   │   └── exif/
 │   ├── wasm-host/                # Wasmtime embedding and limits
-│   └── platform/                 # only place where unsafe is allowed
+│   └── platform/                 # unsafe allowed here and in parser-api
 │       ├── keystore/
 │       ├── usb/
 │       └── durability/

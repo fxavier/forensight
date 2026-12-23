@@ -6,17 +6,40 @@ ForenSight is an offline desktop platform for authorised acquisition and forensi
 
 ## Current state
 
-**Documentation plus a disposable spike (baseline 2.1); there is no application code yet.** The only Cargo workspace is in `spikes/001-sqlite-wal-hostil/`. `docs/05-MONOREPO.md` describes the target layout, not what exists. When DF-001 lands, add the real build, lint and test commands (including a single test) here.
+**DF-001.1 only: the workspace, a window that shows the version, and CI.** Crates follow `docs/05-MONOREPO.md` but, except for `app-services` and `apps/desktop`, are empty placeholders. `forensight-runtime` and `forensight-verify` exit with an error on purpose until they are implemented. The spike in `spikes/` has its own Cargo workspace.
 
-Gates before DF-001 (see `backlog/README.md`):
+Decisions and gates (see `backlog/README.md`):
 - Spike 001 is **approved**, including C10 on a GitHub Windows Server runner (`.github/workflows/spike-001.yml`). That does not certify the product: installer, USB and DPAPI still need Windows 10/11.
 - ADR-014 to ADR-018 are *Accepted* (process split, key recovery, ADB transport, no Android agent in the MVP, time model). ADR-016 is conditional on spike 002.
 - ADR-019 (Windows x64 as the first certified platform) is still *Proposed*, pending client confirmation. Items marked † in `docs/02-C4.md` are the pending ones; do not treat them as settled.
-- The estimate for slice 0.1 is frozen in `backlog/README.md` (ADR-013, condition 2). Record actual days per story, split into domain and rest; never edit the estimate.
+- The estimate for slice 0.1 is frozen in `backlog/ESTIMATIVA-0.1.md` (ADR-013, condition 2). Record actual days per story, whose type says whether they count as domain or rest; never edit the estimate.
 
-**Git:** this folder has its own repository (`fxavier/forensight`). The user's home directory is also a repository, with an unrelated `origin`: if `.git` is ever missing here, git would silently use that one. Check that `git rev-parse --show-toplevel` ends in `/forenSight` before any git operation.
+**Git:** this folder has its own repository (`fxavier/forensight`). The user's home directory is also a repository, with an unrelated `origin`: if `.git` is ever missing here, git would silently use that one. Check that `git rev-parse --show-toplevel` ends in `/forensight` before any git operation.
 
 ## Commands
+
+From the repository root. Needs rustup and Node 24 (`.nvmrc`); `rust-toolchain.toml` pins the compiler. Run `npm ci` and `npm run build` before any Cargo command: Tauri embeds the built frontend.
+
+```bash
+npm run lint && npm run typecheck && npm run test
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
+node scripts/check-boundaries.mjs                 # domain dependencies and #![forbid(unsafe_code)]
+node --test scripts/check-boundaries.test.mjs
+cargo deny --all-features --locked check          # needs cargo-deny installed
+npm run tauri -- dev                              # run the app
+npm run tauri -- build --no-bundle                # release binary, no installer
+```
+
+Single tests:
+
+```bash
+cargo test -p app-services version_matches_the_version_file
+npm run test --workspace apps/desktop -- -t "shows the product version"
+```
+
+The version lives in both `VERSION` and the root `Cargo.toml`; the first test above checks that they match. A library used by `crates/domain/*` must be listed, with its own dependencies, in `ALLOWED_IN_DOMAIN` in `scripts/check-boundaries.mjs`.
 
 Validate the contracts:
 
@@ -99,7 +122,7 @@ Single-context; ADRs live in the single file `docs/03-ADRs.md`. See `docs/agents
 ## Technology
 - Language: Rust
 - Package manager: Cargo
-- Toolchain: stable, pinned in rust-toolchain.toml
+- Toolchain: exact version pinned in rust-toolchain.toml
 - Edition: 2024
 
 ## Architecture
@@ -132,4 +155,4 @@ Single-context; ADRs live in the single file `docs/03-ADRs.md`. See `docs/agents
 - Validate external inputs.
 - Avoid unsafe Rust unless justified.
 - Never hardcode secrets.
-- Audit dependencies with cargo audit.
+- Audit dependencies with cargo-deny.

@@ -1,0 +1,140 @@
+# Verificações do produto. O spike 001 tem o seu próprio workflow.
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    # "*.md" só apanha a raiz: o "*" não atravessa pastas.
+    paths-ignore:
+      - "docs/**"
+      - "backlog/**"
+      - "spikes/**"
+      - "*.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    # Também no Windows: o PowerShell retira o "--" de `npm run tauri -- build`.
+    shell: bash
+
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust de rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      # Primeiro o que é rápido e não precisa de compilar.
+      - name: Formatação
+        run: cargo fmt --all -- --check
+      - name: Testes da verificação de fronteiras
+        run: node --test scripts/check-boundaries.test.mjs
+      - name: Fronteiras entre crates
+        run: node scripts/check-boundaries.mjs
+      - name: Contratos
+        env:
+          CHECK_JSONSCHEMA: check-jsonschema==0.40.0
+        run: |
+          pipx run "$CHECK_JSONSCHEMA" --check-metaschema contracts/*.schema.json
+          falhou=0
+          for exemplo in contracts/examples/*.json; do
+            esquema="contracts/$(basename "$exemplo" .json).schema.json"
+            if [[ ! -f "$esquema" ]]; then
+              echo "::error::$exemplo não tem esquema ($esquema)"
+              falhou=1
+              continue
+            fi
+            pipx run "$CHECK_JSONSCHEMA" --schemafile "$esquema" "$exemplo" || falhou=1
+          done
+          exit "$falhou"
+
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run build
+
+  dependencias:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Esta versão da action traz o cargo-deny 0.22.2.
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          arguments: --all-features --locked
+
+  testes:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      # Sem isto o Windows converteria fins de linha e alteraria os ficheiros testados.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Lista oficial do Tauri 2 para Debian e Ubuntu.
+      - name: Pacotes do Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Rust de rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: npm ci
+      - run: npm run build
+      # Nos dois sistemas e com todas as features: `forbid` só vê o código que é compilado.
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --workspace --all-features --locked
+      - run: cargo build --workspace --release --locked
+      - name: Aplicação sem instalador
+        run: npm run tauri -- build --no-bundle
+
+  # Só compila, e só em master ou a pedido: os minutos de macOS são os mais caros.
+  macos:
+    if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust de rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: npm ci
+      - run: npm run build
+      - run: cargo build --workspace --release --all-features --locked
+      - name: Aplicação sem instalador
+        run: npm run tauri -- build --no-bundle

@@ -35,7 +35,7 @@ Plataforma desktop, offline, de aquisição autorizada e análise forense de dis
 | `spikes/` | Experiências descartáveis e respetivos resultados |
 | `docs/_historico/` | Baseline anterior |
 
-`.claude/CLAUDE.md` contém as instruções para o Claude Code. É completado no DF-001 com os comandos de build e teste.
+`.claude/CLAUDE.md` contém as instruções para o Claude Code. Inclui os comandos de build, lint e teste.
 
 ## Princípios não negociáveis
 
@@ -53,8 +53,7 @@ Plataforma desktop, offline, de aquisição autorizada e análise forense de dis
 ## Como iniciar o trabalho
 
 1. Confirmar o ADR-019 com o cliente: que sistema usam as workstations.
-2. Registar a estimativa da fatia 0.1 (condição 2 do ADR-013).
-3. Implementar o DF-001. Antes de cada épico: plano, ficheiros afetados, riscos e testes.
+2. Continuar pela ordem do backlog, com a estimativa em `backlog/ESTIMATIVA-0.1.md`. Antes de cada épico: plano, ficheiros afetados, riscos e testes.
 
 ## Aviso de âmbito
 
