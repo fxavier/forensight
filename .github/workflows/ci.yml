@@ -110,6 +110,14 @@ jobs:
           node-version-file: .nvmrc
           cache: npm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # O OpenSSL da SQLCipher é compilado aqui; ao perl do Git, primeiro no PATH, faltam módulos.
+      - name: Perl para o OpenSSL
+        if: runner.os == 'Windows'
+        run: |
+          $perl = 'C:\Strawberry\perl\bin\perl.exe'
+          & $perl '-MLocale::Maketext::Simple' '-MIPC::Cmd' -e 'print $^V'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          "OPENSSL_SRC_PERL=$perl" >> $env:GITHUB_ENV
       - run: npm ci
       - run: npm run build
       # Nos dois sistemas e com todas as features: `forbid` só vê o código que é compilado.

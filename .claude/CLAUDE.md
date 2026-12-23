@@ -18,7 +18,7 @@ Decisions and gates (see `backlog/README.md`):
 
 ## Commands
 
-From the repository root. Needs rustup and Node 24 (`.nvmrc`); `rust-toolchain.toml` pins the compiler. Run `npm ci` and `npm run build` before any Cargo command: Tauri embeds the built frontend.
+From the repository root. Needs rustup and Node 24 (`.nvmrc`); `rust-toolchain.toml` pins the compiler. Run `npm ci` and `npm run build` before any Cargo command: Tauri embeds the built frontend. On Windows, building SQLCipher's OpenSSL also needs Strawberry Perl, with `OPENSSL_SRC_PERL` set to its `perl.exe` when Git's perl comes first in `PATH`.
 
 ```bash
 npm run lint && npm run typecheck && npm run test
