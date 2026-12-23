@@ -1434,12 +1434,49 @@ mod tests {
             );
             assert!(db.connection.execute_batch(&direct).is_err(), "{by}");
         }
-        assert!(
-            db.connection
-                .execute_batch("DELETE FROM account_reset")
-                .is_err()
-        );
+        for change in [
+            "DELETE FROM account_reset",
+            "UPDATE account_reset SET reset_by = 'eva' WHERE user_id = 'vitima'",
+        ] {
+            assert!(db.connection.execute_batch(change).is_err(), "{change}");
+        }
         db.verify_key("vitima", 2, "eva", &done).unwrap();
+    }
+
+    /// Todas as chaves estão verificadas: só a cadeia, através de quem repôs, os pode recusar.
+    #[test]
+    fn the_issuers_of_whoever_reset_an_account_are_in_its_chain() {
+        let (_folder, mut db) = database();
+        let done = event("KEY_VERIFIED");
+        for (issuer, id) in [
+            (USER, "ana"),
+            (USER, "eva"),
+            (USER, "ivo"),
+            ("ana", "rrr"),
+            (USER, "sss"),
+        ] {
+            create_user_by(&mut db, issuer, id, id).unwrap();
+            db.add_key(id, &key(1), &event("PASSWORD_SET")).unwrap();
+        }
+        for (id, by) in [
+            ("ana", "eva"),
+            ("eva", "ana"),
+            ("rrr", "eva"),
+            ("sss", "eva"),
+        ] {
+            db.verify_key(id, 1, by, &done).unwrap();
+        }
+        // `sss` repôs `rrr`, que repôs `ivo`: três ligações, e só uma é de criação.
+        reset(&mut db, "rrr", "sss").unwrap();
+        db.add_key("rrr", &key(2), &done).unwrap();
+        db.verify_key("rrr", 2, "eva", &done).unwrap();
+        reset(&mut db, "ivo", "rrr").unwrap();
+        db.add_key("ivo", &key(2), &done).unwrap();
+        for by in ["rrr", "ana", "sss"] {
+            let refused = db.verify_key("ivo", 2, by, &done);
+            assert_eq!(refused, Err(StorageError::Conflict), "{by}");
+        }
+        db.verify_key("ivo", 2, "eva", &done).unwrap();
     }
 
     /// Quando só quem está na cadeia tem a chave verificada, outra pessoa serve.
