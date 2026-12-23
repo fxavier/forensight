@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type {
   AppStatus,
+  CaseMember,
   CaseSummary,
   CommandError,
   CustodyView,
@@ -29,6 +30,8 @@ let recovery: RecoveryKeyStatus | null = null;
 let unreadable = false;
 let cases: CaseSummary[] = [];
 let slowList: Promise<unknown> | null = null;
+let members: CaseMember[] = [];
+let withoutManager: string[] = [];
 let custody: CustodyView;
 let root: Root;
 
@@ -67,6 +70,8 @@ beforeEach(async () => {
   unreadable = false;
   cases = [];
   slowList = null;
+  members = [{ id: "1", name: "Ana (ana)", role: "LAB_MANAGER" }];
+  withoutManager = [];
   custody = {
     events: [
       {
@@ -74,6 +79,7 @@ beforeEach(async () => {
         action: "CASE_CREATED",
         actor: "Ana (ana)",
         occurredAt: "2026-12-23T09:30:00Z",
+        detail: null,
       },
     ],
     broken: null,
@@ -131,13 +137,13 @@ beforeEach(async () => {
       return Promise.resolve({
         id: "c1",
         number: "FS-2026-0001",
-        status: "OPEN",
+        status: cases[0]?.status,
         reference: "Praia",
         title: "Furto",
         classification: "Interno",
         processNumber: null,
         createdAt: "2026-12-23T09:30:00Z",
-        members: [{ name: "Ana (ana)", role: "LAB_MANAGER" }],
+        members,
       });
     }
     if (command === "list_custody") return Promise.resolve(custody);
@@ -154,7 +160,10 @@ beforeEach(async () => {
       return Promise.reject(error);
     }
     locked = command === "lock";
-    if (command === "disable_user") users = [];
+    if (command === "disable_user") {
+      users = [];
+      return Promise.resolve({ casesWithoutManager: withoutManager });
+    }
     if (command === "verify_user_key") verified = true;
     return Promise.resolve(null);
   });
@@ -305,6 +314,16 @@ it("asks for confirmation before disabling an account", async () => {
     input: { userId: "2" },
   });
   expect(document.querySelector("tbody")?.textContent).toBe("");
+  expect(document.querySelector("[role=alert]")).toBeNull();
+});
+
+it("says which cases are left without a manager", async () => {
+  withoutManager = ["FS-2026-0001", "FS-2026-0007"];
+  await press("Desativar");
+  await press("Confirmar desativação");
+  expect(document.querySelector("[role=alert]")?.textContent).toContain(
+    "FS-2026-0001, FS-2026-0007",
+  );
 });
 
 it("offers account management only to the administrator", async () => {
@@ -460,7 +479,7 @@ it("shows where the custody of a case was altered", async () => {
     { id: "c1", number: "FS-2026-0001", status: "OPEN", header: null },
   ];
   custody = {
-    events: [{ seq: 1, action: null, actor: null, occurredAt: "ontem" }],
+    events: [{ seq: 1, action: null, actor: null, occurredAt: "ontem", detail: null }],
     broken: { seq: 1, kind: "ALTERED" },
   };
   await wait(2000);
@@ -485,4 +504,114 @@ it("shows an administrator only the number and state of each case", async () => 
   expect([...document.querySelectorAll("button")].map((b) => b.textContent)).not.toContain(
     "Abrir",
   );
+});
+
+/** Formulário com este botão de submissão. */
+function formOf(submit: string) {
+  const form = button(submit).closest("form");
+  if (!form) throw new Error(`no form ${submit}`);
+  return form;
+}
+
+function fill(submit: string, name: string, value: string) {
+  const field = formOf(submit).querySelector<HTMLInputElement>(
+    `[name=${name}]`,
+  );
+  if (!field) throw new Error(`no field ${name}`);
+  field.value = value;
+}
+
+const choices = (submit: string) =>
+  [...formOf(submit).querySelectorAll("option")].map((option) => option.value);
+
+const openCase = async (as: Role) => {
+  role = as;
+  cases = [
+    {
+      id: "c1",
+      number: "FS-2026-0001",
+      status: "OPEN",
+      header: { reference: "Praia", title: "Furto" },
+    },
+  ];
+  users = [
+    person("1", "ana", "LAB_MANAGER", true),
+    person("2", "rui", "OPERATOR", true),
+    person("3", "eva", "EXAMINER", false),
+    person("4", "noa", "ADMIN", true),
+    { ...person("5", "ivo", "REVIEWER", true), enabled: false },
+  ];
+  await wait(2000);
+  await press("Atualizar casos");
+  await press("Abrir");
+};
+
+it("lets a manager choose who enters and leaves a case", async () => {
+  await openCase("LAB_MANAGER");
+  expect(choices("Incluir membro")).toEqual(["", "2"]);
+  await press("Incluir membro");
+  expect(formOf("Incluir membro").textContent).toContain("Escolha uma pessoa");
+  await press("Retirar membro");
+  expect(calls("set_case_member")).toBe(0);
+
+  fill("Incluir membro", "userId", "2");
+  members = [...members, { id: "2", name: "rui (rui)", role: "OPERATOR" }];
+  const [created] = custody.events;
+  if (!created) throw new Error("no event");
+  const added = { action: "CASE_MEMBER_ADDED", detail: "rui (rui)" };
+  custody.events = [created, { ...created, ...added, seq: 2 }];
+  await press("Incluir membro");
+  expect(invoke).toHaveBeenCalledWith("set_case_member", {
+    input: { caseId: "c1", userId: "2", member: true },
+  });
+  expect(document.body.textContent).toContain("Membro incluído: rui (rui)");
+  expect(document.body.textContent).toContain("Não há mais ninguém");
+  expect(document.activeElement?.textContent).toBe("Caso FS-2026-0001");
+
+  // Quem se retira a si próprio deixa de ver o caso, sem que pareça um erro.
+  expect(choices("Retirar membro")).toEqual(["", "1", "2"]);
+  fill("Retirar membro", "userId", "1");
+  cases = [];
+  await press("Retirar membro");
+  expect(invoke).toHaveBeenCalledWith("set_case_member", {
+    input: { caseId: "c1", userId: "1", member: false },
+  });
+  expect(document.body.textContent).not.toContain("Caso FS-2026-0001");
+  expect(document.querySelector("[role=alert]")).toBeNull();
+});
+
+it("offers only what the state of the case allows", async () => {
+  await openCase("LAB_MANAGER");
+  const offered = () =>
+    ["Fechar caso", "Reabrir caso", "Arquivar caso"].filter((name) =>
+      [...document.querySelectorAll("button")].some(
+        (item) => item.textContent === name,
+      ),
+    );
+  const [item] = cases;
+  if (!item) throw new Error("no case");
+  expect(offered()).toEqual(["Fechar caso"]);
+  cases = [{ ...item, status: "CLOSED" }];
+  await press("Fechar caso");
+  expect(invoke).toHaveBeenCalledWith("close_case", {
+    input: { caseId: "c1" },
+  });
+  expect(offered()).toEqual(["Reabrir caso", "Arquivar caso"]);
+  cases = [{ ...item, status: "ARCHIVED" }];
+  await press("Arquivar caso");
+  expect(calls("archive_case")).toBe(1);
+  expect(offered()).toEqual(["Reabrir caso"]);
+  fill("Reabrir caso", "reason", "Prova nova");
+  cases = [item];
+  await press("Reabrir caso");
+  expect(invoke).toHaveBeenCalledWith("reopen_case", {
+    input: { caseId: "c1", reason: "Prova nova" },
+  });
+  expect(offered()).toEqual(["Fechar caso"]);
+});
+
+it("does not offer to manage a case to other members", async () => {
+  await openCase("OPERATOR");
+  expect(document.body.textContent).toContain("Caso criado");
+  expect(document.body.textContent).not.toContain("Gerir caso");
 });

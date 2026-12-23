@@ -30,6 +30,8 @@ pub const RECOVERY_CHECK_KEY: &str = "recovery.check_key";
 pub const CASE_CREATE_KEY: &str = "case.create_key";
 /// Abre a cópia do utilizador com a sessão aberta, para ler a `case.db`.
 pub const CASE_OPEN: &str = "case.open";
+/// Cifra a chave de um caso para mais um membro.
+pub const CASE_GRANT: &str = "case.grant";
 
 /// Pedidos cuja resposta ou conteúdo tem segredos: nunca entram na `ResponseCache`.
 #[must_use]
@@ -191,6 +193,24 @@ pub struct CreateCaseKeyResponse {
     pub database_key: Secret,
     /// Uma cópia cifrada por destinatário, pela mesma ordem. Opacas para a aplicação.
     pub wrapped_keys: Vec<String>,
+}
+
+/// Uma cópia para mais um membro, feita a partir da do utilizador da sessão. Recusa como
+/// [`OpenCaseRequest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GrantCaseRequest {
+    pub case_id: Id,
+    pub case_key_version: u32,
+    /// Cópia do utilizador da sessão.
+    pub wrapped_key: String,
+    pub recipient: CaseKeyRecipient,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GrantCaseResponse {
+    pub wrapped_key: String,
 }
 
 /// Sem sessão aberta, a resposta é `NOT_AUTHENTICATED`; se a cópia não for do utilizador que a

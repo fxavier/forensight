@@ -55,7 +55,7 @@ Lifecycle:
 | `recovery.create_key`, `recovery.check_key` | Generates the recovery key and returns its public key and code; checks a code against the public key. The broker keeps neither |
 | `case.create_key` | Generates a case key and wraps one copy per recipient, members and recovery key, with HPKE. Returns the copies, in the same order, and the key of `case.db`; the case key never leaves the broker |
 | `case.open` | Unwraps the session user's copy and returns the key of `case.db`. `NOT_AUTHENTICATED` without an open session key; `INTEGRITY_CHECK_FAILED` if the copy is for another case, version or person, or was changed |
-| `case.grant`, `case.restore`, `case.revoke` | Case key wrapping, from the slices that change members |
+| `case.grant` | Unwraps the session user's copy and wraps the case key for one more person. Same errors as `case.open`. Whether that person may receive it is the app's decision. Restoring a colleague uses the same request; revoking a copy needs no broker |
 | `ingest.start`, `ingest.cancel` | Import or acquisition, with a grant |
 | `object.verify`, `object.commit` | Rehash; confirm that `case.db` recorded the seal |
 | `parse.start`, `parse.cancel` | Parser job |

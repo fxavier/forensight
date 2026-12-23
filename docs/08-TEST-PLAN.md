@@ -29,7 +29,7 @@ Wine results do not count as Windows certification. Windows 10 is supported only
 ### Identity and keys
 - `AUTH-001`: no command except `get_app_status`, `bootstrap` and `login` runs without a session.
 - `AUTH-002`: every role × command pair matches the permission table in `07-SECURITY.md`, section 3.
-- `AUTH-003`: changing the role of a case's last lab manager is refused; disabling that account succeeds with a warning.
+- `AUTH-003`: changing the role of a case's last lab manager is refused; disabling that account succeeds with a warning. A member of a case cannot become an administrator.
 - `KEY-001`: a non-member cannot decrypt a case, even with full disk access.
 - `KEY-002`: full recovery on a new machine using only backup and offline key. In 0.1, before case backup exists, a manual copy of the data folder stands in for the backup.
 - `KEY-003`: an administrator cannot open case content.
@@ -40,7 +40,7 @@ Wine results do not count as Windows certification. Windows 10 is supported only
 
 ### Cases
 - `CASE-001`: create, close, reopen with reason, archive; unique generated case number; every change in custody.
-- `CASE-002`: creation without a second member or without a lab manager, or with an administrator, is refused, as is removing the last manager; the second member need not be logged in.
+- `CASE-002`: creation without a second member or without a lab manager, or with an administrator, is refused, as is removing the last manager or one of the last two members; an interrupted change of members or status gives no access to anyone else and is reconciled; the second member need not be logged in.
 - `CASE-003`: `list_cases` returns only the user's own cases; an administrator gets number and status only; `app.db` contains no reference, title or process number.
 
 ### Ingest and evidence

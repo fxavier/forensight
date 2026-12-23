@@ -8,8 +8,9 @@ use std::{env, io, path::PathBuf};
 
 use app_services::{
     BootstrapInput, Broker, CaseInput, Command, CommandError, CreateCaseInput, CreateUserInput,
-    DisableUserInput, Dispatcher, LoginInput, ReauthenticateInput, Reply, SetPasswordInput,
-    SetUserRoleInput, TestRecoveryKeyInput, Timeouts, VerifyUserKeyInput,
+    DisableUserInput, Dispatcher, LoginInput, ReauthenticateInput, ReopenCaseInput, Reply,
+    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, TestRecoveryKeyInput, Timeouts,
+    VerifyUserKeyInput,
 };
 use tauri::{Manager, RunEvent, State};
 
@@ -112,6 +113,26 @@ fn list_custody(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
     dispatcher.dispatch(Command::ListCustody(input))
 }
 
+#[tauri::command(async)]
+fn set_case_member(dispatcher: State<'_, Dispatcher>, input: SetCaseMemberInput) -> Answer {
+    dispatcher.dispatch(Command::SetCaseMember(input))
+}
+
+#[tauri::command(async)]
+fn close_case(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
+    dispatcher.dispatch(Command::CloseCase(input))
+}
+
+#[tauri::command(async)]
+fn reopen_case(dispatcher: State<'_, Dispatcher>, input: ReopenCaseInput) -> Answer {
+    dispatcher.dispatch(Command::ReopenCase(input))
+}
+
+#[tauri::command(async)]
+fn archive_case(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
+    dispatcher.dispatch(Command::ArchiveCase(input))
+}
+
 /// O broker está na pasta da aplicação. A DF-001.2 passa a confirmá-lo contra o manifesto assinado.
 fn runtime_path() -> io::Result<PathBuf> {
     let name = format!("forensight-runtime{}", env::consts::EXE_SUFFIX);
@@ -143,7 +164,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             list_cases,
             create_case,
             get_case,
-            list_custody
+            list_custody,
+            set_case_member,
+            close_case,
+            reopen_case,
+            archive_case
         ])
         .build(context())?;
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
@@ -207,7 +232,11 @@ mod tests {
                 "allow-list-cases",
                 "allow-create-case",
                 "allow-get-case",
-                "allow-list-custody"
+                "allow-list-custody",
+                "allow-set-case-member",
+                "allow-close-case",
+                "allow-reopen-case",
+                "allow-archive-case"
             ]
         );
         assert_eq!(capability.windows, ["main"]);

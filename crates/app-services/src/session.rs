@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use domain_cases::{CaseStatus, reason};
 use domain_identity::{
     DisplayName, Role, Throttle, Username, is_acceptable_password, key_code, may_be_password,
 };
@@ -28,7 +29,7 @@ use crate::{
         DisableUserInput, KeyStatus, KeyVerification, LoginInput, ReauthenticateInput,
         RecoveryKeyCreated, RecoveryKeyStatus, Reply, SessionState, SessionStatus,
         SetPasswordInput, SetUserRoleInput, StorageState, TestRecoveryKeyInput, UserCreated,
-        UserSummary, VerifyUserKeyInput,
+        UserDisabled, UserSummary, VerifyUserKeyInput,
     },
     keys,
 };
@@ -67,6 +68,13 @@ mod action {
     pub const RECOVERY_KEY_TEST_FAILED: &str = "RECOVERY_KEY_TEST_FAILED";
     /// Também na custódia do caso.
     pub const CASE_CREATED: &str = "CASE_CREATED";
+    pub const CASE_MEMBER_ADDED: &str = "CASE_MEMBER_ADDED";
+    pub const CASE_MEMBER_REMOVED: &str = "CASE_MEMBER_REMOVED";
+    pub const CASE_CLOSED: &str = "CASE_CLOSED";
+    pub const CASE_REOPENED: &str = "CASE_REOPENED";
+    pub const CASE_ARCHIVED: &str = "CASE_ARCHIVED";
+    /// Só na auditoria: a `app.db` foi acertada pelo que está no caso, depois de uma interrupção.
+    pub const CASE_RECONCILED: &str = "CASE_RECONCILED";
 }
 
 mod cases;
@@ -211,7 +219,9 @@ impl Core {
                 return Ok(Reply::UserCreated(self.create_user(&mut work, &input)?));
             }
             Command::SetUserRole(input) => self.set_user_role(&mut work, &input)?,
-            Command::DisableUser(input) => self.disable_user(&mut work, &input)?,
+            Command::DisableUser(input) => {
+                return Ok(Reply::UserDisabled(self.disable_user(&mut work, &input)?));
+            }
             Command::VerifyUserKey(input) => self.verify_user_key(&mut work, input)?,
             Command::GetRecoveryKey => {
                 return Ok(Reply::RecoveryKey(self.recovery_key(&mut work)?));
@@ -228,6 +238,17 @@ impl Core {
             }
             Command::GetCase(input) => {
                 return Ok(Reply::Case(self.case(&mut work, &input.case_id)?));
+            }
+            Command::SetCaseMember(input) => self.set_case_member(&mut work, &input)?,
+            Command::CloseCase(input) => {
+                self.set_case_status(&mut work, &input.case_id, CaseStatus::Closed, None)?;
+            }
+            Command::ArchiveCase(input) => {
+                self.set_case_status(&mut work, &input.case_id, CaseStatus::Archived, None)?;
+            }
+            Command::ReopenCase(input) => {
+                let reason = reason(&input.reason).ok_or(CommandErrorCode::InvalidReason)?;
+                self.set_case_status(&mut work, &input.case_id, CaseStatus::Open, Some(&reason))?;
             }
             Command::ListCustody(input) => {
                 return Ok(Reply::Custody(self.custody(&mut work, &input.case_id)?));
@@ -685,19 +706,43 @@ impl Core {
         if from == Role::Admin && verified {
             return Err(CommandErrorCode::VerifiedAdministrator.into());
         }
+        // AUTH-003: senão, ninguém podia incluir membros nem fechar o caso.
+        if from == Role::LabManager && !db.cases_without_other_manager(&user.id)?.is_empty() {
+            return Err(CommandErrorCode::LastManager.into());
+        }
+        // KEY-003: um administrador ficava com a chave dos casos de que é membro.
+        if input.role == Role::Admin && !db.cases_of(&user.id)?.is_empty() {
+            return Err(CommandErrorCode::MemberOfCases.into());
+        }
         let detail = json!({"from": from.as_str(), "to": input.role.as_str()});
         let target = Some(input.user_id.as_str());
         let event = self.event(Some(&admin), action::USER_ROLE_CHANGED, target, detail)?;
         Ok(db.set_role(&input.user_id, input.role, &event)?)
     }
 
-    fn disable_user(&self, work: &mut Work, input: &DisableUserInput) -> Result<(), CommandError> {
+    fn disable_user(
+        &self,
+        work: &mut Work,
+        input: &DisableUserInput,
+    ) -> Result<UserDisabled, CommandError> {
         let admin = self.other_user(&input.user_id)?;
-        let target = Some(input.user_id.as_str());
-        let event = self.event(Some(&admin), action::USER_DISABLED, target, json!({}))?;
-        Ok(self
-            .db(&mut work.db)?
-            .disable_user(&input.user_id, &event)?)
+        let db = self.db(&mut work.db)?;
+        let id = input.user_id.as_str();
+        let users = db.users()?;
+        let is_manager = users
+            .iter()
+            .any(|user| user.id == id && user.role == Role::LabManager);
+        let cases_without_manager = if is_manager {
+            db.cases_without_other_manager(id)?
+        } else {
+            Vec::new()
+        };
+        let detail = json!({"casesWithoutManager": cases_without_manager});
+        let event = self.event(Some(&admin), action::USER_DISABLED, Some(id), detail)?;
+        db.disable_user(id, &event)?;
+        Ok(UserDisabled {
+            cases_without_manager,
+        })
     }
 
     /// Verifica a chave do dono da sessão, que está presente. Quem verifica prova quem é aqui

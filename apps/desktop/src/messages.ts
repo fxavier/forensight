@@ -65,11 +65,21 @@ const errors: Record<
   INVALID_CASE_DETAILS:
     "Preencha a referência, a descrição e a classificação. Cada campo, incluindo o número de processo, tem no máximo 200 caracteres. Se colou o texto de outro programa, pode ter caracteres invisíveis: escreva-o à mão.",
   MEMBER_NOT_ELIGIBLE:
-    "Escolha outra pessoa para segundo membro: não pode ser quem cria o caso, um administrador nem uma conta desativada. Se a lista estiver desatualizada, cancele e volte a criar o caso.",
+    "Escolha outra pessoa: um membro novo não pode ser quem cria o caso, um administrador nem uma conta desativada. Se a lista estiver desatualizada, feche o caso ou o formulário e volte a abri-lo.",
   MEMBER_NOT_VERIFIED:
-    "A chave do segundo membro ainda não está verificada. Só depois disso pode receber casos.",
+    "A chave desta pessoa ainda não está verificada. Só depois disso pode receber casos.",
   MANAGER_REQUIRED:
-    "Um dos dois membros tem de ser responsável de laboratório. Escolha outra pessoa.",
+    "O caso tem de ter sempre um responsável de laboratório com a conta ativa. Escolha outra pessoa.",
+  TWO_MEMBERS_REQUIRED:
+    "O caso tem de ter pelo menos dois membros. Inclua primeiro outra pessoa.",
+  CASE_CHANGED:
+    "O caso mudou entretanto. Atualize os casos, volte a abri-lo e tente de novo.",
+  INVALID_REASON:
+    "Escreva o motivo, com 500 caracteres no máximo. Se colou o texto de outro programa, pode ter caracteres invisíveis: escreva-o à mão.",
+  LAST_MANAGER:
+    "É o único responsável de laboratório de pelo menos um caso. Mude primeiro para esse perfil outro membro do caso, ou peça a esta pessoa que inclua outro responsável.",
+  MEMBER_OF_CASES:
+    "Esta pessoa é membro de casos, e um administrador não os pode abrir. Um responsável tem primeiro de a retirar deles. Em alternativa, crie-lhe outra conta.",
   CASE_NOT_FOUND:
     "O caso não existe ou não é membro dele. Atualize a lista e tente de novo.",
   CASE_UNREADABLE:
@@ -126,7 +136,14 @@ const broken: Record<BreakKind, (seq: number) => string> = {
     `Atenção: o evento ${String(seq)} não continua o anterior. Um dos dois foi trocado.`,
 };
 
-const custodyActions = new Map([["CASE_CREATED", "Caso criado"]]);
+const custodyActions = new Map([
+  ["CASE_CREATED", "Caso criado"],
+  ["CASE_MEMBER_ADDED", "Membro incluído"],
+  ["CASE_MEMBER_REMOVED", "Membro retirado"],
+  ["CASE_CLOSED", "Caso fechado"],
+  ["CASE_REOPENED", "Caso reaberto"],
+  ["CASE_ARCHIVED", "Caso arquivado"],
+]);
 
 /** Texto da interface em português (pt-MZ), num só lugar. */
 export const messages = {
@@ -231,6 +248,24 @@ export const messages = {
     processNumberOptional: "Número de processo (opcional)",
     secondMember: "Segundo membro",
     choose: "Escolha o segundo membro",
+    manage: "Gerir caso",
+    person: "Pessoa",
+    choosePerson: "Escolha uma pessoa",
+    addMember: "Incluir membro",
+    addMemberHint:
+      "Passa a abrir o caso e a ver tudo o que já lá está. Só aparecem pessoas com a chave verificada.",
+    noOneToAdd:
+      "Não há mais ninguém para incluir: é precisa uma pessoa com a chave verificada, que não seja administrador.",
+    removeMember: "Retirar membro",
+    removeMemberHint:
+      "Deixa de abrir o caso, mas isso não apaga o que já tenha copiado. Se se retirar a si, só outro responsável o pode voltar a incluir.",
+    closeCase: "Fechar caso",
+    closeCaseHint: "Pode voltar a abri-lo, indicando o motivo.",
+    reopenCase: "Reabrir caso",
+    reason: "Motivo",
+    reasonHint: "Fica na cadeia de custódia, à vista dos membros.",
+    archiveCase: "Arquivar caso",
+    archiveCaseHint: "Continua a poder ser consultado e reaberto.",
     secondMemberHint:
       "Não precisa de estar presente. Só aparecem pessoas com a chave verificada, e um dos dois membros tem de ser responsável de laboratório.",
     members: "Membros",
@@ -257,8 +292,11 @@ export const messages = {
     who: "Quem",
     what: "O quê",
     unknown: "Ilegível",
-    action: (action: string | null) =>
-      action === null ? "Ilegível" : (custodyActions.get(action) ?? action),
+    action: (action: string | null, detail: string | null) => {
+      if (action === null) return "Ilegível";
+      const name = custodyActions.get(action) ?? action;
+      return detail === null ? name : `${name}: ${detail}`;
+    },
   },
   users: {
     title: "Utilizadores",
@@ -281,6 +319,8 @@ export const messages = {
       "Um administrador com a chave verificada não pode voltar a mudar de perfil.",
     disable: "Desativar",
     confirmDisable: "Confirmar desativação",
+    withoutManager: (numbers: string[]) =>
+      `A conta foi desativada. Sem responsável de laboratório com a conta ativa: ${numbers.join(", ")}. Até outro membro de cada um destes casos ter esse perfil, ninguém pode mudar os membros nem o estado.`,
     cancel: "Cancelar",
     create: "Criar conta",
     created: (name: string) => `Palavra-passe temporária de ${name}`,

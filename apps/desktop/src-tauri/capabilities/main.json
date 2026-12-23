@@ -22,6 +22,10 @@
     "allow-list-cases",
     "allow-create-case",
     "allow-get-case",
-    "allow-list-custody"
+    "allow-list-custody",
+    "allow-set-case-member",
+    "allow-close-case",
+    "allow-reopen-case",
+    "allow-archive-case"
   ]
 }

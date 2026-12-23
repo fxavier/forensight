@@ -124,6 +124,7 @@ fn both_members_open_a_new_case_and_see_its_custody() {
         assert_eq!(members, expected);
 
         let entry = CustodyEntry {
+            detail: None,
             seq: 1,
             action: Some("CASE_CREATED".to_owned()),
             actor: Some("Rui Tembe (rui)".to_owned()),
@@ -427,7 +428,9 @@ fn partial_damage_is_blamed_on_the_case_and_not_on_the_installation() {
     fs::write(&path, &intact).unwrap();
     app.case(&id).unwrap();
 
-    app.tamper(&id, "UPDATE case_member SET user_id = 'x' WHERE rowid = 1");
+    let ivo = app.id_of("ivo");
+    let change = format!("UPDATE case_member SET user_id = 'x' WHERE user_id = '{ivo}'");
+    app.tamper(&id, &change);
     assert_eq!(app.case(&id), Err(unreadable), "an unknown member");
     fs::remove_file(&path).unwrap();
     assert_eq!(app.case(&id), Err(unreadable));
@@ -535,4 +538,296 @@ fn an_existing_installation_gets_the_case_tables() {
     let db = AppDb::open(&folder, DATABASE_KEY, false).unwrap();
     assert_eq!(db.cases(), Ok(vec![]));
     assert_eq!(db.users().unwrap().len(), 1);
+}
+
+impl App {
+    fn close(&self, case_id: &str) -> Option<CommandErrorCode> {
+        self.code(Command::CloseCase(super::case(case_id)))
+    }
+
+    fn archive(&self, case_id: &str) -> Option<CommandErrorCode> {
+        self.code(Command::ArchiveCase(super::case(case_id)))
+    }
+
+    fn members(&self, case_id: &str) -> Vec<String> {
+        let members = self.case(case_id).unwrap().members.into_iter();
+        let mut names: Vec<_> = members.map(|member| member.name).collect();
+        names.sort();
+        names
+    }
+
+    /// Ação e pormenor de cada evento de custódia, com a cadeia confirmada.
+    fn events(&self, case_id: &str) -> Vec<(String, Option<String>)> {
+        let custody = self.custody(case_id).unwrap();
+        assert_eq!(custody.broken, None);
+        let events = custody.events.into_iter();
+        events
+            .map(|event| (event.action.unwrap(), event.detail))
+            .collect()
+    }
+
+    /// Muda a `app.db` por fora da aplicação.
+    fn sql(&self, change: &str) {
+        let connection = rusqlite::Connection::open(self.data().join("app.db")).unwrap();
+        let change = format!("PRAGMA key = \"x'{DATABASE_KEY}'\"; {change}");
+        connection.execute_batch(&change).unwrap();
+    }
+
+    fn reconciled(&self) -> usize {
+        let actions = self.actions().into_iter();
+        actions.filter(|action| action == "CASE_RECONCILED").count()
+    }
+}
+
+fn name(username: &str) -> String {
+    format!("Rui Tembe ({username})")
+}
+
+/// CASE-001 e CASE-002.
+#[test]
+fn a_manager_adds_and_removes_members() {
+    let app = App::with_team();
+    let id = app.create_case("ivo").id;
+    let user = |username: &str| app.id_of(username);
+    let (rui, eva, ivo, lia) = (user("rui"), user("eva"), user("ivo"), user("lia"));
+
+    for (person, expected) in [
+        (user("noa"), CommandErrorCode::MemberNotEligible),
+        ("x".to_owned(), CommandErrorCode::MemberNotEligible),
+        (user("por"), CommandErrorCode::MemberNotVerified),
+        (ivo.clone(), CommandErrorCode::CaseChanged),
+    ] {
+        assert_eq!(app.code(set_member(&id, &person, true)), Some(expected));
+    }
+    let not_a_member = Some(CommandErrorCode::CaseChanged);
+    assert_eq!(app.code(set_member(&id, &lia, false)), not_a_member);
+    let last_manager = Some(CommandErrorCode::ManagerRequired);
+    assert_eq!(app.code(set_member(&id, &rui, false)), last_manager);
+    let last_two = Some(CommandErrorCode::TwoMembersRequired);
+    assert_eq!(app.code(set_member(&id, &ivo, false)), last_two);
+    assert_eq!(app.events(&id).len(), 1, "a refusal changes nothing");
+
+    app.core.dispatch(set_member(&id, &lia, true)).unwrap();
+    app.core.dispatch(set_member(&id, &ivo, false)).unwrap();
+    assert_eq!(app.members(&id), [name("lia"), name("rui")]);
+    app.core.dispatch(set_member(&id, &eva, true)).unwrap();
+
+    app.enter("lia", PASSWORD);
+    assert_eq!(app.cases().len(), 1);
+    assert_eq!(app.members(&id).len(), 3);
+    app.enter("ivo", PASSWORD);
+    assert!(app.cases().is_empty());
+    assert_eq!(app.case(&id), Err(CommandErrorCode::CaseNotFound));
+
+    // Com outra responsável, quem criou o caso já pode sair, e ela pode trazer o ivo de volta.
+    app.enter("rui", PASSWORD);
+    app.core.dispatch(set_member(&id, &rui, false)).unwrap();
+    assert_eq!(app.case(&id), Err(CommandErrorCode::CaseNotFound));
+    app.enter("eva", PASSWORD);
+    app.core.dispatch(set_member(&id, &ivo, true)).unwrap();
+    let event = |action: &str, username: &str| (action.to_owned(), Some(name(username)));
+    assert_eq!(
+        app.events(&id)[1..],
+        [
+            event("CASE_MEMBER_ADDED", "lia"),
+            event("CASE_MEMBER_REMOVED", "ivo"),
+            event("CASE_MEMBER_ADDED", "eva"),
+            event("CASE_MEMBER_REMOVED", "rui"),
+            event("CASE_MEMBER_ADDED", "ivo"),
+        ]
+    );
+    app.enter("ivo", PASSWORD);
+    assert_eq!(app.members(&id), [name("eva"), name("ivo"), name("lia")]);
+    assert_eq!(app.reconciled(), 0);
+    let (action, audit) = app
+        .audit()
+        .into_iter()
+        .rfind(|(action, _)| action.starts_with("CASE"))
+        .unwrap();
+    assert_eq!(
+        (action.as_str(), &audit["targetId"]),
+        ("CASE_MEMBER_ADDED", &json!(ivo))
+    );
+}
+
+/// Uma responsável que não é membro não chega ao caso, e uma conta desativada não entra nele.
+#[test]
+fn only_a_manager_of_the_case_changes_it() {
+    let app = App::with_team();
+    let id = app.create_case("ivo").id;
+    let lia = app.id_of("lia");
+    app.enter("ana", PASSWORD);
+    app.core.dispatch(disable(&lia)).unwrap();
+    app.enter("eva", PASSWORD);
+    let absent = Some(CommandErrorCode::CaseNotFound);
+    assert_eq!(app.code(set_member(&id, &lia, true)), absent);
+    assert_eq!(app.close(&id), absent);
+    assert_eq!(app.archive(&id), absent);
+    assert_eq!(app.code(reopen(&id, "x")), absent);
+    app.enter("rui", PASSWORD);
+    let not_eligible = Some(CommandErrorCode::MemberNotEligible);
+    assert_eq!(app.code(set_member(&id, &lia, true)), not_eligible);
+}
+
+/// CASE-001.
+#[test]
+fn a_case_is_closed_reopened_with_a_reason_and_archived() {
+    let app = App::with_team();
+    let id = app.create_case("ivo").id;
+    let state = || {
+        let status = app.case(&id).unwrap().status;
+        assert_eq!(app.cases()[0].status, status);
+        status.as_str()
+    };
+    let changed = Some(CommandErrorCode::CaseChanged);
+    assert_eq!(app.archive(&id), changed, "still open");
+    assert_eq!(app.code(reopen(&id, "x")), changed, "not closed");
+    assert_eq!(app.close(&id), None);
+    assert_eq!(app.close(&id), changed);
+    assert_eq!(state(), "CLOSED");
+    for reason in ["", " ", "\u{200b}"] {
+        let refused = app.code(reopen(&id, reason));
+        assert_eq!(refused, Some(CommandErrorCode::InvalidReason));
+    }
+    assert_eq!(app.code(reopen(&id, " Prova nova ")), None);
+    assert_eq!(state(), "OPEN");
+    assert_eq!(app.close(&id), None);
+    assert_eq!(app.archive(&id), None);
+    assert_eq!(state(), "ARCHIVED");
+    assert_eq!(app.code(reopen(&id, "Recurso")), None);
+
+    let events: Vec<_> = app.events(&id).split_off(1);
+    let event = |action: &str, detail: Option<&str>| (action.to_owned(), detail.map(str::to_owned));
+    let expected = [
+        event("CASE_CLOSED", None),
+        event("CASE_REOPENED", Some("Prova nova")),
+        event("CASE_CLOSED", None),
+        event("CASE_ARCHIVED", None),
+        event("CASE_REOPENED", Some("Recurso")),
+    ];
+    assert_eq!(events, expected);
+    // O motivo pode falar do caso: não sai dele.
+    assert!(
+        !app.audit()
+            .iter()
+            .any(|(_, event)| event.to_string().contains("Prova nova"))
+    );
+    app.enter("noa", PASSWORD);
+    assert_eq!(app.cases()[0].status.as_str(), "OPEN");
+}
+
+/// AUTH-003.
+#[test]
+fn a_case_does_not_lose_its_last_manager_by_mistake() {
+    let app = App::with_team();
+    let first = app.create_case("ivo");
+    let second = app.create_case("eva");
+    let (rui, eva, ivo) = (app.id_of("rui"), app.id_of("eva"), app.id_of("ivo"));
+    app.enter("ana", PASSWORD);
+    let last = Some(CommandErrorCode::LastManager);
+    assert_eq!(app.code(set_role(&rui, Role::Reviewer)), last);
+    // KEY-003: nem quem não é o último passa a administrador com a chave de um caso.
+    let member = Some(CommandErrorCode::MemberOfCases);
+    assert_eq!(app.code(set_role(&eva, Role::Admin)), member);
+    assert_eq!(app.code(set_role(&ivo, Role::Admin)), member);
+    app.core.dispatch(set_role(&eva, Role::Operator)).unwrap();
+    app.core.dispatch(set_role(&eva, Role::LabManager)).unwrap();
+
+    let disabled = |id: &str| match app.core.dispatch(disable(id)).unwrap() {
+        Reply::UserDisabled(done) => done.cases_without_manager,
+        other => panic!("unexpected {other:?}"),
+    };
+    assert_eq!(disabled(&rui), std::slice::from_ref(&first.number));
+    // O caso já estava sem responsável: não é esta conta que o deixa assim.
+    assert_eq!(disabled(&ivo), Vec::<String>::new());
+    assert_eq!(disabled(&eva), [second.number]);
+    let event = app
+        .audit()
+        .into_iter()
+        .rfind(|(_, event)| event["targetId"] == json!(rui));
+    let expected = json!({"casesWithoutManager": [first.number]});
+    assert_eq!(event.unwrap().1["payload"], expected);
+}
+
+/// Uma responsável com a conta desativada não conta como responsável do caso.
+#[test]
+fn a_disabled_manager_does_not_replace_the_last_one() {
+    let app = App::with_team();
+    let id = app.create_case("eva").id;
+    let (rui, eva, ivo) = (app.id_of("rui"), app.id_of("eva"), app.id_of("ivo"));
+    app.core.dispatch(set_member(&id, &ivo, true)).unwrap();
+    app.enter("ana", PASSWORD);
+    app.core.dispatch(disable(&eva)).unwrap();
+    app.enter("rui", PASSWORD);
+    let required = Some(CommandErrorCode::ManagerRequired);
+    assert_eq!(app.code(set_member(&id, &rui, false)), required);
+    app.core.dispatch(set_member(&id, &eva, false)).unwrap();
+}
+
+/// A `app.db` falha depois de o caso já ter mudado.
+#[test]
+fn an_interrupted_change_never_leaves_access_and_is_reconciled() {
+    let app = App::with_team();
+    let id = app.create_case("ivo").id;
+    let (ivo, lia) = (app.id_of("ivo"), app.id_of("lia"));
+    app.core.dispatch(set_member(&id, &lia, true)).unwrap();
+    app.sql(
+        "CREATE TRIGGER fail_copy BEFORE UPDATE ON wrapped_case_key
+           BEGIN SELECT RAISE(ABORT, 'x'); END;
+         CREATE TRIGGER fail_case BEFORE UPDATE ON case_directory
+           BEGIN SELECT RAISE(ABORT, 'x'); END;",
+    );
+    let failed = Some(CommandErrorCode::StorageUnavailable);
+    assert_eq!(app.code(set_member(&id, &ivo, false)), failed);
+    assert_eq!(app.close(&id), failed);
+    // A cópia continua por revogar, mas já não abre nada.
+    app.enter("ivo", PASSWORD);
+    assert_eq!(app.case(&id), Err(CommandErrorCode::CaseNotFound));
+    assert!(app.cases().is_empty());
+    assert_eq!(app.reconciled(), 0);
+
+    app.sql("DROP TRIGGER fail_copy; DROP TRIGGER fail_case;");
+    app.enter("rui", PASSWORD);
+    assert_eq!(app.cases()[0].status.as_str(), "CLOSED");
+    assert_eq!(app.reconciled(), 2, "the state and the copy");
+    app.case(&id).unwrap();
+    assert_eq!(app.reconciled(), 2, "only once");
+    app.enter("noa", PASSWORD);
+    assert_eq!(app.cases()[0].status.as_str(), "CLOSED");
+}
+
+/// O caso recusa o membro novo depois de a `app.db` já ter a cópia.
+#[test]
+fn a_copy_without_a_member_gives_no_access() {
+    let app = App::with_team();
+    let id = app.create_case("ivo").id;
+    let lia = app.id_of("lia");
+    let copies = || {
+        let work = lock(&app.core.work);
+        work.db.as_ref().unwrap().case_users(&id).unwrap().len()
+    };
+    let refuse = "CREATE TRIGGER fail BEFORE INSERT ON case_member
+                  BEGIN SELECT RAISE(ABORT, 'x'); END;";
+    app.tamper(&id, refuse);
+    assert!(app.code(set_member(&id, &lia, true)).is_some());
+    assert_eq!(copies(), 2, "taken back at once");
+    assert_eq!(app.events(&id).len(), 1);
+
+    // Se nem isso for possível, a cópia não abre o caso e é revogada mais tarde.
+    let stuck = "CREATE TRIGGER stuck BEFORE UPDATE ON wrapped_case_key
+                 BEGIN SELECT RAISE(ABORT, 'x'); END;";
+    app.sql(stuck);
+    assert!(app.code(set_member(&id, &lia, true)).is_some());
+    assert_eq!(copies(), 3);
+    app.enter("lia", PASSWORD);
+    assert_eq!(app.case(&id), Err(CommandErrorCode::CaseNotFound));
+    app.sql("DROP TRIGGER stuck;");
+    assert_eq!(app.case(&id), Err(CommandErrorCode::CaseNotFound));
+    assert_eq!(copies(), 2);
+
+    app.tamper(&id, "DROP TRIGGER fail;");
+    app.enter("rui", PASSWORD);
+    app.core.dispatch(set_member(&id, &lia, true)).unwrap();
+    app.enter("lia", PASSWORD);
+    app.case(&id).unwrap();
 }

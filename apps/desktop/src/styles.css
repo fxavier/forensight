@@ -112,5 +112,9 @@ dt {
 
 dd {
   margin: 0;
+}
+
+dd,
+.free {
   overflow-wrap: anywhere;
 }

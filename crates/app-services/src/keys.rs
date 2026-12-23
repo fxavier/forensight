@@ -1,10 +1,11 @@
 //! Pedidos de chaves ao broker (`protocol::session`).
 
 use protocol::{
-    CASE_CREATE_KEY, CASE_OPEN, CaseKeyRecipient, CheckPasswordRequest, CheckRecoveryKeyRequest,
-    CreateCaseKeyRequest, CreateCaseKeyResponse, CreateKeyRequest, CreateRecoveryKeyResponse,
-    ErrorCode, Id, IssuePasswordRequest, IssuePasswordResponse, OpenCaseRequest, OpenCaseResponse,
-    Payload, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, STORAGE_UNLOCK, Secret, StorageUnlockRequest,
+    CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN, CaseKeyRecipient, CheckPasswordRequest,
+    CheckRecoveryKeyRequest, CreateCaseKeyRequest, CreateCaseKeyResponse, CreateKeyRequest,
+    CreateRecoveryKeyResponse, ErrorCode, GrantCaseRequest, GrantCaseResponse, Id,
+    IssuePasswordRequest, IssuePasswordResponse, OpenCaseRequest, OpenCaseResponse, Payload,
+    RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, STORAGE_UNLOCK, Secret, StorageUnlockRequest,
     StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey,
     VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
 };
@@ -162,6 +163,23 @@ pub(crate) fn open_case(
         wrapped_key: wrapped_key.to_owned(),
     };
     ask(broker, CASE_OPEN, &request).map(|response: OpenCaseResponse| response.database_key)
+}
+
+/// Cópia da chave de um caso para mais um membro, a partir da do dono da sessão.
+pub(crate) fn grant_case(
+    broker: &dyn Channel,
+    case_id: &str,
+    case_key_version: u32,
+    wrapped_key: &str,
+    recipient: CaseKeyRecipient,
+) -> Result<String, RequestError> {
+    let request = GrantCaseRequest {
+        case_id: id(case_id)?,
+        case_key_version,
+        wrapped_key: wrapped_key.to_owned(),
+        recipient,
+    };
+    ask(broker, CASE_GRANT, &request).map(|response: GrantCaseResponse| response.wrapped_key)
 }
 
 fn opening(

@@ -28,7 +28,7 @@ Confidentiality, integrity, provenance, availability and accountability of evide
 ## 3. Identity and authorization
 
 - Local accounts. Password unwraps the user's private key through Argon2id; parameters are benchmarked on minimum hardware and versioned.
-- Roles: `ADMIN`, `LAB_MANAGER`, `OPERATOR`, `EXAMINER`, `REVIEWER`. Case membership is separate and is enforced by possession of the wrapped case key.
+- Roles: `ADMIN`, `LAB_MANAGER`, `OPERATOR`, `EXAMINER`, `REVIEWER`. Case membership is separate: it needs a copy of the case key and being listed in the case. The copy is the cryptographic barrier. The list is checked by the app, and covers a removal whose copy was not yet revoked.
 - Permissions are checked in the dispatcher for every command, never only in the UI.
 - Recent reauthentication, in the last 5 minutes, is required for approval, export, generating the recovery key and recovery.
 - Policy option: plan approver must differ from operator.
@@ -71,7 +71,11 @@ Case actions also require case membership. Commands for later releases are added
 - `set_password` runs only in a session started with a temporary password.
 - `list_cases` is open to every role: members see their own cases, `ADMIN` sees number and status only. Opening a case one is not a member of gives the same answer as one that does not exist.
 - `create_case` refuses an `ADMIN` as the second member, because that role never opens a case.
-- `set_user_role` is refused while the user is the last lab manager of any case. `disable_user` is allowed, because it may be urgent, and warns which case numbers are left without a manager.
+- `set_user_role` is refused while the user is the last lab manager of any case. `disable_user` is allowed, because it may be urgent, and warns which case numbers are left without a manager. A manager with a disabled account does not count.
+- A case left without a manager gets another when one of its members is given that role.
+- `set_user_role` does not turn a member of any case into an `ADMIN`, who would keep that case's key (KEY-003). They must be removed from their cases first, or use another account.
+- `set_case_member` works in any status. It never leaves fewer than two members, nor a case without an enabled lab manager.
+- A closed case can be archived; a closed or archived one can be reopened, always with a reason. The reason is recorded in the case's custody and not in the audit, because it may describe the case.
 
 ## 4. Cryptography and key management
 

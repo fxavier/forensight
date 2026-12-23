@@ -260,6 +260,8 @@ fn converse(input: &[u8]) -> (bool, Vec<Message>, String) {
 fn outcomes(messages: &[Message]) -> Vec<Result<(), String>> {
     messages
         .iter()
+        // Numa máquina lenta pode sair um heartbeat entre as respostas.
+        .filter(|message| !matches!(message, Message::Event(event) if event.message_type.as_str() == "heartbeat"))
         .map(|message| match message {
             Message::Response(response) => match &response.outcome {
                 Outcome::Payload(_) => Ok(()),
