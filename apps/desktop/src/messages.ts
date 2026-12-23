@@ -69,7 +69,7 @@ const errors: Record<
   MEMBER_NOT_VERIFIED:
     "A chave desta pessoa ainda não está verificada. Só depois disso pode receber casos.",
   MANAGER_REQUIRED:
-    "O caso tem de ter sempre um responsável de laboratório com a conta ativa. Escolha outra pessoa.",
+    "O caso tem de ter sempre um responsável de laboratório com a conta ativa. Escolha outra pessoa ou, se está a retirar o último, inclua primeiro outro responsável.",
   TWO_MEMBERS_REQUIRED:
     "O caso tem de ter pelo menos dois membros. Inclua primeiro outra pessoa.",
   CASE_CHANGED:
@@ -259,6 +259,9 @@ export const messages = {
     removeMember: "Retirar membro",
     removeMemberHint:
       "Deixa de abrir o caso, mas isso não apaga o que já tenha copiado. Se se retirar a si, só outro responsável o pode voltar a incluir.",
+    left: "Retirou-se do caso e deixou de o poder abrir.",
+    changedButUnseen: (error: string) =>
+      `A mudança foi feita, mas não foi possível mostrar o caso atualizado. ${error}`,
     closeCase: "Fechar caso",
     closeCaseHint: "Pode voltar a abri-lo, indicando o motivo.",
     reopenCase: "Reabrir caso",

@@ -72,6 +72,7 @@ Case actions also require case membership. Commands for later releases are added
 - `list_cases` is open to every role: members see their own cases, `ADMIN` sees number and status only. Opening a case one is not a member of gives the same answer as one that does not exist.
 - `create_case` refuses an `ADMIN` as the second member, because that role never opens a case.
 - `set_user_role` is refused while the user is the last lab manager of any case. `disable_user` is allowed, because it may be urgent, and warns which case numbers are left without a manager. A manager with a disabled account does not count.
+- Both checks read `app.db`. If a change of members was interrupted and nobody has opened the case since, they can miss that a case is losing its last manager.
 - A case left without a manager gets another when one of its members is given that role.
 - `set_user_role` does not turn a member of any case into an `ADMIN`, who would keep that case's key (KEY-003). They must be removed from their cases first, or use another account.
 - `set_case_member` works in any status. It never leaves fewer than two members, nor a case without an enabled lab manager.

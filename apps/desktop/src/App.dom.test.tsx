@@ -161,7 +161,7 @@ beforeEach(async () => {
     }
     locked = command === "lock";
     if (command === "disable_user") {
-      users = [];
+      users = users.slice(1);
       return Promise.resolve({ casesWithoutManager: withoutManager });
     }
     if (command === "verify_user_key") verified = true;
@@ -319,11 +319,24 @@ it("asks for confirmation before disabling an account", async () => {
 
 it("says which cases are left without a manager", async () => {
   withoutManager = ["FS-2026-0001", "FS-2026-0007"];
+  users = [...users, ...users, ...users].map((user, index) => ({
+    ...user,
+    id: String(index),
+  }));
+  await press("Atualizar");
   await press("Desativar");
   await press("Confirmar desativação");
   expect(document.querySelector("[role=alert]")?.textContent).toContain(
     "FS-2026-0001, FS-2026-0007",
   );
+  // Desativar outra conta não apaga o aviso; dar um perfil a alguém sim.
+  withoutManager = [];
+  await press("Desativar");
+  await press("Confirmar desativação");
+  expect(calls("disable_user")).toBe(2);
+  expect(document.body.textContent).toContain("FS-2026-0007");
+  await press("Mudar perfil");
+  expect(document.body.textContent).not.toContain("FS-2026-0007");
 });
 
 it("offers account management only to the administrator", async () => {
@@ -578,6 +591,18 @@ it("lets a manager choose who enters and leaves a case", async () => {
   });
   expect(document.body.textContent).not.toContain("Caso FS-2026-0001");
   expect(document.querySelector("[role=alert]")).toBeNull();
+  expect(document.activeElement?.textContent).toContain("Retirou-se do caso");
+});
+
+it("does not present a change that was made as a failure", async () => {
+  await openCase("LAB_MANAGER");
+  slowList = Promise.reject(new Error("offline"));
+  await press("Fechar caso");
+  expect(calls("close_case")).toBe(1);
+  expect(document.querySelector("[role=alert]")?.textContent).toContain(
+    "A mudança foi feita",
+  );
+  expect(document.body.textContent).not.toContain("Caso FS-2026-0001");
 });
 
 it("offers only what the state of the case allows", async () => {

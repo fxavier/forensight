@@ -357,7 +357,7 @@ impl Core {
         // Primeiro o caso: a partir daqui a cópia já não serve, mesmo que não chegue a ser revogada.
         file.change(&CaseFileChange::RemoveMember(&person.id), &custody)
             .map_err(change_error)?;
-        db.change_case(&input.case_id, &CaseChange::Revoke(&person.id), &event)?;
+        follow(db, &input.case_id, &CaseChange::Revoke(&person.id), &event);
         Ok(())
     }
 
@@ -448,7 +448,7 @@ impl Core {
         let mut file = case.file;
         file.change(&change, &custody_event(manager, &event, detail))
             .map_err(change_error)?;
-        db.change_case(case_id, &CaseChange::Status(next.as_str()), &event)?;
+        follow(db, case_id, &CaseChange::Status(next.as_str()), &event);
         Ok(())
     }
 
@@ -464,6 +464,14 @@ impl Core {
         let detail = json!({"caseId": entry.id, "caseNumber": entry.number});
         let target = target.map(|user| user.id.as_str());
         self.event(Some(&actor.id), action, target, detail)
+    }
+}
+
+/// Leva à `app.db` uma mudança que já está no caso e na custódia. Se falhar, a mudança está feita na
+/// mesma: dizer o contrário levava a pessoa a repeti-la. É acertada da próxima vez que se abrir o caso.
+fn follow(db: &mut AppDb, case_id: &str, change: &CaseChange<'_>, event: &AuditEvent) {
+    if let Err(error) = db.change_case(case_id, change, event) {
+        report("case change not followed", &error.into());
     }
 }
 
