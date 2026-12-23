@@ -47,7 +47,9 @@ Lifecycle:
 
 | Request | Purpose |
 |---|---|
-| `vault.unlock`, `vault.lock` | Session keys |
+| `storage.unlock` | Returns the `app.db` key, and never a vault key. The key is created only when the app says there is no `app.db` yet; if it is missing for an existing database, the answer is `KEY_UNAVAILABLE` |
+| `user.create_key` | Generates a user's key pair, protected by the password and by a secret in the OS key store |
+| `vault.unlock`, `vault.lock` | Session keys. A wrong password is `NOT_AUTHENTICATED`; unlocking again is how the app reauthenticates |
 | `case.create_key`, `case.grant`, `case.restore`, `case.revoke` | Case key wrapping |
 | `ingest.start`, `ingest.cancel` | Import or acquisition, with a grant |
 | `object.verify`, `object.commit` | Rehash; confirm that `case.db` recorded the seal |
@@ -59,7 +61,7 @@ Lifecycle:
 
 **Backpressure:** each stream has a window of 64 unacknowledged events; the sender blocks when it is full. The receiver answers with `ack`, which confirms every event of that `correlationId` up to `sequence`. Heartbeats need no `ack` and do not count. Progress events may be coalesced, outcomes may not.
 
-**Idempotency:** repeating a `requestId` with the same content returns the original response; with other content it is a protocol violation. The broker remembers the last 256 responses, up to 8 MiB in total. Responses with secrets, such as `vault.unlock`, must not be kept there; DF-005.1 decides how they are handled.
+**Idempotency:** repeating a `requestId` with the same content returns the original response; with other content it is a protocol violation. The broker remembers the last 256 responses, up to 8 MiB in total. `storage.unlock`, `user.create_key` and `vault.unlock` carry secrets and are never remembered: a repetition is executed again. For the first and the last this gives the same result; `user.create_key` changes no state in the broker, so the app simply keeps the last answer.
 
 ## 4. Execution grant
 

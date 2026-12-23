@@ -409,3 +409,14 @@ proptest! {
         prop_assert!(read_frame(&mut input).unwrap().is_none());
     }
 }
+
+#[test]
+fn secrets_never_appear_in_debug_output() {
+    let request: protocol::VaultUnlockRequest = serde_json::from_value(json!({
+        "userId": ID, "keyVersion": 1, "password": "palavra-passe",
+        "key": {"publicKey": "00", "wrappedPrivateKey": "00", "kdfParams": "x"}
+    }))
+    .unwrap();
+    assert_eq!(request.password.expose(), "palavra-passe");
+    assert!(!format!("{request:?}").contains("palavra-passe"));
+}
