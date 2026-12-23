@@ -1,5 +1,6 @@
 //! Comandos da interface, o que devolvem e quando podem correr.
 
+use domain_cases::CaseStatus;
 use domain_identity::Role;
 use protocol::{ErrorCode, Secret};
 use serde::{Deserialize, Serialize};
@@ -25,6 +26,10 @@ pub enum Command {
     GetRecoveryKey,
     CreateRecoveryKey,
     TestRecoveryKey(TestRecoveryKeyInput),
+    ListCases,
+    CreateCase(CreateCaseInput),
+    GetCase(CaseInput),
+    ListCustody(CaseInput),
 }
 
 /// Primeira conta, sempre de administrador.
@@ -110,6 +115,26 @@ pub struct TestRecoveryKeyInput {
     pub code: Secret,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CreateCaseInput {
+    pub reference: String,
+    pub title: String,
+    pub classification: String,
+    /// Vazio se não houver.
+    pub process_number: String,
+    /// Quem cria é sempre o primeiro membro.
+    pub second_member_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CaseInput {
+    pub case_id: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionState {
     None,
@@ -124,8 +149,8 @@ impl Command {
     /// tabela de permissões). Sem `_`, para que um comando novo não compile sem ser classificado.
     pub(crate) fn check(&self, session: SessionState) -> Result<(), CommandError> {
         let active = matches!(session, SessionState::Active(_));
-        let only = |role| match session {
-            SessionState::Active(own) if own != role => Err(CommandErrorCode::Forbidden),
+        let only = |roles: &[Role]| match session {
+            SessionState::Active(own) if !roles.contains(&own) => Err(CommandErrorCode::Forbidden),
             _ => Ok(active),
         };
         let allowed = match self {
@@ -136,9 +161,23 @@ impl Command {
             Self::Logout => session != SessionState::None,
             Self::Reauthenticate(_) => active || session == SessionState::Locked,
             Self::SetPassword(_) => session == SessionState::PasswordRequired,
-            Self::Lock | Self::ListUsers | Self::VerifyUserKey(_) | Self::GetRecoveryKey => active,
-            Self::CreateUser(_) | Self::SetUserRole(_) | Self::DisableUser(_) => only(Role::Admin)?,
-            Self::CreateRecoveryKey | Self::TestRecoveryKey(_) => only(Role::LabManager)?,
+            Self::Lock
+            | Self::ListUsers
+            | Self::VerifyUserKey(_)
+            | Self::GetRecoveryKey
+            | Self::ListCases => active,
+            Self::CreateUser(_) | Self::SetUserRole(_) | Self::DisableUser(_) => {
+                only(&[Role::Admin])?
+            }
+            Self::CreateRecoveryKey | Self::TestRecoveryKey(_) => only(&[Role::LabManager])?,
+            Self::CreateCase(_) => only(&[Role::Operator, Role::LabManager])?,
+            // A pertença ao caso é verificada a seguir, pela cópia da chave.
+            Self::GetCase(_) | Self::ListCustody(_) => only(&[
+                Role::Operator,
+                Role::Examiner,
+                Role::LabManager,
+                Role::Reviewer,
+            ])?,
         };
         if allowed {
             return Ok(());
@@ -162,6 +201,10 @@ pub enum Reply {
     UserCreated(UserCreated),
     RecoveryKey(Option<RecoveryKeyStatus>),
     RecoveryKeyCreated(RecoveryKeyCreated),
+    Cases(Vec<CaseSummary>),
+    CaseCreated(CaseCreated),
+    Case(CaseView),
+    Custody(CustodyView),
     /// Feito, sem mais nada a dizer.
     Done,
 }
@@ -280,6 +323,112 @@ pub struct RecoveryKeyCreated {
     pub code: Secret,
 }
 
+/// Um caso na lista.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CaseSummary {
+    pub id: String,
+    /// Neutro: visível a quem não é membro.
+    pub number: String,
+    #[cfg_attr(test, ts(type = "CaseStatus"))]
+    pub status: CaseStatus,
+    /// `None` para o administrador, ou se o caso não se conseguir abrir.
+    pub header: Option<CaseHeader>,
+}
+
+/// O que identifica um caso para os seus membros.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CaseHeader {
+    pub reference: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CaseCreated {
+    pub id: String,
+    pub number: String,
+}
+
+/// Um caso, como os membros o veem.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CaseView {
+    pub id: String,
+    pub number: String,
+    #[cfg_attr(test, ts(type = "CaseStatus"))]
+    pub status: CaseStatus,
+    pub reference: String,
+    pub title: String,
+    pub classification: String,
+    pub process_number: Option<String>,
+    /// RFC 3339, em UTC.
+    pub created_at: String,
+    pub members: Vec<CaseMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CaseMember {
+    /// Nome da pessoa e, entre parênteses, o nome de utilizador.
+    pub name: String,
+    #[cfg_attr(test, ts(type = "Role"))]
+    pub role: Role,
+}
+
+/// A custódia de um caso.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CustodyView {
+    pub events: Vec<CustodyEntry>,
+    /// Primeiro ponto em que a cadeia não bate certo. `None` não prova que não faltem os últimos.
+    pub broken: Option<CustodyBreak>,
+}
+
+/// Um evento. Se tiver sido alterado, pode faltar qualquer campo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CustodyEntry {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub seq: i64,
+    pub action: Option<String>,
+    pub actor: Option<String>,
+    pub occurred_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CustodyBreak {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub seq: i64,
+    pub kind: BreakKind,
+}
+
+/// O que há de errado no evento.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum BreakKind {
+    Missing,
+    Inserted,
+    Altered,
+    Unlinked,
+}
+
+impl From<domain_custody::BreakKind> for BreakKind {
+    fn from(kind: domain_custody::BreakKind) -> Self {
+        match kind {
+            domain_custody::BreakKind::Missing => Self::Missing,
+            domain_custody::BreakKind::Inserted => Self::Inserted,
+            domain_custody::BreakKind::Altered => Self::Altered,
+            domain_custody::BreakKind::Unlinked => Self::Unlinked,
+        }
+    }
+}
+
 /// Porque um comando falhou. A interface traduz o código; nunca há texto livre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -331,6 +480,20 @@ pub enum CommandErrorCode {
     RecoveryKeyChanged,
     /// O código escrito não é o da chave de recuperação.
     RecoveryCodeWrong,
+    /// Não há chave de recuperação testada, e sem ela não se criam casos.
+    RecoveryKeyMissing,
+    /// Falta um texto obrigatório do caso, ou um deles não serve.
+    InvalidCaseDetails,
+    /// O segundo membro é quem cria o caso, um administrador, ou uma conta que não está ativa.
+    MemberNotEligible,
+    /// A chave do segundo membro está por verificar.
+    MemberNotVerified,
+    /// Nenhum dos dois membros é responsável de laboratório.
+    ManagerRequired,
+    /// O caso não existe, ou quem pergunta não é membro.
+    CaseNotFound,
+    /// A base ou a chave do caso está danificada.
+    CaseUnreadable,
     BrokerUnavailable,
     KeyUnavailable,
     AppInUse,

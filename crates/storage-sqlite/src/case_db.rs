@@ -1,0 +1,475 @@
+//! `case.db`: um caso, os seus membros e a cadeia de custódia.
+
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use domain_cases::CaseDetails;
+use domain_custody::{Break, BreakKind, Chain, Link, canonical};
+use rusqlite::{Connection, Row, Transaction, params};
+use serde_json::{Value, json};
+
+use crate::{
+    connection::{self, StorageError},
+    ledger,
+};
+
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/case/001.sql")];
+
+/// Pasta com uma pasta por caso.
+const CASES: &str = "cases";
+const FILE: &str = "case.db";
+
+/// Evento de custódia, ainda sem lugar na cadeia. O nome vai com ele: tem de se ler sem a `app.db`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustodyEvent {
+    pub id: String,
+    pub actor_id: String,
+    pub actor_name: String,
+    pub action: &'static str,
+    pub detail: Value,
+    /// RFC 3339, em UTC.
+    pub occurred_at: String,
+}
+
+/// O caso, como os membros o veem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseInfo {
+    pub number: String,
+    pub details: CaseDetails,
+    pub status: String,
+    pub created_at: String,
+}
+
+/// Um caso que ainda não existe.
+#[derive(Debug)]
+pub struct NewCaseFile<'a> {
+    pub id: &'a str,
+    pub number: &'a str,
+    pub details: &'a CaseDetails,
+    /// Utilizadores que são membros desde o início.
+    pub members: &'a [&'a str],
+}
+
+pub struct CaseDb {
+    connection: Connection,
+    chain: Chain,
+}
+
+impl CaseDb {
+    /// Cria a base de um caso com o seu primeiro evento, numa só transação. Se falhar, não fica
+    /// nada.
+    ///
+    /// # Errors
+    /// Se o caso já tiver uma pasta ou se o disco falhar.
+    pub fn create(
+        folder: &Path,
+        key: &str,
+        case: &NewCaseFile<'_>,
+        event: &CustodyEvent,
+    ) -> Result<(), StorageError> {
+        let home = home(folder, case.id);
+        fs::create_dir_all(folder.join(CASES)).map_err(io_error)?;
+        // `create_dir` recusa uma pasta que já exista: nunca se escreve por cima de um caso.
+        fs::create_dir(&home).map_err(io_error)?;
+        let created = Self::fill(&home, key, case, event)
+            .and_then(|()| make_durable(folder, &home).map_err(io_error));
+        if created.is_err() {
+            // Foi criada aqui e não chegou a ter nada. Se ficar, ninguém tem a chave dela.
+            let _ = fs::remove_dir_all(&home);
+        }
+        created
+    }
+
+    fn fill(
+        home: &Path,
+        key: &str,
+        case: &NewCaseFile<'_>,
+        event: &CustodyEvent,
+    ) -> Result<(), StorageError> {
+        let connection = connection::open(&home.join(FILE), key, true, MIGRATIONS)?;
+        let mut db = Self {
+            connection,
+            chain: Chain::custody(case.id),
+        };
+        db.write(event, |transaction| {
+            transaction.execute(
+                "INSERT INTO case_info (id, case_number, reference, process_number, title,
+                   classification, status, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'OPEN', ?7)",
+                params![
+                    case.id,
+                    case.number,
+                    case.details.reference,
+                    case.details.process_number,
+                    case.details.title,
+                    case.details.classification,
+                    event.occurred_at,
+                ],
+            )?;
+            for member in case.members {
+                transaction.execute(
+                    "INSERT INTO case_member (user_id, added_at) VALUES (?1, ?2)",
+                    [member, event.occurred_at.as_str()],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Abre a base de um caso com a chave que o broker deu. Nunca a cria.
+    ///
+    /// # Errors
+    /// [`StorageError::Unreadable`] se a chave não servir ou se o ficheiro faltar; ou se a base for
+    /// mais recente do que o produto ou se o disco falhar.
+    pub fn open(folder: &Path, case_id: &str, key: &str) -> Result<Self, StorageError> {
+        let path = home(folder, case_id).join(FILE);
+        // Quem pede sabe que o caso existe: um ficheiro em falta é uma perda, e não falta de espaço.
+        if !path.try_exists().map_err(io_error)? {
+            return Err(StorageError::Unreadable);
+        }
+        Ok(Self {
+            connection: connection::open(&path, key, false, MIGRATIONS)?,
+            chain: Chain::custody(case_id),
+        })
+    }
+
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn info(&self) -> Result<CaseInfo, StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT case_number, reference, title, classification, process_number, status,
+                    created_at
+             FROM case_info",
+            [],
+            |row| {
+                Ok(CaseInfo {
+                    number: row.get(0)?,
+                    details: CaseDetails {
+                        reference: row.get(1)?,
+                        title: row.get(2)?,
+                        classification: row.get(3)?,
+                        process_number: row.get(4)?,
+                    },
+                    status: row.get(5)?,
+                    created_at: row.get(6)?,
+                })
+            },
+        )?)
+    }
+
+    /// Identificadores de quem consta como membro.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn members(&self) -> Result<Vec<String>, StorageError> {
+        let mut query = self
+            .connection
+            .prepare("SELECT user_id FROM case_member ORDER BY added_at, user_id")?;
+        let members = query
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(members)
+    }
+
+    /// Eventos de custódia, por ordem, e o primeiro ponto em que a cadeia se parte.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    // ponytail: lê tudo para a memória; passar a ler por partes se um caso tiver muitos eventos.
+    pub fn custody(&self) -> Result<(Vec<Link>, Result<(), Break>), StorageError> {
+        let mut query = self.connection.prepare(
+            "SELECT seq, payload_jcs, prev_hash, event_hash FROM custody_event ORDER BY seq",
+        )?;
+        let events: Vec<Link> = query.query_map([], read_link)?.collect::<Result<_, _>>()?;
+        let intact = if events.is_empty() {
+            // Um caso começa sempre com o evento da sua criação.
+            Err(Break {
+                seq: 1,
+                kind: BreakKind::Missing,
+            })
+        } else {
+            self.chain.verify(events.iter().cloned())
+        };
+        Ok((events, intact))
+    }
+
+    /// Única escrita no caso: o estado muda na mesma transação que o seu evento.
+    fn write(
+        &mut self,
+        event: &CustodyEvent,
+        change: impl FnOnce(&Transaction<'_>) -> Result<(), StorageError>,
+    ) -> Result<(), StorageError> {
+        let chain = &self.chain;
+        ledger::write(&mut self.connection, |transaction| {
+            change(transaction)?;
+            append(transaction, chain, event)
+        })
+    }
+}
+
+fn home(folder: &Path, case_id: &str) -> PathBuf {
+    folder.join(CASES).join(case_id)
+}
+
+fn io_error(error: io::Error) -> StorageError {
+    if error.kind() == io::ErrorKind::StorageFull {
+        StorageError::Full
+    } else {
+        StorageError::Failed(None)
+    }
+}
+
+/// Sem isto, uma falha de energia podia apagar a pasta de um caso que a `app.db` já conhece.
+/// O SQLite já o faz para a pasta onde escreve.
+fn make_durable(folder: &Path, home: &Path) -> io::Result<()> {
+    // Em Windows não se pode sincronizar uma pasta; o NTFS regista a criação no seu diário.
+    if cfg!(unix) {
+        for path in [home, &folder.join(CASES), folder] {
+            fs::File::open(path)?.sync_all()?;
+        }
+    }
+    Ok(())
+}
+
+fn append(
+    transaction: &Transaction<'_>,
+    chain: &Chain,
+    event: &CustodyEvent,
+) -> Result<(), StorageError> {
+    let (seq, prev_hash) = ledger::next(transaction, "custody_event")?;
+    let payload = json!({
+        "id": event.id,
+        "action": event.action,
+        "actorId": event.actor_id,
+        "actorName": event.actor_name,
+        "occurredAt": event.occurred_at,
+        "detail": event.detail,
+    });
+    let not_canonical = |_| StorageError::Failed(None);
+    let event_hash = chain
+        .hash(seq, &payload, &prev_hash)
+        .map_err(not_canonical)?;
+    transaction.execute(
+        "INSERT INTO custody_event (seq, payload_jcs, prev_hash, event_hash)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            seq,
+            canonical(&payload).map_err(not_canonical)?,
+            prev_hash,
+            event_hash
+        ],
+    )?;
+    Ok(())
+}
+
+fn read_link(row: &Row<'_>) -> rusqlite::Result<Link> {
+    Ok(Link {
+        seq: row.get(0)?,
+        payload: ledger::read_payload(row.get(1)?),
+        prev_hash: row.get(2)?,
+        event_hash: row.get(3)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    const CASE: &str = "0194f2c0-7a8a-7b00-a000-00000000000c";
+
+    fn event(id: &str) -> CustodyEvent {
+        CustodyEvent {
+            id: id.to_owned(),
+            actor_id: "ana".to_owned(),
+            actor_name: "Ana Sitoe".to_owned(),
+            action: "CASE_CREATED",
+            detail: json!({"b": 1, "a": "x"}),
+            occurred_at: "2026-12-23T09:30:00Z".to_owned(),
+        }
+    }
+
+    fn create(folder: &Path, event: &CustodyEvent, members: &[&str]) -> Result<(), StorageError> {
+        let details =
+            CaseDetails::parse("Referência marcada", "Título", "Interno", "12/2026").unwrap();
+        let case = NewCaseFile {
+            id: CASE,
+            number: "FS-2026-0001",
+            details: &details,
+            members,
+        };
+        CaseDb::create(folder, KEY, &case, event)
+    }
+
+    fn database() -> (tempfile::TempDir, CaseDb) {
+        let folder = tempfile::tempdir().unwrap();
+        create(folder.path(), &event("1"), &["ana", "rui"]).unwrap();
+        let db = CaseDb::open(folder.path(), CASE, KEY).unwrap();
+        (folder, db)
+    }
+
+    #[test]
+    fn a_new_case_has_its_members_and_its_first_event() {
+        let (folder, db) = database();
+        let info = db.info().unwrap();
+        assert_eq!(info.number, "FS-2026-0001");
+        assert_eq!(info.details.reference, "Referência marcada");
+        assert_eq!(info.details.title, "Título");
+        assert_eq!(info.details.classification, "Interno");
+        assert_eq!(info.details.process_number.as_deref(), Some("12/2026"));
+        assert_eq!(info.status, "OPEN");
+        assert_eq!(info.created_at, "2026-12-23T09:30:00Z");
+        assert_eq!(db.members().unwrap(), ["ana", "rui"]);
+
+        let (events, intact) = db.custody().unwrap();
+        assert_eq!(intact, Ok(()));
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            events[0].payload,
+            json!({
+                "id": "1", "action": "CASE_CREATED", "actorId": "ana", "actorName": "Ana Sitoe",
+                "occurredAt": "2026-12-23T09:30:00Z", "detail": {"a": "x", "b": 1},
+            })
+        );
+        // O hash é o do caso: a mesma cadeia noutro caso não vale.
+        assert!(Chain::custody("outro").verify(events).is_err());
+
+        // Um caso nunca é escrito por cima de outro.
+        drop(db);
+        assert!(create(folder.path(), &event("2"), &["eva"]).is_err());
+        let db = CaseDb::open(folder.path(), CASE, KEY).unwrap();
+        assert_eq!(db.members().unwrap(), ["ana", "rui"]);
+    }
+
+    #[test]
+    fn a_case_that_fails_to_be_created_leaves_nothing() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut unusable = event("1");
+        unusable.detail = json!(1.5);
+        assert!(create(folder.path(), &unusable, &["ana"]).is_err());
+        assert!(!home(folder.path(), CASE).exists());
+        // Um membro repetido falha depois de já haver escritas.
+        assert!(create(folder.path(), &event("1"), &["ana", "ana"]).is_err());
+        assert!(!home(folder.path(), CASE).exists());
+        create(folder.path(), &event("1"), &["ana"]).unwrap();
+    }
+
+    #[test]
+    fn state_and_event_are_kept_together() {
+        let (_folder, mut db) = database();
+        let close = |transaction: &Transaction<'_>| {
+            transaction.execute("UPDATE case_info SET status = 'CLOSED'", [])?;
+            Ok(())
+        };
+        // O mesmo identificador de evento é recusado, e a mudança vai com ele.
+        assert!(db.write(&event("1"), close).is_err());
+        assert_eq!(db.info().unwrap().status, "OPEN");
+        assert!(
+            db.write(&event("2"), |_| Err(StorageError::Conflict))
+                .is_err()
+        );
+        assert_eq!(db.custody().unwrap().0.len(), 1);
+        db.write(&event("2"), close).unwrap();
+        assert_eq!(db.info().unwrap().status, "CLOSED");
+        assert_eq!(db.custody().unwrap().0.len(), 2);
+    }
+
+    #[test]
+    fn only_the_case_key_opens_it_and_nothing_is_in_clear() {
+        let (folder, db) = database();
+        let wrong = KEY.replace('0', "f");
+        let refused = CaseDb::open(folder.path(), CASE, &wrong).err();
+        assert_eq!(refused, Some(StorageError::Unreadable));
+        assert!(CaseDb::open(folder.path(), "outro", KEY).is_err());
+        assert!(!home(folder.path(), "outro").exists());
+
+        let check = || {
+            for entry in fs::read_dir(home(folder.path(), CASE)).unwrap() {
+                let bytes = fs::read(entry.unwrap().path()).unwrap();
+                for text in ["marcada", "Ana Sitoe", "CASE_CREATED", "SQLite format"] {
+                    let text = text.as_bytes();
+                    assert!(!bytes.windows(text.len()).any(|window| window == text));
+                }
+            }
+        };
+        check();
+        drop(db);
+        check();
+    }
+
+    #[test]
+    fn custody_can_only_be_appended() {
+        let (_folder, db) = database();
+        for change in [
+            "UPDATE custody_event SET payload_jcs = replace(payload_jcs, 'Ana', 'Eva')",
+            "DELETE FROM custody_event",
+            "INSERT INTO custody_event (seq, payload_jcs, prev_hash, event_hash)
+               SELECT 3, '{\"id\":\"2\"}', event_hash, 'x' FROM custody_event",
+            "INSERT INTO custody_event (seq, payload_jcs, prev_hash, event_hash)
+               VALUES (2, '{\"id\":\"2\"}', 'outro', 'x')",
+            "INSERT OR REPLACE INTO custody_event (seq, payload_jcs, prev_hash, event_hash)
+               SELECT 2, '{\"id\":\"1\"}', event_hash, 'x' FROM custody_event",
+        ] {
+            assert!(db.connection.execute_batch(change).is_err(), "{change}");
+        }
+        // Com o número e o anterior certos, entra: a prova está no hash, não nos triggers.
+        db.connection
+            .execute_batch(
+                "INSERT INTO custody_event (seq, payload_jcs, prev_hash, event_hash)
+                   SELECT 2, '{\"id\":\"2\"}', event_hash, 'x' FROM custody_event",
+            )
+            .unwrap();
+        let broken = db.custody().unwrap().1.unwrap_err();
+        assert_eq!((broken.seq, broken.kind), (2, BreakKind::Altered));
+    }
+
+    /// CUST-001, por quem consegue escrever na base e retirar os triggers.
+    #[test]
+    fn tampering_is_located() {
+        let tamper = |change: &str| {
+            let (_folder, mut db) = database();
+            for id in ["2", "3"] {
+                db.write(&event(id), |_| Ok(())).unwrap();
+            }
+            db.connection
+                .execute_batch(
+                    "DROP TRIGGER custody_event_no_update; DROP TRIGGER custody_event_no_delete;
+                     DROP TRIGGER custody_event_chain;",
+                )
+                .unwrap();
+            db.connection.execute_batch(change).unwrap();
+            let (_, intact) = db.custody().unwrap();
+            intact.map_err(|found| (found.seq, found.kind))
+        };
+        let altered = Err((2, BreakKind::Altered));
+        assert_eq!(tamper(""), Ok(()));
+        for change in [
+            "payload_jcs = replace(payload_jcs, 'Ana', 'Eva')",
+            "payload_jcs = replace(payload_jcs, ':', ': ')",
+            "payload_jcs = json_remove(payload_jcs, '$.detail')",
+            "prev_hash = event_hash",
+            "event_hash = prev_hash",
+        ] {
+            let change = format!("UPDATE custody_event SET {change} WHERE seq = 2");
+            assert_eq!(tamper(&change), altered, "{change}");
+        }
+        assert_eq!(
+            tamper("DELETE FROM custody_event"),
+            Err((1, BreakKind::Missing))
+        );
+        assert_eq!(
+            tamper("DELETE FROM custody_event WHERE seq = 2"),
+            Err((2, BreakKind::Missing))
+        );
+        assert_eq!(
+            tamper(
+                "INSERT INTO custody_event (seq, payload_jcs, prev_hash, event_hash)
+                   SELECT 0, '{\"id\":\"x\"}', prev_hash, event_hash FROM custody_event
+                     WHERE seq = 1"
+            ),
+            Err((0, BreakKind::Inserted))
+        );
+    }
+}

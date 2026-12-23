@@ -65,7 +65,11 @@ mod action {
     pub const RECOVERY_KEY_CREATED: &str = "RECOVERY_KEY_CREATED";
     pub const RECOVERY_KEY_TESTED: &str = "RECOVERY_KEY_TESTED";
     pub const RECOVERY_KEY_TEST_FAILED: &str = "RECOVERY_KEY_TEST_FAILED";
+    /// Também na custódia do caso.
+    pub const CASE_CREATED: &str = "CASE_CREATED";
 }
+
+mod cases;
 
 /// Para que se está a confirmar uma palavra-passe. Decide o que fica na auditoria se falhar.
 #[derive(Clone, Copy)]
@@ -218,6 +222,16 @@ impl Core {
                 ));
             }
             Command::TestRecoveryKey(input) => self.test_recovery_key(&mut work, input)?,
+            Command::ListCases => return Ok(Reply::Cases(self.cases(&mut work)?)),
+            Command::CreateCase(input) => {
+                return Ok(Reply::CaseCreated(self.create_case(&mut work, &input)?));
+            }
+            Command::GetCase(input) => {
+                return Ok(Reply::Case(self.case(&mut work, &input.case_id)?));
+            }
+            Command::ListCustody(input) => {
+                return Ok(Reply::Custody(self.custody(&mut work, &input.case_id)?));
+            }
         }
         Ok(Reply::Done)
     }

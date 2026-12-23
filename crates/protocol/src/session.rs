@@ -26,6 +26,10 @@ pub const USER_CHECK_PASSWORD: &str = "user.check_password";
 pub const RECOVERY_CREATE_KEY: &str = "recovery.create_key";
 /// Confirma que um código é o da chave de recuperação.
 pub const RECOVERY_CHECK_KEY: &str = "recovery.check_key";
+/// Gera a chave de um caso, cifrada para cada destinatário.
+pub const CASE_CREATE_KEY: &str = "case.create_key";
+/// Abre a cópia do utilizador com a sessão aberta, para ler a `case.db`.
+pub const CASE_OPEN: &str = "case.open";
 
 /// Pedidos cuja resposta ou conteúdo tem segredos: nunca entram na `ResponseCache`.
 #[must_use]
@@ -40,6 +44,8 @@ pub fn carries_secrets(message_type: &str) -> bool {
             | VAULT_CHECK
             | RECOVERY_CREATE_KEY
             | RECOVERY_CHECK_KEY
+            | CASE_CREATE_KEY
+            | CASE_OPEN
     )
 }
 
@@ -158,4 +164,47 @@ pub struct CreateRecoveryKeyResponse {
 pub struct CheckRecoveryKeyRequest {
     pub public_key: String,
     pub code: Secret,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateCaseKeyRequest {
+    pub case_id: Id,
+    /// Os membros e a chave de recuperação, já escolhidos pela aplicação.
+    pub recipients: Vec<CaseKeyRecipient>,
+}
+
+/// Quem recebe uma cópia da chave de um caso.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CaseKeyRecipient {
+    /// Utilizador ou chave de recuperação.
+    pub id: Id,
+    pub key_version: u32,
+    pub public_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCaseKeyResponse {
+    /// Chave da `case.db`, em hexadecimal minúsculo. A chave do caso nunca sai do broker.
+    pub database_key: Secret,
+    /// Uma cópia cifrada por destinatário, pela mesma ordem. Opacas para a aplicação.
+    pub wrapped_keys: Vec<String>,
+}
+
+/// Sem sessão aberta, a resposta é `NOT_AUTHENTICATED`; se a cópia não for do utilizador que a
+/// abriu, `INTEGRITY_CHECK_FAILED`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenCaseRequest {
+    pub case_id: Id,
+    pub case_key_version: u32,
+    pub wrapped_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCaseResponse {
+    pub database_key: Secret,
 }

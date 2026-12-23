@@ -276,6 +276,7 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
   - no início, antes de haver uma pessoa verificada;
   - mais tarde, se só tiverem a chave verificada pessoas da cadeia que criou a conta;
   - se forem desativadas todas as contas verificadas que o podiam fazer.
+- Também resta o engano: uma pessoa verificada pode confirmar, de boa-fé, uma segunda conta de um administrador. O programa não sabe que duas contas são da mesma pessoa.
 - Uma conta falsa verificada nessas condições continua verificada e pode verificar outras. Tudo fica na auditoria e à vista na lista.
 
 **Alternativas.**

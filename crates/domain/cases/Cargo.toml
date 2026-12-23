@@ -3,3 +3,7 @@ name = "domain-cases"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+domain-identity = { path = "../identity" }
+serde = { version = "1.0.230", features = ["derive"] }

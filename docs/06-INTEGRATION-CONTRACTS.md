@@ -40,7 +40,7 @@ Transport: child process stdin/stdout, NDJSON, one UTF-8 object per line, at mos
 Lifecycle:
 1. The app launches the broker by absolute path, after checking it against the signed component manifest.
 2. The app sends `hello` with its product version and a random nonce; the broker answers with its own and repeats the app's nonce. Any other message before it, or an invalid message at any time, closes the channel.
-3. `vault.unlock` carries the password once. Argon2id runs in the broker, which returns the per-case database keys (from DF-005.2), never vault keys.
+3. `vault.unlock` carries the password once. Argon2id runs in the broker, which keeps the user's private key open until `vault.lock`. The answer carries no keys: each case is opened when needed with `case.open`, which returns the key of its `case.db`, never a vault key.
 4. The broker emits `heartbeat` every 5 s. After 3 misses the app treats it as dead. The heartbeat goes one way only: the broker learns of the app's death from EOF.
 5. On broker death, running sessions become `INTERRUPTED` and the app records the event before restarting it, at most 3 times per minute. Until `app.db` exists (DF-005.1) the record is a line on stderr.
 6. On app death the broker sees EOF, cancels workers, completes or rolls back the current journal step and exits.
@@ -53,7 +53,9 @@ Lifecycle:
 | `vault.check` | Checks another user's password without changing the open key. Used by the person who verifies a key in its owner's session |
 | `user.issue_password`, `user.check_password` | Generates a temporary password with its Argon2id verifier; checks one. Neither opens nor creates a key |
 | `recovery.create_key`, `recovery.check_key` | Generates the recovery key and returns its public key and code; checks a code against the public key. The broker keeps neither |
-| `case.create_key`, `case.grant`, `case.restore`, `case.revoke` | Case key wrapping |
+| `case.create_key` | Generates a case key and wraps one copy per recipient, members and recovery key, with HPKE. Returns the copies, in the same order, and the key of `case.db`; the case key never leaves the broker |
+| `case.open` | Unwraps the session user's copy and returns the key of `case.db`. `NOT_AUTHENTICATED` without an open session key; `INTEGRITY_CHECK_FAILED` if the copy is for another case, version or person, or was changed |
+| `case.grant`, `case.restore`, `case.revoke` | Case key wrapping, from the slices that change members |
 | `ingest.start`, `ingest.cancel` | Import or acquisition, with a grant |
 | `object.verify`, `object.commit` | Rehash; confirm that `case.db` recorded the seal |
 | `parse.start`, `parse.cancel` | Parser job |

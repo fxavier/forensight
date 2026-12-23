@@ -2,8 +2,14 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type {
   BootstrapInput,
+  CaseCreated,
+  CaseInput,
+  CaseSummary,
+  CaseView,
   CommandError,
+  CreateCaseInput,
   CreateUserInput,
+  CustodyView,
   DisableUserInput,
   LoginInput,
   ReauthenticateInput,
@@ -34,6 +40,10 @@ export interface Commands {
   get_recovery_key: [undefined, RecoveryKeyStatus | null];
   create_recovery_key: [undefined, RecoveryKeyCreated];
   test_recovery_key: [TestRecoveryKeyInput, null];
+  list_cases: [undefined, CaseSummary[]];
+  create_case: [CreateCaseInput, CaseCreated];
+  get_case: [CaseInput, CaseView];
+  list_custody: [CaseInput, CustodyView];
 }
 
 /**

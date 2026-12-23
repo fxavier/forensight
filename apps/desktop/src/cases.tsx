@@ -1,0 +1,356 @@
+import { useCallback, useEffect, useId, useState } from "react";
+
+import { CredentialsForm, TextField, focus } from "./form";
+import type {
+  CaseSummary,
+  CaseView,
+  CustodyView,
+  Role,
+  SessionStatus,
+  UserSummary,
+} from "./generated";
+import { messages } from "./messages";
+import type { Run } from "./run";
+
+const text = messages.cases;
+
+/** O que é preciso saber antes de mostrar o formulário. */
+interface Preparation {
+  /** Quem gerou a chave que também vai abrir o caso, ou porque ainda não se pode criar nenhum. */
+  recovery: string;
+  allowed: boolean;
+  candidates: UserSummary[];
+}
+
+/** Quem pode ser o segundo membro. O comando volta a confirmar tudo. */
+function candidatesFor(session: SessionStatus, users: UserSummary[]) {
+  return users.filter(
+    (user) =>
+      user.enabled &&
+      user.key?.verified &&
+      user.key.code !== session.key?.code &&
+      user.role !== "ADMIN" &&
+      (session.role === "LAB_MANAGER" || user.role === "LAB_MANAGER"),
+  );
+}
+
+function CreateCaseForm(props: {
+  preparation: Preparation;
+  onCancel: () => void;
+  onValues: (values: Map<string, string>) => Promise<string | null>;
+}) {
+  const id = useId();
+  const { recovery, candidates } = props.preparation;
+  return (
+    <CredentialsForm
+      title={text.create}
+      submit={text.create}
+      onValues={props.onValues}
+    >
+      <p>{recovery}</p>
+      <TextField
+        name="reference"
+        label={text.reference}
+        hint={text.referenceHint}
+        autoFocus
+      />
+      <TextField name="title" label={text.description} />
+      <TextField
+        name="classification"
+        label={text.classification}
+        hint={text.classificationHint}
+      />
+      <TextField name="processNumber" label={text.processNumberOptional} />
+      <div className="field">
+        <label htmlFor={id}>{text.secondMember}</label>
+        <select id={id} name="secondMemberId" aria-describedby={`${id}-hint`}>
+          {/* Sem ninguém já escolhido: um descuido daria o caso à pessoa errada. */}
+          <option value="">{text.choose}</option>
+          {candidates.map((user) => (
+            <option key={user.id} value={user.id}>
+              {`${user.displayName} (${user.username}), ${messages.roles[user.role]}`}
+            </option>
+          ))}
+        </select>
+        <small id={`${id}-hint`}>{text.secondMemberHint}</small>
+      </div>
+      <button type="button" onClick={props.onCancel}>
+        {messages.users.cancel}
+      </button>
+    </CredentialsForm>
+  );
+}
+
+function CaseDetails(props: {
+  view: CaseView;
+  custody: CustodyView;
+  onClose: () => void;
+}) {
+  const { view, custody } = props;
+  const facts: [string, string][] = [
+    [text.reference, view.reference],
+    [text.description, view.title],
+    [text.classification, view.classification],
+    [text.processNumber, view.processNumber ?? text.none],
+    [text.status, text.statuses[view.status]],
+    [text.createdAt, messages.dateTime(view.createdAt)],
+    [
+      text.members,
+      view.members
+        .map((member) => `${member.name}, ${messages.roles[member.role]}`)
+        .join("; "),
+    ],
+  ];
+  return (
+    <section className="panel">
+      <h4 tabIndex={-1} ref={focus}>
+        {text.title(view.number)}
+      </h4>
+      <dl>
+        {facts.map(([name, value]) => (
+          <div key={name}>
+            <dt>{name}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <h5>{text.custody}</h5>
+      {custody.broken ? (
+        <p role="alert">
+          {text.broken[custody.broken.kind](custody.broken.seq)}
+        </p>
+      ) : (
+        <p>{text.intact(custody.events.length)}</p>
+      )}
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">{text.event}</th>
+            <th scope="col">{text.when}</th>
+            <th scope="col">{text.who}</th>
+            <th scope="col">{text.what}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {custody.events.map((event) => (
+            <tr key={event.seq}>
+              <th scope="row">{event.seq}</th>
+              <td>
+                {event.occurredAt === null
+                  ? text.unknown
+                  : messages.dateTime(event.occurredAt)}
+              </td>
+              <td>{event.actor ?? text.unknown}</td>
+              <td>{text.action(event.action)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <button type="button" onClick={props.onClose}>
+        {text.close}
+      </button>
+    </section>
+  );
+}
+
+const CREATORS: Role[] = ["OPERATOR", "LAB_MANAGER"];
+
+export function CasesPanel({
+  session,
+  run,
+}: {
+  session: SessionStatus;
+  run: Run;
+}) {
+  const [cases, setCases] = useState<CaseSummary[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [preparation, setPreparation] = useState<Preparation | null>(null);
+  const [opened, setOpened] = useState<{
+    view: CaseView;
+    custody: CustodyView;
+  } | null>(null);
+  const isAdmin = session.role === "ADMIN";
+
+  const load = useCallback(
+    () => run("list_cases", undefined, setCases),
+    [run],
+  );
+  useEffect(() => {
+    void load().then(setError);
+  }, [load]);
+
+  /** Um botão de cada vez; o erro de um não fica depois do seguinte. */
+  const execute = async (work: () => Promise<string | null>) => {
+    if (busy) return;
+    setError(null);
+    setBusy(true);
+    const failure = await work();
+    setBusy(false);
+    setError(failure);
+  };
+
+  const open = async (caseId: string) => {
+    let view: CaseView | undefined;
+    return (
+      (await run("get_case", { caseId }, (reply) => {
+        view = reply;
+      })) ??
+      (await run("list_custody", { caseId }, (custody) => {
+        if (view) setOpened({ view, custody });
+      }))
+    );
+  };
+
+  // Lido na altura: a chave de recuperação ou a lista podem ter mudado nos outros painéis.
+  const prepare = async () => {
+    let next: Preparation = {
+      recovery: messages.recovery.missing,
+      allowed: false,
+      candidates: [],
+    };
+    const failure =
+      (await run("get_recovery_key", undefined, (key) => {
+        if (!key) return;
+        next = {
+          ...next,
+          recovery: key.testedAt
+            ? text.recovery(key.createdBy, key.createdAt)
+            : messages.recovery.untested,
+          allowed: key.testedAt !== null,
+        };
+      })) ??
+      (await run("list_users", undefined, (users) => {
+        next = { ...next, candidates: candidatesFor(session, users) };
+      }));
+    if (failure === null) setPreparation(next);
+    return failure;
+  };
+
+  const create = async (values: Map<string, string>) => {
+    const value = (name: string) => values.get(name) ?? "";
+    if (value("secondMemberId") === "") return text.choose;
+    let id = "";
+    const failure = await run(
+      "create_case",
+      {
+        reference: value("reference"),
+        title: value("title"),
+        classification: value("classification"),
+        processNumber: value("processNumber"),
+        secondMemberId: value("secondMemberId"),
+      },
+      (reply) => {
+        id = reply.id;
+      },
+    );
+    if (failure !== null) return failure;
+    // O caso já existe: o que falhar a partir daqui não pode parecer uma criação falhada.
+    setPreparation(null);
+    // Sem passar por `execute`, que não faria nada se outro botão estivesse a trabalhar.
+    setError((await load()) ?? (await open(id)));
+    return null;
+  };
+
+  return (
+    <section className="panel">
+      <h3>{text.heading}</h3>
+      {error !== null && <p role="alert">{error}</p>}
+      {cases?.length === 0 && <p>{isAdmin ? text.noneAdmin : text.empty}</p>}
+      {cases !== null && cases.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">{text.number}</th>
+              <th scope="col">{text.status}</th>
+              {!isAdmin && (
+                <>
+                  <th scope="col">{text.reference}</th>
+                  <th scope="col">{text.description}</th>
+                  <th scope="col">{text.open}</th>
+                </>
+              )}
+            </tr>
+          </thead>
+          <tbody>
+            {cases.map((item) => (
+              <tr key={item.id}>
+                <th scope="row">{item.number}</th>
+                <td>{text.statuses[item.status]}</td>
+                {!isAdmin && (
+                  <>
+                    <td>{item.header?.reference ?? text.unreadable}</td>
+                    <td>{item.header?.title}</td>
+                    <td>
+                      <button
+                        type="button"
+                        aria-label={`${text.open} ${item.number}`}
+                        aria-disabled={busy}
+                        onClick={() => {
+                          void execute(() => open(item.id));
+                        }}
+                      >
+                        {text.open}
+                      </button>
+                    </td>
+                  </>
+                )}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <button
+        type="button"
+        aria-disabled={busy}
+        onClick={() => {
+          void execute(load);
+        }}
+      >
+        {text.refresh}
+      </button>
+      {opened && (
+        <CaseDetails
+          // Outro caso volta a receber o foco.
+          key={opened.view.id}
+          view={opened.view}
+          custody={opened.custody}
+          onClose={() => {
+            setOpened(null);
+          }}
+        />
+      )}
+      {CREATORS.includes(session.role) &&
+        (!session.key?.verified ? (
+          <p>{text.needsVerifiedKey}</p>
+        ) : preparation?.allowed && preparation.candidates.length > 0 ? (
+          <CreateCaseForm
+            preparation={preparation}
+            onCancel={() => {
+              setPreparation(null);
+            }}
+            onValues={create}
+          />
+        ) : (
+          <>
+            {preparation && (
+              <p role="status">
+                {preparation.allowed
+                  ? text.noCandidates
+                  : preparation.recovery}
+              </p>
+            )}
+            <button
+              type="button"
+              aria-disabled={busy}
+              onClick={() => {
+                void execute(prepare);
+              }}
+            >
+              {text.create}
+            </button>
+          </>
+        ))}
+    </section>
+  );
+}

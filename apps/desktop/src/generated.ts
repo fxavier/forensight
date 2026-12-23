@@ -34,7 +34,7 @@ key: KeyStatus | null, };
 
 export type AppStatus = { version: string, broker: BrokerState, storage: StorageState, session: SessionStatus | null, };
 
-export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
+export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
 
 export type CommandError = { code: CommandErrorCode, 
 /**
@@ -83,3 +83,55 @@ createdAt: string, testedAt: string | null, };
 export type RecoveryKeyCreated = { code: string, };
 
 export type TestRecoveryKeyInput = { code: string, };
+
+export type CaseStatus = "OPEN" | "CLOSED" | "ARCHIVED";
+
+export type CaseHeader = { reference: string, title: string, };
+
+export type CaseSummary = { id: string, 
+/**
+ * Neutro: visível a quem não é membro.
+ */
+number: string, status: CaseStatus, 
+/**
+ * `None` para o administrador, ou se o caso não se conseguir abrir.
+ */
+header: CaseHeader | null, };
+
+export type CreateCaseInput = { reference: string, title: string, classification: string, 
+/**
+ * Vazio se não houver.
+ */
+processNumber: string, 
+/**
+ * Quem cria é sempre o primeiro membro.
+ */
+secondMemberId: string, };
+
+export type CaseCreated = { id: string, number: string, };
+
+export type CaseInput = { caseId: string, };
+
+export type CaseMember = { 
+/**
+ * Nome da pessoa e, entre parênteses, o nome de utilizador.
+ */
+name: string, role: Role, };
+
+export type CaseView = { id: string, number: string, status: CaseStatus, reference: string, title: string, classification: string, processNumber: string | null, 
+/**
+ * RFC 3339, em UTC.
+ */
+createdAt: string, members: Array<CaseMember>, };
+
+export type CustodyEntry = { seq: number, action: string | null, actor: string | null, occurredAt: string | null, };
+
+export type BreakKind = "MISSING" | "INSERTED" | "ALTERED" | "UNLINKED";
+
+export type CustodyBreak = { seq: number, kind: BreakKind, };
+
+export type CustodyView = { events: Array<CustodyEntry>, 
+/**
+ * Primeiro ponto em que a cadeia não bate certo. `None` não prova que não faltem os últimos.
+ */
+broken: CustodyBreak | null, };

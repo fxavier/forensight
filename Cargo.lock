@@ -79,6 +79,8 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 name = "app-services"
 version = "0.1.0"
 dependencies = [
+ "domain-cases",
+ "domain-custody",
  "domain-identity",
  "protocol",
  "rusqlite",
@@ -854,6 +856,10 @@ version = "0.1.0"
 [[package]]
 name = "domain-cases"
 version = "0.1.0"
+dependencies = [
+ "domain-identity",
+ "serde",
+]
 
 [[package]]
 name = "domain-custody"
@@ -3409,6 +3415,7 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 name = "storage-sqlite"
 version = "0.1.0"
 dependencies = [
+ "domain-cases",
  "domain-custody",
  "domain-identity",
  "rusqlite",

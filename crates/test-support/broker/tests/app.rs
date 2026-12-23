@@ -11,9 +11,9 @@ use std::{
 };
 
 use app_services::{
-    AppStatus, BootstrapInput, Broker, BrokerState, Command, CommandErrorCode, CreateUserInput,
-    Dispatcher, LoginInput, ReauthenticateInput, Reply, Role, SetPasswordInput, StorageState,
-    TestRecoveryKeyInput, Timeouts, VerifyUserKeyInput,
+    AppStatus, BootstrapInput, Broker, BrokerState, CaseInput, Command, CommandErrorCode,
+    CreateCaseInput, CreateUserInput, Dispatcher, LoginInput, ReauthenticateInput, Reply, Role,
+    SetPasswordInput, StorageState, TestRecoveryKeyInput, Timeouts, VerifyUserKeyInput,
 };
 use tempfile::TempDir;
 
@@ -254,6 +254,74 @@ fn a_new_user_sets_a_password_and_a_third_person_verifies_the_key() {
     let other = code.replace(|letter| letter != '-', "0");
     assert_eq!(test(other), Err(CommandErrorCode::RecoveryCodeWrong));
     test(code.to_uppercase().replace('-', " ")).unwrap();
+
+    // A `eva` ainda precisa da chave verificada; a do `rui` já está, e não lhe criou a conta.
+    let enter = |username: &str| {
+        let password = format!("frase comprida de {username}").into();
+        let username = username.to_owned();
+        run(&app, Command::Login(LoginInput { username, password })).unwrap();
+    };
+    run(&app, Command::Logout).unwrap();
+    enter("eva");
+    let password = "frase comprida de rui".to_owned().into();
+    let username = "rui".to_owned();
+    let verify = VerifyUserKeyInput { username, password };
+    run(&app, Command::VerifyUserKey(verify)).unwrap();
+    let rui = match app.dispatch(Command::ListUsers) {
+        Ok(Reply::Users(users)) => users.into_iter().find(|user| user.username == "rui"),
+        other => panic!("unexpected {other:?}"),
+    };
+    let id = match app.dispatch(Command::CreateCase(CreateCaseInput {
+        reference: "Referência marcada".to_owned(),
+        title: "Título marcado".to_owned(),
+        classification: "Classificação marcada".to_owned(),
+        process_number: "Processo marcado".to_owned(),
+        second_member_id: rui.unwrap().id,
+    })) {
+        Ok(Reply::CaseCreated(created)) => created.id,
+        other => panic!("unexpected {other:?}"),
+    };
+    let open = |app: &Dispatcher| {
+        let case_id = id.clone();
+        match app.dispatch(Command::GetCase(CaseInput { case_id })) {
+            Ok(Reply::Case(case)) => Ok(case.reference),
+            Ok(other) => panic!("unexpected {other:?}"),
+            Err(error) => Err(error.code),
+        }
+    };
+    assert_eq!(open(&app).as_deref(), Ok("Referência marcada"));
+    run(&app, Command::Logout).unwrap();
+    enter("rui");
+    assert_eq!(open(&app).as_deref(), Ok("Referência marcada"));
+    let case_id = id.clone();
+    match app.dispatch(Command::ListCustody(CaseInput { case_id })) {
+        Ok(Reply::Custody(custody)) => {
+            assert_eq!((custody.events.len(), custody.broken), (1, None));
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    // KEY-001 e DB-001: nada do caso está em claro, com a aplicação aberta ou fechada.
+    let folder = machine.data().join("cases").join(&id);
+    let in_clear = || {
+        let bytes: Vec<_> = files(&folder)
+            .iter()
+            .flat_map(|file| fs::read(file).unwrap())
+            .collect();
+        assert!(!bytes.is_empty());
+        ["marcad", "CASE_CREATED", "SQLite format"].map(|text| {
+            let text = text.as_bytes();
+            bytes.windows(text.len()).any(|window| window == text)
+        })
+    };
+    assert_eq!(in_clear(), [false; 3]);
+    drop(app);
+    assert_eq!(in_clear(), [false; 3]);
+
+    // KEY-001: quem tem o disco e a chave da `app.db`, mas não é membro, não abre o caso.
+    let app = machine.open(StorageState::Ready);
+    run(&app, login(PASSWORD)).unwrap();
+    assert_eq!(open(&app), Err(CommandErrorCode::Forbidden));
 }
 
 #[test]

@@ -1,11 +1,12 @@
 //! Pedidos de chaves ao broker (`protocol::session`).
 
 use protocol::{
-    CheckPasswordRequest, CheckRecoveryKeyRequest, CreateKeyRequest, CreateRecoveryKeyResponse,
-    ErrorCode, Id, IssuePasswordRequest, IssuePasswordResponse, Payload, RECOVERY_CHECK_KEY,
-    RECOVERY_CREATE_KEY, STORAGE_UNLOCK, Secret, StorageUnlockRequest, StorageUnlockResponse,
-    USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK,
-    VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
+    CASE_CREATE_KEY, CASE_OPEN, CaseKeyRecipient, CheckPasswordRequest, CheckRecoveryKeyRequest,
+    CreateCaseKeyRequest, CreateCaseKeyResponse, CreateKeyRequest, CreateRecoveryKeyResponse,
+    ErrorCode, Id, IssuePasswordRequest, IssuePasswordResponse, OpenCaseRequest, OpenCaseResponse,
+    Payload, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, STORAGE_UNLOCK, Secret, StorageUnlockRequest,
+    StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey,
+    VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use storage_sqlite::StoredKey;
@@ -122,6 +123,45 @@ pub(crate) fn check_recovery(
 ) -> Result<bool, RequestError> {
     let request = CheckRecoveryKeyRequest { public_key, code };
     accepted(broker, RECOVERY_CHECK_KEY, &request)
+}
+
+/// Chave nova de um caso: a da sua base e uma cópia por destinatário, pela mesma ordem.
+pub(crate) struct NewCaseKey<const N: usize> {
+    pub database_key: Secret,
+    pub wrapped_keys: [String; N],
+}
+
+pub(crate) fn create_case<const N: usize>(
+    broker: &dyn Channel,
+    case_id: &str,
+    recipients: [CaseKeyRecipient; N],
+) -> Result<NewCaseKey<N>, RequestError> {
+    let request = CreateCaseKeyRequest {
+        case_id: id(case_id)?,
+        recipients: recipients.into(),
+    };
+    let created: CreateCaseKeyResponse = ask(broker, CASE_CREATE_KEY, &request)?;
+    // Com uma cópia a menos, alguém ficava sem acesso ao caso.
+    let wrapped_keys = created.wrapped_keys.try_into();
+    Ok(NewCaseKey {
+        database_key: created.database_key,
+        wrapped_keys: wrapped_keys.map_err(|_| RequestError::Malformed)?,
+    })
+}
+
+/// Chave da base de um caso, com a cópia do dono da sessão.
+pub(crate) fn open_case(
+    broker: &dyn Channel,
+    case_id: &str,
+    case_key_version: u32,
+    wrapped_key: &str,
+) -> Result<Secret, RequestError> {
+    let request = OpenCaseRequest {
+        case_id: id(case_id)?,
+        case_key_version,
+        wrapped_key: wrapped_key.to_owned(),
+    };
+    ask(broker, CASE_OPEN, &request).map(|response: OpenCaseResponse| response.database_key)
 }
 
 fn opening(

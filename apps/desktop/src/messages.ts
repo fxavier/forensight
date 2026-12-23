@@ -1,4 +1,10 @@
-import type { CommandErrorCode, Role, StorageState } from "./generated";
+import type {
+  BreakKind,
+  CaseStatus,
+  CommandErrorCode,
+  Role,
+  StorageState,
+} from "./generated";
 
 const retry = (seconds: number | null) => {
   if (seconds === null) return "Aguarde e tente de novo.";
@@ -54,6 +60,20 @@ const errors: Record<
     "O estado da chave de recuperação mudou entretanto. Saia e volte a entrar para o ver.",
   RECOVERY_CODE_WRONG:
     "O código não é o da chave de recuperação. Confirme cada letra e cada algarismo com a cópia guardada.",
+  RECOVERY_KEY_MISSING:
+    "Ainda não há uma chave de recuperação testada. Sem ela não se podem criar casos.",
+  INVALID_CASE_DETAILS:
+    "Preencha a referência, a descrição e a classificação. Cada campo, incluindo o número de processo, tem no máximo 200 caracteres. Se colou o texto de outro programa, pode ter caracteres invisíveis: escreva-o à mão.",
+  MEMBER_NOT_ELIGIBLE:
+    "Escolha outra pessoa para segundo membro: não pode ser quem cria o caso, um administrador nem uma conta desativada. Se a lista estiver desatualizada, cancele e volte a criar o caso.",
+  MEMBER_NOT_VERIFIED:
+    "A chave do segundo membro ainda não está verificada. Só depois disso pode receber casos.",
+  MANAGER_REQUIRED:
+    "Um dos dois membros tem de ser responsável de laboratório. Escolha outra pessoa.",
+  CASE_NOT_FOUND:
+    "O caso não existe ou não é membro dele. Atualize a lista e tente de novo.",
+  CASE_UNREADABLE:
+    "Não foi possível abrir este caso: os ficheiros estão danificados ou foram trocados. Nada foi apagado. Contacte o suporte e não apague a pasta de dados.",
   BROKER_UNAVAILABLE:
     "O serviço de evidência não respondeu. Aguarde uns segundos e tente de novo.",
   KEY_UNAVAILABLE: keyUnavailable,
@@ -90,6 +110,24 @@ const dateTime = new Intl.DateTimeFormat("pt-PT", {
   timeStyle: "short",
 });
 
+const caseStatuses: Record<CaseStatus, string> = {
+  OPEN: "Aberto",
+  CLOSED: "Fechado",
+  ARCHIVED: "Arquivado",
+};
+
+const broken: Record<BreakKind, (seq: number) => string> = {
+  MISSING: (seq) => `Atenção: falta o evento ${String(seq)}.`,
+  INSERTED: (seq) =>
+    `Atenção: o evento ${String(seq)} está a mais, com um número que não é o seguinte.`,
+  ALTERED: (seq) =>
+    `Atenção: o evento ${String(seq)} foi alterado depois de registado.`,
+  UNLINKED: (seq) =>
+    `Atenção: o evento ${String(seq)} não continua o anterior. Um dos dois foi trocado.`,
+};
+
+const custodyActions = new Map([["CASE_CREATED", "Caso criado"]]);
+
 /** Texto da interface em português (pt-MZ), num só lugar. */
 export const messages = {
   productName: "ForenSight",
@@ -110,6 +148,9 @@ export const messages = {
       ? `Demasiadas tentativas falhadas. ${retry(retryAfterSeconds)}`
       : errors[code],
   working: "Aguarde…",
+  /** Num evento alterado, a data pode não ser uma data: mostra-se o que lá está. */
+  dateTime: (at: string) =>
+    Number.isNaN(Date.parse(at)) ? at : dateTime.format(new Date(at)),
   username: "Nome de utilizador",
   displayName: "Nome da pessoa",
   password: "Palavra-passe",
@@ -173,6 +214,51 @@ export const messages = {
     testHint:
       "Copie-o do papel. Maiúsculas, espaços e hífenes não fazem diferença.",
     lost: "Perdi o código: gerar outra chave",
+  },
+  cases: {
+    heading: "Casos",
+    empty: "Não é membro de nenhum caso.",
+    noneAdmin: "Ainda não há casos.",
+    number: "Número",
+    status: "Estado",
+    statuses: caseStatuses,
+    reference: "Referência",
+    referenceHint: "O nome por que a equipa conhece o caso. Só os membros o veem.",
+    description: "Descrição",
+    classification: "Classificação",
+    classificationHint: "Texto livre, segundo as regras do laboratório.",
+    processNumber: "Número de processo",
+    processNumberOptional: "Número de processo (opcional)",
+    secondMember: "Segundo membro",
+    choose: "Escolha o segundo membro",
+    secondMemberHint:
+      "Não precisa de estar presente. Só aparecem pessoas com a chave verificada, e um dos dois membros tem de ser responsável de laboratório.",
+    members: "Membros",
+    createdAt: "Criado em",
+    none: "Nenhum",
+    open: "Abrir",
+    close: "Fechar esta vista",
+    refresh: "Atualizar casos",
+    unreadable: "Não foi possível abrir este caso",
+    create: "Criar caso",
+    needsVerifiedKey:
+      "Para criar um caso, outra pessoa tem primeiro de verificar a sua chave.",
+    noCandidates:
+      "Ainda não há ninguém que possa ser o segundo membro: é precisa outra pessoa com a chave verificada, que não seja administrador, e um dos dois tem de ser responsável de laboratório.",
+    recovery: (by: string, at: string) =>
+      `A chave de recuperação também vai poder abrir este caso. Foi gerada por ${by}, em ${dateTime.format(new Date(at))}.`,
+    title: (number: string) => `Caso ${number}`,
+    custody: "Cadeia de custódia",
+    intact: (events: number) =>
+      `${events === 1 ? "1 evento, sem alterações detetadas" : `${String(events)} eventos, sem alterações detetadas`}. Só os eventos são verificados, e não os dados do caso mostrados acima. Isto também não prova que não faltem os últimos: só um ponto de controlo guardado fora deste computador o mostra.`,
+    broken,
+    event: "Evento",
+    when: "Data",
+    who: "Quem",
+    what: "O quê",
+    unknown: "Ilegível",
+    action: (action: string | null) =>
+      action === null ? "Ilegível" : (custodyActions.get(action) ?? action),
   },
   users: {
     title: "Utilizadores",

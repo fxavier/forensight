@@ -68,16 +68,22 @@ pub struct DisplayName(String);
 impl DisplayName {
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
-        let name = text.trim();
-        let refused = |c: char| c.is_control() || is_invisible(c);
-        ((1..=100).contains(&name.chars().count()) && !name.chars().any(refused))
-            .then(|| Self(name.to_owned()))
+        visible_text(text, 100).map(Self)
     }
 
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// `text` sem espaços à volta, se tiver de 1 a `max` caracteres e todos forem visíveis.
+#[must_use]
+pub fn visible_text(text: &str, max: usize) -> Option<String> {
+    let text = text.trim();
+    let refused = |c: char| c.is_control() || is_invisible(c);
+    ((1..=max).contains(&text.chars().count()) && !text.chars().any(refused))
+        .then(|| text.to_owned())
 }
 
 /// Caracteres sem imagem ou que mudam a direção do texto: um nome pareceria vazio ou outro.

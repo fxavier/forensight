@@ -38,6 +38,10 @@ impl PrivateKey {
         Self(secret)
     }
 
+    pub(crate) fn secret(&self) -> &StaticSecret {
+        &self.0
+    }
+
     #[must_use]
     pub fn public_key(&self) -> [u8; 32] {
         PublicKey::from(&self.0).to_bytes()
