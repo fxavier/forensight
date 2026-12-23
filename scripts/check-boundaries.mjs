@@ -59,7 +59,7 @@ export function checkDomain(metadata, allowed = ALLOWED_IN_DOMAIN) {
 
 // O forbid tem de estar numa linha própria, antes de qualquer código. Antes dele só se aceitam linhas
 // vazias, comentários `//` e atributos simples: mais estrito do que o Rust, para nunca aceitar a mais.
-const FORBID_UNSAFE = /^(?:(?:\/\/.*|#!\[[^\]"\n]*\])?\r?\n)*#!\[forbid\(unsafe_code\)\](?:\r?\n|$)/;
+const FORBID_UNSAFE = /^(?:(?:\/\/.*|#!\[[^\]"/\n]*\])?\r?\n)*#!\[forbid\(unsafe_code\)\](?:\r?\n|$)/;
 
 // Uma crate local fora do workspace, como as de spikes/, escaparia a todas as outras verificações.
 export function checkLocal(metadata) {

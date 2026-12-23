@@ -155,6 +155,8 @@ const rejected = {
   "texto raw dentro de outro atributo": '#![doc = r#""]\n#![forbid(unsafe_code)]\n"#]\n',
   "atributo condicional": "#![cfg_attr(windows, forbid(unsafe_code))]\n",
   "depois de comentário de bloco: mais estrito do que o Rust": `/* a */\n${FORBID}`,
+  "comentário de bloco aberto num atributo": `#![allow(dead_code /*)]\n${FORBID}*/)]\n`,
+  "comentário de linha num atributo": `#![cfg_attr(any(), foo(//)]\n${FORBID}))]\n`,
   "deny em vez de forbid": "#![deny(unsafe_code)]\n",
   "atributo de um módulo interior": "mod m {\n#![forbid(unsafe_code)]\n}\n",
 };
