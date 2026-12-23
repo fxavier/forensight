@@ -4,14 +4,16 @@
 
 use std::io::{self, Write};
 
-use keys::{KeyError, Owner, PrivateKey};
+use keys::{CaseCopy, CaseKey, KeyError, Owner, PrivateKey};
 use platform_keystore::{KeyStore, Secret, Unavailable};
 use protocol::{
-    CheckPasswordRequest, CheckRecoveryKeyRequest, CreateKeyRequest, CreateRecoveryKeyResponse,
-    DecodeError, ErrorCode, Id, IssuePasswordRequest, IssuePasswordResponse, Payload,
-    RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, STORAGE_UNLOCK, StorageUnlockRequest,
-    StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey,
-    VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
+    CASE_CREATE_KEY, CASE_OPEN, CheckPasswordRequest, CheckRecoveryKeyRequest,
+    CreateCaseKeyRequest, CreateCaseKeyResponse, CreateKeyRequest, CreateRecoveryKeyResponse,
+    DecodeError, ErrorCode, Id, IssuePasswordRequest, IssuePasswordResponse, OpenCaseRequest,
+    OpenCaseResponse, Payload, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, STORAGE_UNLOCK,
+    StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY,
+    USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest,
+    from_payload, to_payload,
 };
 
 /// Chave da `app.db`.
@@ -22,9 +24,8 @@ const KEK_SALT: &str = "user-kek-salt";
 /// Utilizador com a chave privada aberta.
 #[derive(Debug)]
 struct Unlocked {
-    #[cfg_attr(not(test), expect(dead_code, reason = "usado a partir de case.grant"))]
     user_id: Id,
-    #[cfg_attr(not(test), expect(dead_code, reason = "usado a partir de case.grant"))]
+    key_version: u32,
     private_key: PrivateKey,
 }
 
@@ -59,6 +60,8 @@ impl<S: KeyStore> Identities<S> {
                 self.unlocked = None;
                 Ok(Payload::new())
             }
+            CASE_CREATE_KEY => create_case_key(&parse(payload)?),
+            CASE_OPEN => self.open_case(&parse(payload)?),
             RECOVERY_CREATE_KEY if payload.is_empty() => create_recovery_key(),
             RECOVERY_CHECK_KEY => check_recovery_key(&parse(payload)?),
             _ => Err(ErrorCode::ProtocolViolation),
@@ -125,6 +128,7 @@ impl<S: KeyStore> Identities<S> {
         let private_key = self.open(request)?;
         self.unlocked = Some(Unlocked {
             user_id: request.user_id,
+            key_version: request.key_version,
             private_key,
         });
         Ok(Payload::new())
@@ -133,9 +137,7 @@ impl<S: KeyStore> Identities<S> {
     fn open(&self, request: &VaultUnlockRequest) -> Result<PrivateKey, ErrorCode> {
         let user_id = String::from(request.user_id);
         let key = keys::UserKey {
-            public_key: from_hex(&request.key.public_key)?
-                .try_into()
-                .map_err(|_| ErrorCode::ProtocolViolation)?,
+            public_key: public_key(&request.key.public_key)?,
             wrapped_private_key: from_hex(&request.key.wrapped_private_key)?,
             kdf_params: request.key.kdf_params.clone(),
         };
@@ -146,6 +148,29 @@ impl<S: KeyStore> Identities<S> {
             &key,
         )
         .map_err(code)
+    }
+
+    /// Só com a chave privada que a sessão abriu: a aplicação não diz de quem é a cópia.
+    fn open_case(&self, request: &OpenCaseRequest) -> Result<Payload, ErrorCode> {
+        let unlocked = self.unlocked.as_ref().ok_or(ErrorCode::NotAuthenticated)?;
+        let case_id = String::from(request.case_id);
+        let copy = CaseCopy {
+            case_id: &case_id,
+            case_key_version: request.case_key_version,
+            recipient_id: &String::from(unlocked.user_id),
+            recipient_key_version: unlocked.key_version,
+        };
+        let wrapped = from_hex(&request.wrapped_key)?;
+        let key =
+            CaseKey::unwrap(&unlocked.private_key, copy, &wrapped).map_err(
+                |error| match error {
+                    KeyError::Rejected => ErrorCode::IntegrityCheckFailed,
+                    other => code(other),
+                },
+            )?;
+        reply(&OpenCaseResponse {
+            database_key: database_key(&key, &case_id)?,
+        })
     }
 
     fn kek_salt(&self) -> Result<Secret, ErrorCode> {
@@ -161,6 +186,41 @@ impl<S: KeyStore> Identities<S> {
     }
 }
 
+/// Versão da chave de um caso acabado de criar.
+const FIRST_CASE_KEY: u32 = 1;
+
+/// A chave do caso é esquecida logo a seguir: quem a quiser tem de abrir a sua cópia.
+fn create_case_key(request: &CreateCaseKeyRequest) -> Result<Payload, ErrorCode> {
+    let case_id = String::from(request.case_id);
+    let key = CaseKey::generate().map_err(code)?;
+    let wrap = |recipient: &protocol::CaseKeyRecipient| {
+        let copy = CaseCopy {
+            case_id: &case_id,
+            case_key_version: FIRST_CASE_KEY,
+            recipient_id: &String::from(recipient.id),
+            recipient_key_version: recipient.key_version,
+        };
+        let public_key = public_key(&recipient.public_key)?;
+        // Aqui, uma chave pública recusada é um pedido inválido, e não uma palavra-passe errada.
+        key.wrap(copy, &public_key)
+            .map(hex::encode)
+            .map_err(|_| ErrorCode::ProtocolViolation)
+    };
+    reply(&CreateCaseKeyResponse {
+        database_key: database_key(&key, &case_id)?,
+        wrapped_keys: request
+            .recipients
+            .iter()
+            .map(wrap)
+            .collect::<Result<_, _>>()?,
+    })
+}
+
+fn database_key(key: &CaseKey, case_id: &str) -> Result<protocol::Secret, ErrorCode> {
+    let key = key.database_key(case_id).map_err(code)?;
+    Ok(hex::encode(key.as_slice()).into())
+}
+
 /// Não fica cá nada: a privada sai na resposta e não se volta a ver.
 fn create_recovery_key() -> Result<Payload, ErrorCode> {
     let key = keys::create_recovery_key().map_err(code)?;
@@ -171,9 +231,7 @@ fn create_recovery_key() -> Result<Payload, ErrorCode> {
 }
 
 fn check_recovery_key(request: &CheckRecoveryKeyRequest) -> Result<Payload, ErrorCode> {
-    let public_key = from_hex(&request.public_key)?
-        .try_into()
-        .map_err(|_| ErrorCode::ProtocolViolation)?;
+    let public_key = public_key(&request.public_key)?;
     keys::open_recovery_key(request.code.expose(), &public_key).map_err(code)?;
     Ok(Payload::new())
 }
@@ -206,6 +264,12 @@ fn parse<T: serde::de::DeserializeOwned>(payload: Payload) -> Result<T, ErrorCod
 
 fn reply(value: &impl serde::Serialize) -> Result<Payload, ErrorCode> {
     to_payload(value).map_err(|_| ErrorCode::InternalError)
+}
+
+fn public_key(text: &str) -> Result<[u8; 32], ErrorCode> {
+    from_hex(text)?
+        .try_into()
+        .map_err(|_| ErrorCode::ProtocolViolation)
 }
 
 /// Só hexadecimal minúsculo, como o contrato o define.
@@ -461,6 +525,38 @@ mod tests {
         assert_eq!(check(&first, &json!("")), refused);
     }
 
+    /// KEY-001, no broker: só quem recebeu uma cópia, e com a sua sessão aberta, abre o caso.
+    #[test]
+    fn a_case_opens_only_for_the_owner_of_a_copy() {
+        const CASE: &str = "0194f2c0-7a8a-7b00-a000-0000000000aa";
+        let mut broker = installed();
+        let ana = create(&mut broker, ANA, "one");
+        let rui = create(&mut broker, RUI, "two");
+        let recipient = json!({"id": ANA, "keyVersion": 1, "publicKey": ana["publicKey"].clone()});
+        let request = json!({"caseId": CASE, "recipients": [recipient]});
+        let created = ask(&mut broker, CASE_CREATE_KEY, request).unwrap();
+        assert_eq!(created["wrappedKeys"].as_array().unwrap().len(), 1);
+        assert_eq!(created["databaseKey"].as_str().unwrap().len(), 64);
+
+        let open = |broker: &mut Broker, case: &str, version: u32| {
+            let wrapped = &created["wrappedKeys"][0];
+            let request = json!({"caseId": case, "caseKeyVersion": version, "wrappedKey": wrapped});
+            ask(broker, CASE_OPEN, request)
+        };
+        let closed = Err(ErrorCode::NotAuthenticated);
+        assert_eq!(open(&mut broker, CASE, 1), closed);
+        unlock(&mut broker, ANA, "one", &ana).unwrap();
+        let key = json!({"databaseKey": created["databaseKey"]});
+        assert_eq!(open(&mut broker, CASE, 1), Ok(key));
+        let refused = Err(ErrorCode::IntegrityCheckFailed);
+        assert_eq!(open(&mut broker, CASE, 2), refused);
+        assert_eq!(open(&mut broker, RUI, 1), refused, "another case");
+        unlock(&mut broker, RUI, "two", &rui).unwrap();
+        assert_eq!(open(&mut broker, CASE, 1), refused);
+        ask(&mut broker, VAULT_LOCK, json!({})).unwrap();
+        assert_eq!(open(&mut broker, CASE, 1), closed);
+    }
+
     #[test]
     fn a_failed_unlock_keeps_the_previous_state() {
         let mut broker = installed();
@@ -538,6 +634,11 @@ mod tests {
             (VAULT_LOCK, json!({"userId": ANA})),
             (RECOVERY_CREATE_KEY, json!({"userId": ANA})),
             (RECOVERY_CHECK_KEY, json!({"publicKey": "00", "code": "x"})),
+            (
+                CASE_CREATE_KEY,
+                json!({"caseId": ANA, "recipients": [
+                    {"id": ANA, "keyVersion": 1, "publicKey": "00".repeat(32)}]}),
+            ),
             ("case.grant", json!({})),
         ];
         for (kind, payload) in cases {
