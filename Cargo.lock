@@ -19,6 +19,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aead-stream"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a901e5bcd15b4a9555a8f17a608d28ef92cf77bc4aa3b4a0c1a3fce1a9cc0bac"
+dependencies = [
+ "aead",
+]
+
+[[package]]
 name = "aes"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2641,6 +2650,10 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "platform-durability"
 version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "platform-keystore"
@@ -4222,6 +4235,20 @@ dependencies = [
 [[package]]
 name = "vault"
 version = "0.1.0"
+dependencies = [
+ "aead-stream",
+ "aes-gcm",
+ "getrandom 0.4.4",
+ "hex",
+ "hkdf",
+ "platform-durability",
+ "protocol",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "zeroize",
+]
 
 [[package]]
 name = "vcpkg"
