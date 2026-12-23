@@ -177,7 +177,10 @@ impl Core {
         let mut cases = Vec::new();
         for copy in self.own_copies(db)? {
             // Um caso danificado não esconde os outros. Sem broker, nenhum se pode ler.
-            let header = match self.open_copy(&copy).and_then(|case| Ok(case.info()?)) {
+            let header = match self
+                .open_copy(&copy)
+                .and_then(|case| case.info().map_err(case_error))
+            {
                 Ok(info) => Some(CaseHeader {
                     reference: info.details.reference,
                     title: info.details.title,
@@ -195,15 +198,17 @@ impl Core {
     pub(super) fn case(&self, work: &mut Work, case_id: &str) -> Result<CaseView, CommandError> {
         let db = self.db(&mut work.db)?;
         let case = self.open_case(db, case_id)?;
-        let info = case.info()?;
+        let info = case.info().map_err(case_error)?;
         let users = db.users()?;
-        let members = case.members()?;
-        let members = members.iter().filter_map(|id| {
-            let user = users.iter().find(|user| user.id == *id)?;
-            Some(CaseMember {
+        let members = case.members().map_err(case_error)?;
+        let members = members.iter().map(|id| {
+            // As contas nunca são apagadas: um membro desconhecido não se esconde.
+            let user = users.iter().find(|user| user.id == *id);
+            user.map(|user| CaseMember {
                 name: person(user),
                 role: user.role,
             })
+            .ok_or(CommandErrorCode::CaseUnreadable)
         });
         Ok(CaseView {
             id: case_id.to_owned(),
@@ -214,7 +219,7 @@ impl Core {
             classification: info.details.classification,
             process_number: info.details.process_number,
             created_at: info.created_at,
-            members: members.collect(),
+            members: members.collect::<Result<_, _>>()?,
         })
     }
 
@@ -224,7 +229,7 @@ impl Core {
         case_id: &str,
     ) -> Result<CustodyView, CommandError> {
         let db = self.db(&mut work.db)?;
-        let (events, intact) = self.open_case(db, case_id)?.custody()?;
+        let (events, intact) = self.open_case(db, case_id)?.custody().map_err(case_error)?;
         let events = events.into_iter().map(|event| {
             // Num evento alterado pode faltar qualquer campo.
             let text = |name: &str| {
@@ -270,10 +275,15 @@ impl Core {
             }
             error => CommandError::from(error),
         })?;
-        CaseDb::open(&self.folder, id, key.expose()).map_err(|error| match error {
-            StorageError::Unreadable => CommandErrorCode::CaseUnreadable.into(),
-            error => error.into(),
-        })
+        CaseDb::open(&self.folder, id, key.expose()).map_err(case_error)
+    }
+}
+
+/// Um caso danificado não é a instalação danificada.
+fn case_error(error: StorageError) -> CommandError {
+    match error {
+        StorageError::Unreadable => CommandErrorCode::CaseUnreadable.into(),
+        error => error.into(),
     }
 }
 
@@ -285,7 +295,7 @@ fn founders<'a>(
 ) -> Result<[Founder<'a>; 2], CommandError> {
     let find = |id: &str| {
         let user = users.iter().find(|user| user.id == id && user.enabled);
-        user.ok_or(CommandErrorCode::AccountChanged)
+        user.ok_or(CommandErrorCode::MemberNotEligible)
     };
     let pair = [find(creator)?, find(second)?];
     let [first, other] = pair.map(|user| Candidate {

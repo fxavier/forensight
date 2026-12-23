@@ -198,7 +198,7 @@ fn a_case_needs_two_verified_people_and_a_manager() {
     let unverified = Some(CommandErrorCode::MemberNotVerified);
     assert_eq!(app.refused_case("por"), unverified);
     let unknown = Command::CreateCase(input("x"));
-    assert_eq!(app.code(unknown), Some(CommandErrorCode::AccountChanged));
+    assert_eq!(app.code(unknown), not_eligible);
 
     let lia = app.id_of("lia");
     app.enter("ivo", PASSWORD);
@@ -216,7 +216,7 @@ fn a_case_needs_two_verified_people_and_a_manager() {
     app.core.dispatch(disable(&lia)).unwrap();
     app.enter("rui", PASSWORD);
     let disabled = Command::CreateCase(input(&lia));
-    assert_eq!(app.code(disabled), Some(CommandErrorCode::AccountChanged));
+    assert_eq!(app.code(disabled), not_eligible);
 
     assert!(app.cases().is_empty());
     assert_eq!(app.case_folders(), 0);
@@ -399,6 +399,39 @@ fn a_damaged_case_does_not_hide_the_others() {
         app.code(Command::ListCases),
         Some(CommandErrorCode::BrokerUnavailable)
     );
+}
+
+/// O estrago pode só aparecer ao ler, e o ficheiro pode faltar.
+#[test]
+fn partial_damage_is_blamed_on_the_case_and_not_on_the_installation() {
+    let app = App::with_team();
+    let id = app.create_case("ivo").id;
+    let path = app.data().join("cases").join(&id).join("case.db");
+    let intact = fs::read(&path).unwrap();
+    let unreadable = CommandErrorCode::CaseUnreadable;
+    let (mut info, mut custody) = (0, 0);
+    for page in 1..intact.len() / 4096 {
+        let mut bytes = intact.clone();
+        bytes[page * 4096..][..4096].fill(7);
+        fs::write(&path, bytes).unwrap();
+        if let Err(error) = app.case(&id) {
+            assert_eq!(error, unreadable, "page {page}");
+            info += 1;
+        }
+        if let Err(error) = app.custody(&id) {
+            assert_eq!(error, unreadable, "page {page}");
+            custody += 1;
+        }
+    }
+    assert!(info >= 2 && custody >= 1, "{info} {custody}");
+    fs::write(&path, &intact).unwrap();
+    app.case(&id).unwrap();
+
+    app.tamper(&id, "UPDATE case_member SET user_id = 'x' WHERE rowid = 1");
+    assert_eq!(app.case(&id), Err(unreadable), "an unknown member");
+    fs::remove_file(&path).unwrap();
+    assert_eq!(app.case(&id), Err(unreadable));
+    assert!(!path.exists());
 }
 
 /// CUST-001, do ficheiro alterado até ao que a interface recebe.

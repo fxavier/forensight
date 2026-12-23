@@ -484,7 +484,7 @@ pub enum CommandErrorCode {
     RecoveryKeyMissing,
     /// Falta um texto obrigatório do caso, ou um deles não serve.
     InvalidCaseDetails,
-    /// O segundo membro é quem cria o caso, ou um administrador.
+    /// O segundo membro é quem cria o caso, um administrador, ou uma conta que não está ativa.
     MemberNotEligible,
     /// A chave do segundo membro está por verificar.
     MemberNotVerified,

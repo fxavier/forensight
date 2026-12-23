@@ -121,9 +121,14 @@ impl CaseDb {
     /// Abre a base de um caso com a chave que o broker deu. Nunca a cria.
     ///
     /// # Errors
-    /// Se a chave não servir, se a base for mais recente do que o produto ou se o disco falhar.
+    /// [`StorageError::Unreadable`] se a chave não servir ou se o ficheiro faltar; ou se a base for
+    /// mais recente do que o produto ou se o disco falhar.
     pub fn open(folder: &Path, case_id: &str, key: &str) -> Result<Self, StorageError> {
         let path = home(folder, case_id).join(FILE);
+        // Quem pede sabe que o caso existe: um ficheiro em falta é uma perda, e não falta de espaço.
+        if !path.try_exists().map_err(io_error)? {
+            return Err(StorageError::Unreadable);
+        }
         Ok(Self {
             connection: connection::open(&path, key, false, MIGRATIONS)?,
             chain: Chain::custody(case_id),
@@ -404,6 +409,8 @@ mod tests {
                SELECT 3, '{\"id\":\"2\"}', event_hash, 'x' FROM custody_event",
             "INSERT INTO custody_event (seq, payload_jcs, prev_hash, event_hash)
                VALUES (2, '{\"id\":\"2\"}', 'outro', 'x')",
+            "INSERT OR REPLACE INTO custody_event (seq, payload_jcs, prev_hash, event_hash)
+               SELECT 2, '{\"id\":\"1\"}', event_hash, 'x' FROM custody_event",
         ] {
             assert!(db.connection.execute_batch(change).is_err(), "{change}");
         }

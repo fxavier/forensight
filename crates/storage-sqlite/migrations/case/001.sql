@@ -45,6 +45,8 @@ WHEN NEW.seq IS NOT (SELECT COALESCE(MAX(seq), 0) + 1 FROM custody_event)
   OR NEW.prev_hash IS NOT COALESCE(
     (SELECT event_hash FROM custody_event ORDER BY seq DESC LIMIT 1),
     'sha256:0000000000000000000000000000000000000000000000000000000000000000')
+  -- `INSERT OR REPLACE` apagaria o evento repetido sem disparar o trigger de DELETE.
+  OR EXISTS (SELECT 1 FROM custody_event WHERE id = json_extract(NEW.payload_jcs, '$.id'))
 BEGIN
   SELECT RAISE(ABORT, 'custody_event chain is broken');
 END;

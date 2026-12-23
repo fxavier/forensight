@@ -28,6 +28,7 @@ let offline = false;
 let recovery: RecoveryKeyStatus | null = null;
 let unreadable = false;
 let cases: CaseSummary[] = [];
+let slowList: Promise<unknown> | null = null;
 let custody: CustodyView;
 let root: Root;
 
@@ -65,6 +66,7 @@ beforeEach(async () => {
   recovery = null;
   unreadable = false;
   cases = [];
+  slowList = null;
   custody = {
     events: [
       {
@@ -113,7 +115,7 @@ beforeEach(async () => {
       recovery = { ...recovery, testedAt: "2026-12-23T09:40:00Z" };
       return Promise.resolve(null);
     }
-    if (command === "list_cases") return Promise.resolve(cases);
+    if (command === "list_cases") return slowList ?? Promise.resolve(cases);
     if (command === "create_case") {
       cases = [
         {
@@ -425,7 +427,18 @@ it("creates a case with an eligible second member and opens its custody", async 
   const member = form.querySelector("select");
   if (!member) throw new Error("no member field");
   member.value = "2";
+  // A lista ainda está a ser lida quando o caso é criado: o resultado aparece na mesma.
+  let finish: (value: unknown) => void = () => undefined;
+  slowList = new Promise((resolve) => {
+    finish = resolve;
+  });
+  await press("Atualizar casos");
+  slowList = null;
   await submit();
+  await act(async () => {
+    finish([]);
+    await vi.advanceTimersByTimeAsync(0);
+  });
   expect(invoke).toHaveBeenCalledWith("create_case", {
     input: {
       reference: "Praia",

@@ -63,9 +63,9 @@ const errors: Record<
   RECOVERY_KEY_MISSING:
     "Ainda não há uma chave de recuperação testada. Sem ela não se podem criar casos.",
   INVALID_CASE_DETAILS:
-    "Preencha a referência, a descrição e a classificação, com 200 caracteres no máximo em cada campo.",
+    "Preencha a referência, a descrição e a classificação. Cada campo, incluindo o número de processo, tem no máximo 200 caracteres. Se colou o texto de outro programa, pode ter caracteres invisíveis: escreva-o à mão.",
   MEMBER_NOT_ELIGIBLE:
-    "Escolha outra pessoa para segundo membro: não pode ser quem cria o caso nem um administrador.",
+    "Escolha outra pessoa para segundo membro: não pode ser quem cria o caso, um administrador nem uma conta desativada. Se a lista estiver desatualizada, cancele e volte a criar o caso.",
   MEMBER_NOT_VERIFIED:
     "A chave do segundo membro ainda não está verificada. Só depois disso pode receber casos.",
   MANAGER_REQUIRED:
@@ -250,7 +250,7 @@ export const messages = {
     title: (number: string) => `Caso ${number}`,
     custody: "Cadeia de custódia",
     intact: (events: number) =>
-      `${events === 1 ? "1 evento, sem alterações detetadas" : `${String(events)} eventos, sem alterações detetadas`}. Isto não prova que não faltem os últimos: só um ponto de controlo guardado fora deste computador o mostra.`,
+      `${events === 1 ? "1 evento, sem alterações detetadas" : `${String(events)} eventos, sem alterações detetadas`}. Só os eventos são verificados, e não os dados do caso mostrados acima. Isto também não prova que não faltem os últimos: só um ponto de controlo guardado fora deste computador o mostra.`,
     broken,
     event: "Evento",
     when: "Data",
