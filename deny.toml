@@ -35,6 +35,9 @@ allow = [
     "Zlib",                           # foldhash
 ]
 
+# O SQLCipher inclui o SQLite (`blessing`: domínio público) e o libtomcrypt (WTFPL). Só nesta crate.
+exceptions = [{ crate = "sqlcipher-src", allow = ["blessing", "WTFPL"] }]
+
 [licenses.private]
 # As crates do projeto (`publish = false`) não declaram licença.
 ignore = true

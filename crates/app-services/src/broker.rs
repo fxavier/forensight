@@ -1,22 +1,24 @@
-//! Arranca o broker, vigia-o e volta a arrancá-lo quando morre.
+//! Arranca o broker, vigia-o, volta a arrancá-lo quando morre e leva-lhe os pedidos.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     error::Error,
-    io::{self, BufReader, Write},
+    fmt,
+    io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
-        Arc, Condvar, Mutex, MutexGuard, PoisonError,
-        mpsc::{self, Receiver, SyncSender},
+        Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError,
+        mpsc::{self, Receiver, Sender, SyncSender},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
 use protocol::{
-    HEARTBEAT, HELLO, HelloRequest, HelloResponse, Id, InboundSequences, Message, MessageType,
-    Outcome, Request, from_payload, read_line, to_payload, write_message,
+    ErrorCode, HEARTBEAT, HELLO, HelloRequest, HelloResponse, Id, InboundSequences, Message,
+    MessageType, Outcome, Payload, Request, Response, from_payload, read_line, to_payload,
+    write_message,
 };
 use serde::Serialize;
 
@@ -48,6 +50,8 @@ pub struct Timeouts {
     pub hello: Duration,
     /// Três sinais de vida perdidos, a 5 segundos cada.
     pub heartbeat: Duration,
+    /// Resposta a um pedido.
+    pub request: Duration,
 }
 
 impl Default for Timeouts {
@@ -55,35 +59,178 @@ impl Default for Timeouts {
         Self {
             hello: Duration::from_secs(15),
             heartbeat: Duration::from_secs(15),
+            request: Duration::from_secs(30),
         }
     }
 }
 
-#[derive(Debug)]
+/// Porque um pedido não teve o resultado esperado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequestError {
+    /// Não há broker ativo, ou morreu antes de responder.
+    Unavailable,
+    /// Não respondeu a tempo; o pedido pode ainda vir a ser executado.
+    TimedOut,
+    /// O broker recusou o pedido.
+    Refused(ErrorCode),
+    /// O pedido ou a resposta não cumprem o contrato.
+    Malformed,
+}
+
+impl fmt::Display for RequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unavailable => f.write_str("broker unavailable"),
+            Self::TimedOut => f.write_str("broker did not answer in time"),
+            Self::Refused(code) => write!(f, "broker refused the request: {code:?}"),
+            Self::Malformed => f.write_str("message does not match the contract"),
+        }
+    }
+}
+
+impl Error for RequestError {}
+
+/// O que os casos de uso precisam do broker. Nos testes é uma imitação em memória.
+pub(crate) trait Channel: Send + Sync {
+    fn state(&self) -> BrokerState;
+
+    /// Envia um pedido e espera pela resposta.
+    fn request(&self, message_type: &str, payload: Payload) -> Result<Payload, RequestError>;
+
+    /// Mata o processo e arranca outro. É a garantia de que não ficam chaves abertas.
+    fn replace(&self);
+}
+
+/// Chamada quando o broker morre, antes de o arrancar outra vez. `true` se ficou registado.
+type OnLost = Box<dyn Fn(&str) -> bool + Send + Sync>;
+
+struct Pending {
+    message_type: MessageType,
+    correlation_id: Id,
+    /// `None` se quem pediu já desistiu de esperar: a resposta tardia não é uma violação.
+    reply: Option<SyncSender<Outcome>>,
+}
+
 struct Status {
     state: BrokerState,
     pid: Option<u32>,
     stopping: bool,
-    /// Fechá-lo é o pedido para o broker terminar.
-    stdin: Option<ChildStdin>,
+    /// O processo atual tem de ser substituído.
+    condemned: bool,
+    /// Pedidos para a thread que escreve. Largá-lo fecha o stdin e pede ao broker para terminar.
+    outgoing: Option<Sender<Request>>,
+    pending: HashMap<Id, Pending>,
 }
 
-#[derive(Debug)]
+impl Status {
+    /// Fecha o canal e faz falhar quem espera por uma resposta.
+    fn disconnect(&mut self) {
+        self.state = BrokerState::Starting;
+        self.outgoing = None;
+        self.pending.clear();
+    }
+}
+
 struct Shared {
     status: Mutex<Status>,
     changed: Condvar,
+    on_lost: OnceLock<OnLost>,
 }
 
 impl Shared {
+    fn new() -> Self {
+        Self {
+            status: Mutex::new(Status {
+                state: BrokerState::Starting,
+                pid: None,
+                stopping: false,
+                condemned: false,
+                outgoing: None,
+                pending: HashMap::new(),
+            }),
+            changed: Condvar::new(),
+            on_lost: OnceLock::new(),
+        }
+    }
+
     fn lock(&self) -> MutexGuard<'_, Status> {
         self.status.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn request(
+        &self,
+        message_type: &str,
+        payload: Payload,
+        timeout: Duration,
+    ) -> Result<Payload, RequestError> {
+        let message_type =
+            MessageType::try_from(message_type.to_owned()).map_err(|_| RequestError::Malformed)?;
+        let request = Request::new(message_type.clone(), Id::random(), payload);
+        let id = request.request_id;
+        let (reply, answer) = mpsc::sync_channel(1);
+        {
+            let mut status = self.lock();
+            if status.state != BrokerState::Active || status.condemned {
+                return Err(RequestError::Unavailable);
+            }
+            let pending = Pending {
+                message_type,
+                correlation_id: request.correlation_id,
+                reply: Some(reply),
+            };
+            // Só entra na fila: um broker que não lê não pode prender quem tem este mutex.
+            match &status.outgoing {
+                Some(outgoing) if outgoing.send(request).is_ok() => {}
+                _ => return Err(RequestError::Unavailable),
+            }
+            status.pending.insert(id, pending);
+        }
+        match answer.recv_timeout(timeout) {
+            Ok(Outcome::Payload(payload)) => Ok(payload),
+            Ok(Outcome::Error(failure)) => Err(RequestError::Refused(failure.code)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(RequestError::Unavailable),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Some(pending) = self.lock().pending.get_mut(&id) {
+                    pending.reply = None;
+                }
+                Err(RequestError::TimedOut)
+            }
+        }
+    }
+
+    /// Entrega uma resposta a quem a espera.
+    fn deliver(&self, response: Response) -> Result<(), Failure> {
+        let pending = self.lock().pending.remove(&response.request_id);
+        let Some(pending) = pending else {
+            return Err("broker answered a request that was not made".into());
+        };
+        if response.message_type != pending.message_type
+            || response
+                .correlation_id
+                .is_some_and(|id| id != pending.correlation_id)
+        {
+            return Err("broker answered another request".into());
+        }
+        if let Some(reply) = pending.reply {
+            // Falha se quem pediu desistiu neste instante.
+            let _ = reply.send(response.outcome);
+        }
+        Ok(())
+    }
+
+    fn replace(&self) {
+        let mut status = self.lock();
+        if status.state == BrokerState::Active {
+            status.condemned = true;
+            status.disconnect();
+        }
     }
 }
 
 /// Processo do broker, mantido vivo por uma thread. Largá-lo termina o processo.
-#[derive(Debug)]
 pub struct Broker {
     shared: Arc<Shared>,
+    timeouts: Timeouts,
     supervisor: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -99,15 +246,7 @@ impl Broker {
                 "broker path is not absolute",
             ));
         }
-        let shared = Arc::new(Shared {
-            status: Mutex::new(Status {
-                state: BrokerState::Starting,
-                pid: None,
-                stopping: false,
-                stdin: None,
-            }),
-            changed: Condvar::new(),
-        });
+        let shared = Arc::new(Shared::new());
         let supervisor = {
             let shared = Arc::clone(&shared);
             thread::Builder::new()
@@ -116,8 +255,14 @@ impl Broker {
         };
         Ok(Self {
             shared,
+            timeouts,
             supervisor: Mutex::new(Some(supervisor)),
         })
+    }
+
+    /// Define quem regista a morte do broker. Só a primeira chamada conta.
+    pub(crate) fn on_lost(&self, record: impl Fn(&str) -> bool + Send + Sync + 'static) {
+        let _ = self.shared.on_lost.set(Box::new(record));
     }
 
     #[must_use]
@@ -136,7 +281,7 @@ impl Broker {
         {
             let mut status = self.shared.lock();
             status.stopping = true;
-            status.stdin = None;
+            status.disconnect();
         }
         self.shared.changed.notify_all();
         let mut supervisor = self
@@ -146,6 +291,21 @@ impl Broker {
         if let Some(supervisor) = supervisor.take() {
             let _ = supervisor.join();
         }
+    }
+}
+
+impl Channel for Broker {
+    fn state(&self) -> BrokerState {
+        self.state()
+    }
+
+    fn request(&self, message_type: &str, payload: Payload) -> Result<Payload, RequestError> {
+        self.shared
+            .request(message_type, payload, self.timeouts.request)
+    }
+
+    fn replace(&self) {
+        self.shared.replace();
     }
 }
 
@@ -161,15 +321,19 @@ fn supervise(shared: &Shared, program: &Path, timeouts: Timeouts) {
         let result = run_once(shared, program, timeouts);
         {
             let mut status = shared.lock();
-            status.stdin = None;
+            status.disconnect();
             status.pid = None;
             if status.stopping {
                 return;
             }
-            status.state = BrokerState::Starting;
         }
-        // Fica no app.db quando ele existir (DF-005.1).
-        if let Err(error) = result {
+        // Sem base de dados aberta, o registo fica no stderr.
+        if let Err(error) = result
+            && !shared
+                .on_lost
+                .get()
+                .is_some_and(|record| record(&error.to_string()))
+        {
             // Sem `eprintln!`, que entra em pânico se o stderr estiver fechado.
             let _ = writeln!(io::stderr(), "forensight: broker lost: {error}");
         }
@@ -212,7 +376,8 @@ fn run_once(shared: &Shared, program: &Path, timeouts: Timeouts) -> Result<(), F
     let result = watch(shared, &mut child, timeouts);
     let stopping = {
         let mut status = shared.lock();
-        status.stdin = None;
+        // Já aqui: quem espera por uma resposta não tem de esperar pelo fim do processo.
+        status.disconnect();
         status.stopping
     };
     // Só um fecho pedido merece espera: o broker pode estar a meio de um passo do journal.
@@ -248,9 +413,19 @@ fn wait_for_exit(child: &mut Child, limit: Duration) {
 }
 
 fn watch(shared: &Shared, child: &mut Child, timeouts: Timeouts) -> Result<(), Failure> {
-    let mut stdin = child.stdin.take().ok_or("broker has no stdin")?;
+    let stdin = child.stdin.take().ok_or("broker has no stdin")?;
     let stdout = child.stdout.take().ok_or("broker has no stdout")?;
+    converse(shared, stdin, stdout, child.id(), timeouts)
+}
 
+/// Conversa com o broker até ele falhar ou a aplicação fechar.
+fn converse(
+    shared: &Shared,
+    mut stdin: impl Write + Send + 'static,
+    stdout: impl Read + Send + 'static,
+    pid: u32,
+    timeouts: Timeouts,
+) -> Result<(), Failure> {
     let messages = read_in_background(stdout)?;
     let hello = hello()?;
     write_message(&mut stdin, &hello)?;
@@ -259,11 +434,18 @@ fn watch(shared: &Shared, child: &mut Child, timeouts: Timeouts) -> Result<(), F
         if status.stopping {
             return Ok(());
         }
-        status.pid = Some(child.id());
-        status.stdin = Some(stdin);
+        status.pid = Some(pid);
+        status.condemned = false;
+        status.outgoing = Some(write_in_background(stdin)?);
     }
     check_hello(&hello, next(shared, &messages, timeouts.hello)?)?;
-    shared.lock().state = BrokerState::Active;
+    {
+        let mut status = shared.lock();
+        // Se a aplicação começou a fechar, o canal já não existe.
+        if status.outgoing.is_some() {
+            status.state = BrokerState::Active;
+        }
+    }
 
     let mut sequences = InboundSequences::default();
     loop {
@@ -274,6 +456,7 @@ fn watch(shared: &Shared, child: &mut Child, timeouts: Timeouts) -> Result<(), F
             {
                 sequences.accept(&event)?;
             }
+            Message::Response(response) => shared.deliver(response)?,
             _ => return Err("unexpected message from the broker".into()),
         }
     }
@@ -311,8 +494,25 @@ fn check_hello(request: &Request, message: Message) -> Result<(), Failure> {
     Ok(())
 }
 
+/// Escreve os pedidos numa thread, que fecha o stdin quando o canal é largado.
+fn write_in_background(mut stdin: impl Write + Send + 'static) -> io::Result<Sender<Request>> {
+    let (sender, requests) = mpsc::channel::<Request>();
+    thread::Builder::new()
+        .name("broker-writer".to_owned())
+        .spawn(move || {
+            for request in requests {
+                if write_message(&mut stdin, &request).is_err() {
+                    return;
+                }
+            }
+        })?;
+    Ok(sender)
+}
+
 /// Lê mensagens numa thread, que acaba quando o processo morre ou o recetor desaparece.
-fn read_in_background(stdout: ChildStdout) -> io::Result<Receiver<Result<Message, Failure>>> {
+fn read_in_background(
+    stdout: impl Read + Send + 'static,
+) -> io::Result<Receiver<Result<Message, Failure>>> {
     // Fila curta: se a aplicação se atrasar, o pipe enche e o broker espera.
     let (sender, receiver) = mpsc::sync_channel(16);
     thread::Builder::new()
@@ -321,7 +521,7 @@ fn read_in_background(stdout: ChildStdout) -> io::Result<Receiver<Result<Message
     Ok(receiver)
 }
 
-fn read_messages(stdout: ChildStdout, sender: &SyncSender<Result<Message, Failure>>) {
+fn read_messages(stdout: impl Read, sender: &SyncSender<Result<Message, Failure>>) {
     let mut input = BufReader::new(stdout);
     loop {
         let message = match read_line(&mut input) {
@@ -346,8 +546,14 @@ fn next(
     const SLICE: Duration = Duration::from_millis(100);
     let deadline = Instant::now() + timeout;
     loop {
-        if shared.lock().stopping {
-            return Err("the app is closing".into());
+        {
+            let status = shared.lock();
+            if status.stopping {
+                return Err("the app is closing".into());
+            }
+            if status.condemned {
+                return Err("broker replaced to discard its keys".into());
+            }
         }
         match messages.recv_timeout(SLICE) {
             Ok(message) => return message,
@@ -385,17 +591,203 @@ mod tests {
     /// Um broker preso pode continuar a dar sinais de vida; isso não impede o fecho.
     #[test]
     fn closing_wins_over_messages_still_arriving() {
-        let shared = Shared {
-            status: Mutex::new(Status {
-                state: BrokerState::Active,
-                pid: None,
-                stopping: true,
-                stdin: None,
-            }),
-            changed: Condvar::new(),
-        };
+        let shared = Shared::new();
+        shared.lock().stopping = true;
         let (sender, receiver) = mpsc::sync_channel(1);
         sender.send(Ok(Message::Request(hello().unwrap()))).unwrap();
         assert!(next(&shared, &receiver, Duration::from_secs(60)).is_err());
+    }
+
+    /// O que o broker a fingir faz com cada pedido, depois do `hello`.
+    type Behaviour = fn(&mut dyn Write, &Request);
+
+    /// Canal com um broker a fingir numa thread. `None` se ele nunca chegar a ficar ativo.
+    fn connect(behaviour: Behaviour) -> (Arc<Shared>, JoinHandle<Result<(), String>>) {
+        let (broker_input, app_output) = io::pipe().unwrap();
+        let (app_input, mut broker_output) = io::pipe().unwrap();
+        thread::spawn(move || {
+            let mut input = BufReader::new(broker_input);
+            while let Ok(Some(line)) = read_line(&mut input) {
+                let Message::Request(request) = Message::decode(&line).unwrap() else {
+                    panic!("the app only sends requests");
+                };
+                if request.message_type.as_str() == HELLO {
+                    let hello: HelloRequest = from_payload(request.payload.clone()).unwrap();
+                    let answer = to_payload(&HelloResponse {
+                        product_version: hello.product_version,
+                        nonce: Id::random(),
+                        peer_nonce: hello.nonce,
+                    });
+                    answer_with(&mut broker_output, &request, answer.unwrap());
+                } else {
+                    behaviour(&mut broker_output, &request);
+                }
+            }
+        });
+        let shared = Arc::new(Shared::new());
+        let conversation = {
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || {
+                let result = converse(&shared, app_output, app_input, 1, Timeouts::default());
+                shared.lock().disconnect();
+                result.map_err(|error| error.to_string())
+            })
+        };
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while shared.lock().state != BrokerState::Active {
+            assert!(Instant::now() < deadline, "never active");
+            thread::yield_now();
+        }
+        (shared, conversation)
+    }
+
+    fn answer_with(output: &mut dyn Write, request: &Request, payload: Payload) {
+        let mut output = output;
+        write_message(&mut output, &request.respond(Outcome::Payload(payload))).unwrap();
+    }
+
+    fn echo(output: &mut dyn Write, request: &Request) {
+        answer_with(output, request, request.payload.clone());
+    }
+
+    fn payload(value: i64) -> Payload {
+        Payload::from_iter([("value".to_owned(), value.into())])
+    }
+
+    const LONG: Duration = Duration::from_secs(20);
+
+    #[test]
+    fn each_request_gets_its_own_answer() {
+        let (shared, _) = connect(echo);
+        thread::scope(|scope| {
+            for value in 0..16 {
+                let shared = &shared;
+                scope.spawn(move || {
+                    let answer = shared.request("test.echo", payload(value), LONG);
+                    assert_eq!(answer, Ok(payload(value)));
+                });
+            }
+        });
+        assert!(shared.lock().pending.is_empty());
+    }
+
+    #[test]
+    fn a_refusal_keeps_its_code() {
+        let (shared, _) = connect(|output, request| {
+            let mut output = output;
+            write_message(&mut output, &request.fail(ErrorCode::KeyUnavailable)).unwrap();
+        });
+        assert_eq!(
+            shared.request("test.echo", payload(1), LONG),
+            Err(RequestError::Refused(ErrorCode::KeyUnavailable))
+        );
+    }
+
+    /// O primeiro pedido só tem resposta quando chega o segundo.
+    #[test]
+    fn a_late_answer_is_ignored_and_the_channel_goes_on() {
+        let (shared, conversation) = connect(|output, request| {
+            thread_local!(static HELD: std::cell::RefCell<Option<Request>> = const { std::cell::RefCell::new(None) });
+            match HELD.take() {
+                None => HELD.set(Some(request.clone())),
+                Some(held) => {
+                    echo(output, &held);
+                    echo(output, request);
+                }
+            }
+        });
+        let timeout = Duration::from_millis(1);
+        assert_eq!(
+            shared.request("test.echo", payload(1), timeout),
+            Err(RequestError::TimedOut)
+        );
+        assert_eq!(
+            shared.request("test.echo", payload(2), LONG),
+            Ok(payload(2))
+        );
+        assert!(shared.lock().pending.is_empty());
+        assert!(!conversation.is_finished());
+    }
+
+    #[test]
+    fn unknown_repeated_and_mismatched_answers_close_the_channel() {
+        let cases: [(&str, Behaviour, bool); 3] = [
+            (
+                "not made",
+                |output, request| {
+                    let mut other = request.clone();
+                    other.request_id = Id::random();
+                    echo(output, &other);
+                },
+                false,
+            ),
+            (
+                "not made",
+                |output, request| {
+                    echo(output, request);
+                    echo(output, request);
+                },
+                true,
+            ),
+            (
+                "another request",
+                |output, request| {
+                    let mut other = request.clone();
+                    other.message_type = MessageType::try_from("test.other".to_owned()).unwrap();
+                    echo(output, &other);
+                },
+                false,
+            ),
+        ];
+        for (reason, behaviour, answered) in cases {
+            let (shared, conversation) = connect(behaviour);
+            let answer = shared.request("test.echo", payload(1), LONG);
+            let expected = if answered {
+                Ok(payload(1))
+            } else {
+                Err(RequestError::Unavailable)
+            };
+            assert_eq!(answer, expected, "{reason}");
+            let error = conversation.join().unwrap().unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_broker_that_dies_fails_the_pending_request() {
+        // Entrar em pânico larga os dois lados do canal, como a morte do processo.
+        let (shared, conversation) = connect(|_, _| std::panic::resume_unwind(Box::new(())));
+        assert_eq!(
+            shared.request("test.echo", payload(1), LONG),
+            Err(RequestError::Unavailable)
+        );
+        assert!(conversation.join().unwrap().is_err());
+        assert_eq!(
+            shared.request("test.echo", payload(1), LONG),
+            Err(RequestError::Unavailable)
+        );
+    }
+
+    /// `replace` e o fecho da aplicação libertam quem espera, sem esperar pelo broker.
+    #[test]
+    fn replacing_or_closing_fails_the_pending_request() {
+        for close in [false, true] {
+            let (shared, conversation) = connect(|_, _| {});
+            thread::scope(|scope| {
+                let waiting = scope.spawn(|| shared.request("test.echo", payload(1), LONG));
+                while shared.lock().pending.is_empty() {
+                    thread::yield_now();
+                }
+                if close {
+                    let mut status = shared.lock();
+                    status.stopping = true;
+                    status.disconnect();
+                } else {
+                    shared.replace();
+                }
+                assert_eq!(waiting.join().unwrap(), Err(RequestError::Unavailable));
+            });
+            assert!(conversation.join().unwrap().is_err());
+        }
     }
 }
