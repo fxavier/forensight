@@ -217,6 +217,16 @@ fn repeated_requests_with_secrets_are_executed_again() {
         fs::write(folder.0.join("unavailable"), "").unwrap();
     }
 
+    // Sem isto, a chave de recuperação ficaria na memória do broker.
+    let id = String::from(Id::random());
+    let one = broker
+        .ask_as(&id, "recovery.create_key", json!({}))
+        .unwrap();
+    let other = broker
+        .ask_as(&id, "recovery.create_key", json!({}))
+        .unwrap();
+    assert_ne!(one["code"], other["code"]);
+
     // A falha também não fica guardada.
     fs::remove_file(folder.0.join("unavailable")).unwrap();
     assert!(broker.ask_as(&storage, "storage.unlock", request).is_ok());

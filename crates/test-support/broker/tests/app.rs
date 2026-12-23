@@ -13,7 +13,7 @@ use std::{
 use app_services::{
     AppStatus, BootstrapInput, Broker, BrokerState, Command, CommandErrorCode, CreateUserInput,
     Dispatcher, LoginInput, ReauthenticateInput, Reply, Role, SetPasswordInput, StorageState,
-    Timeouts, VerifyUserKeyInput,
+    TestRecoveryKeyInput, Timeouts, VerifyUserKeyInput,
 };
 use tempfile::TempDir;
 
@@ -192,11 +192,11 @@ fn a_new_user_sets_a_password_and_a_third_person_verifies_the_key() {
         let password = password.to_owned().into();
         run(&app, Command::SetPassword(SetPasswordInput { password }))
     };
-    let temporary = ["rui", "eva"].map(|username| {
+    let temporary = [("rui", Role::LabManager), ("eva", Role::Operator)].map(|(username, role)| {
         let created = app.dispatch(Command::CreateUser(CreateUserInput {
             username: username.to_owned(),
             display_name: username.to_owned(),
-            role: Role::Operator,
+            role,
         }));
         match created {
             Ok(Reply::UserCreated(created)) => created.temporary_password.expose().to_owned(),
@@ -231,6 +231,29 @@ fn a_new_user_sets_a_password_and_a_third_person_verifies_the_key() {
     // A chave aberta continua a ser a do dono da sessão.
     run(&app, reauthenticate("frase comprida de rui")).unwrap();
     assert!(status(&app).session.unwrap().key.unwrap().verified);
+
+    // KEY-004: a chave de recuperação sai da máquina, e só o código guardado prova que funciona.
+    let secrets = files(&machine.keystore());
+    let code = match app.dispatch(Command::CreateRecoveryKey) {
+        Ok(Reply::RecoveryKeyCreated(created)) => created.code.expose().to_owned(),
+        other => panic!("unexpected {other:?}"),
+    };
+    drop(app);
+    assert_eq!(files(&machine.keystore()), secrets, "nothing new is stored");
+    let app = machine.open(StorageState::Ready);
+    let username = "rui".to_owned();
+    let password = "frase comprida de rui".to_owned().into();
+    run(&app, Command::Login(LoginInput { username, password })).unwrap();
+    let test = |code: String| {
+        let code = code.into();
+        run(
+            &app,
+            Command::TestRecoveryKey(TestRecoveryKeyInput { code }),
+        )
+    };
+    let other = code.replace(|letter| letter != '-', "0");
+    assert_eq!(test(other), Err(CommandErrorCode::RecoveryCodeWrong));
+    test(code.to_uppercase().replace('-', " ")).unwrap();
 }
 
 #[test]

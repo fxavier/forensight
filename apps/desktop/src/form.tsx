@@ -91,6 +91,33 @@ export function CredentialsForm(props: {
   );
 }
 
+/** Referência estável: só foca quando o elemento aparece. */
+const focus = (element: HTMLElement | null) => {
+  element?.focus();
+};
+
+/** Um segredo que só aparece uma vez, até a pessoa dizer que já o tem. */
+export function OneTimeSecret(props: {
+  title: string;
+  secret: string;
+  instructions: string;
+  done: string;
+  onDone: () => void;
+}) {
+  return (
+    <div role="status">
+      <h4>{props.title}</h4>
+      <output tabIndex={-1} ref={focus}>
+        {props.secret}
+      </output>
+      <p>{props.instructions}</p>
+      <button type="button" onClick={props.onDone}>
+        {props.done}
+      </button>
+    </div>
+  );
+}
+
 /** Só envia uma palavra-passe nova se tiver sido escrita duas vezes da mesma maneira. */
 export function withConfirmation(
   values: Map<string, string>,

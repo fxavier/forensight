@@ -22,6 +22,10 @@ pub const VAULT_CHECK: &str = "vault.check";
 pub const USER_ISSUE_PASSWORD: &str = "user.issue_password";
 /// Confirma uma palavra-passe temporária.
 pub const USER_CHECK_PASSWORD: &str = "user.check_password";
+/// Gera a chave de recuperação. A privada só existe na resposta.
+pub const RECOVERY_CREATE_KEY: &str = "recovery.create_key";
+/// Confirma que um código é o da chave de recuperação.
+pub const RECOVERY_CHECK_KEY: &str = "recovery.check_key";
 
 /// Pedidos cuja resposta ou conteúdo tem segredos: nunca entram na `ResponseCache`.
 #[must_use]
@@ -34,6 +38,8 @@ pub fn carries_secrets(message_type: &str) -> bool {
             | USER_CHECK_PASSWORD
             | VAULT_UNLOCK
             | VAULT_CHECK
+            | RECOVERY_CREATE_KEY
+            | RECOVERY_CHECK_KEY
     )
 }
 
@@ -135,4 +141,21 @@ pub struct VaultUnlockRequest {
     pub key_version: u32,
     pub password: Secret,
     pub key: UserKey,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateRecoveryKeyResponse {
+    /// Chave pública X25519, em hexadecimal minúsculo.
+    pub public_key: String,
+    /// O que a pessoa guarda fora da máquina: quem o tiver abre todos os casos.
+    pub code: Secret,
+}
+
+/// Um código errado tem a resposta `NOT_AUTHENTICATED`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CheckRecoveryKeyRequest {
+    pub public_key: String,
+    pub code: Secret,
 }

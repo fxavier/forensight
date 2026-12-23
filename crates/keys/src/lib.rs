@@ -12,8 +12,23 @@
 )]
 
 mod kdf;
+mod recovery;
 mod temporary;
 mod user_key;
 
+pub use recovery::{RecoveryKey, create_recovery_key, open_recovery_key};
 pub use temporary::{IssuedPassword, check_password, issue_password};
 pub use user_key::{KeyError, Owner, PrivateKey, UserKey, create, unlock};
+
+/// Bytes em grupos de quatro letras, para copiar à mão. Em hexadecimal não há letras que se
+/// confundam com algarismos.
+fn grouped(bytes: &[u8]) -> zeroize::Zeroizing<String> {
+    let mut text = zeroize::Zeroizing::new(String::with_capacity(bytes.len() * 5 / 2));
+    for (index, pair) in bytes.chunks(2).enumerate() {
+        if index > 0 {
+            text.push('-');
+        }
+        text.push_str(&zeroize::Zeroizing::new(hex::encode(pair)));
+    }
+    text
+}

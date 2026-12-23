@@ -8,8 +8,8 @@ use std::{env, io, path::PathBuf};
 
 use app_services::{
     BootstrapInput, Broker, Command, CommandError, CreateUserInput, DisableUserInput, Dispatcher,
-    LoginInput, ReauthenticateInput, Reply, SetPasswordInput, SetUserRoleInput, Timeouts,
-    VerifyUserKeyInput,
+    LoginInput, ReauthenticateInput, Reply, SetPasswordInput, SetUserRoleInput,
+    TestRecoveryKeyInput, Timeouts, VerifyUserKeyInput,
 };
 use tauri::{Manager, RunEvent, State};
 
@@ -77,6 +77,21 @@ fn verify_user_key(dispatcher: State<'_, Dispatcher>, input: VerifyUserKeyInput)
     dispatcher.dispatch(Command::VerifyUserKey(input))
 }
 
+#[tauri::command(async)]
+fn get_recovery_key(dispatcher: State<'_, Dispatcher>) -> Answer {
+    dispatcher.dispatch(Command::GetRecoveryKey)
+}
+
+#[tauri::command(async)]
+fn create_recovery_key(dispatcher: State<'_, Dispatcher>) -> Answer {
+    dispatcher.dispatch(Command::CreateRecoveryKey)
+}
+
+#[tauri::command(async)]
+fn test_recovery_key(dispatcher: State<'_, Dispatcher>, input: TestRecoveryKeyInput) -> Answer {
+    dispatcher.dispatch(Command::TestRecoveryKey(input))
+}
+
 /// O broker está na pasta da aplicação. A DF-001.2 passa a confirmá-lo contra o manifesto assinado.
 fn runtime_path() -> io::Result<PathBuf> {
     let name = format!("forensight-runtime{}", env::consts::EXE_SUFFIX);
@@ -101,7 +116,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             create_user,
             set_user_role,
             disable_user,
-            verify_user_key
+            verify_user_key,
+            get_recovery_key,
+            create_recovery_key,
+            test_recovery_key
         ])
         .build(context())?;
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
@@ -158,7 +176,10 @@ mod tests {
                 "allow-create-user",
                 "allow-set-user-role",
                 "allow-disable-user",
-                "allow-verify-user-key"
+                "allow-verify-user-key",
+                "allow-get-recovery-key",
+                "allow-create-recovery-key",
+                "allow-test-recovery-key"
             ]
         );
         assert_eq!(capability.windows, ["main"]);

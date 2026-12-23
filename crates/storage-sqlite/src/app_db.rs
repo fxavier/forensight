@@ -12,6 +12,7 @@ use crate::connection::{self, StorageError};
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/app/001.sql"),
     include_str!("../migrations/app/002.sql"),
+    include_str!("../migrations/app/003.sql"),
 ];
 
 const FILE: &str = "app.db";
@@ -93,6 +94,17 @@ pub struct StoredPublicKey {
     pub public_key: String,
     /// Nome de quem a verificou, com o nome de utilizador, que é único, e quando.
     pub verification: Option<(String, String)>,
+}
+
+/// A chave de recuperação, sem a parte privada, que nunca está na máquina.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryRecord {
+    pub id: String,
+    pub public_key: String,
+    /// Nome de quem a gerou, com o nome de utilizador.
+    pub created_by: String,
+    pub created_at: String,
+    pub tested_at: Option<String>,
 }
 
 /// Evento de auditoria, ainda sem lugar na cadeia.
@@ -374,6 +386,82 @@ impl AppDb {
                 params![user_id, version, verifier, event.occurred_at],
             )?)?;
             clear_throttle(transaction, verifier)?;
+            append(transaction, event)
+        })
+    }
+
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn recovery_key(&self) -> Result<Option<RecoveryRecord>, StorageError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT recovery_recipient.id, public_key,
+                        user.display_name || ' (' || user.username || ')',
+                        recovery_recipient.created_at, tested_at
+                 FROM recovery_recipient JOIN user ON user.id = created_by",
+                [],
+                |row| {
+                    Ok(RecoveryRecord {
+                        id: row.get(0)?,
+                        public_key: row.get(1)?,
+                        created_by: row.get(2)?,
+                        created_at: row.get(3)?,
+                        tested_at: row.get(4)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Chave pública para que se cifra a chave de cada caso novo. `None` enquanto não houver uma
+    /// chave de recuperação testada, e sem ela não se cria nenhum caso (KEY-004).
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn case_recovery_key(&self) -> Result<Option<String>, StorageError> {
+        Ok(self
+            .recovery_key()?
+            .filter(|key| key.tested_at.is_some())
+            .map(|key| key.public_key))
+    }
+
+    /// Guarda uma chave de recuperação nova, por testar, em vez de outra que nunca foi testada.
+    ///
+    /// # Errors
+    /// [`StorageError::Conflict`] se já houver uma testada; ou se a escrita falhar.
+    pub fn create_recovery_key(
+        &mut self,
+        id: &str,
+        public_key: &str,
+        created_by: &str,
+        event: &AuditEvent,
+    ) -> Result<(), StorageError> {
+        self.write(|transaction| {
+            transaction.execute("DELETE FROM recovery_recipient WHERE tested_at IS NULL", [])?;
+            one(transaction.execute(
+                "INSERT INTO recovery_recipient (id, public_key, created_by, created_at)
+                 SELECT ?1, ?2, ?3, ?4 WHERE NOT EXISTS (SELECT 1 FROM recovery_recipient)",
+                params![id, public_key, created_by, event.occurred_at],
+            )?)?;
+            append(transaction, event)
+        })
+    }
+
+    /// Marca a chave de recuperação como testada.
+    ///
+    /// # Errors
+    /// [`StorageError::Conflict`] se já não for esta ou já estiver testada; ou se a escrita falhar.
+    pub fn mark_recovery_key_tested(
+        &mut self,
+        id: &str,
+        event: &AuditEvent,
+    ) -> Result<(), StorageError> {
+        self.write(|transaction| {
+            one(transaction.execute(
+                "UPDATE recovery_recipient SET tested_at = ?2 WHERE id = ?1 AND tested_at IS NULL",
+                [id, &event.occurred_at],
+            )?)?;
             append(transaction, event)
         })
     }
@@ -1055,6 +1143,38 @@ mod tests {
         assert_eq!(db.temporary_passwords(), Ok(vec![]));
     }
 
+    /// KEY-004: só uma chave testada serve para os casos, e essa já não se troca.
+    #[test]
+    fn a_recovery_key_is_replaced_only_until_it_is_tested() {
+        let (_folder, mut db) = database();
+        let done = event("X");
+        assert_eq!(db.recovery_key(), Ok(None));
+        assert_eq!(db.case_recovery_key(), Ok(None));
+        db.create_recovery_key("a", "pa", USER, &done).unwrap();
+        db.create_recovery_key("b", "pb", USER, &done).unwrap();
+        let key = db.recovery_key().unwrap().unwrap();
+        assert_eq!((key.id.as_str(), key.public_key.as_str()), ("b", "pb"));
+        assert_eq!(key.created_by, "Marca Visível (marcador)");
+        assert_eq!(
+            (key.created_at, key.tested_at),
+            (done.occurred_at.clone(), None)
+        );
+        assert_eq!(db.case_recovery_key(), Ok(None), "not tested yet");
+
+        let refused = Err(StorageError::Conflict);
+        assert_eq!(db.mark_recovery_key_tested("a", &done), refused);
+        db.mark_recovery_key_tested("b", &done).unwrap();
+        assert_eq!(db.case_recovery_key(), Ok(Some("pb".to_owned())));
+        assert_eq!(db.mark_recovery_key_tested("b", &done), refused);
+        assert_eq!(db.create_recovery_key("c", "pc", USER, &done), refused);
+        assert!(
+            db.connection
+                .execute_batch("DELETE FROM recovery_recipient")
+                .is_err()
+        );
+        assert_eq!(db.recovery_key().unwrap().unwrap().id, "b");
+    }
+
     /// Um estado sem o seu evento, ou o contrário, faria a auditoria mentir.
     #[test]
     fn no_change_is_kept_without_its_event() {
@@ -1065,13 +1185,27 @@ mod tests {
                 create_user(&mut db, id, name).unwrap();
             }
             db.use_temporary_password(OTHER, &[]).unwrap();
+            db.create_recovery_key("a", "pa", USER, &event("X"))
+                .unwrap();
             (folder, db)
         };
         let state = |db: &AppDb| {
             let throttle = db.throttle(THIRD).unwrap();
-            (db.users().unwrap(), db.account_by_id(THIRD), throttle)
+            let recovery = db.recovery_key().unwrap();
+            (
+                db.users().unwrap(),
+                db.account_by_id(THIRD),
+                throttle,
+                recovery,
+            )
         };
-        let changes: [(&str, Change); 8] = [
+        let changes: [(&str, Change); 10] = [
+            ("create_recovery_key", |db| {
+                db.create_recovery_key("b", "pb", USER, &event("X"))
+            }),
+            ("mark_recovery_key_tested", |db| {
+                db.mark_recovery_key_tested("a", &event("X"))
+            }),
             ("create_user", |db| create_user(db, "x", "ivo")),
             ("use_temporary_password", |db| {
                 db.use_temporary_password(THIRD, &[event("X")])

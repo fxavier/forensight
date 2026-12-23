@@ -47,6 +47,11 @@ const errors: Record<
   VERIFIER_NOT_ALLOWED:
     "Esta pessoa não pode verificar a chave: é o próprio dono, participou na criação da conta, ou ainda não tem a própria chave verificada. Peça a uma pessoa com a chave verificada. Se ninguém nessas condições a puder verificar, como numa instalação nova, serve qualquer pessoa que não tenha participado na criação da conta.",
   KEY_ALREADY_VERIFIED: "Esta chave já está verificada.",
+  KEY_NOT_VERIFIED: "Primeiro, outra pessoa tem de verificar a sua chave.",
+  RECOVERY_KEY_CHANGED:
+    "O estado da chave de recuperação mudou entretanto. Saia e volte a entrar para o ver.",
+  RECOVERY_CODE_WRONG:
+    "O código não é o da chave de recuperação. Confirme cada letra e cada algarismo com a cópia guardada.",
   BROKER_UNAVAILABLE:
     "O serviço de evidência não respondeu. Aguarde uns segundos e tente de novo.",
   KEY_UNAVAILABLE: keyUnavailable,
@@ -144,6 +149,28 @@ export const messages = {
     verifyIntro: (code: string) =>
       `Para quem verifica: confirme que está com o dono desta sessão e que o código dele é ${code}. Depois escreva as suas próprias credenciais. A sessão continua a ser do dono.`,
     submit: "Confirmar a chave",
+  },
+  recovery: {
+    title: "Chave de recuperação",
+    missing:
+      "Ainda não existe. Sem ela não se podem criar casos. Só um responsável de laboratório com a chave verificada a pode gerar.",
+    created: (by: string, at: string) =>
+      `Gerada por ${by}, em ${dateTime.format(new Date(at))}.`,
+    untested: "Por testar: até lá não se podem criar casos.",
+    tested: (at: string) => `Testada em ${dateTime.format(new Date(at))}.`,
+    needsVerifiedKey:
+      "Para a gerar ou testar, outra pessoa tem primeiro de verificar a sua chave.",
+    create: "Gerar chave de recuperação",
+    createIntro:
+      "Quem tiver esta chave abre todos os casos. Vai aparecer um código, uma só vez: tenha papel e caneta à mão, e ninguém por perto. Confirme a sua palavra-passe.",
+    code: "Código de recuperação",
+    store:
+      "Escreva-o em papel agora: não volta a aparecer, nem fica guardado neste computador. Não o fotografe nem o guarde num ficheiro. Guarde o papel num local seguro, fora deste computador.",
+    stored: "Já o escrevi em papel",
+    test: "Testar a cópia guardada",
+    testHint:
+      "Copie-o do papel. Maiúsculas, espaços e hífenes não fazem diferença.",
+    lost: "Perdi o código: gerar outra chave",
   },
   users: {
     title: "Utilizadores",

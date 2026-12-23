@@ -34,6 +34,10 @@ pub struct UserKey {
 pub struct PrivateKey(StaticSecret);
 
 impl PrivateKey {
+    pub(crate) fn new(secret: StaticSecret) -> Self {
+        Self(secret)
+    }
+
     #[must_use]
     pub fn public_key(&self) -> [u8; 32] {
         PublicKey::from(&self.0).to_bytes()

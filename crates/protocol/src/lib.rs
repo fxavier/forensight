@@ -39,7 +39,8 @@ pub use manifest::{
     ObjectHash, SealedObject, Software, Source,
 };
 pub use session::{
-    CheckPasswordRequest, CreateKeyRequest, IssuePasswordRequest, IssuePasswordResponse,
+    CheckPasswordRequest, CheckRecoveryKeyRequest, CreateKeyRequest, CreateRecoveryKeyResponse,
+    IssuePasswordRequest, IssuePasswordResponse, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY,
     STORAGE_UNLOCK, Secret, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
     USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK,
     VaultUnlockRequest, carries_secrets,

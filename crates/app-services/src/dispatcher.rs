@@ -125,8 +125,9 @@ mod tests {
         command::{
             AppStatus, BootstrapInput, CommandError, CommandErrorCode, CreateUserInput,
             DisableUserInput, KeyStatus, KeyVerification, LoginInput, ReauthenticateInput,
-            SessionStatus, SetPasswordInput, SetUserRoleInput, StorageState, UserCreated,
-            UserSummary, VerifyUserKeyInput,
+            RecoveryKeyCreated, RecoveryKeyStatus, SessionStatus, SetPasswordInput,
+            SetUserRoleInput, StorageState, TestRecoveryKeyInput, UserCreated, UserSummary,
+            VerifyUserKeyInput,
         },
     };
 
@@ -166,6 +167,9 @@ mod tests {
             SetUserRoleInput::decl(&config),
             DisableUserInput::decl(&config),
             VerifyUserKeyInput::decl(&config),
+            RecoveryKeyStatus::decl(&config),
+            RecoveryKeyCreated::decl(&config),
+            TestRecoveryKeyInput::decl(&config),
         ];
         let mut generated = "// Gerado a partir de crates/app-services. Não editar.\n".to_owned();
         for declaration in types {

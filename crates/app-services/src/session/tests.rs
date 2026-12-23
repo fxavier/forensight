@@ -1,10 +1,11 @@
 use std::{sync::mpsc, thread};
 
 use protocol::{
-    CheckPasswordRequest, CreateKeyRequest, ErrorCode, IssuePasswordRequest, IssuePasswordResponse,
-    Payload, STORAGE_UNLOCK, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
-    USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK,
-    VaultUnlockRequest, from_payload, to_payload,
+    CheckPasswordRequest, CheckRecoveryKeyRequest, CreateKeyRequest, CreateRecoveryKeyResponse,
+    ErrorCode, IssuePasswordRequest, IssuePasswordResponse, Payload, RECOVERY_CHECK_KEY,
+    RECOVERY_CREATE_KEY, STORAGE_UNLOCK, StorageUnlockRequest, StorageUnlockResponse,
+    USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK,
+    VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
 };
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -26,6 +27,8 @@ struct FakeBroker {
     users: Vec<(String, Id, Secret)>,
     /// Verificador, utilizador e palavra-passe temporária.
     temporary: Vec<(String, Id, Secret)>,
+    /// Chave pública e código de cada chave de recuperação. O broker verdadeiro não os guarda.
+    recovery: Vec<(String, Secret)>,
     vault_open: Option<Id>,
     /// Falha de todos os pedidos deste tipo.
     failure: Option<(&'static str, RequestError)>,
@@ -107,6 +110,21 @@ impl Channel for Mutex<FakeBroker> {
                 let request: CheckPasswordRequest = from_payload(payload).unwrap();
                 let checked = (request.verifier, request.user_id, request.password);
                 if fake.temporary.contains(&checked) {
+                    Ok(Payload::new())
+                } else {
+                    refused(ErrorCode::NotAuthenticated)
+                }
+            }
+            RECOVERY_CREATE_KEY => {
+                assert!(payload.is_empty());
+                let public_key = String::from(Id::random());
+                let code = Secret::from(format!("código {}", String::from(Id::random())));
+                fake.recovery.push((public_key.clone(), code.clone()));
+                Ok(to_payload(&CreateRecoveryKeyResponse { public_key, code }).unwrap())
+            }
+            RECOVERY_CHECK_KEY => {
+                let request: CheckRecoveryKeyRequest = from_payload(payload).unwrap();
+                if fake.recovery.contains(&(request.public_key, request.code)) {
                     Ok(Payload::new())
                 } else {
                     refused(ErrorCode::NotAuthenticated)
@@ -274,6 +292,39 @@ impl App {
         app
     }
 
+    /// Com `rui`, responsável de laboratório com a chave verificada, lá dentro.
+    fn with_manager() -> Self {
+        let app = Self::with_users(&[("rui", Role::LabManager), ("eva", Role::LabManager)]);
+        app.enter("rui", PASSWORD);
+        app.core.dispatch(verify("eva", PASSWORD)).unwrap();
+        app
+    }
+
+    fn create_recovery(&self) -> String {
+        match self.core.dispatch(Command::CreateRecoveryKey).unwrap() {
+            Reply::RecoveryKeyCreated(created) => created.code.expose().to_owned(),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn recovery(&self) -> Option<RecoveryKeyStatus> {
+        match self.core.dispatch(Command::GetRecoveryKey).unwrap() {
+            Reply::RecoveryKey(key) => key,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// Se já há com que cifrar a chave de um caso para a recuperação.
+    fn cases_allowed(&self) -> bool {
+        let work = lock(&self.core.work);
+        work.db
+            .as_ref()
+            .unwrap()
+            .case_recovery_key()
+            .unwrap()
+            .is_some()
+    }
+
     /// Sai, se houver sessão, e entra com outra conta.
     fn enter(&self, username: &str, password: &str) {
         let _ = self.core.dispatch(Command::Logout);
@@ -329,6 +380,12 @@ fn disable(user_id: &str) -> Command {
     })
 }
 
+fn test_recovery(code: &str) -> Command {
+    Command::TestRecoveryKey(TestRecoveryKeyInput {
+        code: code.to_owned().into(),
+    })
+}
+
 fn verify(username: &str, password: &str) -> Command {
     Command::VerifyUserKey(VerifyUserKeyInput {
         username: username.to_owned(),
@@ -350,7 +407,10 @@ fn every_command() -> Vec<Command> {
         Command::CreateUser(_) => Some(set_role("x", Role::Reviewer)),
         Command::SetUserRole(_) => Some(disable("x")),
         Command::DisableUser(_) => Some(verify("rui", PASSWORD)),
-        Command::VerifyUserKey(_) => None,
+        Command::VerifyUserKey(_) => Some(Command::GetRecoveryKey),
+        Command::GetRecoveryKey => Some(Command::CreateRecoveryKey),
+        Command::CreateRecoveryKey => Some(test_recovery("x")),
+        Command::TestRecoveryKey(_) => None,
     };
     let mut commands = vec![Command::GetAppStatus];
     while let Some(next) = after(commands.last().unwrap()) {
@@ -363,8 +423,8 @@ fn every_command() -> Vec<Command> {
 #[test]
 fn each_state_only_runs_its_commands() {
     use CommandErrorCode::{
-        AccountChanged, Forbidden, InvalidCredentials, NotAuthenticated, PasswordRequired,
-        SessionActive, SessionLocked, VerifierNotAllowed,
+        AccountChanged, Forbidden, InvalidCredentials, KeyNotVerified, NotAuthenticated,
+        PasswordRequired, SessionActive, SessionLocked, VerifierNotAllowed,
     };
 
     let run = |prepare: fn() -> App| -> Vec<_> {
@@ -388,7 +448,8 @@ fn each_state_only_runs_its_commands() {
         app
     };
     // Pela ordem: get_app_status, bootstrap, login, logout, lock, reauthenticate, set_password,
-    // list_users, create_user, set_user_role, disable_user, verify_user_key.
+    // list_users, create_user, set_user_role, disable_user, verify_user_key, get_recovery_key,
+    // create_recovery_key, test_recovery_key.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
     assert_eq!(
@@ -405,35 +466,53 @@ fn each_state_only_runs_its_commands() {
             no,
             no,
             no,
+            no,
+            no,
+            no,
             no
         ]
     );
     let no = Some(SessionLocked);
     assert_eq!(
         run(locked),
-        [None, no, None, None, no, None, no, no, no, no, no, no]
+        [
+            None, no, None, None, no, None, no, no, no, no, no, no, no, no, no
+        ]
     );
     let no = Some(SessionActive);
     let missing = Some(AccountChanged);
     let unknown = Some(InvalidCredentials);
+    let never = Some(Forbidden);
     assert_eq!(
         run(App::logged_in),
         [
-            None, no, no, None, None, None, no, None, None, missing, missing, unknown
+            None, no, no, None, None, None, no, None, None, missing, missing, unknown, None, never,
+            never
         ]
     );
-    let never = Some(Forbidden);
     let own = Some(VerifierNotAllowed);
     assert_eq!(
         run(examiner),
         [
-            None, no, no, None, None, None, no, None, never, never, never, own
+            None, no, no, None, None, None, no, None, never, never, never, own, None, never, never
         ]
+    );
+    let manager = || {
+        let app = App::with_users(&[("rui", Role::LabManager)]);
+        app.enter("rui", PASSWORD);
+        app
+    };
+    let unverified = Some(KeyNotVerified);
+    assert_eq!(
+        run(manager)[8..],
+        [never, never, never, own, None, unverified, unverified]
     );
     let no = Some(PasswordRequired);
     assert_eq!(
         run(temporary),
-        [None, no, no, None, no, no, None, no, no, no, no, no]
+        [
+            None, no, no, None, no, no, None, no, no, no, no, no, no, no, no
+        ]
     );
 }
 
@@ -1496,4 +1575,85 @@ fn only_the_administrator_sees_how_accounts_are_managed() {
     assert!(!pending(&users));
     let mine = users.iter().find(|user| user.username == "rui").unwrap();
     assert_eq!(mine.key, app.session().key);
+}
+
+/// KEY-004, do princípio ao fim.
+#[test]
+fn the_recovery_key_counts_only_after_its_stored_copy_is_tested() {
+    let app = App::with_manager();
+    assert_eq!(app.recovery(), None);
+    let code = app.create_recovery();
+    let key = app.recovery().unwrap();
+    assert_eq!(key.created_by, "Rui Tembe (rui)");
+    assert_eq!(
+        (key.created_at, key.tested_at),
+        (app.clock.now().text().unwrap(), None)
+    );
+    assert!(!app.cases_allowed());
+
+    let wrong = Some(CommandErrorCode::RecoveryCodeWrong);
+    assert_eq!(app.code(test_recovery("outro")), wrong);
+    assert_eq!(app.code(test_recovery("")), wrong);
+    assert!(!app.cases_allowed());
+    assert_eq!(app.actions().last().unwrap(), "RECOVERY_KEY_TEST_FAILED");
+
+    // Depois de reiniciar: só a cópia guardada pode responder.
+    let app = app.restart();
+    app.enter("rui", PASSWORD);
+    app.core.dispatch(test_recovery(&code)).unwrap();
+    assert!(app.cases_allowed());
+    assert!(app.recovery().unwrap().tested_at.is_some());
+
+    // Uma chave testada não se troca, nem por outro responsável.
+    app.enter("eva", PASSWORD);
+    app.core.dispatch(verify("rui", PASSWORD)).unwrap();
+    let changed = Some(CommandErrorCode::RecoveryKeyChanged);
+    assert_eq!(app.code(Command::CreateRecoveryKey), changed);
+    assert_eq!(app.code(test_recovery(&code)), changed);
+    assert_eq!(lock(&app.broker).recovery.len(), 1);
+
+    let rui = json!(app.id_of("rui"));
+    let audit = app.audit();
+    assert!(!format!("{audit:?}").contains(&code));
+    for action in ["RECOVERY_KEY_CREATED", "RECOVERY_KEY_TESTED"] {
+        let mut found = audit.iter().filter(|(name, _)| name == action);
+        let (_, content) = found.next().unwrap();
+        assert_eq!(content["actorId"], rui);
+        assert!(content["payload"]["recoveryKeyId"].is_string());
+        assert!(found.next().is_none());
+    }
+}
+
+#[test]
+fn a_recovery_key_that_was_never_tested_can_be_replaced() {
+    let app = App::with_manager();
+    let lost = app.create_recovery();
+    let code = app.create_recovery();
+    let wrong = Some(CommandErrorCode::RecoveryCodeWrong);
+    assert_eq!(app.code(test_recovery(&lost)), wrong);
+    app.core.dispatch(test_recovery(&code)).unwrap();
+}
+
+/// Quem encontrasse uma sessão aberta ficaria com uma chave que abre todos os casos.
+#[test]
+fn a_recovery_key_needs_a_recent_password() {
+    let app = App::with_manager();
+    app.advance(RECENT_AUTHENTICATION);
+    let again = Some(CommandErrorCode::ReauthenticationRequired);
+    assert_eq!(app.code(Command::CreateRecoveryKey), again);
+    assert!(lock(&app.broker).recovery.is_empty());
+    app.core.dispatch(reauthenticate(PASSWORD)).unwrap();
+    app.create_recovery();
+}
+
+#[test]
+fn a_broker_failure_during_the_test_proves_nothing() {
+    let app = App::with_manager();
+    let code = app.create_recovery();
+    let events = app.audit().len();
+    lock(&app.broker).failure = Some((RECOVERY_CHECK_KEY, RequestError::Unavailable));
+    let unavailable = Some(CommandErrorCode::BrokerUnavailable);
+    assert_eq!(app.code(test_recovery(&code)), unavailable);
+    assert_eq!(app.audit().len(), events);
+    assert!(!app.cases_allowed());
 }

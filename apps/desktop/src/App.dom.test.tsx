@@ -4,7 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-import type { AppStatus, CommandError, Role, UserSummary } from "./generated";
+import type {
+  AppStatus,
+  CommandError,
+  RecoveryKeyStatus,
+  Role,
+  UserSummary,
+} from "./generated";
 
 const { invoke } = vi.hoisted(() => ({
   invoke:
@@ -17,6 +23,7 @@ let role: Role = "ADMIN";
 let users: UserSummary[] = [];
 let verified = true;
 let offline = false;
+let recovery: RecoveryKeyStatus | null = null;
 let root: Root;
 
 const status = (): AppStatus => ({
@@ -50,6 +57,7 @@ beforeEach(async () => {
   role = "ADMIN";
   verified = true;
   offline = false;
+  recovery = null;
   users = [
     {
       id: "2",
@@ -70,6 +78,19 @@ beforeEach(async () => {
         : Promise.resolve(status());
     }
     if (command === "list_users") return Promise.resolve(users);
+    if (command === "get_recovery_key") return Promise.resolve(recovery);
+    if (command === "create_recovery_key") {
+      recovery = {
+        createdBy: "Ana (ana)",
+        createdAt: "2026-12-23T09:30:00Z",
+        testedAt: null,
+      };
+      return Promise.resolve({ code: "0123-4567" });
+    }
+    if (command === "test_recovery_key" && recovery) {
+      recovery = { ...recovery, testedAt: "2026-12-23T09:40:00Z" };
+      return Promise.resolve(null);
+    }
     if (command === "create_user") {
       return Promise.resolve({ temporaryPassword: "aaaa-bbbb" });
     }
@@ -173,6 +194,38 @@ it("reads the list again once the key is verified", async () => {
   expect(calls("list_users")).toBe(before + 1);
 });
 
+it("tests the stored copy of the recovery key, never the one on screen", async () => {
+  expect(document.body.textContent).toContain("não se podem criar casos");
+  expect(document.body.textContent).not.toContain("Gerar chave");
+  role = "LAB_MANAGER";
+  await wait(2000);
+  await press("Gerar chave de recuperação");
+
+  expect(calls("reauthenticate")).toBe(1);
+  expect(document.querySelector("output")?.textContent).toBe("0123-4567");
+  expect(document.querySelector("[name=code]")).toBeNull();
+
+  await press("Já o escrevi em papel");
+  expect(document.body.textContent).not.toContain("0123-4567");
+  const field = document.querySelector<HTMLInputElement>("[name=code]");
+  if (!field) throw new Error("no field");
+  field.value = "0123 4567";
+  await press("Testar a cópia guardada");
+  expect(invoke).toHaveBeenCalledWith("test_recovery_key", {
+    input: { code: "0123 4567" },
+  });
+  expect(document.body.textContent).toContain("Testada em");
+  expect(document.body.textContent).not.toContain("Gerar chave");
+});
+
+it("does not offer the recovery key to an unverified manager", async () => {
+  role = "LAB_MANAGER";
+  verified = false;
+  await wait(2000);
+  expect(document.body.textContent).toContain("Para a gerar ou testar");
+  expect(document.body.textContent).not.toContain("Gerar chave");
+});
+
 it("asks for confirmation before disabling an account", async () => {
   await press("Desativar");
   expect(calls("disable_user")).toBe(0);
@@ -188,7 +241,7 @@ it("asks for confirmation before disabling an account", async () => {
 
 it("offers account management only to the administrator", async () => {
   expect(document.body.textContent).toContain("Sem palavra-passe válida");
-  role = "LAB_MANAGER";
+  role = "OPERATOR";
   await act(async () => {
     await vi.advanceTimersByTimeAsync(2000);
   });
