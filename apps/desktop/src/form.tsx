@@ -1,0 +1,103 @@
+import { type ReactNode, type SubmitEvent, useId, useState } from "react";
+
+import { messages } from "./messages";
+
+type Field = Pick<HTMLInputElement, "name" | "type" | "value">;
+
+/**
+ * Lê os campos e apaga logo as palavras-passe do formulário: nunca chegam ao estado do React.
+ */
+export function takeValues(fields: Iterable<Field>): Map<string, string> {
+  const values = new Map<string, string>();
+  for (const field of fields) {
+    values.set(field.name, field.value);
+    if (field.type === "password") field.value = "";
+  }
+  return values;
+}
+
+export function TextField(props: {
+  name: string;
+  label: string;
+  hint?: string;
+  password?: "current-password" | "new-password";
+  autoFocus?: boolean;
+}) {
+  const id = useId();
+  return (
+    <div className="field">
+      <label htmlFor={id}>{props.label}</label>
+      <input
+        id={id}
+        name={props.name}
+        type={props.password ? "password" : "text"}
+        autoComplete={props.password ?? "off"}
+        autoCapitalize="none"
+        spellCheck={false}
+        autoFocus={props.autoFocus}
+        aria-describedby={props.hint && `${id}-hint`}
+      />
+      {props.hint && <small id={`${id}-hint`}>{props.hint}</small>}
+    </div>
+  );
+}
+
+export function CredentialsForm(props: {
+  title: string;
+  submit: string;
+  children: ReactNode;
+  /** Devolve o texto do erro, ou `null` se correu bem. */
+  onValues: (values: Map<string, string>) => Promise<string | null>;
+}) {
+  const titleId = useId();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const submit = async (form: HTMLFormElement) => {
+    const inputs = [
+      ...form.querySelectorAll<HTMLInputElement | HTMLSelectElement>(
+        "input, select",
+      ),
+    ];
+    setError(null);
+    setBusy(true);
+    const failure = await props.onValues(takeValues(inputs));
+    setBusy(false);
+    setError(failure);
+    if (failure === null) {
+      form.reset();
+    } else {
+      inputs.find((input) => input.type === "password")?.focus();
+    }
+  };
+
+  return (
+    <form
+      aria-labelledby={titleId}
+      noValidate
+      onSubmit={(event: SubmitEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        if (!busy) void submit(event.currentTarget);
+      }}
+    >
+      <h2 id={titleId}>{props.title}</h2>
+      {props.children}
+      {error !== null && <p role="alert">{error}</p>}
+      {/* `aria-disabled` e não `disabled`: o botão não perde o foco durante a espera. */}
+      <button type="submit" aria-disabled={busy}>
+        {busy ? messages.working : props.submit}
+      </button>
+    </form>
+  );
+}
+
+/** Só envia uma palavra-passe nova se tiver sido escrita duas vezes da mesma maneira. */
+export function withConfirmation(
+  values: Map<string, string>,
+  send: (password: string) => Promise<string | null>,
+): Promise<string | null> {
+  const password = values.get("password") ?? "";
+  return password === values.get("confirmation")
+    ? send(password)
+    : Promise.resolve(messages.mismatch);
+}

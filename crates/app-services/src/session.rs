@@ -639,9 +639,6 @@ impl Core {
             self.count_unknown(work, &input.username, failed)?;
             return Err(CommandErrorCode::InvalidCredentials.into());
         };
-        if id == owner.user_id {
-            return Err(CommandErrorCode::VerifierNotAllowed.into());
-        }
         let db = self.db(&mut work.db)?;
         self.authenticate(db, &id, failed, || {
             keys::check(&*self.broker, &id, &key, input.password)
@@ -655,7 +652,7 @@ impl Core {
         )?;
         db.verify_key(&owner.user_id, version, &id, &event)
             .map_err(|error| match error {
-                // Criou-lhe a conta: a base recusa.
+                // É o dono ou quem lhe criou a conta: a base recusa.
                 StorageError::Conflict => CommandErrorCode::VerifierNotAllowed.into(),
                 error => CommandError::from(error),
             })?;

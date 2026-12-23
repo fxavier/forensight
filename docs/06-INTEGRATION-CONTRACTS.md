@@ -50,6 +50,8 @@ Lifecycle:
 | `storage.unlock` | Returns the `app.db` key, and never a vault key. The key is created only when the app says there is no `app.db` yet; if it is missing for an existing database, the answer is `KEY_UNAVAILABLE` |
 | `user.create_key` | Generates a user's key pair, protected by the password and by a secret in the OS key store |
 | `vault.unlock`, `vault.lock` | Session keys. A wrong password is `NOT_AUTHENTICATED`; unlocking again is how the app reauthenticates |
+| `vault.check` | Checks another user's password without changing the open key. Used by the person who verifies a key in its owner's session |
+| `user.issue_password`, `user.check_password` | Generates a temporary password with its Argon2id verifier; checks one. Neither opens nor creates a key |
 | `case.create_key`, `case.grant`, `case.restore`, `case.revoke` | Case key wrapping |
 | `ingest.start`, `ingest.cancel` | Import or acquisition, with a grant |
 | `object.verify`, `object.commit` | Rehash; confirm that `case.db` recorded the seal |

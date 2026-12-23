@@ -1,4 +1,4 @@
-import type { CommandErrorCode, StorageState } from "./generated";
+import type { CommandErrorCode, Role, StorageState } from "./generated";
 
 const retry = (seconds: number | null) => {
   if (seconds === null) return "Aguarde e tente de novo.";
@@ -27,6 +27,8 @@ const errors: Record<
   SESSION_LOCKED: "A sessão está bloqueada. Escreva a palavra-passe.",
   SESSION_ACTIVE: "Já há uma sessão ativa. Termine-a primeiro.",
   REAUTHENTICATION_REQUIRED: "Confirme a palavra-passe para continuar.",
+  PASSWORD_REQUIRED: "Defina primeiro a sua palavra-passe.",
+  FORBIDDEN: "O seu perfil não permite esta operação.",
   INVALID_CREDENTIALS: "Utilizador ou palavra-passe errados.",
   ALREADY_INITIALISED: "A conta de administrador já existe. Entre com ela.",
   INVALID_USERNAME:
@@ -34,6 +36,17 @@ const errors: Record<
   INVALID_DISPLAY_NAME: "Escreva o nome da pessoa, com 100 caracteres no máximo.",
   INVALID_PASSWORD:
     "A palavra-passe tem de ter pelo menos 12 caracteres e no máximo 256.",
+  PASSWORD_REUSED:
+    "Escolha uma palavra-passe diferente da temporária, que outra pessoa conhece.",
+  USERNAME_TAKEN:
+    "Já existe uma conta com este nome de utilizador, talvez desativada. Escolha outro.",
+  OWN_ACCOUNT:
+    "Não pode mudar o perfil nem desativar a sua própria conta. Peça a outro administrador.",
+  ACCOUNT_CHANGED:
+    "Esta conta está desativada ou mudou entretanto. Atualize a lista e tente de novo.",
+  VERIFIER_NOT_ALLOWED:
+    "Esta pessoa não pode verificar a chave: é o próprio dono ou quem lhe criou a conta. Peça a uma terceira pessoa.",
+  KEY_ALREADY_VERIFIED: "Esta chave já está verificada.",
   BROKER_UNAVAILABLE:
     "O serviço de evidência não respondeu. Aguarde uns segundos e tente de novo.",
   KEY_UNAVAILABLE: keyUnavailable,
@@ -56,6 +69,19 @@ const storage: Record<
   newer,
   unavailable: storageUnavailable,
 };
+
+const roles: Record<Role, string> = {
+  ADMIN: "Administrador",
+  LAB_MANAGER: "Responsável de laboratório",
+  OPERATOR: "Operador",
+  EXAMINER: "Examinador",
+  REVIEWER: "Revisor",
+};
+
+const dateTime = new Intl.DateTimeFormat("pt-PT", {
+  dateStyle: "short",
+  timeStyle: "short",
+});
 
 /** Texto da interface em português (pt-MZ), num só lugar. */
 export const messages = {
@@ -80,18 +106,66 @@ export const messages = {
   username: "Nome de utilizador",
   displayName: "Nome da pessoa",
   password: "Palavra-passe",
+  newPassword: "Palavra-passe nova",
   confirmation: "Repita a palavra-passe",
+  usernameHint:
+    "3 a 32 caracteres: letras sem acentos, algarismos, ponto, hífen ou sublinhado.",
+  passwordHint: "Pelo menos 12 caracteres. Uma frase é uma boa escolha.",
+  mismatch: "As duas palavras-passe não são iguais. Escreva-as de novo.",
   bootstrap: {
     title: "Criar a conta de administrador",
     intro:
       "É a primeira conta deste computador. A palavra-passe não fica guardada: se a esquecer, ninguém a pode ler.",
-    usernameHint:
-      "3 a 32 caracteres: letras sem acentos, algarismos, ponto, hífen ou sublinhado.",
-    passwordHint: "Pelo menos 12 caracteres. Uma frase é uma boa escolha.",
-    mismatch: "As duas palavras-passe não são iguais. Escreva-as de novo.",
     submit: "Criar conta",
   },
-  login: { title: "Entrar", submit: "Entrar" },
+  login: {
+    title: "Entrar",
+    submit: "Entrar",
+    passwordHint:
+      "Uma palavra-passe temporária serve uma só vez e dura 24 horas.",
+  },
+  setPassword: {
+    title: "Definir a sua palavra-passe",
+    intro: (name: string) =>
+      `${name}, a palavra-passe temporária já foi usada. Defina agora a sua: se sair antes disso, não volta a conseguir entrar com esta conta e terá de falar com o administrador. A palavra-passe nova não fica guardada e ninguém a pode ler.`,
+    submit: "Definir palavra-passe",
+  },
+  roles,
+  key: {
+    title: "A sua chave",
+    code: "Código",
+    verified: "Verificada. Já pode receber casos.",
+    unverified:
+      "Por verificar. Até lá, não pode receber casos. Anote o código e confirme-o com outra pessoa, que não pode ser quem lhe criou a conta.",
+    verify: "Verificar com outra pessoa",
+    verifyIntro: (code: string) =>
+      `Para quem verifica: confirme que está com o dono desta sessão e que o código dele é ${code}. Depois escreva as suas próprias credenciais. A sessão continua a ser do dono.`,
+    submit: "Confirmar a chave",
+  },
+  users: {
+    title: "Utilizadores",
+    name: "Nome",
+    role: "Perfil",
+    key: "Chave",
+    manage: "Gerir",
+    refresh: "Atualizar",
+    verified: "Verificada",
+    unverified: "Por verificar",
+    noKey: "Ainda sem chave",
+    pending: (expiresAt: number) =>
+      `À espera da palavra-passe definitiva, até ${dateTime.format(expiresAt)}`,
+    noPassword: "Sem palavra-passe válida: a temporária foi usada ou expirou",
+    disabled: "Desativada",
+    changeRole: "Mudar perfil",
+    disable: "Desativar",
+    confirmDisable: "Confirmar desativação",
+    cancel: "Cancelar",
+    create: "Criar conta",
+    created: (name: string) => `Palavra-passe temporária de ${name}`,
+    deliver:
+      "Copie-a agora: não volta a aparecer. Entregue-a em mão. Serve uma só vez, dura 24 horas, e a pessoa tem de definir a sua logo ao entrar.",
+    delivered: "Já a copiei",
+  },
   unlock: {
     title: "Sessão bloqueada",
     intro: (name: string) =>

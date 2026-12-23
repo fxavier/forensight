@@ -3,13 +3,8 @@ import { useCallback, useEffect, useState } from "react";
 
 import type { AppStatus } from "./generated";
 import { messages } from "./messages";
-import {
-  BootstrapForm,
-  LoginForm,
-  type Run,
-  run as runCommand,
-  SessionView,
-} from "./session";
+import { type Run, run as runCommand } from "./run";
+import { BootstrapForm, LoginForm, SessionView } from "./session";
 
 const POLL_INTERVAL_MS = 2000;
 
@@ -79,12 +74,15 @@ export function App() {
     };
   }, [refresh]);
 
-  const run: Run = async (command, input) => {
-    const failure = await runCommand(command, input);
-    // O ecrã muda já, sem esperar pela próxima consulta.
-    await refresh();
-    return failure;
-  };
+  const run: Run = useCallback(
+    async (command, input, onReply) => {
+      const failure = await runCommand(command, input, onReply);
+      // O ecrã muda já, sem esperar pela próxima consulta.
+      await refresh();
+      return failure;
+    },
+    [refresh],
+  );
 
   return <StatusView state={state} run={run} />;
 }

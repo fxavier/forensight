@@ -392,7 +392,7 @@ mod tests {
         let mut broker = installed();
         let ana = create(&mut broker, ANA, "one");
         let rui = create(&mut broker, RUI, "two");
-        let mut check = |broker: &mut Broker, password: &str| {
+        let check = |broker: &mut Broker, password: &str| {
             let request = json!({"userId": RUI, "keyVersion": 1, "password": password, "key": rui});
             ask(broker, VAULT_CHECK, request)
         };

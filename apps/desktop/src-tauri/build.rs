@@ -9,6 +9,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "logout",
         "lock",
         "reauthenticate",
+        "set_password",
+        "list_users",
+        "create_user",
+        "set_user_role",
+        "disable_user",
+        "verify_user_key",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())
