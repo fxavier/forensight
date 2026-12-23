@@ -1,7 +1,10 @@
 //! Dados de uma conta.
 
+use serde::{Deserialize, Serialize};
+
 /// Perfil de um utilizador (`docs/07-SECURITY.md`, secção 3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Role {
     Admin,
     LabManager,
@@ -11,6 +14,20 @@ pub enum Role {
 }
 
 impl Role {
+    pub const ALL: [Self; 5] = [
+        Self::Admin,
+        Self::LabManager,
+        Self::Operator,
+        Self::Examiner,
+        Self::Reviewer,
+    ];
+
+    /// O inverso de [`Role::as_str`].
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|role| role.as_str() == text)
+    }
+
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {

@@ -11,7 +11,10 @@ mod session;
 
 pub use broker::{Broker, BrokerState, Timeouts};
 pub use command::{
-    AppStatus, BootstrapInput, Command, CommandError, CommandErrorCode, LoginInput,
-    ReauthenticateInput, Reply, SessionStatus, StorageState,
+    AppStatus, BootstrapInput, Command, CommandError, CommandErrorCode, CreateUserInput,
+    DisableUserInput, KeyStatus, KeyVerification, LoginInput, ReauthenticateInput, Reply,
+    SessionStatus, SetPasswordInput, SetUserRoleInput, StorageState, UserCreated, UserSummary,
+    VerifyUserKeyInput,
 };
 pub use dispatcher::Dispatcher;
+pub use domain_identity::Role;

@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
 import type { CommandError } from "./generated";
-import { bootstrapWith, errorText, type Run, takeValues } from "./session";
+import { takeValues } from "./form";
+import { errorText, type Run } from "./run";
+import { bootstrapWith } from "./session";
 
 const field = (name: string, type: string, value: string) => ({
   name,

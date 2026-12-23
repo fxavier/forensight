@@ -23,6 +23,38 @@ section,
   max-width: 26rem;
 }
 
+section.wide {
+  max-width: 60rem;
+}
+
+section.panel {
+  max-width: none;
+  margin-top: 1.5rem;
+  display: grid;
+  gap: 0.75rem;
+  justify-items: center;
+}
+
+table {
+  border-collapse: collapse;
+  text-align: start;
+}
+
+th,
+td {
+  padding: 0.5rem;
+  text-align: start;
+  vertical-align: top;
+  border-bottom: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+}
+
+code,
+output {
+  font-family: ui-monospace, monospace;
+  font-size: 1.125rem;
+  user-select: all;
+}
+
 form {
   display: grid;
   gap: 0.75rem;
@@ -35,6 +67,7 @@ form {
 }
 
 input,
+select,
 button {
   font: inherit;
   padding: 0.5rem;
@@ -49,4 +82,13 @@ button {
 
 footer {
   font-size: 0.875rem;
+}
+
+/* Dentro de um painel, o título de um formulário está abaixo do título do painel. */
+.panel h2 {
+  font-size: 1rem;
+}
+
+summary {
+  white-space: nowrap;
 }

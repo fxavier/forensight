@@ -9,7 +9,10 @@ use serde_json::{Value, json};
 
 use crate::connection::{self, StorageError};
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/app/001.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/app/001.sql"),
+    include_str!("../migrations/app/002.sql"),
+];
 
 const FILE: &str = "app.db";
 /// Ficheiros do SQLite: se algum existir, a base já existiu.
@@ -24,14 +27,25 @@ pub struct StoredKey {
     pub kdf_params: String,
 }
 
-/// Conta ativa, com a chave em uso.
+/// O que prova quem é o dono de uma conta.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Credential {
+    /// Chave em uso, e se já foi verificada presencialmente.
+    Key { key: StoredKey, verified: bool },
+    /// Verificador da palavra-passe temporária. Ainda não há chave.
+    Temporary(String),
+}
+
+/// Conta ativa em que se pode entrar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Account {
     pub id: String,
     pub display_name: String,
-    pub key: StoredKey,
+    pub role: Role,
+    pub credential: Credential,
 }
 
+/// Primeira conta.
 #[derive(Debug)]
 pub struct NewAccount<'a> {
     pub id: &'a str,
@@ -39,6 +53,46 @@ pub struct NewAccount<'a> {
     pub display_name: &'a DisplayName,
     pub role: Role,
     pub key: &'a StoredKey,
+}
+
+#[derive(Debug)]
+pub struct TemporaryPassword<'a> {
+    pub verifier: &'a str,
+    /// Milissegundos desde 1970.
+    pub expires_at: i64,
+}
+
+/// Conta criada por outra pessoa, ainda sem chave.
+#[derive(Debug)]
+pub struct NewUser<'a> {
+    pub id: &'a str,
+    pub username: &'a Username,
+    pub display_name: &'a DisplayName,
+    pub role: Role,
+    pub password: TemporaryPassword<'a>,
+    pub issued_by: &'a str,
+}
+
+/// Uma conta, em qualquer estado, como aparece na lista.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserRecord {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    pub role: Role,
+    pub enabled: bool,
+    pub key: Option<StoredPublicKey>,
+    /// Milissegundos desde 1970. `None` se não houver palavra-passe temporária por usar.
+    pub temporary_password_expires_at: Option<i64>,
+}
+
+/// A parte de uma chave em uso que se pode mostrar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredPublicKey {
+    pub version: u32,
+    pub public_key: String,
+    /// Nome de quem a verificou, com o nome de utilizador, que é único, e quando.
+    pub verification: Option<(String, String)>,
 }
 
 /// Evento de auditoria, ainda sem lugar na cadeia.
@@ -114,21 +168,270 @@ impl AppDb {
                     event.occurred_at,
                 ],
             )?;
+            insert_key(transaction, account.id, account.key, &event.occurred_at)?;
+            append(transaction, event)
+        })
+    }
+
+    /// Cria uma conta com palavra-passe temporária.
+    ///
+    /// # Errors
+    /// [`StorageError::UsernameTaken`] se o nome já existir, mesmo numa conta desativada; ou se a
+    /// escrita falhar.
+    pub fn create_user(
+        &mut self,
+        user: &NewUser<'_>,
+        event: &AuditEvent,
+    ) -> Result<(), StorageError> {
+        self.write(|transaction| {
+            let taken = transaction.query_row(
+                "SELECT EXISTS (SELECT 1 FROM user WHERE username = ?1)",
+                [user.username.as_str()],
+                |row| row.get(0),
+            )?;
+            if taken {
+                return Err(StorageError::UsernameTaken);
+            }
             transaction.execute(
-                "INSERT INTO user_key
-                   (user_id, version, public_key, wrapped_private_key, kdf_params, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO user (id, username, display_name, role, created_at,
+                   temp_password_verifier, temp_password_expires_at, credentials_issued_by)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
-                    account.id,
-                    account.key.version,
-                    account.key.public_key,
-                    account.key.wrapped_private_key,
-                    account.key.kdf_params,
+                    user.id,
+                    user.username.as_str(),
+                    user.display_name.as_str(),
+                    user.role.as_str(),
                     event.occurred_at,
+                    user.password.verifier,
+                    user.password.expires_at,
+                    user.issued_by,
                 ],
             )?;
             append(transaction, event)
         })
+    }
+
+    /// Apaga a palavra-passe temporária de uma conta, por ter sido usada, e as suas falhas.
+    ///
+    /// # Errors
+    /// [`StorageError::Conflict`] se já não existir; ou se a escrita falhar.
+    pub fn use_temporary_password(
+        &mut self,
+        user_id: &str,
+        events: &[AuditEvent],
+    ) -> Result<(), StorageError> {
+        self.write(|transaction| {
+            one(transaction.execute(
+                "UPDATE user SET temp_password_verifier = NULL, temp_password_expires_at = NULL
+                 WHERE id = ?1 AND enabled = 1 AND temp_password_verifier IS NOT NULL",
+                [user_id],
+            )?)?;
+            clear_throttle(transaction, user_id)?;
+            append_all(transaction, events)
+        })
+    }
+
+    /// Contas com palavra-passe temporária por usar, e o prazo de cada uma.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn temporary_passwords(&self) -> Result<Vec<(String, i64)>, StorageError> {
+        let mut query = self.connection.prepare(
+            "SELECT id, temp_password_expires_at FROM user
+             WHERE temp_password_expires_at IS NOT NULL",
+        )?;
+        let found = query
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(found)
+    }
+
+    /// Encurta o prazo de uma palavra-passe temporária. Nunca o prolonga.
+    ///
+    /// # Errors
+    /// Se a escrita falhar.
+    pub fn shorten_temporary_password(
+        &mut self,
+        user_id: &str,
+        expires_at: i64,
+    ) -> Result<(), StorageError> {
+        self.write(|transaction| {
+            transaction.execute(
+                "UPDATE user SET temp_password_expires_at = ?2
+                 WHERE id = ?1 AND temp_password_expires_at > ?2",
+                params![user_id, expires_at],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Apaga as palavras-passe temporárias cujo prazo acabou, com um evento por conta.
+    ///
+    /// # Errors
+    /// Se a leitura ou a escrita falhar.
+    pub fn expire_temporary_passwords(
+        &mut self,
+        now_ms: i64,
+        event: impl Fn(String) -> AuditEvent,
+    ) -> Result<(), StorageError> {
+        const EXPIRED: &str = "temp_password_expires_at <= ?1";
+        // Quase sempre não há nada, e assim não se escreve no disco.
+        let any = format!("SELECT EXISTS (SELECT 1 FROM user WHERE {EXPIRED})");
+        if !self
+            .connection
+            .query_row(&any, [now_ms], |row| row.get(0))?
+        {
+            return Ok(());
+        }
+        self.write(|transaction| {
+            let expired: Vec<String> = transaction
+                .prepare(&format!("SELECT id FROM user WHERE {EXPIRED} ORDER BY id"))?
+                .query_map([now_ms], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            transaction.execute(
+                &format!(
+                    "UPDATE user SET temp_password_verifier = NULL, temp_password_expires_at = NULL
+                     WHERE {EXPIRED}"
+                ),
+                [now_ms],
+            )?;
+            expired
+                .into_iter()
+                .try_for_each(|user_id| append(transaction, &event(user_id)))
+        })
+    }
+
+    /// Versão da próxima chave de uma conta. As revogadas também contam.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn next_key_version(&self, user_id: &str) -> Result<u32, StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT COALESCE(MAX(version), 0) + 1 FROM user_key WHERE user_id = ?1",
+            [user_id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Guarda a chave nova de uma conta, por verificar.
+    ///
+    /// # Errors
+    /// Se a conta já tiver uma chave em uso ou se a escrita falhar.
+    pub fn add_key(
+        &mut self,
+        user_id: &str,
+        key: &StoredKey,
+        event: &AuditEvent,
+    ) -> Result<(), StorageError> {
+        self.write(|transaction| {
+            insert_key(transaction, user_id, key, &event.occurred_at)?;
+            append(transaction, event)
+        })
+    }
+
+    /// Marca a chave em uso de `user_id` como verificada, e limpa as falhas de quem a verificou.
+    ///
+    /// Quem verifica tem de ter a própria chave verificada, se houver outra pessoa nessas condições
+    /// que o possa fazer. Sem isto, bastava a um administrador criar uma segunda conta para si. A
+    /// exceção existe porque a primeira verificação não pode vir de ninguém verificado.
+    ///
+    /// Também não serve quem criou a conta de quem criou esta, e assim por diante: senão, bastava
+    /// criar a conta através de outra conta de administrador.
+    ///
+    /// # Errors
+    /// [`StorageError::Conflict`] se `verifier` não puder verificar esta chave, por essa razão ou
+    /// por ser o dono ou estar na cadeia de quem lhe criou ou repôs a conta, ou se a chave já não estiver em uso ou
+    /// por verificar; ou se a escrita falhar.
+    pub fn verify_key(
+        &mut self,
+        user_id: &str,
+        version: u32,
+        verifier: &str,
+        event: &AuditEvent,
+    ) -> Result<(), StorageError> {
+        self.write(|transaction| {
+            one(transaction.execute(
+                // `UNION` e não `UNION ALL`: repor contas pode fechar a cadeia num ciclo.
+                "WITH RECURSIVE issuer (id) AS (
+                   SELECT credentials_issued_by FROM user
+                     WHERE id = ?1 AND credentials_issued_by IS NOT NULL
+                   UNION
+                   SELECT user.credentials_issued_by FROM user JOIN issuer ON user.id = issuer.id
+                     WHERE user.credentials_issued_by IS NOT NULL)
+                 UPDATE user_key SET verified_by = ?3, verified_at = ?4
+                 WHERE user_id = ?1 AND version = ?2 AND user_id <> ?3
+                   AND revoked_at IS NULL AND verified_by IS NULL
+                   AND ?3 NOT IN (SELECT id FROM issuer)
+                   AND (
+                     EXISTS (SELECT 1 FROM user_key AS own
+                       WHERE own.user_id = ?3 AND own.revoked_at IS NULL
+                         AND own.verified_by IS NOT NULL)
+                     OR NOT EXISTS (SELECT 1 FROM user_key AS other
+                       JOIN user ON user.id = other.user_id
+                       WHERE user.enabled = 1 AND other.revoked_at IS NULL
+                         AND other.verified_by IS NOT NULL AND user.id <> ?1
+                         AND user.id NOT IN (SELECT id FROM issuer)))",
+                params![user_id, version, verifier, event.occurred_at],
+            )?)?;
+            clear_throttle(transaction, verifier)?;
+            append(transaction, event)
+        })
+    }
+
+    /// Muda o perfil de uma conta ativa.
+    ///
+    /// # Errors
+    /// [`StorageError::Conflict`] se a conta não existir ou estiver desativada; ou se a escrita
+    /// falhar.
+    pub fn set_role(
+        &mut self,
+        user_id: &str,
+        role: Role,
+        event: &AuditEvent,
+    ) -> Result<(), StorageError> {
+        self.write(|transaction| {
+            one(transaction.execute(
+                "UPDATE user SET role = ?2 WHERE id = ?1 AND enabled = 1",
+                [user_id, role.as_str()],
+            )?)?;
+            append(transaction, event)
+        })
+    }
+
+    /// Desativa uma conta, com a palavra-passe temporária que tiver. As chaves ficam, para a
+    /// auditoria.
+    ///
+    /// # Errors
+    /// [`StorageError::Conflict`] se a conta não existir ou já estiver desativada; ou se a escrita
+    /// falhar.
+    pub fn disable_user(&mut self, user_id: &str, event: &AuditEvent) -> Result<(), StorageError> {
+        self.write(|transaction| {
+            one(transaction.execute(
+                "UPDATE user SET enabled = 0, temp_password_verifier = NULL,
+                   temp_password_expires_at = NULL
+                 WHERE id = ?1 AND enabled = 1",
+                [user_id],
+            )?)?;
+            append(transaction, event)
+        })
+    }
+
+    /// Todas as contas, por nome da pessoa.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn users(&self) -> Result<Vec<UserRecord>, StorageError> {
+        let mut query = self.connection.prepare(
+            "SELECT user.id, user.username, user.display_name, user.role, user.enabled,
+                    user.temp_password_expires_at, version, public_key,
+                    verifier.display_name || ' (' || verifier.username || ')', verified_at
+             FROM user LEFT JOIN user_key
+               ON user_key.user_id = user.id AND user_key.revoked_at IS NULL
+             LEFT JOIN user AS verifier ON verifier.id = verified_by
+             ORDER BY user.display_name, user.username",
+        )?;
+        let users = query.query_map([], read_user)?.collect::<Result<_, _>>()?;
+        Ok(users)
     }
 
     /// # Errors
@@ -143,19 +446,22 @@ impl AppDb {
         self.account("user.id = ?1", id)
     }
 
-    /// Uma conta qualquer, para gastar o mesmo tempo quando o nome não existe.
+    /// Uma conta qualquer com chave, para gastar o mesmo tempo quando o nome não existe.
     ///
     /// # Errors
     /// Se a leitura falhar.
     pub fn any_account(&self) -> Result<Option<Account>, StorageError> {
-        self.account("?1 = ''", "")
+        self.account("?1 = '' AND version IS NOT NULL", "")
     }
 
     fn account(&self, condition: &str, value: &str) -> Result<Option<Account>, StorageError> {
         let query = format!(
-            "SELECT user.id, display_name, version, public_key, wrapped_private_key, kdf_params
-             FROM user JOIN user_key ON user_key.user_id = user.id
-             WHERE user.enabled = 1 AND user_key.revoked_at IS NULL AND {condition} LIMIT 1"
+            "SELECT id, display_name, role, version, public_key, wrapped_private_key, kdf_params,
+                    verified_by IS NOT NULL, temp_password_verifier
+             FROM user LEFT JOIN user_key
+               ON user_key.user_id = user.id AND user_key.revoked_at IS NULL
+             WHERE enabled = 1 AND (version IS NOT NULL OR temp_password_verifier IS NOT NULL)
+               AND {condition} LIMIT 1"
         );
         Ok(self
             .connection
@@ -194,7 +500,7 @@ impl AppDb {
     ) -> Result<(), StorageError> {
         self.write(|transaction| {
             if throttle.failures == 0 {
-                transaction.execute("DELETE FROM login_throttle WHERE user_id = ?1", [user_id])?;
+                clear_throttle(transaction, user_id)?;
             } else {
                 transaction.execute(
                     "INSERT INTO login_throttle (user_id, failures, last_failure_at)
@@ -257,16 +563,90 @@ fn has_accounts(connection: &Connection) -> rusqlite::Result<bool> {
     connection.query_row("SELECT EXISTS (SELECT 1 FROM user)", [], |row| row.get(0))
 }
 
+/// Uma mudança que tinha de encontrar exatamente uma linha.
+fn one(changed: usize) -> Result<(), StorageError> {
+    if changed == 1 {
+        Ok(())
+    } else {
+        Err(StorageError::Conflict)
+    }
+}
+
+fn clear_throttle(transaction: &Transaction<'_>, user_id: &str) -> rusqlite::Result<()> {
+    transaction
+        .execute("DELETE FROM login_throttle WHERE user_id = ?1", [user_id])
+        .map(|_| ())
+}
+
+fn insert_key(
+    transaction: &Transaction<'_>,
+    user_id: &str,
+    key: &StoredKey,
+    created_at: &str,
+) -> rusqlite::Result<()> {
+    transaction
+        .execute(
+            "INSERT INTO user_key
+               (user_id, version, public_key, wrapped_private_key, kdf_params, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                user_id,
+                key.version,
+                key.public_key,
+                key.wrapped_private_key,
+                key.kdf_params,
+                created_at,
+            ],
+        )
+        .map(|_| ())
+}
+
+fn read_role(row: &Row<'_>, column: usize) -> rusqlite::Result<Role> {
+    let text: String = row.get(column)?;
+    // O CHECK da tabela só deixa entrar perfis conhecidos.
+    Role::parse(&text).ok_or(rusqlite::Error::InvalidQuery)
+}
+
 fn read_account(row: &Row<'_>) -> rusqlite::Result<Account> {
+    let credential = match row.get(3)? {
+        Some(version) => Credential::Key {
+            key: StoredKey {
+                version,
+                public_key: row.get(4)?,
+                wrapped_private_key: row.get(5)?,
+                kdf_params: row.get(6)?,
+            },
+            verified: row.get(7)?,
+        },
+        None => Credential::Temporary(row.get(8)?),
+    };
     Ok(Account {
         id: row.get(0)?,
         display_name: row.get(1)?,
-        key: StoredKey {
-            version: row.get(2)?,
-            public_key: row.get(3)?,
-            wrapped_private_key: row.get(4)?,
-            kdf_params: row.get(5)?,
-        },
+        role: read_role(row, 2)?,
+        credential,
+    })
+}
+
+fn read_user(row: &Row<'_>) -> rusqlite::Result<UserRecord> {
+    let version: Option<u32> = row.get(6)?;
+    let key = version
+        .map(|version| -> rusqlite::Result<_> {
+            Ok(StoredPublicKey {
+                version,
+                public_key: row.get(7)?,
+                verification: row.get::<_, Option<_>>(8)?.zip(row.get(9)?),
+            })
+        })
+        .transpose()?;
+    Ok(UserRecord {
+        id: row.get(0)?,
+        username: row.get(1)?,
+        display_name: row.get(2)?,
+        role: read_role(row, 3)?,
+        enabled: row.get(4)?,
+        temporary_password_expires_at: row.get(5)?,
+        key,
     })
 }
 
@@ -437,6 +817,324 @@ mod tests {
             assert_eq!(db.account_by_id(USER), Ok(None), "{change}");
             assert_eq!(db.has_accounts(), Ok(true));
         }
+    }
+
+    const OTHER: &str = "0194f2c0-7a8a-7b00-a000-000000000002";
+    const THIRD: &str = "0194f2c0-7a8a-7b00-a000-000000000003";
+
+    fn create_user(db: &mut AppDb, id: &str, username: &str) -> Result<(), StorageError> {
+        create_user_by(db, USER, id, username)
+    }
+
+    fn create_user_by(
+        db: &mut AppDb,
+        issuer: &str,
+        id: &str,
+        username: &str,
+    ) -> Result<(), StorageError> {
+        db.create_user(
+            &NewUser {
+                id,
+                username: &Username::parse(username).unwrap(),
+                display_name: &DisplayName::parse("Rui").unwrap(),
+                role: Role::Operator,
+                password: TemporaryPassword {
+                    verifier: "v",
+                    expires_at: 100,
+                },
+                issued_by: issuer,
+            },
+            &event("USER_CREATED"),
+        )
+    }
+
+    fn key(version: u32) -> StoredKey {
+        StoredKey {
+            version,
+            public_key: "cc".to_owned(),
+            wrapped_private_key: "dd".to_owned(),
+            kdf_params: "p".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_temporary_password_is_used_once() {
+        let (_folder, mut db) = database();
+        create_user(&mut db, OTHER, "rui").unwrap();
+        let account = db.account_by_id(OTHER).unwrap().unwrap();
+        assert_eq!(account.credential, Credential::Temporary("v".to_owned()));
+        assert_eq!(account.role, Role::Operator);
+
+        db.use_temporary_password(OTHER, &[event("LOGIN_SUCCEEDED")])
+            .unwrap();
+        assert_eq!(db.account_by_id(OTHER), Ok(None));
+        let again = db.use_temporary_password(OTHER, &[event("LOGIN_SUCCEEDED")]);
+        assert_eq!(again, Err(StorageError::Conflict));
+        assert_eq!(count(&db, "audit_event"), 3);
+
+        assert_eq!(db.next_key_version(OTHER), Ok(1));
+        db.add_key(OTHER, &key(1), &event("PASSWORD_SET")).unwrap();
+        assert_eq!(db.next_key_version(OTHER), Ok(2));
+        assert!(db.add_key(OTHER, &key(2), &event("PASSWORD_SET")).is_err());
+        let account = db.account_by_id(OTHER).unwrap().unwrap();
+        let verified = false;
+        assert_eq!(
+            account.credential,
+            Credential::Key {
+                key: key(1),
+                verified
+            }
+        );
+    }
+
+    #[test]
+    fn expired_temporary_passwords_are_erased_with_an_event_each() {
+        let (_folder, mut db) = database();
+        create_user(&mut db, OTHER, "rui").unwrap();
+        create_user(&mut db, THIRD, "eva").unwrap();
+        let expire = |db: &mut AppDb, now| {
+            db.expire_temporary_passwords(now, |user_id| AuditEvent {
+                target_user: Some(user_id),
+                ..event("TEMPORARY_PASSWORD_EXPIRED")
+            })
+            .unwrap();
+        };
+        expire(&mut db, 99);
+        assert!(db.account_by_id(OTHER).unwrap().is_some());
+        for _ in 0..2 {
+            expire(&mut db, 100);
+            assert_eq!(db.account_by_id(OTHER), Ok(None));
+            assert_eq!(count(&db, "audit_event"), 5);
+        }
+        let left = "user WHERE temp_password_verifier IS NOT NULL";
+        assert_eq!(count(&db, left), 0);
+    }
+
+    /// KEY-006, no que a base garante.
+    #[test]
+    fn only_a_third_person_verifies_a_key_and_only_once() {
+        let (_folder, mut db) = database();
+        for (id, name) in [(OTHER, "rui"), (THIRD, "eva")] {
+            create_user(&mut db, id, name).unwrap();
+            db.use_temporary_password(id, &[]).unwrap();
+            db.add_key(id, &key(1), &event("PASSWORD_SET")).unwrap();
+        }
+        let done = event("KEY_VERIFIED");
+        let refused = Err(StorageError::Conflict);
+        assert_eq!(db.verify_key(OTHER, 1, OTHER, &done), refused);
+        assert_eq!(db.verify_key(OTHER, 1, USER, &done), refused);
+        assert_eq!(db.verify_key(OTHER, 2, THIRD, &done), refused);
+        for (by, message) in [(OTHER, "itself"), (USER, "its issuer")] {
+            let direct = format!(
+                "UPDATE user_key SET verified_by = '{by}', verified_at = 't'
+                 WHERE user_id = '{OTHER}'"
+            );
+            assert!(db.connection.execute_batch(&direct).is_err(), "{message}");
+        }
+        db.verify_key(OTHER, 1, THIRD, &done).unwrap();
+        assert_eq!(db.verify_key(OTHER, 1, THIRD, &done), refused);
+        // A primeira conta não foi criada por ninguém: qualquer outra pessoa serve.
+        db.verify_key(USER, 1, OTHER, &done).unwrap();
+        let users = db.users().unwrap();
+        let verified = |id: &str| {
+            let user = users.iter().find(|user| user.id == id).unwrap();
+            user.key.as_ref().unwrap().verification.is_some()
+        };
+        assert!(verified(OTHER) && verified(USER) && !verified(THIRD));
+    }
+
+    /// Uma segunda conta de quem administra não serve, se houver alguém verificado que o possa fazer.
+    #[test]
+    fn an_unverified_person_only_verifies_when_nobody_else_can() {
+        const SPARE: &str = "0194f2c0-7a8a-7b00-a000-000000000004";
+        let (_folder, mut db) = database();
+        for (id, name) in [(OTHER, "rui"), (THIRD, "eva"), (SPARE, "sss")] {
+            create_user(&mut db, id, name).unwrap();
+            db.use_temporary_password(id, &[]).unwrap();
+            db.add_key(id, &key(1), &event("PASSWORD_SET")).unwrap();
+        }
+        let done = event("KEY_VERIFIED");
+        let refused = Err(StorageError::Conflict);
+        // Só está verificada quem criou as contas, que não as pode verificar: não há mais ninguém.
+        db.verify_key(USER, 1, THIRD, &done).unwrap();
+        db.verify_key(OTHER, 1, THIRD, &done).unwrap();
+        // `rui` já pode verificar `eva`, e por isso `sss` não.
+        assert_eq!(db.verify_key(THIRD, 1, SPARE, &done), refused);
+        db.verify_key(THIRD, 1, OTHER, &done).unwrap();
+        // Uma conta desativada não conta como alguém que o possa fazer.
+        for id in [OTHER, THIRD] {
+            db.connection
+                .execute("UPDATE user SET enabled = 0 WHERE id = ?1", [id])
+                .unwrap();
+        }
+        create_user(&mut db, "x", "ivo").unwrap();
+        db.add_key("x", &key(1), &event("PASSWORD_SET")).unwrap();
+        db.verify_key("x", 1, SPARE, &done).unwrap();
+    }
+
+    /// Uma conta criada através de outra conta própria continua a ser de quem a criou.
+    #[test]
+    fn nobody_in_the_chain_of_issuers_verifies_a_key() {
+        let (_folder, mut db) = database();
+        let done = event("KEY_VERIFIED");
+        let refused = Err(StorageError::Conflict);
+        // marcador (USER) criou ana, eva e rui; ana criou sss, que criou vitima.
+        for (issuer, id, name) in [
+            (USER, "ana", "ana"),
+            (USER, "eva", "eva"),
+            (USER, "rui", "rui"),
+            ("ana", "sss", "sss"),
+            ("sss", "vitima", "vitima"),
+        ] {
+            create_user_by(&mut db, issuer, id, name).unwrap();
+            db.add_key(id, &key(1), &event("PASSWORD_SET")).unwrap();
+        }
+        db.verify_key("ana", 1, "eva", &done).unwrap();
+        // Só `ana` está verificada, mas não o pode fazer: a exceção tem de valer para os outros.
+        assert_eq!(db.verify_key("vitima", 1, "ana", &done), refused);
+        assert_eq!(db.verify_key("vitima", 1, USER, &done), refused);
+        db.verify_key("eva", 1, "ana", &done).unwrap();
+        // `eva` já o pode fazer, e por isso `rui`, por verificar, não.
+        assert_eq!(db.verify_key("vitima", 1, "rui", &done), refused);
+        assert_eq!(db.verify_key("vitima", 1, "ana", &done), refused);
+
+        // Um ciclo, como o que uma reposição pode criar, não prende a consulta.
+        db.connection
+            .execute_batch("UPDATE user SET credentials_issued_by = 'vitima' WHERE id = 'ana'")
+            .unwrap();
+        assert_eq!(db.verify_key("vitima", 1, "ana", &done), refused);
+        db.verify_key("vitima", 1, "eva", &done).unwrap();
+    }
+
+    /// Quando só quem está na cadeia tem a chave verificada, outra pessoa serve.
+    #[test]
+    fn verified_issuers_do_not_block_everybody_else() {
+        let (_folder, mut db) = database();
+        let done = event("KEY_VERIFIED");
+        for (issuer, id) in [(USER, "ana"), (USER, "eva"), ("ana", "sss"), ("sss", "ivo")] {
+            create_user_by(&mut db, issuer, id, id).unwrap();
+            db.add_key(id, &key(1), &event("PASSWORD_SET")).unwrap();
+        }
+        db.verify_key("ana", 1, "eva", &done).unwrap();
+        db.verify_key("ivo", 1, "eva", &done).unwrap();
+    }
+
+    /// Uma chave revogada não conta, nem para verificar nem para impedir outros.
+    #[test]
+    fn a_revoked_key_gives_no_right_to_verify() {
+        let (_folder, mut db) = database();
+        let done = event("KEY_VERIFIED");
+        for id in ["ana", "eva", "rui", "ivo"] {
+            create_user(&mut db, id, id).unwrap();
+            db.add_key(id, &key(1), &event("PASSWORD_SET")).unwrap();
+        }
+        db.verify_key("ana", 1, "eva", &done).unwrap();
+        db.verify_key("eva", 1, "ana", &done).unwrap();
+        let revoke = |db: &AppDb, id: &str| {
+            let query = "UPDATE user_key SET revoked_at = 't' WHERE user_id = ?1";
+            db.connection.execute(query, [id]).unwrap();
+        };
+        revoke(&db, "ana");
+        let refused = Err(StorageError::Conflict);
+        assert_eq!(db.verify_key("rui", 1, "ana", &done), refused);
+        assert_eq!(db.verify_key("rui", 1, "ivo", &done), refused);
+        revoke(&db, "eva");
+        db.verify_key("rui", 1, "ivo", &done).unwrap();
+    }
+
+    #[test]
+    fn the_expiry_of_a_temporary_password_only_gets_shorter() {
+        let (_folder, mut db) = database();
+        create_user(&mut db, OTHER, "rui").unwrap();
+        for (expires, kept) in [(101, 100), (99, 99)] {
+            db.shorten_temporary_password(OTHER, expires).unwrap();
+            let pending = vec![(OTHER.to_owned(), kept)];
+            assert_eq!(db.temporary_passwords(), Ok(pending));
+        }
+        db.use_temporary_password(OTHER, &[]).unwrap();
+        assert_eq!(db.temporary_passwords(), Ok(vec![]));
+    }
+
+    /// Um estado sem o seu evento, ou o contrário, faria a auditoria mentir.
+    #[test]
+    fn no_change_is_kept_without_its_event() {
+        type Change = fn(&mut AppDb) -> Result<(), StorageError>;
+        let prepare = || {
+            let (folder, mut db) = database();
+            for (id, name) in [(OTHER, "rui"), (THIRD, "eva")] {
+                create_user(&mut db, id, name).unwrap();
+            }
+            db.use_temporary_password(OTHER, &[]).unwrap();
+            (folder, db)
+        };
+        let state = |db: &AppDb| {
+            let throttle = db.throttle(THIRD).unwrap();
+            (db.users().unwrap(), db.account_by_id(THIRD), throttle)
+        };
+        let changes: [(&str, Change); 8] = [
+            ("create_user", |db| create_user(db, "x", "ivo")),
+            ("use_temporary_password", |db| {
+                db.use_temporary_password(THIRD, &[event("X")])
+            }),
+            ("expire_temporary_passwords", |db| {
+                db.expire_temporary_passwords(100, |_| event("X"))
+            }),
+            ("add_key", |db| db.add_key(OTHER, &key(1), &event("X"))),
+            ("verify_key", |db| {
+                db.verify_key(USER, 1, OTHER, &event("X"))
+            }),
+            ("set_role", |db| {
+                db.set_role(THIRD, Role::Admin, &event("X"))
+            }),
+            ("disable_user", |db| db.disable_user(THIRD, &event("X"))),
+            ("set_throttle", |db| {
+                let failed = Throttle::default().after_failure(1);
+                db.set_throttle(THIRD, failed, &[event("X")])
+            }),
+        ];
+        for (name, change) in changes {
+            let (_folder, mut db) = prepare();
+            db.connection
+                .execute_batch(
+                    "CREATE TRIGGER fail BEFORE INSERT ON audit_event
+                     BEGIN SELECT RAISE(ABORT, 'x'); END;",
+                )
+                .unwrap();
+            let before = state(&db);
+            assert!(change(&mut db).is_err(), "{name}");
+            assert_eq!(state(&db), before, "{name}");
+            // Com a auditoria a funcionar, a mesma mudança tem efeito.
+            db.connection.execute_batch("DROP TRIGGER fail").unwrap();
+            change(&mut db).unwrap();
+            assert_ne!(state(&db), before, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_disabled_account_cannot_be_used_or_replaced() {
+        let (_folder, mut db) = database();
+        create_user(&mut db, OTHER, "rui").unwrap();
+        assert_eq!(
+            create_user(&mut db, THIRD, "rui"),
+            Err(StorageError::UsernameTaken)
+        );
+        let change = event("USER_ROLE_CHANGED");
+        db.set_role(OTHER, Role::Examiner, &change).unwrap();
+        db.disable_user(OTHER, &event("USER_DISABLED")).unwrap();
+        assert_eq!(db.account_by_id(OTHER), Ok(None));
+        let conflict = Err(StorageError::Conflict);
+        assert_eq!(db.disable_user(OTHER, &event("USER_DISABLED")), conflict);
+        assert_eq!(db.set_role(OTHER, Role::Admin, &change), conflict);
+        assert_eq!(db.set_role(THIRD, Role::Admin, &change), conflict);
+        assert_eq!(
+            create_user(&mut db, THIRD, "rui"),
+            Err(StorageError::UsernameTaken)
+        );
+        let users = db.users().unwrap();
+        let user = users.iter().find(|user| user.id == OTHER).unwrap();
+        assert_eq!((user.role, user.enabled), (Role::Examiner, false));
+        assert_eq!(user.temporary_password_expires_at, None);
+        assert_eq!(count(&db, "audit_event"), 4);
     }
 
     #[test]

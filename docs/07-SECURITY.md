@@ -38,7 +38,11 @@ Confidentiality, integrity, provenance, availability and accountability of evide
 - Forgotten password: an administrator resets the same account (ADR-021). This revokes the current key, ends open sessions, grants no case and issues a random, single-use temporary password valid for 24 hours. Any member of a case may *restore* a colleague who is still listed as a member; only a `LAB_MANAGER` may *add* someone new. A removed member cannot be restored. The offline recovery key is used only for cases with no other working member. Every step is audited.
 - Every new public key, from account creation or reset, starts *unverified* and cannot receive any case. Another user compares its short code with the owner, in person and with the owner logged in, and marks it *verified*; whoever created or reset the account cannot do so. Without this, an administrator could reset an account, log in as that user and wait to be added or restored. One person can install the product, but no case can be created until both of its members have verified keys.
 - Every case has at least two members, one of them a `LAB_MANAGER`, chosen by the creator. Removing the last manager is refused. Managers are never added automatically, so a case can be kept from a conflicted one.
-- With a temporary password, on a new or reset account, the only permitted operation is setting a definitive one. The key pair is generated after that, so it is never protected by a password the administrator knows.
+- With a temporary password, on a new or reset account, the only permitted operation is setting a definitive one. The key pair is generated after that, so it is never protected by a password the administrator knows. The definitive password must differ from the temporary one.
+- The temporary password is erased when it is used to log in, not when the new one is set. Leaving before setting one requires a reset. Such a session has no key to unlock again, so inactivity ends it instead of locking it. Changing the clock can shorten the 24 hours but not extend them while the application is open. Setting it back while the application is closed, or less than a minute before closing it, can add up to 24 hours each time.
+- Verification happens on the owner's screen: the owner is logged in and the other person proves who they are there, with their own username and password. The session stays the owner's. Their attempts count for the same throttling as logins.
+- Nobody in the chain of accounts that created or reset the owner's account can verify the key, not only the direct issuer. The verifier must also have a verified key, unless no enabled account outside that chain has one: the first verification cannot come from a verified person. **What remains:** an administrator with several accounts can verify keys alone while that exception applies. It applies at the start, whenever the only verified people are in that chain, and again if every other verified account is disabled, and accounts verified that way stay verified. The list shows who verified each key, with their username, and when. Verifications, refusals and wrong passwords are audited; attempts blocked by throttling are not (ADR-023, *Proposed*).
+- The screen gives the same answer for an unknown name, a disabled account and a temporary password that no longer works. The audit records which one it was, so an owner whose temporary password was used first leaves a trace.
 - Revoking a user key does not undo copies already made. If compromise is suspected, not just forgetting, rotate the key of every affected case.
 
 ### Permission table (0.1)
@@ -57,10 +61,13 @@ Case actions also require case membership. Commands for later releases are added
 | `create_checkpoint`, `anchor_checkpoint` | ✓ | ✓ | ✓ | – | – |
 | `preview_export`, `export_package` (`REPORT`) | ✓ | ✓ | ✓ | – | – |
 | `preview_export`, `export_package` (`EVIDENCE_PACKAGE`) | – | ✓ | ✓ | – | – |
-| `verify_user_key` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `list_users`, `verify_user_key` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `create_user`, `reset_user`, `disable_user`, `set_user_role` | – | – | – | – | ✓ |
 | `create_recovery_key`, `test_recovery_key`, `recover_case_access` | – | – | ✓ | – | – |
 
+- `list_users` shows every role the enabled accounts, their role and key code, because members are chosen from it. Only `ADMIN` also sees disabled accounts and pending temporary passwords.
+- `set_user_role` and `disable_user` are refused on one's own account, so there is always an administrator who can log in.
+- `set_password` runs only in a session started with a temporary password.
 - `list_cases` is open to every role: members see their own cases, `ADMIN` sees number and status only.
 - `set_user_role` is refused while the user is the last lab manager of any case. `disable_user` is allowed, because it may be urgent, and warns which case numbers are left without a manager.
 

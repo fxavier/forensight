@@ -1,9 +1,10 @@
 //! Pedidos de chaves ao broker (`protocol::session`).
 
 use protocol::{
-    CreateKeyRequest, ErrorCode, Id, Payload, STORAGE_UNLOCK, Secret, StorageUnlockRequest,
-    StorageUnlockResponse, USER_CREATE_KEY, UserKey, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest,
-    from_payload, to_payload,
+    CheckPasswordRequest, CreateKeyRequest, ErrorCode, Id, IssuePasswordRequest,
+    IssuePasswordResponse, Payload, STORAGE_UNLOCK, Secret, StorageUnlockRequest,
+    StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey,
+    VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use storage_sqlite::StoredKey;
@@ -61,7 +62,56 @@ pub(crate) fn unlock(
     key: &StoredKey,
     password: Secret,
 ) -> Result<bool, RequestError> {
-    let request = VaultUnlockRequest {
+    let answer = accepted(broker, VAULT_UNLOCK, &opening(user_id, key, password)?);
+    // Ainda pode abrir a chave mais tarde, sem que ninguém a use ou feche.
+    if answer == Err(RequestError::TimedOut) {
+        broker.replace();
+    }
+    answer
+}
+
+/// Confirma a palavra-passe de um utilizador, sem mudar as chaves abertas.
+pub(crate) fn check(
+    broker: &dyn Channel,
+    user_id: &str,
+    key: &StoredKey,
+    password: Secret,
+) -> Result<bool, RequestError> {
+    accepted(broker, VAULT_CHECK, &opening(user_id, key, password)?)
+}
+
+/// Palavra-passe temporária nova, e o verificador a guardar.
+pub(crate) fn issue_temporary(
+    broker: &dyn Channel,
+    user_id: &str,
+) -> Result<IssuePasswordResponse, RequestError> {
+    let request = IssuePasswordRequest {
+        user_id: id(user_id)?,
+    };
+    ask(broker, USER_ISSUE_PASSWORD, &request)
+}
+
+/// Confirma uma palavra-passe temporária.
+pub(crate) fn check_temporary(
+    broker: &dyn Channel,
+    user_id: &str,
+    verifier: &str,
+    password: Secret,
+) -> Result<bool, RequestError> {
+    let request = CheckPasswordRequest {
+        user_id: id(user_id)?,
+        password,
+        verifier: verifier.to_owned(),
+    };
+    accepted(broker, USER_CHECK_PASSWORD, &request)
+}
+
+fn opening(
+    user_id: &str,
+    key: &StoredKey,
+    password: Secret,
+) -> Result<VaultUnlockRequest, RequestError> {
+    Ok(VaultUnlockRequest {
         user_id: id(user_id)?,
         key_version: key.version,
         password,
@@ -70,17 +120,19 @@ pub(crate) fn unlock(
             wrapped_private_key: key.wrapped_private_key.clone(),
             kdf_params: key.kdf_params.clone(),
         },
-    };
-    match ask::<Payload>(broker, VAULT_UNLOCK, &request) {
+    })
+}
+
+/// `false` se o broker recusar a palavra-passe.
+fn accepted(
+    broker: &dyn Channel,
+    message_type: &str,
+    request: &impl Serialize,
+) -> Result<bool, RequestError> {
+    match ask::<Payload>(broker, message_type, request) {
         Ok(_) => Ok(true),
         Err(RequestError::Refused(ErrorCode::NotAuthenticated)) => Ok(false),
-        Err(error) => {
-            // Ainda pode abrir a chave mais tarde, sem que ninguém a use ou feche.
-            if error == RequestError::TimedOut {
-                broker.replace();
-            }
-            Err(error)
-        }
+        Err(error) => Err(error),
     }
 }
 

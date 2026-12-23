@@ -11,8 +11,9 @@ use std::{
 };
 
 use app_services::{
-    AppStatus, BootstrapInput, Broker, BrokerState, Command, CommandErrorCode, Dispatcher,
-    LoginInput, ReauthenticateInput, Reply, StorageState, Timeouts,
+    AppStatus, BootstrapInput, Broker, BrokerState, Command, CommandErrorCode, CreateUserInput,
+    Dispatcher, LoginInput, ReauthenticateInput, Reply, Role, SetPasswordInput, StorageState,
+    Timeouts, VerifyUserKeyInput,
 };
 use tempfile::TempDir;
 
@@ -170,6 +171,66 @@ fn accounts_and_throttling_survive_a_restart() {
 
     let app = machine.open(StorageState::Ready);
     assert_eq!(run(&app, login(PASSWORD)), Err(CommandErrorCode::Throttled));
+}
+
+/// KEY-006 e KEY-007 com o Argon2id e as chaves verdadeiras.
+#[test]
+fn a_new_user_sets_a_password_and_a_third_person_verifies_the_key() {
+    let machine = Machine::installed();
+    let app = machine.open(StorageState::Ready);
+    run(&app, login(PASSWORD)).unwrap();
+    let enter = |username: &str, password: &str| {
+        run(
+            &app,
+            Command::Login(LoginInput {
+                username: username.to_owned(),
+                password: password.to_owned().into(),
+            }),
+        )
+    };
+    let set = |password: &str| {
+        let password = password.to_owned().into();
+        run(&app, Command::SetPassword(SetPasswordInput { password }))
+    };
+    let temporary = ["rui", "eva"].map(|username| {
+        let created = app.dispatch(Command::CreateUser(CreateUserInput {
+            username: username.to_owned(),
+            display_name: username.to_owned(),
+            role: Role::Operator,
+        }));
+        match created {
+            Ok(Reply::UserCreated(created)) => created.temporary_password.expose().to_owned(),
+            other => panic!("unexpected {other:?}"),
+        }
+    });
+    run(&app, Command::Logout).unwrap();
+
+    let wrong = Err(CommandErrorCode::InvalidCredentials);
+    assert_eq!(enter("rui", &temporary[1]), wrong, "it is for one person");
+    for (username, temporary) in ["rui", "eva"].into_iter().zip(&temporary) {
+        enter(username, temporary).unwrap();
+        assert_eq!(set(temporary), Err(CommandErrorCode::PasswordReused));
+        set(&format!("frase comprida de {username}")).unwrap();
+        run(&app, Command::Logout).unwrap();
+        assert_eq!(enter(username, temporary), wrong, "it works once");
+    }
+
+    enter("rui", "frase comprida de rui").unwrap();
+    let verify = |username: &str, password: &str| {
+        run(
+            &app,
+            Command::VerifyUserKey(VerifyUserKeyInput {
+                username: username.to_owned(),
+                password: password.to_owned().into(),
+            }),
+        )
+    };
+    let refused = Err(CommandErrorCode::VerifierNotAllowed);
+    assert_eq!(verify(USERNAME, PASSWORD), refused, "created the account");
+    verify("eva", "frase comprida de eva").unwrap();
+    // A chave aberta continua a ser a do dono da sessão.
+    run(&app, reauthenticate("frase comprida de rui")).unwrap();
+    assert!(status(&app).session.unwrap().key.unwrap().verified);
 }
 
 #[test]

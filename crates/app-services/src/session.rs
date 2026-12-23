@@ -2,28 +2,32 @@
 
 use std::{
     collections::HashMap,
-    fs::{self, File, TryLockError},
+    fs::{self, File},
     hash::{BuildHasher, RandomState},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError},
     time::Duration,
 };
 
 use domain_identity::{
-    DisplayName, Role, Throttle, Username, is_acceptable_password, may_be_password,
+    DisplayName, Role, Throttle, Username, is_acceptable_password, key_code, may_be_password,
 };
 use protocol::{Id, Secret};
 use serde_json::{Value, json};
-use storage_sqlite::{Account, AppDb, AuditEvent, NewAccount, StorageError};
+use storage_sqlite::{
+    Account, AppDb, AuditEvent, Credential, NewAccount, NewUser, StorageError, TemporaryPassword,
+};
 use uuid::Uuid;
 
 use crate::{
     broker::{BrokerState, Channel, RequestError},
     clock::{Clock, Moment},
     command::{
-        AppStatus, BootstrapInput, Command, CommandError, CommandErrorCode, LoginInput,
-        ReauthenticateInput, Reply, SessionState, SessionStatus, StorageState,
+        AppStatus, BootstrapInput, Command, CommandError, CommandErrorCode, CreateUserInput,
+        DisableUserInput, KeyStatus, KeyVerification, LoginInput, ReauthenticateInput, Reply,
+        SessionState, SessionStatus, SetPasswordInput, SetUserRoleInput, StorageState, UserCreated,
+        UserSummary, VerifyUserKeyInput,
     },
     keys,
 };
@@ -32,6 +36,10 @@ use crate::{
 const INACTIVITY: Duration = Duration::from_secs(10 * 60);
 /// Durante quanto tempo conta uma prova da palavra-passe, para as ações sensíveis.
 const RECENT_AUTHENTICATION: Duration = Duration::from_secs(5 * 60);
+/// Prazo de uma palavra-passe temporária (KEY-007).
+const TEMPORARY_PASSWORD: Duration = Duration::from_secs(24 * 3600);
+/// Intervalo entre procuras de palavras-passe temporárias fora de prazo.
+const EXPIRY_CHECK: Duration = Duration::from_secs(60);
 /// Nomes desconhecidos cujas falhas são contadas.
 const UNKNOWN_NAMES: usize = 1024;
 
@@ -45,21 +53,75 @@ mod action {
     pub const REAUTHENTICATED: &str = "REAUTHENTICATED";
     pub const REAUTHENTICATION_FAILED: &str = "REAUTHENTICATION_FAILED";
     pub const BROKER_LOST: &str = "BROKER_LOST";
+    pub const USER_CREATED: &str = "USER_CREATED";
+    pub const USER_ROLE_CHANGED: &str = "USER_ROLE_CHANGED";
+    pub const USER_DISABLED: &str = "USER_DISABLED";
+    pub const TEMPORARY_PASSWORD_EXPIRED: &str = "TEMPORARY_PASSWORD_EXPIRED";
+    pub const PASSWORD_SET: &str = "PASSWORD_SET";
+    pub const KEY_VERIFIED: &str = "KEY_VERIFIED";
+    pub const KEY_VERIFICATION_FAILED: &str = "KEY_VERIFICATION_FAILED";
+    pub const KEY_VERIFICATION_REFUSED: &str = "KEY_VERIFICATION_REFUSED";
+}
+
+/// Para que se está a confirmar uma palavra-passe. Decide o que fica na auditoria se falhar.
+#[derive(Clone, Copy)]
+enum Purpose<'a> {
+    Login,
+    Reauthentication,
+    /// Verificar a chave deste utilizador, com esta versão.
+    KeyVerification(&'a str, u32),
 }
 
 #[derive(Debug, Clone)]
 struct Session {
     user_id: String,
     display_name: String,
+    role: Role,
+    access: Access,
     locked: bool,
     last_activity: Moment,
     authenticated_at: Moment,
+}
+
+/// Com que se entrou.
+#[derive(Debug, Clone)]
+enum Access {
+    Key {
+        version: u32,
+        status: KeyStatus,
+    },
+    /// Verificador da palavra-passe temporária, já apagado da base. Serve só para recusar que a
+    /// definitiva seja igual.
+    Temporary(String),
 }
 
 /// O que `get_app_status` mostra. Nunca fica preso durante um pedido ao broker.
 struct View {
     storage: StorageState,
     session: Option<Session>,
+}
+
+impl Access {
+    fn key(user_id: &str, version: u32, public_key: &str, verified: bool) -> Self {
+        let code = key_code(user_id, version, public_key);
+        Self::Key {
+            version,
+            status: KeyStatus { code, verified },
+        }
+    }
+}
+
+impl Session {
+    fn password_required(&self) -> bool {
+        matches!(self.access, Access::Temporary(_))
+    }
+
+    fn key(&self) -> Option<(u32, &KeyStatus)> {
+        match &self.access {
+            Access::Key { version, status } => Some((*version, status)),
+            Access::Temporary(_) => None,
+        }
+    }
 }
 
 /// O que um comando usa do princípio ao fim. Um só comando de cada vez.
@@ -71,6 +133,11 @@ struct Work {
     /// pelo hash: o que foi escrito pode ser uma palavra-passe.
     unknown: HashMap<u64, Throttle>,
     hasher: RandomState,
+    /// Fim do prazo de cada palavra-passe temporária por usar, em milissegundos do relógio que não
+    /// recua.
+    deadlines: HashMap<String, i64>,
+    /// Próxima procura de palavras-passe temporárias fora de prazo, no relógio que não recua.
+    next_expiry_check: Duration,
 }
 
 pub(crate) struct Core {
@@ -87,6 +154,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn millis(time: Duration) -> i64 {
+    i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
+}
+
 impl Core {
     pub fn new(broker: Arc<dyn Channel>, clock: Box<dyn Clock>, folder: PathBuf) -> Self {
         Self {
@@ -98,6 +169,8 @@ impl Core {
                 db: None,
                 unknown: HashMap::new(),
                 hasher: RandomState::new(),
+                deadlines: HashMap::new(),
+                next_expiry_check: Duration::ZERO,
             }),
             view: Mutex::new(View {
                 storage: StorageState::Starting,
@@ -124,6 +197,14 @@ impl Core {
             Command::Logout => self.logout(&mut work)?,
             Command::Lock => self.lock_session(&mut work, "MANUAL")?,
             Command::Reauthenticate(input) => self.reauthenticate(&mut work, input)?,
+            Command::SetPassword(input) => self.set_password(&mut work, input)?,
+            Command::ListUsers => return Ok(Reply::Users(self.users(&mut work)?)),
+            Command::CreateUser(input) => {
+                return Ok(Reply::UserCreated(self.create_user(&mut work, &input)?));
+            }
+            Command::SetUserRole(input) => self.set_user_role(&mut work, &input)?,
+            Command::DisableUser(input) => self.disable_user(&mut work, &input)?,
+            Command::VerifyUserKey(input) => self.verify_user_key(&mut work, input)?,
         }
         Ok(Reply::Done)
     }
@@ -140,6 +221,21 @@ impl Core {
         if self.is_idle() {
             self.lock_if_idle(&mut lock(&self.work));
         }
+        // Sem esperar por um comando em curso: fica para a próxima vez.
+        let work = match self.work.try_lock() {
+            Ok(work) => Some(work),
+            Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        if let Some(mut work) = work {
+            let now = self.clock.now().monotonic;
+            if work.db.is_some() && now >= work.next_expiry_check {
+                work.next_expiry_check = now + EXPIRY_CHECK;
+                if let Err(error) = self.expire_passwords(&mut work) {
+                    report("temporary passwords not expired", &error);
+                }
+            }
+        }
     }
 
     /// O broker morreu, e com ele as chaves. `false` se não ficou na auditoria.
@@ -155,8 +251,7 @@ impl Core {
     pub fn close(&self) {
         let mut work = lock(&self.work);
         if let Err(error) = self.end_session(&mut work, "APP_CLOSED") {
-            let code = error.code;
-            let _ = writeln!(io::stderr(), "forensight: close not audited: {code:?}");
+            report("close not audited", &error);
         }
     }
 
@@ -166,6 +261,7 @@ impl Core {
         let view = lock(&self.view);
         let code = match &view.session {
             None => CommandErrorCode::NotAuthenticated,
+            Some(session) if session.password_required() => CommandErrorCode::PasswordRequired,
             Some(session) if session.locked => CommandErrorCode::SessionLocked,
             Some(session)
                 if self.clock.now().since(session.authenticated_at) < RECENT_AUTHENTICATION =>
@@ -185,7 +281,10 @@ impl Core {
             storage: view.storage,
             session: view.session.as_ref().map(|session| SessionStatus {
                 display_name: session.display_name.clone(),
+                role: session.role,
                 locked: session.locked,
+                password_required: session.password_required(),
+                key: session.key().map(|(_, status)| status.clone()),
             }),
         }
     }
@@ -193,8 +292,9 @@ impl Core {
     fn session_state(&self) -> SessionState {
         match &lock(&self.view).session {
             None => SessionState::None,
+            Some(session) if session.password_required() => SessionState::PasswordRequired,
             Some(session) if session.locked => SessionState::Locked,
-            Some(_) => SessionState::Active,
+            Some(session) => SessionState::Active(session.role),
         }
     }
 
@@ -204,8 +304,8 @@ impl Core {
         if work.instance.is_none() {
             match claim(&self.folder) {
                 Ok(file) => work.instance = Some(file),
-                Err(TryLockError::WouldBlock) => return Some(StorageState::InUse),
-                Err(TryLockError::Error(_)) => return Some(StorageState::Unavailable),
+                Err(fs::TryLockError::WouldBlock) => return Some(StorageState::InUse),
+                Err(fs::TryLockError::Error(_)) => return Some(StorageState::Unavailable),
             }
         }
         if self.broker.state() != BrokerState::Active {
@@ -270,7 +370,8 @@ impl Core {
         }
         let id = Uuid::now_v7().to_string();
         let key = keys::create(&*self.broker, &id, 1, input.password)?;
-        let event = self.event(Some(&id), action::BOOTSTRAP, Some(&id), json!({}))?;
+        let detail = json!({"keyVersion": key.version});
+        let event = self.event(Some(&id), action::BOOTSTRAP, Some(&id), detail)?;
         db.create_first_account(
             &NewAccount {
                 id: &id,
@@ -286,18 +387,15 @@ impl Core {
     }
 
     fn login(&self, work: &mut Work, input: LoginInput) -> Result<(), CommandError> {
-        let db = self.db(&mut work.db)?;
+        self.expire_passwords(work)?;
         if !may_be_password(input.password.expose()) {
             return Err(CommandErrorCode::InvalidCredentials.into());
         }
-        let account = match Username::parse(&input.username) {
-            Some(name) => db.account_by_username(&name)?,
-            None => None,
-        };
-        let Some(account) = account else {
-            self.count_unknown(work, &input.username)?;
+        let Some(account) = self.account(work, &input.username)? else {
+            self.count_unknown(work, &input.username, Purpose::Login)?;
             return Err(CommandErrorCode::InvalidCredentials.into());
         };
+        let db = self.db(&mut work.db)?;
         // Já aqui: depois de abrir as chaves, só a escrita pode falhar.
         let mut events = Vec::new();
         let previous = lock(&self.view).session.clone();
@@ -306,15 +404,37 @@ impl Core {
             events.push(self.event(None, action::LOGOUT, user, json!({"reason": "REPLACED"}))?);
         }
         let user = Some(account.id.as_str());
-        events.push(self.event(user, action::LOGIN_SUCCEEDED, user, json!({}))?);
+        let detail = match &account.credential {
+            Credential::Key { key, .. } => json!({"keyVersion": key.version}),
+            Credential::Temporary(_) => json!({"temporaryPassword": true}),
+        };
+        events.push(self.event(user, action::LOGIN_SUCCEEDED, user, detail)?);
 
-        self.authenticate(db, &account, input.password, action::LOGIN_FAILED)?;
-        self.accept(db, &account.id, &events)?;
+        let broker = &*self.broker;
+        let access = match &account.credential {
+            Credential::Key { key, verified } => {
+                self.authenticate(db, &account.id, Purpose::Login, || {
+                    keys::unlock(broker, &account.id, key, input.password)
+                })?;
+                self.accept(db, &account.id, &events)?;
+                Access::key(&account.id, key.version, &key.public_key, *verified)
+            }
+            Credential::Temporary(verifier) => {
+                self.authenticate(db, &account.id, Purpose::Login, || {
+                    keys::check_temporary(broker, &account.id, verifier, input.password)
+                })?;
+                // A partir daqui já não serve, mesmo que a pessoa não chegue a definir a sua.
+                db.use_temporary_password(&account.id, &events)?;
+                Access::Temporary(verifier.clone())
+            }
+        };
 
         let now = self.clock.now();
         lock(&self.view).session = Some(Session {
             user_id: account.id,
             display_name: account.display_name,
+            role: account.role,
+            access,
             locked: false,
             last_activity: now,
             authenticated_at: now,
@@ -336,12 +456,16 @@ impl Core {
         let account = db
             .account_by_id(&session.user_id)?
             .ok_or(CommandErrorCode::InvalidCredentials)?;
+        let Credential::Key { key, .. } = &account.credential else {
+            return Err(CommandErrorCode::InvalidCredentials.into());
+        };
         let user = Some(account.id.as_str());
         let detail = json!({"unlocked": session.locked});
         let event = self.event(user, action::REAUTHENTICATED, user, detail)?;
 
-        let failed = action::REAUTHENTICATION_FAILED;
-        self.authenticate(db, &account, input.password, failed)?;
+        self.authenticate(db, &account.id, Purpose::Reauthentication, || {
+            keys::unlock(&*self.broker, &account.id, key, input.password)
+        })?;
         self.accept(db, &account.id, &[event])?;
 
         let now = self.clock.now();
@@ -354,28 +478,271 @@ impl Core {
         Ok(())
     }
 
+    /// Apaga as palavras-passe temporárias fora de prazo.
+    ///
+    /// Acertar o relógio só pode encurtar um prazo: vale o que acabar primeiro entre a hora
+    /// guardada, 24 horas a partir de agora e o relógio que não recua.
+    // ponytail: atrasar o relógio com a aplicação fechada ainda dá até mais 24 horas; só uma fonte
+    // de tempo de confiança o evitava.
+    fn expire_passwords(&self, work: &mut Work) -> Result<(), CommandError> {
+        let moment = self.clock.now();
+        let (now, steady) = (moment.unix_ms(), millis(moment.monotonic));
+        let db = self.db(&mut work.db)?;
+        let mut deadlines = HashMap::new();
+        for (user_id, stored) in db.temporary_passwords()? {
+            let mut left = stored.saturating_sub(now).min(millis(TEMPORARY_PASSWORD));
+            if let Some(deadline) = work.deadlines.get(&user_id) {
+                left = left.min(deadline.saturating_sub(steady));
+            }
+            let expires = now.saturating_add(left);
+            // Os dois relógios nunca andam exatamente a par: não se escreve por tão pouco.
+            if left <= 0 || stored.saturating_sub(expires) > millis(EXPIRY_CHECK) {
+                db.shorten_temporary_password(&user_id, expires)?;
+            }
+            deadlines.insert(user_id, steady.saturating_add(left));
+        }
+        work.deadlines = deadlines;
+        let expired = self.event(None, action::TEMPORARY_PASSWORD_EXPIRED, None, json!({}))?;
+        self.db(&mut work.db)?
+            .expire_temporary_passwords(now, |user_id| AuditEvent {
+                target_user: Some(user_id),
+                ..expired.clone()
+            })?;
+        Ok(())
+    }
+
+    /// Conta em que se pode entrar com este nome.
+    fn account(&self, work: &mut Work, username: &str) -> Result<Option<Account>, CommandError> {
+        let db = self.db(&mut work.db)?;
+        Ok(match Username::parse(username) {
+            Some(name) => db.account_by_username(&name)?,
+            None => None,
+        })
+    }
+
+    /// Sessão com que um comando já autorizado corre.
+    fn session(&self) -> Result<Session, CommandError> {
+        let session = lock(&self.view).session.clone();
+        Ok(session.ok_or(CommandErrorCode::NotAuthenticated)?)
+    }
+
+    /// Define a palavra-passe definitiva. Só agora se gera o par de chaves.
+    fn set_password(&self, work: &mut Work, input: SetPasswordInput) -> Result<(), CommandError> {
+        let db = self.db(&mut work.db)?;
+        let session = self.session()?;
+        let Access::Temporary(verifier) = &session.access else {
+            return Err(CommandErrorCode::SessionActive.into());
+        };
+        if !is_acceptable_password(input.password.expose()) {
+            return Err(CommandErrorCode::InvalidPassword.into());
+        }
+        let broker = &*self.broker;
+        let id = &session.user_id;
+        // Quem criou a conta conhece a temporária.
+        if keys::check_temporary(broker, id, verifier, input.password.clone())? {
+            return Err(CommandErrorCode::PasswordReused.into());
+        }
+        let key = keys::create(broker, id, db.next_key_version(id)?, input.password.clone())?;
+        let detail = json!({"keyVersion": key.version});
+        let event = self.event(Some(id), action::PASSWORD_SET, Some(id), detail)?;
+        db.add_key(id, &key, &event)?;
+
+        // A conta já está pronta. Se a chave não abrir agora, a sessão fica bloqueada.
+        let access = Access::key(id, key.version, &key.public_key, false);
+        let now = self.clock.now();
+        lock(&self.view).session = Some(Session {
+            access,
+            locked: true,
+            ..session.clone()
+        });
+        if !keys::unlock(broker, id, &key, input.password)? {
+            return Err(CommandErrorCode::InternalError.into());
+        }
+        if let Some(session) = &mut lock(&self.view).session {
+            session.locked = false;
+            session.last_activity = now;
+            session.authenticated_at = now;
+        }
+        Ok(())
+    }
+
+    fn users(&self, work: &mut Work) -> Result<Vec<UserSummary>, CommandError> {
+        let is_admin = self.session()?.role == Role::Admin;
+        let users = self.db(&mut work.db)?.users()?.into_iter();
+        Ok(users
+            .filter(|user| is_admin || user.enabled)
+            .map(|user| UserSummary {
+                key: user.key.as_ref().map(|key| KeyStatus {
+                    code: key_code(&user.id, key.version, &key.public_key),
+                    verified: key.verification.is_some(),
+                }),
+                verification: user
+                    .key
+                    .and_then(|key| key.verification)
+                    .map(|(by, at)| KeyVerification { by, at }),
+                id: user.id,
+                username: user.username,
+                display_name: user.display_name,
+                role: user.role,
+                enabled: user.enabled,
+                temporary_password_expires_at: user
+                    .temporary_password_expires_at
+                    .filter(|_| is_admin),
+            })
+            .collect())
+    }
+
+    fn create_user(
+        &self,
+        work: &mut Work,
+        input: &CreateUserInput,
+    ) -> Result<UserCreated, CommandError> {
+        let db = self.db(&mut work.db)?;
+        let username = Username::parse(&input.username).ok_or(CommandErrorCode::InvalidUsername)?;
+        let display_name =
+            DisplayName::parse(&input.display_name).ok_or(CommandErrorCode::InvalidDisplayName)?;
+        let admin = self.session()?.user_id;
+        let id = Uuid::now_v7().to_string();
+        let issued = keys::issue_temporary(&*self.broker, &id)?;
+        let now = self.clock.now();
+        let lifetime = millis(TEMPORARY_PASSWORD);
+        let detail = json!({"role": input.role.as_str()});
+        let event = self.event(Some(&admin), action::USER_CREATED, Some(&id), detail)?;
+        db.create_user(
+            &NewUser {
+                id: &id,
+                username: &username,
+                display_name: &display_name,
+                role: input.role,
+                password: TemporaryPassword {
+                    verifier: &issued.verifier,
+                    expires_at: now.unix_ms().saturating_add(lifetime),
+                },
+                issued_by: &admin,
+            },
+            &event,
+        )?;
+        let deadline = millis(now.monotonic).saturating_add(lifetime);
+        work.deadlines.insert(id, deadline);
+        Ok(UserCreated {
+            temporary_password: issued.password,
+        })
+    }
+
+    /// Quem administra não se tira a si próprio: há sempre um administrador que consegue entrar.
+    fn other_user(&self, user_id: &str) -> Result<String, CommandError> {
+        let admin = self.session()?.user_id;
+        if admin == user_id {
+            return Err(CommandErrorCode::OwnAccount.into());
+        }
+        Ok(admin)
+    }
+
+    fn set_user_role(&self, work: &mut Work, input: &SetUserRoleInput) -> Result<(), CommandError> {
+        let admin = self.other_user(&input.user_id)?;
+        let db = self.db(&mut work.db)?;
+        let users = db.users()?;
+        let user = users.iter().find(|user| user.id == input.user_id);
+        let from = user.ok_or(CommandErrorCode::AccountChanged)?.role;
+        if from == input.role {
+            return Ok(());
+        }
+        let detail = json!({"from": from.as_str(), "to": input.role.as_str()});
+        let target = Some(input.user_id.as_str());
+        let event = self.event(Some(&admin), action::USER_ROLE_CHANGED, target, detail)?;
+        Ok(db.set_role(&input.user_id, input.role, &event)?)
+    }
+
+    fn disable_user(&self, work: &mut Work, input: &DisableUserInput) -> Result<(), CommandError> {
+        let admin = self.other_user(&input.user_id)?;
+        let target = Some(input.user_id.as_str());
+        let event = self.event(Some(&admin), action::USER_DISABLED, target, json!({}))?;
+        Ok(self
+            .db(&mut work.db)?
+            .disable_user(&input.user_id, &event)?)
+    }
+
+    /// Verifica a chave do dono da sessão, que está presente. Quem verifica prova quem é aqui
+    /// mesmo, com a sua palavra-passe, e a sessão continua a ser do dono (ADR-021).
+    fn verify_user_key(
+        &self,
+        work: &mut Work,
+        input: VerifyUserKeyInput,
+    ) -> Result<(), CommandError> {
+        let owner = self.session()?;
+        let (version, status) = owner.key().ok_or(CommandErrorCode::PasswordRequired)?;
+        if status.verified {
+            return Err(CommandErrorCode::KeyAlreadyVerified.into());
+        }
+        if !may_be_password(input.password.expose()) {
+            return Err(CommandErrorCode::InvalidCredentials.into());
+        }
+        let purpose = Purpose::KeyVerification(&owner.user_id, version);
+        // Só quem já tem chave: uma palavra-passe temporária é conhecida de quem a emitiu.
+        let account = self.account(work, &input.username)?;
+        let Some(Account {
+            id,
+            credential: Credential::Key { key, .. },
+            ..
+        }) = account
+        else {
+            self.count_unknown(work, &input.username, purpose)?;
+            return Err(CommandErrorCode::InvalidCredentials.into());
+        };
+        let db = self.db(&mut work.db)?;
+        self.authenticate(db, &id, purpose, || {
+            keys::check(&*self.broker, &id, &key, input.password)
+        })?;
+        let detail = json!({"keyVersion": version, "code": status.code});
+        let event = self.event(
+            Some(&id),
+            action::KEY_VERIFIED,
+            Some(&owner.user_id),
+            detail,
+        )?;
+        if let Err(error) = db.verify_key(&owner.user_id, version, &id, &event) {
+            if error != StorageError::Conflict {
+                return Err(error.into());
+            }
+            // A base recusou esta pessoa. A palavra-passe estava certa: sabe-se quem tentou.
+            db.append(&[AuditEvent {
+                action: action::KEY_VERIFICATION_REFUSED,
+                ..event
+            }])?;
+            return Err(CommandErrorCode::VerifierNotAllowed.into());
+        }
+        if let Some(Session {
+            access: Access::Key { status, .. },
+            ..
+        }) = &mut lock(&self.view).session
+        {
+            status.verified = true;
+        }
+        Ok(())
+    }
+
     /// Confirma a palavra-passe, respeitando e contando as falhas da conta. Só uma palavra-passe
     /// errada conta como falha; um problema do broker não.
     fn authenticate(
         &self,
         db: &mut AppDb,
-        account: &Account,
-        password: Secret,
-        failed: &'static str,
+        user_id: &str,
+        purpose: Purpose<'_>,
+        accepts: impl FnOnce() -> Result<bool, RequestError>,
     ) -> Result<(), CommandError> {
         let now = self.clock.now().unix_ms();
-        let stored = db.throttle(&account.id)?;
+        let stored = db.throttle(user_id)?;
         let throttle = stored.at(now);
         if throttle != stored {
-            db.set_throttle(&account.id, throttle, &[])?;
+            db.set_throttle(user_id, throttle, &[])?;
         }
         refuse_throttled(throttle, now)?;
-        if keys::unlock(&*self.broker, &account.id, &account.key, password)? {
+        if accepts()? {
             return Ok(());
         }
         let throttle = throttle.after_failure(self.clock.now().unix_ms());
-        let event = self.event(None, failed, Some(&account.id), json!({}))?;
-        db.set_throttle(&account.id, throttle, &[event])?;
+        let event = self.failure(purpose, Some(user_id), None)?;
+        db.set_throttle(user_id, throttle, &[event])?;
         Err(CommandErrorCode::InvalidCredentials.into())
     }
 
@@ -394,8 +761,37 @@ impl Core {
         Ok(recorded?)
     }
 
-    /// Conta a falha de um nome sem conta, no tempo que demora uma palavra-passe errada.
-    fn count_unknown(&self, work: &mut Work, username: &str) -> Result<(), CommandError> {
+    /// Evento de uma palavra-passe recusada. `account` é a conta em que se tentou entrar, e
+    /// `reason` diz porque não podia ser usada. Sem `actor`: quem falhou não está identificado.
+    fn failure(
+        &self,
+        purpose: Purpose<'_>,
+        account: Option<&str>,
+        reason: Option<&str>,
+    ) -> Result<AuditEvent, CommandError> {
+        let mut detail = json!({});
+        if let Some(reason) = reason {
+            detail["reason"] = json!(reason);
+        }
+        let (action, target) = match purpose {
+            Purpose::Login => (action::LOGIN_FAILED, account),
+            Purpose::Reauthentication => (action::REAUTHENTICATION_FAILED, account),
+            Purpose::KeyVerification(owner, version) => {
+                detail["keyVersion"] = json!(version);
+                detail["verifier"] = json!(account);
+                (action::KEY_VERIFICATION_FAILED, Some(owner))
+            }
+        };
+        self.event(None, action, target, detail)
+    }
+
+    /// Conta a falha de um nome em que ninguém pode entrar, no tempo que demora uma palavra-passe errada.
+    fn count_unknown(
+        &self,
+        work: &mut Work,
+        username: &str,
+        purpose: Purpose<'_>,
+    ) -> Result<(), CommandError> {
         let name = work.hasher.hash_one(username.trim().to_ascii_lowercase());
         let now = self.clock.now().unix_ms();
         let known = work.unknown.get(&name).copied().unwrap_or_default();
@@ -405,19 +801,36 @@ impl Core {
 
         let db = self.db(&mut work.db)?;
         // Uma palavra-passe impossível contra uma conta verdadeira: o broker faz o mesmo trabalho.
-        if let Some(account) = db.any_account()? {
+        if let Some(Account {
+            id,
+            credential: Credential::Key { key, .. },
+            ..
+        }) = db.any_account()?
+        {
             let password = Secret::from(String::from(Id::random()));
-            keys::unlock(&*self.broker, &account.id, &account.key, password)?;
+            keys::unlock(&*self.broker, &id, &key, password)?;
         }
-        // Nunca o nome escrito.
-        let detail = json!({"unknownAccount": true});
-        db.append(&[self.event(None, action::LOGIN_FAILED, None, detail)?])?;
+        // No ecrã a resposta é a mesma. Na auditoria não: uma palavra-passe temporária que já não
+        // serve é o sinal de que outra pessoa a usou primeiro (ADR-021).
+        let users = db.users()?;
+        let written = Username::parse(username);
+        let user = users
+            .iter()
+            .find(|user| Some(user.username.as_str()) == written.as_ref().map(Username::as_str));
+        let reason = match user {
+            // Nunca o nome escrito.
+            None => "UNKNOWN_ACCOUNT",
+            Some(user) if !user.enabled => "ACCOUNT_DISABLED",
+            Some(_) => "NO_USABLE_PASSWORD",
+        };
+        let account = user.map(|user| user.id.as_str());
+        db.append(&[self.failure(purpose, account, Some(reason))?])?;
 
         if work.unknown.len() > UNKNOWN_NAMES {
             work.unknown.clear();
         }
-        let failed = throttle.after_failure(self.clock.now().unix_ms());
-        work.unknown.insert(name, failed);
+        let throttle = throttle.after_failure(self.clock.now().unix_ms());
+        work.unknown.insert(name, throttle);
         Ok(())
     }
 
@@ -471,7 +884,11 @@ impl Core {
     /// Devolve o utilizador se a sessão estava ativa.
     fn mark_locked(&self) -> Option<String> {
         let mut view = lock(&self.view);
-        let session = view.session.as_mut().filter(|session| !session.locked)?;
+        // Com uma palavra-passe temporária não há chaves abertas, nem forma de desbloquear.
+        let session = view
+            .session
+            .as_mut()
+            .filter(|session| !session.locked && !session.password_required())?;
         session.locked = true;
         Some(session.user_id.clone())
     }
@@ -483,11 +900,16 @@ impl Core {
     }
 
     fn lock_if_idle(&self, work: &mut Work) {
-        if self.is_idle()
-            && let Err(error) = self.lock_session(work, "INACTIVITY")
-        {
-            let code = error.code;
-            let _ = writeln!(io::stderr(), "forensight: lock not audited: {code:?}");
+        if !self.is_idle() {
+            return;
+        }
+        let done = if self.session_state() == SessionState::PasswordRequired {
+            self.end_session(work, "INACTIVITY")
+        } else {
+            self.lock_session(work, "INACTIVITY")
+        };
+        if let Err(error) = done {
+            report("lock not audited", &error);
         }
     }
 
@@ -511,16 +933,20 @@ impl Core {
 }
 
 /// Reserva a pasta para este processo. O SO liberta o trinco quando o processo acaba, seja como for.
-fn claim(folder: &Path) -> Result<File, TryLockError> {
-    fs::create_dir_all(folder).map_err(TryLockError::Error)?;
+fn claim(folder: &Path) -> Result<File, fs::TryLockError> {
+    fs::create_dir_all(folder).map_err(fs::TryLockError::Error)?;
     let file = File::options()
         .create(true)
         .truncate(false)
         .write(true)
         .open(folder.join("app.lock"))
-        .map_err(TryLockError::Error)?;
+        .map_err(fs::TryLockError::Error)?;
     file.try_lock()?;
     Ok(file)
+}
+
+fn report(what: &str, error: &CommandError) {
+    let _ = writeln!(io::stderr(), "forensight: {what}: {:?}", error.code);
 }
 
 fn refuse_throttled(throttle: Throttle, now: i64) -> Result<(), CommandError> {

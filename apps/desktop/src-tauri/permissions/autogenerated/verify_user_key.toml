@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-verify-user-key"
+description = "Enables the verify_user_key command without any pre-configured scope."
+commands.allow = ["verify_user_key"]
+
+[[permission]]
+identifier = "deny-verify-user-key"
+description = "Denies the verify_user_key command without any pre-configured scope."
+commands.deny = ["verify_user_key"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-user-role"
+description = "Enables the set_user_role command without any pre-configured scope."
+commands.allow = ["set_user_role"]
+
+[[permission]]
+identifier = "deny-set-user-role"
+description = "Denies the set_user_role command without any pre-configured scope."
+commands.deny = ["set_user_role"]

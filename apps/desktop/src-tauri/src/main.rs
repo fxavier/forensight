@@ -7,8 +7,9 @@
 use std::{env, io, path::PathBuf};
 
 use app_services::{
-    BootstrapInput, Broker, Command, CommandError, Dispatcher, LoginInput, ReauthenticateInput,
-    Reply, Timeouts,
+    BootstrapInput, Broker, Command, CommandError, CreateUserInput, DisableUserInput, Dispatcher,
+    LoginInput, ReauthenticateInput, Reply, SetPasswordInput, SetUserRoleInput, Timeouts,
+    VerifyUserKeyInput,
 };
 use tauri::{Manager, RunEvent, State};
 
@@ -46,6 +47,36 @@ fn reauthenticate(dispatcher: State<'_, Dispatcher>, input: ReauthenticateInput)
     dispatcher.dispatch(Command::Reauthenticate(input))
 }
 
+#[tauri::command(async)]
+fn set_password(dispatcher: State<'_, Dispatcher>, input: SetPasswordInput) -> Answer {
+    dispatcher.dispatch(Command::SetPassword(input))
+}
+
+#[tauri::command(async)]
+fn list_users(dispatcher: State<'_, Dispatcher>) -> Answer {
+    dispatcher.dispatch(Command::ListUsers)
+}
+
+#[tauri::command(async)]
+fn create_user(dispatcher: State<'_, Dispatcher>, input: CreateUserInput) -> Answer {
+    dispatcher.dispatch(Command::CreateUser(input))
+}
+
+#[tauri::command(async)]
+fn set_user_role(dispatcher: State<'_, Dispatcher>, input: SetUserRoleInput) -> Answer {
+    dispatcher.dispatch(Command::SetUserRole(input))
+}
+
+#[tauri::command(async)]
+fn disable_user(dispatcher: State<'_, Dispatcher>, input: DisableUserInput) -> Answer {
+    dispatcher.dispatch(Command::DisableUser(input))
+}
+
+#[tauri::command(async)]
+fn verify_user_key(dispatcher: State<'_, Dispatcher>, input: VerifyUserKeyInput) -> Answer {
+    dispatcher.dispatch(Command::VerifyUserKey(input))
+}
+
 /// O broker está na pasta da aplicação. A DF-001.2 passa a confirmá-lo contra o manifesto assinado.
 fn runtime_path() -> io::Result<PathBuf> {
     let name = format!("forensight-runtime{}", env::consts::EXE_SUFFIX);
@@ -64,7 +95,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             login,
             logout,
             lock,
-            reauthenticate
+            reauthenticate,
+            set_password,
+            list_users,
+            create_user,
+            set_user_role,
+            disable_user,
+            verify_user_key
         ])
         .build(context())?;
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
@@ -115,7 +152,13 @@ mod tests {
                 "allow-login",
                 "allow-logout",
                 "allow-lock",
-                "allow-reauthenticate"
+                "allow-reauthenticate",
+                "allow-set-password",
+                "allow-list-users",
+                "allow-create-user",
+                "allow-set-user-role",
+                "allow-disable-user",
+                "allow-verify-user-key"
             ]
         );
         assert_eq!(capability.windows, ["main"]);

@@ -3,19 +3,15 @@ import { useCallback, useEffect, useState } from "react";
 
 import type { AppStatus } from "./generated";
 import { messages } from "./messages";
-import {
-  BootstrapForm,
-  LoginForm,
-  type Run,
-  run as runCommand,
-  SessionView,
-} from "./session";
+import { type Run, run as runCommand } from "./run";
+import { BootstrapForm, LoginForm, SessionView } from "./session";
 
 const POLL_INTERVAL_MS = 2000;
 
 type StatusState =
   | { kind: "loading" }
-  | { kind: "loaded"; status: AppStatus }
+  /** `stale` se a última consulta falhou e isto é o que se sabia antes. */
+  | { kind: "loaded"; status: AppStatus; stale: boolean }
   | { kind: "error" };
 
 function Screen({ status, run }: { status: AppStatus; run: Run }) {
@@ -39,6 +35,7 @@ export function StatusView({ state, run }: { state: StatusState; run: Run }) {
       {state.kind === "loading" && <p role="status">{messages.loading}</p>}
       {state.kind === "loaded" && (
         <>
+          {state.stale && <p role="alert">{messages.statusError}</p>}
           <Screen status={state.status} run={run} />
           <footer>
             <p>{messages.version(state.status.version)}</p>
@@ -55,14 +52,17 @@ export function App() {
   const [state, setState] = useState<StatusState>({ kind: "loading" });
 
   const refresh = useCallback(
-    () =>
+    (keep = true) =>
       invoke<AppStatus>("get_app_status").then(
         (status) => {
-          setState({ kind: "loaded", status });
+          setState({ kind: "loaded", status, stale: false });
         },
         (error: unknown) => {
           console.error("get_app_status", error);
-          setState({ kind: "error" });
+          // O ecrã fica: pode ter o que não volta a aparecer, como uma palavra-passe temporária.
+          setState((last) =>
+            keep && last.kind === "loaded" ? { ...last, stale: true } : { kind: "error" },
+          );
         },
       ),
     [],
@@ -79,12 +79,16 @@ export function App() {
     };
   }, [refresh]);
 
-  const run: Run = async (command, input) => {
-    const failure = await runCommand(command, input);
-    // O ecrã muda já, sem esperar pela próxima consulta.
-    await refresh();
-    return failure;
-  };
+  const run: Run = useCallback(
+    async (command, input, onReply) => {
+      const failure = await runCommand(command, input, onReply);
+      // O ecrã muda já, sem esperar pela próxima consulta. Depois de sair, o anterior não fica.
+      const left = !failure && (command === "logout" || command === "lock");
+      await refresh(!left);
+      return failure;
+    },
+    [refresh],
+  );
 
   return <StatusView state={state} run={run} />;
 }

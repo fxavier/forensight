@@ -4,21 +4,32 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-import type { AppStatus, CommandError } from "./generated";
+import type { AppStatus, CommandError, Role, UserSummary } from "./generated";
 
 const { invoke } = vi.hoisted(() => ({
-  invoke: vi.fn<(command: string) => Promise<unknown>>(),
+  invoke:
+    vi.fn<(command: string, args?: { input: unknown }) => Promise<unknown>>(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 let locked = false;
+let role: Role = "ADMIN";
+let users: UserSummary[] = [];
+let verified = true;
+let offline = false;
 let root: Root;
 
 const status = (): AppStatus => ({
   version: "9.8.7",
   broker: "active",
   storage: "ready",
-  session: { displayName: "Ana", locked },
+  session: {
+    displayName: "Ana",
+    role,
+    locked,
+    passwordRequired: false,
+    key: { code: "1a2b-3c4d-5e6f-7a8b", verified },
+  },
 });
 
 function button(text: string) {
@@ -36,9 +47,32 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.useFakeTimers();
   locked = false;
+  role = "ADMIN";
+  verified = true;
+  offline = false;
+  users = [
+    {
+      id: "2",
+      username: "rui",
+      displayName: "Rui",
+      role: "OPERATOR",
+      enabled: true,
+      key: null,
+      verification: null,
+      temporaryPasswordExpiresAt: null,
+    },
+  ];
   invoke.mockReset();
   invoke.mockImplementation((command) => {
-    if (command === "get_app_status") return Promise.resolve(status());
+    if (command === "get_app_status") {
+      return offline
+        ? Promise.reject(new Error("offline"))
+        : Promise.resolve(status());
+    }
+    if (command === "list_users") return Promise.resolve(users);
+    if (command === "create_user") {
+      return Promise.resolve({ temporaryPassword: "aaaa-bbbb" });
+    }
     if (command === "lock" && locked) {
       const error: CommandError = {
         code: "SESSION_LOCKED",
@@ -49,12 +83,14 @@ beforeEach(async () => {
       return Promise.reject(error);
     }
     locked = command === "lock";
+    if (command === "disable_user") users = [];
+    if (command === "verify_user_key") verified = true;
     return Promise.resolve(null);
   });
   root = createRoot(document.body.appendChild(document.createElement("div")));
   await act(async () => {
     root.render(<App />);
-    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(0);
   });
 });
 
@@ -65,6 +101,110 @@ afterEach(() => {
   document.body.replaceChildren();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+const wait = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+
+const press = (text: string) =>
+  act(async () => {
+    button(text).click();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+function type(name: string, value: string) {
+  const forms = [...document.querySelectorAll("form")];
+  const field = forms
+    .find((form) => form.textContent.includes("Nome da pessoa"))
+    ?.querySelector<HTMLInputElement>(`[name=${name}]`);
+  if (!field) throw new Error(`no field ${name}`);
+  field.value = value;
+}
+
+it("shows a temporary password once", async () => {
+  type("displayName", "Eva");
+  type("username", "eva");
+  type("role", "EXAMINER");
+  await press("Criar conta");
+
+  expect(invoke).toHaveBeenCalledWith("create_user", {
+    input: { displayName: "Eva", username: "eva", role: "EXAMINER" },
+  });
+  expect(document.querySelector("output")?.textContent).toBe("aaaa-bbbb");
+  expect(document.body.textContent).toContain("temporária de Eva");
+  expect(calls("list_users")).toBe(2);
+  expect(document.activeElement?.tagName).toBe("OUTPUT");
+
+  // Uma consulta falhada avisa, mas não apaga o que só aparece uma vez.
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  offline = true;
+  await wait(2000);
+  expect(document.querySelector("[role=alert]")).not.toBeNull();
+  expect(document.querySelector("output")?.textContent).toBe("aaaa-bbbb");
+  offline = false;
+  await wait(2000);
+  expect(document.querySelector("[role=alert]")).toBeNull();
+
+  await press("Já a copiei");
+  expect(document.body.textContent).not.toContain("aaaa-bbbb");
+});
+
+it.each(["Terminar sessão", "Bloquear"])(
+  "does not keep the old screen after %s",
+  async (leave) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    offline = true;
+    await press(leave);
+    expect(document.querySelector("[role=alert]")).not.toBeNull();
+    expect(document.body.textContent).not.toContain("1a2b-3c4d");
+  },
+);
+
+it("reads the list again once the key is verified", async () => {
+  verified = false;
+  await wait(2000);
+  const before = calls("list_users");
+  await press("Confirmar a chave");
+
+  expect(calls("verify_user_key")).toBe(1);
+  expect(document.body.textContent).toContain("Já pode receber casos");
+  expect(calls("list_users")).toBe(before + 1);
+});
+
+it("asks for confirmation before disabling an account", async () => {
+  await press("Desativar");
+  expect(calls("disable_user")).toBe(0);
+  await press("Cancelar");
+  await press("Desativar");
+  await press("Confirmar desativação");
+
+  expect(invoke).toHaveBeenCalledWith("disable_user", {
+    input: { userId: "2" },
+  });
+  expect(document.querySelector("tbody")?.textContent).toBe("");
+});
+
+it("offers account management only to the administrator", async () => {
+  expect(document.body.textContent).toContain("Sem palavra-passe válida");
+  role = "LAB_MANAGER";
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2000);
+  });
+
+  expect(document.querySelector("tbody")?.textContent).toContain("Rui");
+  expect(document.body.textContent).toContain("Ainda sem chave");
+  expect(document.querySelector("form, details")).toBeNull();
+});
+
+it("does not read the list again on every status poll", async () => {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(10_000);
+  });
+  expect(calls("get_app_status")).toBeGreaterThan(4);
+  // Ler a lista conta como atividade e impediria o bloqueio por inatividade.
+  expect(calls("list_users")).toBe(1);
 });
 
 it("ignores a second click while a command is running", async () => {

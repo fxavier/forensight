@@ -14,6 +14,10 @@ pub enum StorageError {
     NewerSchema,
     /// Já existe uma conta.
     AlreadyInitialised,
+    /// Outra conta tem este nome de utilizador.
+    UsernameTaken,
+    /// A conta já não está no estado que a mudança exige.
+    Conflict,
     /// O disco está cheio.
     Full,
     /// Outra falha do SQLite ou do disco, com o código do SQLite se o houver.
@@ -26,6 +30,8 @@ impl fmt::Display for StorageError {
             Self::Unreadable => f.write_str("database is damaged or has another key"),
             Self::NewerSchema => f.write_str("database was written by a newer version"),
             Self::AlreadyInitialised => f.write_str("an account already exists"),
+            Self::UsernameTaken => f.write_str("the username is taken"),
+            Self::Conflict => f.write_str("the account is not in the expected state"),
             Self::Full => f.write_str("disk is full"),
             Self::Failed(Some(code)) => write!(f, "database failure, SQLite code {code}"),
             Self::Failed(None) => f.write_str("database failure"),

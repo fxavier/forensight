@@ -39,8 +39,10 @@ pub use manifest::{
     ObjectHash, SealedObject, Software, Source,
 };
 pub use session::{
-    CreateKeyRequest, STORAGE_UNLOCK, Secret, StorageUnlockRequest, StorageUnlockResponse,
-    USER_CREATE_KEY, UserKey, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest, carries_secrets,
+    CheckPasswordRequest, CreateKeyRequest, IssuePasswordRequest, IssuePasswordResponse,
+    STORAGE_UNLOCK, Secret, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
+    USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK,
+    VaultUnlockRequest, carries_secrets,
 };
 pub use values::{
     DeviceRef, Id, InvalidValue, MessageType, ProtocolVersion, ProviderId, Sha256, Sha256Hex,

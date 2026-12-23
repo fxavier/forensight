@@ -2,8 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { StatusView } from "./App";
-import type { AppStatus } from "./generated";
-import type { Run } from "./session";
+import type { AppStatus, SessionStatus } from "./generated";
+import type { Run } from "./run";
 
 const run: Run = () => Promise.resolve(null);
 
@@ -16,9 +16,18 @@ function view(status: Partial<AppStatus>) {
     ...status,
   };
   return renderToStaticMarkup(
-    <StatusView state={{ kind: "loaded", status: loaded }} run={run} />,
+    <StatusView state={{ kind: "loaded", status: loaded, stale: false }} run={run} />,
   );
 }
+
+const session = (changes: Partial<SessionStatus>): SessionStatus => ({
+  displayName: "Ana Sitoe",
+  role: "OPERATOR",
+  locked: false,
+  passwordRequired: false,
+  key: { code: "1a2b-3c4d-5e6f-7a8b", verified: true },
+  ...changes,
+});
 
 const inputs = (html: string) => html.match(/<input [^>]*>/g) ?? [];
 
@@ -95,7 +104,7 @@ describe("StatusView", () => {
   });
 
   it("asks only for the password of a locked session", () => {
-    const html = view({ session: { displayName: "Ana Sitoe", locked: true } });
+    const html = view({ session: session({ locked: true }) });
 
     expect(html).toContain("A sessão de Ana Sitoe está bloqueada");
     expect(labels(html)).toEqual(["password"]);
@@ -104,12 +113,33 @@ describe("StatusView", () => {
   });
 
   it("lets an active session be locked or ended", () => {
-    const html = view({ session: { displayName: "Ana Sitoe", locked: false } });
+    const html = view({ session: session({}) });
 
     expect(html).toContain("Sessão de Ana Sitoe");
     expect(html).toContain(">Bloquear<");
     expect(html).toContain(">Terminar sessão<");
     expect(labels(html)).toEqual([]);
+  });
+
+  it("only lets a temporary password be replaced", () => {
+    const html = view({
+      session: session({ passwordRequired: true, key: null }),
+    });
+
+    expect(html).toContain("Definir a sua palavra-passe");
+    expect(html).toContain("se sair antes disso");
+    expect(labels(html)).toEqual(["password", "confirmation"]);
+    expect(html).toContain("Terminar sessão");
+    expect(html).not.toMatch(/>Bloquear<|<table/);
+  });
+
+  it("offers to verify only a key that is not verified yet", () => {
+    const key = { code: "1a2b-3c4d-5e6f-7a8b", verified: false };
+    const html = view({ session: session({ key }) });
+
+    expect(html).toContain(key.code);
+    expect(labels(html)).toEqual(["username", "password"]);
+    expect(view({ session: session({}) })).toContain(key.code);
   });
 
   it.each([

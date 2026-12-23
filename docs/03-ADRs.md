@@ -260,3 +260,31 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 - O modo `acquire` e a sua supervisão são feitos na DF-007, e não só na DF-010, incluindo Job Objects em Windows. A DF-010 reutiliza-os.
 - A `PROC-003` passa a poder ser provada com um worker verdadeiro na fatia 0.1.
 - O worker corre com a conta do operador: lê o que ele pode ler. A separação protege as chaves; não limita o acesso aos ficheiros.
+
+## ADR-023 — Quem pode verificar chaves
+
+**Status:** Proposed (2026-12-23)
+
+**Contexto.** O ADR-021 impede quem criou ou repôs uma conta de verificar a sua chave, para que um administrador não possa entrar no lugar de outra pessoa. Mas o sistema só conhece contas, não pessoas: um administrador pode criar uma segunda conta para si e verificar com ela.
+
+**Decisão proposta.**
+- Não pode verificar uma chave ninguém da cadeia que criou ou repôs a conta: quem a criou, quem criou a conta dessa pessoa, e assim por diante.
+- Quem verifica tem de ter a própria chave verificada, exceto se não houver outra conta ativa, com chave verificada e fora dessa cadeia, que o possa fazer.
+- A lista de utilizadores mostra a todos quem verificou cada chave, com o nome de utilizador, e quando.
+- Aceita-se o que resta. Enquanto a exceção se aplicar, um administrador que controle várias contas pode verificar chaves sozinho. Isso acontece:
+  - no início, antes de haver uma pessoa verificada;
+  - mais tarde, se só tiverem a chave verificada pessoas da cadeia que criou a conta;
+  - se forem desativadas todas as contas verificadas que o podiam fazer.
+- Uma conta falsa verificada nessas condições continua verificada e pode verificar outras. Tudo fica na auditoria e à vista na lista.
+
+**Alternativas.**
+- Exigir sempre um verificador verificado: mais simples, mas ninguém poderia verificar a primeira chave.
+- Fixar na instalação duas pessoas de confiança: fecha a falha, mas impede a instalação por uma só pessoa, que o ADR-021 permite.
+- Manter só a regra do ADR-021: a proteção que ele descreve não existiria.
+
+**Consequências.**
+- A ordem importa: nas instalações novas, o responsável de laboratório e outra pessoa devem verificar-se logo um ao outro, e confirmar os nomes na lista.
+- A primeira conta está na cadeia de todas as outras e por isso não verifica nenhuma. Numa equipa pequena, deve ser ela a criar todas as contas: se a segunda pessoa criar a da terceira, só uma quarta a pode verificar.
+- Se a única pessoa verificada que pode verificar uma chave estiver ausente, espera-se por ela ou desativa-se a sua conta, o que hoje não se pode desfazer.
+- A reposição de contas (ADR-021) revoga a chave e muda quem emitiu a conta. Quando for construída, tem de decidir o que isso faz à cadeia e à exceção.
+- A regra é mais restritiva do que o ADR-021 e não o contradiz. O código já a aplica; se for recusada, retiram-se duas condições de `verify_key`: a da cadeia e a do verificador verificado.

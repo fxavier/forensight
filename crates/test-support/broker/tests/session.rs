@@ -201,6 +201,22 @@ fn repeated_requests_with_secrets_are_executed_again() {
         failure("KeyUnavailable")
     );
 
+    for (kind, request) in [
+        ("user.issue_password", json!({"userId": ANA})),
+        (
+            "user.check_password",
+            json!({"userId": ANA, "password": "x", "verifier": "y"}),
+        ),
+        ("vault.check", unlock(PASSWORD, &first)),
+    ] {
+        let id = String::from(Id::random());
+        let unavailable = failure("KeyUnavailable");
+        assert_eq!(broker.ask_as(&id, kind, request.clone()), unavailable);
+        fs::remove_file(folder.0.join("unavailable")).unwrap();
+        assert_ne!(broker.ask_as(&id, kind, request), unavailable, "{kind}");
+        fs::write(folder.0.join("unavailable"), "").unwrap();
+    }
+
     // A falha também não fica guardada.
     fs::remove_file(folder.0.join("unavailable")).unwrap();
     assert!(broker.ask_as(&storage, "storage.unlock", request).is_ok());
