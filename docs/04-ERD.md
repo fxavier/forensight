@@ -79,7 +79,7 @@ erDiagram
 
 No hash of a definitive password is stored: a successful unwrap of the user's private key is the authentication. A temporary password has no key to unwrap, so an Argon2id verifier is kept until its first use or expiry, then cleared. It only allows setting a new password.
 
-`USER.id` is never reused. Revoked `USER_KEY` versions keep their public key; restoring a member removes the case key copy made for the previous version.
+`USER.id` is never reused. Revoked `USER_KEY` versions keep their public key; restoring a member removes the case key copy made for the previous version. `USER.credentials_issued_by` is who created the account; `ACCOUNT_RESET(user_id, reset_by)` adds everyone who reset it, and rows are never deleted. The view `ACCOUNT_ISSUER` joins both, for the chain of ADR-023.
 
 ## case.db
 
@@ -326,7 +326,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - A custody `payload` is `{id, action, actorId, actorName, occurredAt, detail}`. `CUSTODY_EVENT.id` is read from it, so the hash covers it. Verifying the chain checks the events only: a row of `CASE_INFO` or `CASE_MEMBER` changed by someone who holds the case key is not reported. `CASE_CREATED` records the members, the version and code of each key, and who generated the recovery key.
 - `CASE_MEMBER` lists who belongs to the case; opening a case needs both that row and a copy in `WRAPPED_CASE_KEY`. What a member may do depends only on their role (`07-SECURITY.md`, section 3), so there is no permission per member.
 - A new case is written to its `case.db` first and to `app.db` last. An interruption in between leaves a folder whose key nobody holds and no case in the list; it is never deleted automatically.
-- Members and status are decided by `case.db`, in the same transaction as their custody event; `app.db` follows. A new member's key copy is written to `app.db` first and is useless until `case.db` lists them. A removal or a change of status is written to `case.db` first. If an interruption leaves the two apart, the next member who opens the case corrects `app.db` (status and leftover copies), audited as `CASE_RECONCILED`. Until then `ADMIN` may see the old status, a leftover copy may count as another manager when a role is changed or an account disabled, and the audit may show an addition that custody does not.
+- Members and status are decided by `case.db`, in the same transaction as their custody event; `app.db` follows. A new member's key copy is written to `app.db` first and is useless until `case.db` lists them. A removal, a restore or a change of status is written to `case.db` first. A restore interrupted there leaves its custody event without the access, and is simply repeated. If an interruption leaves the two apart, the next member who opens the case corrects `app.db` (status and leftover copies), audited as `CASE_RECONCILED`. Until then `ADMIN` may see the old status, a leftover copy may count as another manager when a role is changed or an account disabled, and the audit may show an addition that custody does not.
 - Keys in `USER_KEY` and `WRAPPED_CASE_KEY` are stored as the lowercase hexadecimal text of the broker contract. Login failures are counted in `LOGIN_THROTTLE(user_id, failures, last_failure_at)`.
 - `app.db` is in the local, non-roaming data folder of the OS account. One app instance at a time uses that folder.
 - `purpose` and `authorization_reference` are optional free text. They are recorded and reported, never interpreted.

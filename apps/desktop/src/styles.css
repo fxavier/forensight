@@ -93,6 +93,11 @@ summary {
   white-space: nowrap;
 }
 
+/* Um botão colado ao anterior convida ao clique errado. */
+details > * + * {
+  margin-top: 0.75rem;
+}
+
 dl {
   display: grid;
   gap: 0.5rem;

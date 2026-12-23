@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-reset-user"
+description = "Enables the reset_user command without any pre-configured scope."
+commands.allow = ["reset_user"]
+
+[[permission]]
+identifier = "deny-reset-user"
+description = "Denies the reset_user command without any pre-configured scope."
+commands.deny = ["reset_user"]

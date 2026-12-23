@@ -23,7 +23,8 @@ use crate::{
     broker::RequestError,
     command::{
         CaseCreated, CaseHeader, CaseMember, CaseSummary, CaseView, CommandError, CommandErrorCode,
-        CreateCaseInput, CustodyBreak, CustodyEntry, CustodyView, SetCaseMemberInput,
+        CreateCaseInput, CustodyBreak, CustodyEntry, CustodyView, MemberAccess,
+        RestoreCaseMemberInput, SetCaseMemberInput,
     },
     keys,
 };
@@ -208,6 +209,7 @@ impl Core {
         let case = self.open_case(db, case_id)?;
         let info = case.info;
         let users = db.users()?;
+        let copies = db.case_users(case_id)?;
         let members = case.members.iter().map(|id| {
             // As contas nunca são apagadas: um membro desconhecido não se esconde.
             let user = users.iter().find(|user| user.id == *id);
@@ -215,6 +217,7 @@ impl Core {
                 id: user.id.clone(),
                 name: person(user),
                 role: user.role,
+                access: access(user, &copies),
             })
             .ok_or(CommandErrorCode::CaseUnreadable)
         });
@@ -313,7 +316,7 @@ impl Core {
             let event = self.event(None, action::CASE_RECONCILED, None, detail.clone())?;
             db.change_case(&entry.id, &CaseChange::Status(&case.info.status), &event)?;
         }
-        for user in db.case_users(&entry.id)? {
+        for (user, _) in db.case_users(&entry.id)? {
             if !case.members.contains(&user) {
                 let target = Some(user.as_str());
                 let event = self.event(None, action::CASE_RECONCILED, target, detail.clone())?;
@@ -342,12 +345,14 @@ impl Core {
         if input.member {
             return self.add_member(db, case, manager, person);
         }
+        // Um responsável com a conta reposta não conta: depende de outro membro para voltar.
+        let copies = db.case_users(&input.case_id)?;
         let remaining: Vec<_> = case
             .members
             .iter()
             .filter(|id| **id != person.id)
             .filter_map(|id| find(id))
-            .map(|user| (user.role, user.enabled))
+            .map(|user| (user.role, access(user, &copies) == MemberAccess::Active))
             .collect();
         check_remaining(&remaining).map_err(members_error)?;
 
@@ -380,19 +385,9 @@ impl Core {
         let key = verified_key(person).ok_or(CommandErrorCode::MemberNotVerified)?;
         let id = &case.copy.case.id;
         let version = case.copy.key_version;
-        let copy = NewCaseCopy {
-            recipient: Recipient::User,
-            recipient_id: person.id.clone(),
-            recipient_key_version: key.version,
-            wrapped_key: keys::grant_case(
-                &*self.broker,
-                id,
-                version,
-                &case.copy.wrapped_key,
-                recipient(&person.id, key.version, &key.public_key)?,
-            )?,
-        };
-        let event = self.case_event(manager, action::CASE_MEMBER_ADDED, &case, Some(person))?;
+        let copy = self.copy_for(&case, person, key)?;
+        let mut event = self.case_event(manager, action::CASE_MEMBER_ADDED, &case, Some(person))?;
+        event.payload["keyVersion"] = json!(key.version);
         let custody = custody_event(manager, &event, with_key(person, key));
         // Primeiro a cópia: enquanto a pessoa não constar do caso, não lhe serve de nada.
         db.change_case(id, &CaseChange::Grant(&copy, version), &event)?;
@@ -415,6 +410,66 @@ impl Core {
             }
         }
         added.map_err(change_error)
+    }
+
+    /// Volta a dar acesso a quem consta como membro e teve a conta reposta (ADR-021). Qualquer
+    /// membro o pode fazer; incluir alguém novo é só para o responsável.
+    pub(super) fn restore_case_member(
+        &self,
+        work: &mut Work,
+        input: &RestoreCaseMemberInput,
+    ) -> Result<(), CommandError> {
+        let actor = self.session()?.user_id;
+        let db = self.db(&mut work.db)?;
+        let case = self.open_case(db, &input.case_id)?;
+        let users = db.users()?;
+        let find = |id: &str| users.iter().find(|user| user.id == id);
+        let actor = find(&actor).ok_or(CommandErrorCode::AccountChanged)?;
+        // Quem foi retirado não se restaura.
+        let person = find(&input.user_id).filter(|user| case.members.contains(&user.id));
+        let person = person.ok_or(CommandErrorCode::CaseChanged)?;
+        // Um membro não passa a administrador, mas aqui não se confia nisso (KEY-003).
+        if !person.enabled || person.role == Role::Admin {
+            return Err(CommandErrorCode::MemberNotEligible.into());
+        }
+        if access(person, &db.case_users(&input.case_id)?) == MemberAccess::Active {
+            return Err(CommandErrorCode::CaseChanged.into());
+        }
+        let key = verified_key(person).ok_or(CommandErrorCode::MemberNotVerified)?;
+        let copy = self.copy_for(&case, person, key)?;
+        let mut event =
+            self.case_event(actor, action::CASE_MEMBER_RESTORED, &case, Some(person))?;
+        event.payload["keyVersion"] = json!(key.version);
+        let custody = custody_event(actor, &event, with_key(person, key));
+        let version = case.copy.key_version;
+        let mut file = case.file;
+        // Primeiro o caso: ninguém volta a ter acesso sem isso constar da custódia. Se o resto
+        // falhar, repete-se.
+        file.change(&CaseFileChange::RestoreMember(&person.id), &custody)
+            .map_err(change_error)?;
+        db.change_case(&input.case_id, &CaseChange::Grant(&copy, version), &event)?;
+        Ok(())
+    }
+
+    /// Cópia da chave de um caso para mais uma pessoa.
+    fn copy_for(
+        &self,
+        case: &OpenCase,
+        person: &UserRecord,
+        key: &StoredPublicKey,
+    ) -> Result<NewCaseCopy, CommandError> {
+        Ok(NewCaseCopy {
+            recipient: Recipient::User,
+            recipient_id: person.id.clone(),
+            recipient_key_version: key.version,
+            wrapped_key: keys::grant_case(
+                &*self.broker,
+                &case.copy.case.id,
+                case.copy.key_version,
+                &case.copy.wrapped_key,
+                recipient(&person.id, key.version, &key.public_key)?,
+            )?,
+        })
     }
 
     pub(super) fn set_case_status(
@@ -520,6 +575,21 @@ fn change_error(error: StorageError) -> CommandError {
     match error {
         StorageError::Conflict => CommandErrorCode::CaseChanged.into(),
         error => case_error(error),
+    }
+}
+
+/// Se um membro consegue abrir o caso com a chave que usa agora.
+fn access(user: &UserRecord, copies: &[(String, u32)]) -> MemberAccess {
+    let has_copy = |key: &StoredPublicKey| {
+        copies
+            .iter()
+            .any(|(id, version)| *id == user.id && *version == key.version)
+    };
+    match &user.key {
+        _ if !user.enabled => MemberAccess::None,
+        Some(key) if has_copy(key) => MemberAccess::Active,
+        Some(key) if key.verification.is_some() => MemberAccess::Restorable,
+        _ => MemberAccess::None,
     }
 }
 

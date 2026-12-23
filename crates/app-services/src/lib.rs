@@ -13,10 +13,11 @@ pub use broker::{Broker, BrokerState, Timeouts};
 pub use command::{
     AppStatus, BootstrapInput, BreakKind, CaseCreated, CaseHeader, CaseInput, CaseMember,
     CaseSummary, CaseView, Command, CommandError, CommandErrorCode, CreateCaseInput,
-    CreateUserInput, CustodyBreak, CustodyEntry, CustodyView, DisableUserInput, KeyStatus,
-    KeyVerification, LoginInput, ReauthenticateInput, RecoveryKeyCreated, RecoveryKeyStatus,
-    ReopenCaseInput, Reply, SessionStatus, SetCaseMemberInput, SetPasswordInput, SetUserRoleInput,
-    StorageState, TestRecoveryKeyInput, UserCreated, UserDisabled, UserSummary, VerifyUserKeyInput,
+    CreateUserInput, CustodyBreak, CustodyEntry, CustodyView, KeyStatus, KeyVerification,
+    LoginInput, MemberAccess, PasswordIssued, ReauthenticateInput, RecoveryKeyCreated,
+    RecoveryKeyStatus, ReopenCaseInput, Reply, RestoreCaseMemberInput, SessionStatus,
+    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StorageState, TestRecoveryKeyInput,
+    UserDisabled, UserInput, UserSummary, VerifyUserKeyInput,
 };
 pub use dispatcher::Dispatcher;
 pub use domain_identity::Role;

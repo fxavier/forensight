@@ -12,10 +12,11 @@ use std::{
 
 use app_services::{
     AppStatus, BootstrapInput, Broker, BrokerState, CaseInput, Command, CommandErrorCode,
-    CreateCaseInput, CreateUserInput, Dispatcher, LoginInput, ReauthenticateInput, Reply, Role,
-    SetCaseMemberInput, SetPasswordInput, StorageState, TestRecoveryKeyInput, Timeouts,
-    VerifyUserKeyInput,
+    CreateCaseInput, CreateUserInput, Dispatcher, LoginInput, ReauthenticateInput, Reply,
+    RestoreCaseMemberInput, Role, SetCaseMemberInput, SetPasswordInput, StorageState,
+    TestRecoveryKeyInput, Timeouts, UserInput, VerifyUserKeyInput,
 };
+use protocol::Secret;
 use tempfile::TempDir;
 
 const USERNAME: &str = "utilizadora.marcada";
@@ -205,7 +206,7 @@ fn a_new_user_sets_a_password_and_a_third_person_verifies_the_key() {
             role,
         }));
         match created {
-            Ok(Reply::UserCreated(created)) => created.temporary_password.expose().to_owned(),
+            Ok(Reply::PasswordIssued(created)) => created.temporary_password.expose().to_owned(),
             other => panic!("unexpected {other:?}"),
         }
     });
@@ -363,6 +364,49 @@ fn a_new_user_sets_a_password_and_a_third_person_verifies_the_key() {
     let app = machine.open(StorageState::Ready);
     run(&app, login(PASSWORD)).unwrap();
     assert_eq!(open(&app), Err(CommandErrorCode::Forbidden));
+
+    // KEY-005: a chave nova do `ivo` só abre o caso depois de verificada e de um colega o restaurar.
+    let id_of = |username: &str| match app.dispatch(Command::ListUsers) {
+        Ok(Reply::Users(users)) => users
+            .into_iter()
+            .find(|user| user.username == username)
+            .map(|user| user.id)
+            .unwrap(),
+        other => panic!("unexpected {other:?}"),
+    };
+    let ivo = id_of("ivo");
+    let user_id = ivo.clone();
+    let temporary = match app.dispatch(Command::ResetUser(UserInput { user_id })) {
+        Ok(Reply::PasswordIssued(issued)) => issued.temporary_password,
+        other => panic!("unexpected {other:?}"),
+    };
+    let sign_in = |username: &str, password: Secret| {
+        run(&app, Command::Logout).unwrap();
+        let username = username.to_owned();
+        run(&app, Command::Login(LoginInput { username, password }))
+    };
+    let phrase = |username: &str| Secret::from(format!("frase comprida de {username}"));
+    let revoked = Err(CommandErrorCode::InvalidCredentials);
+    assert_eq!(sign_in("ivo", phrase("ivo")), revoked);
+    let username = "ivo".to_owned();
+    let password = temporary;
+    run(&app, Command::Login(LoginInput { username, password })).unwrap();
+    let password = phrase("ivo, outra vez");
+    run(&app, Command::SetPassword(SetPasswordInput { password })).unwrap();
+    let verify = VerifyUserKeyInput {
+        username: "rui".to_owned(),
+        password: phrase("rui"),
+    };
+    run(&app, Command::VerifyUserKey(verify)).unwrap();
+    assert_eq!(open(&app), Err(CommandErrorCode::CaseNotFound));
+    sign_in("rui", phrase("rui")).unwrap();
+    let restore = RestoreCaseMemberInput {
+        case_id: id.clone(),
+        user_id: ivo,
+    };
+    run(&app, Command::RestoreCaseMember(restore)).unwrap();
+    sign_in("ivo", phrase("ivo, outra vez")).unwrap();
+    assert_eq!(open(&app).as_deref(), Ok("Referência marcada"));
 }
 
 #[test]

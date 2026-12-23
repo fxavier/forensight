@@ -70,7 +70,9 @@ beforeEach(async () => {
   unreadable = false;
   cases = [];
   slowList = null;
-  members = [{ id: "1", name: "Ana (ana)", role: "LAB_MANAGER" }];
+  members = [
+    { id: "1", name: "Ana (ana)", role: "LAB_MANAGER", access: "ACTIVE" },
+  ];
   withoutManager = [];
   custody = {
     events: [
@@ -147,7 +149,7 @@ beforeEach(async () => {
       });
     }
     if (command === "list_custody") return Promise.resolve(custody);
-    if (command === "create_user") {
+    if (command === "create_user" || command === "reset_user") {
       return Promise.resolve({ temporaryPassword: "aaaa-bbbb" });
     }
     if (command === "lock" && locked) {
@@ -329,13 +331,15 @@ it("says which cases are left without a manager", async () => {
   expect(document.querySelector("[role=alert]")?.textContent).toContain(
     "FS-2026-0001, FS-2026-0007",
   );
-  // Desativar outra conta não apaga o aviso; dar um perfil a alguém sim.
+  // Nem desativar outra conta nem mudar um perfil apaga o aviso.
   withoutManager = [];
   await press("Desativar");
   await press("Confirmar desativação");
   expect(calls("disable_user")).toBe(2);
   expect(document.body.textContent).toContain("FS-2026-0007");
   await press("Mudar perfil");
+  expect(document.body.textContent).toContain("FS-2026-0007");
+  await press("Já anotei estes casos");
   expect(document.body.textContent).not.toContain("FS-2026-0007");
 });
 
@@ -568,7 +572,7 @@ it("lets a manager choose who enters and leaves a case", async () => {
   expect(calls("set_case_member")).toBe(0);
 
   fill("Incluir membro", "userId", "2");
-  members = [...members, { id: "2", name: "rui (rui)", role: "OPERATOR" }];
+  members = [...members, { id: "2", name: "rui (rui)", role: "OPERATOR", access: "ACTIVE" }];
   const [created] = custody.events;
   if (!created) throw new Error("no event");
   const added = { action: "CASE_MEMBER_ADDED", detail: "rui (rui)" };
@@ -639,4 +643,68 @@ it("does not offer to manage a case to other members", async () => {
   await openCase("OPERATOR");
   expect(document.body.textContent).toContain("Caso criado");
   expect(document.body.textContent).not.toContain("Gerir caso");
+});
+
+it("resets an account only after saying what is lost", async () => {
+  expect(document.body.textContent).not.toContain("Só há um administrador");
+  await press("Repor palavra-passe");
+  expect(calls("reset_user")).toBe(0);
+  expect(document.body.textContent).toContain("perde o acesso a todos");
+  await press("Confirmar reposição");
+  expect(invoke).toHaveBeenCalledWith("reset_user", { input: { userId: "2" } });
+  expect(document.querySelector("output")?.textContent).toBe("aaaa-bbbb");
+  expect(document.body.textContent).toContain("temporária de Rui");
+  expect(calls("list_users")).toBe(2);
+  // Enquanto esta não for copiada, outra não a pode substituir.
+  expect(document.body.textContent).not.toContain("Repor palavra-passe");
+  await press("Já a copiei");
+  expect(document.body.textContent).toContain("Repor palavra-passe");
+});
+
+it("lets any member restore a colleague whose account was reset", async () => {
+  const rui: CaseMember = {
+    id: "2",
+    name: "rui (rui)",
+    role: "LAB_MANAGER",
+    access: "NONE",
+  };
+  const own = members;
+  members = [...own, rui];
+  await openCase("REVIEWER");
+  expect(document.body.textContent).toContain("ainda sem chave verificada");
+  expect(document.body.textContent).not.toContain("Restaurar acesso");
+
+  members = [...own, { ...rui, access: "RESTORABLE" }];
+  await press("Abrir");
+  expect(choices("Restaurar acesso")).toEqual(["", "2"]);
+  await press("Restaurar acesso");
+  expect(calls("restore_case_member")).toBe(0);
+  fill("Restaurar acesso", "userId", "2");
+  members = [...own, { ...rui, access: "ACTIVE" }];
+  await press("Restaurar acesso");
+  expect(invoke).toHaveBeenCalledWith("restore_case_member", {
+    input: { caseId: "c1", userId: "2" },
+  });
+  expect(document.body.textContent).not.toContain("Restaurar acesso");
+});
+
+it("asks for a second administrator while there is only one", async () => {
+  const warning = "Só há um administrador";
+  users = [person("1", "ana", "ADMIN", true)];
+  await press("Atualizar");
+  expect(document.body.textContent).toContain(warning);
+  // Uma conta desativada não o pode repor.
+  const other = person("2", "noa", "ADMIN", true);
+  // Nem uma que ainda não tem chave.
+  for (const unable of [
+    { ...other, enabled: false },
+    { ...other, key: null, verification: null },
+  ]) {
+    users = [person("1", "ana", "ADMIN", true), unable];
+    await press("Atualizar");
+    expect(document.body.textContent).toContain(warning);
+  }
+  users = [person("1", "ana", "ADMIN", true), other];
+  await press("Atualizar");
+  expect(document.body.textContent).not.toContain(warning);
 });

@@ -111,14 +111,45 @@ function CreateCaseForm(props: {
   );
 }
 
-/** Membros e estado, para o responsável de laboratório. Os comandos voltam a confirmar tudo. */
-function ManageCase(props: {
+interface CaseActions {
   view: CaseView;
-  users: UserSummary[];
   run: Run;
   /** Mostra o caso como ficou. */
   onChanged: () => Promise<void>;
-}) {
+}
+
+/** Qualquer membro devolve o acesso a um colega com a conta reposta. */
+function RestoreMember({ view, run, onChanged }: CaseActions) {
+  const people = view.members.filter(
+    (member) => member.access === "RESTORABLE",
+  );
+  if (people.length === 0) return null;
+  return (
+    <CredentialsForm
+      title={text.restoreMember}
+      submit={text.restoreMember}
+      onValues={async (values) => {
+        const userId = values.get("userId") ?? "";
+        if (userId === "") return text.choosePerson;
+        const input = { caseId: view.id, userId };
+        const failure = await run("restore_case_member", input);
+        if (failure === null) await onChanged();
+        return failure;
+      }}
+    >
+      <PersonField
+        name="userId"
+        label={text.person}
+        choose={text.choosePerson}
+        hint={text.restoreMemberHint}
+        people={people}
+      />
+    </CredentialsForm>
+  );
+}
+
+/** Membros e estado, para o responsável de laboratório. Os comandos voltam a confirmar tudo. */
+function ManageCase(props: CaseActions & { users: UserSummary[] }) {
   const { view, run } = props;
   const caseId = view.id;
   const outsiders = props.users.filter(
@@ -213,7 +244,7 @@ function ManageCase(props: {
 function CaseDetails(props: {
   view: CaseView;
   custody: CustodyView;
-  /** Só para quem gere o caso. */
+  /** O que se pode fazer ao caso. */
   children: ReactNode;
   onClose: () => void;
 }) {
@@ -228,7 +259,10 @@ function CaseDetails(props: {
     [
       text.members,
       view.members
-        .map((member) => `${member.name}, ${messages.roles[member.role]}`)
+        .map(
+          (member) =>
+            `${member.name}, ${messages.roles[member.role]}${text.access[member.access]}`,
+        )
         .join("; "),
     ],
   ];
@@ -404,6 +438,7 @@ export function CasesPanel({
     if (failure !== null) return failure;
     // O caso já existe: o que falhar a partir daqui não pode parecer uma criação falhada.
     setPreparation(null);
+    setLeft(false);
     // Sem passar por `execute`, que não faria nada se outro botão estivesse a trabalhar.
     setError((await load()) ?? (await open(id)));
     return null;
@@ -481,6 +516,11 @@ export function CasesPanel({
             setOpened(null);
           }}
         >
+          <RestoreMember
+            view={opened.view}
+            run={run}
+            onChanged={() => reopen(opened.view.id)}
+          />
           {session.role === "LAB_MANAGER" && (
             <ManageCase
               view={opened.view}

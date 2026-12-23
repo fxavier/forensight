@@ -8,9 +8,9 @@ use std::{env, io, path::PathBuf};
 
 use app_services::{
     BootstrapInput, Broker, CaseInput, Command, CommandError, CreateCaseInput, CreateUserInput,
-    DisableUserInput, Dispatcher, LoginInput, ReauthenticateInput, ReopenCaseInput, Reply,
+    Dispatcher, LoginInput, ReauthenticateInput, ReopenCaseInput, Reply, RestoreCaseMemberInput,
     SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, TestRecoveryKeyInput, Timeouts,
-    VerifyUserKeyInput,
+    UserInput, VerifyUserKeyInput,
 };
 use tauri::{Manager, RunEvent, State};
 
@@ -69,7 +69,7 @@ fn set_user_role(dispatcher: State<'_, Dispatcher>, input: SetUserRoleInput) -> 
 }
 
 #[tauri::command(async)]
-fn disable_user(dispatcher: State<'_, Dispatcher>, input: DisableUserInput) -> Answer {
+fn disable_user(dispatcher: State<'_, Dispatcher>, input: UserInput) -> Answer {
     dispatcher.dispatch(Command::DisableUser(input))
 }
 
@@ -133,6 +133,16 @@ fn archive_case(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
     dispatcher.dispatch(Command::ArchiveCase(input))
 }
 
+#[tauri::command(async)]
+fn reset_user(dispatcher: State<'_, Dispatcher>, input: UserInput) -> Answer {
+    dispatcher.dispatch(Command::ResetUser(input))
+}
+
+#[tauri::command(async)]
+fn restore_case_member(dispatcher: State<'_, Dispatcher>, input: RestoreCaseMemberInput) -> Answer {
+    dispatcher.dispatch(Command::RestoreCaseMember(input))
+}
+
 /// O broker está na pasta da aplicação. A DF-001.2 passa a confirmá-lo contra o manifesto assinado.
 fn runtime_path() -> io::Result<PathBuf> {
     let name = format!("forensight-runtime{}", env::consts::EXE_SUFFIX);
@@ -168,7 +178,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             set_case_member,
             close_case,
             reopen_case,
-            archive_case
+            archive_case,
+            reset_user,
+            restore_case_member
         ])
         .build(context())?;
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
@@ -236,7 +248,9 @@ mod tests {
                 "allow-set-case-member",
                 "allow-close-case",
                 "allow-reopen-case",
-                "allow-archive-case"
+                "allow-archive-case",
+                "allow-reset-user",
+                "allow-restore-case-member"
             ]
         );
         assert_eq!(capability.windows, ["main"]);

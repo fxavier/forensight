@@ -126,11 +126,11 @@ mod tests {
         command::{
             AppStatus, BootstrapInput, BreakKind, CaseCreated, CaseHeader, CaseInput, CaseMember,
             CaseSummary, CaseView, CommandError, CommandErrorCode, CreateCaseInput,
-            CreateUserInput, CustodyBreak, CustodyEntry, CustodyView, DisableUserInput, KeyStatus,
-            KeyVerification, LoginInput, ReauthenticateInput, RecoveryKeyCreated,
-            RecoveryKeyStatus, ReopenCaseInput, SessionStatus, SetCaseMemberInput,
-            SetPasswordInput, SetUserRoleInput, StorageState, TestRecoveryKeyInput, UserCreated,
-            UserDisabled, UserSummary, VerifyUserKeyInput,
+            CreateUserInput, CustodyBreak, CustodyEntry, CustodyView, KeyStatus, KeyVerification,
+            LoginInput, MemberAccess, PasswordIssued, ReauthenticateInput, RecoveryKeyCreated,
+            RecoveryKeyStatus, ReopenCaseInput, RestoreCaseMemberInput, SessionStatus,
+            SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StorageState,
+            TestRecoveryKeyInput, UserDisabled, UserInput, UserSummary, VerifyUserKeyInput,
         },
     };
 
@@ -167,9 +167,9 @@ mod tests {
             SetPasswordInput::decl(&config),
             UserSummary::decl(&config),
             CreateUserInput::decl(&config),
-            UserCreated::decl(&config),
+            PasswordIssued::decl(&config),
             SetUserRoleInput::decl(&config),
-            DisableUserInput::decl(&config),
+            UserInput::decl(&config),
             VerifyUserKeyInput::decl(&config),
             RecoveryKeyStatus::decl(&config),
             RecoveryKeyCreated::decl(&config),
@@ -180,6 +180,7 @@ mod tests {
             CreateCaseInput::decl(&config),
             CaseCreated::decl(&config),
             CaseInput::decl(&config),
+            MemberAccess::decl(&config),
             CaseMember::decl(&config),
             CaseView::decl(&config),
             CustodyEntry::decl(&config),
@@ -188,6 +189,7 @@ mod tests {
             CustodyView::decl(&config),
             SetCaseMemberInput::decl(&config),
             ReopenCaseInput::decl(&config),
+            RestoreCaseMemberInput::decl(&config),
             UserDisabled::decl(&config),
         ];
         let mut generated = "// Gerado a partir de crates/app-services. Não editar.\n".to_owned();

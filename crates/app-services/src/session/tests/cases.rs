@@ -3,6 +3,7 @@ use storage_sqlite::AppDb;
 use super::*;
 use crate::command::{
     BreakKind, CaseHeader, CaseSummary, CaseView, CustodyBreak, CustodyEntry, CustodyView,
+    MemberAccess,
 };
 
 const REFERENCE: &str = "Praia da Costa do Sol";
@@ -520,7 +521,7 @@ fn every_role_and_command_match_the_documented_table() {
     }
 }
 
-/// Uma `app.db` da versão anterior ganha o diretório dos casos sem perder nada.
+/// Uma `app.db` de antes dos casos ganha as tabelas que faltam sem perder nada.
 #[test]
 fn an_existing_installation_gets_the_case_tables() {
     let app = App::installed();
@@ -531,6 +532,7 @@ fn an_existing_installation_gets_the_case_tables() {
     connection
         .execute_batch(&format!(
             "PRAGMA key = \"x'{DATABASE_KEY}'\";
+             DROP VIEW account_issuer; DROP TABLE account_reset;
              DROP TABLE wrapped_case_key; DROP TABLE case_directory; PRAGMA user_version = 3;"
         ))
         .unwrap();
@@ -831,4 +833,194 @@ fn a_copy_without_a_member_gives_no_access() {
     app.core.dispatch(set_member(&id, &lia, true)).unwrap();
     app.enter("lia", PASSWORD);
     app.case(&id).unwrap();
+}
+
+impl App {
+    /// Repõe a conta como `ana` e devolve a palavra-passe temporária.
+    fn reset(&self, username: &str) -> String {
+        self.enter("ana", PASSWORD);
+        match self.core.dispatch(reset(&self.id_of(username))).unwrap() {
+            Reply::PasswordIssued(issued) => issued.temporary_password.expose().to_owned(),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn access(&self, case_id: &str, username: &str) -> MemberAccess {
+        let members = self.case(case_id).unwrap().members;
+        let mut found = members
+            .iter()
+            .filter(|member| member.name == name(username));
+        found.next().unwrap().access
+    }
+}
+
+const NEW_PASSWORD: &str = "outra frase comprida";
+
+/// KEY-005, KEY-006 e KEY-007, de princípio a fim.
+#[test]
+fn a_reset_account_waits_for_a_colleague_to_restore_each_case() {
+    let app = App::with_team();
+    let first = app.create_case("ivo").id;
+    let second = app.create_case("ivo").id;
+    let (rui, ivo) = (app.id_of("rui"), app.id_of("ivo"));
+    let wrong = Some(CommandErrorCode::InvalidCredentials);
+    let unverified = Some(CommandErrorCode::MemberNotVerified);
+
+    let temporary = app.reset("ivo");
+    app.core.dispatch(Command::Logout).unwrap();
+    assert_eq!(app.code(login("ivo", PASSWORD)), wrong, "revoked");
+    app.enter("rui", PASSWORD);
+    assert_eq!(app.access(&first, "ivo"), MemberAccess::None);
+    assert_eq!(app.access(&first, "rui"), MemberAccess::Active);
+    assert_eq!(app.code(restore(&first, &ivo)), unverified, "no key yet");
+
+    app.enter("ivo", &temporary);
+    assert_eq!(
+        app.code(Command::ListCases),
+        Some(CommandErrorCode::PasswordRequired)
+    );
+    app.core.dispatch(set_password(NEW_PASSWORD)).unwrap();
+    assert!(app.cases().is_empty());
+    let absent = Some(CommandErrorCode::CaseNotFound);
+    assert_eq!(app.case(&first).err(), absent);
+    assert_eq!(app.code(restore(&first, &ivo)), absent, "not by oneself");
+    app.enter("rui", PASSWORD);
+    assert_eq!(app.code(restore(&first, &ivo)), unverified);
+    assert_eq!(app.access(&first, "ivo"), MemberAccess::None);
+    // Incluir de novo não é um desvio: já consta como membro.
+    let changed = Some(CommandErrorCode::CaseChanged);
+    assert_eq!(app.code(set_member(&first, &ivo, true)), changed);
+
+    // `ana` criou e repôs a conta.
+    app.enter("ivo", NEW_PASSWORD);
+    let refused = Some(CommandErrorCode::VerifierNotAllowed);
+    assert_eq!(app.code(verify("ana", PASSWORD)), refused);
+    app.core.dispatch(verify("eva", PASSWORD)).unwrap();
+    assert!(app.cases().is_empty(), "a verified key is not enough");
+
+    app.enter("rui", PASSWORD);
+    assert_eq!(app.access(&first, "ivo"), MemberAccess::Restorable);
+    assert_eq!(app.code(restore(&first, &rui)), changed, "already opens it");
+    let outsider = app.id_of("lia");
+    assert_eq!(app.code(restore(&first, &outsider)), changed);
+    app.core.dispatch(restore(&first, &ivo)).unwrap();
+    assert_eq!(app.access(&first, "ivo"), MemberAccess::Active);
+    assert_eq!(app.code(restore(&first, &ivo)), changed);
+    let restored = ("CASE_MEMBER_RESTORED".to_owned(), Some(name("ivo")));
+    assert_eq!(app.events(&first)[1..], [restored]);
+    let audit = app.audit();
+    let of = |action: &str| {
+        let mut found = audit.iter().filter(|(name, _)| name == action);
+        found.next_back().unwrap().1["payload"].clone()
+    };
+    assert_eq!(of("USER_RESET"), json!({"revokedKeyVersion": 1}));
+    assert_eq!(of("CASE_MEMBER_RESTORED")["keyVersion"], json!(2));
+    // Só há uma cópia: a que era para a chave anterior já não existe.
+    let work = lock(&app.core.work);
+    let users = work.db.as_ref().unwrap().case_users(&first).unwrap();
+    assert!(users.contains(&(ivo, 2)) && users.len() == 2);
+    drop(work);
+
+    app.enter("ivo", NEW_PASSWORD);
+    app.case(&first).unwrap();
+    assert_eq!(app.cases().len(), 1);
+    assert_eq!(app.case(&second).err(), absent, "one case at a time");
+    // Quem foi restaurado também pode restaurar: não é preciso ser responsável.
+    let temporary = app.reset("rui");
+    app.enter("rui", &temporary);
+    app.core.dispatch(set_password(NEW_PASSWORD)).unwrap();
+    app.core.dispatch(verify("eva", PASSWORD)).unwrap();
+    app.enter("ivo", NEW_PASSWORD);
+    app.core.dispatch(restore(&first, &rui)).unwrap();
+    app.enter("rui", NEW_PASSWORD);
+    app.case(&first).unwrap();
+    assert_eq!(app.reconciled(), 0);
+}
+
+#[test]
+fn a_removed_or_disabled_member_is_not_restored() {
+    let app = App::with_team();
+    let id = app.create_case("ivo").id;
+    let (ivo, lia) = (app.id_of("ivo"), app.id_of("lia"));
+    app.core.dispatch(set_member(&id, &lia, true)).unwrap();
+    let temporary = app.reset("ivo");
+    app.enter("ivo", &temporary);
+    app.core.dispatch(set_password(NEW_PASSWORD)).unwrap();
+    app.core.dispatch(verify("eva", PASSWORD)).unwrap();
+    app.enter("rui", PASSWORD);
+    app.core.dispatch(set_member(&id, &ivo, false)).unwrap();
+    let changed = Some(CommandErrorCode::CaseChanged);
+    assert_eq!(app.code(restore(&id, &ivo)), changed);
+    app.enter("ana", PASSWORD);
+    app.core.dispatch(disable(&lia)).unwrap();
+    app.enter("rui", PASSWORD);
+    assert_eq!(app.access(&id, "lia"), MemberAccess::None);
+    let not_eligible = Some(CommandErrorCode::MemberNotEligible);
+    assert_eq!(app.code(restore(&id, &lia)), not_eligible);
+}
+
+/// Uma responsável com a conta reposta não conta como responsável, até ser restaurada.
+#[test]
+fn a_reset_manager_does_not_replace_the_last_one() {
+    let app = App::with_team();
+    let id = app.create_case("eva").id;
+    let (rui, ivo) = (app.id_of("rui"), app.id_of("ivo"));
+    app.core.dispatch(set_member(&id, &ivo, true)).unwrap();
+    app.reset("eva");
+    let last = Some(CommandErrorCode::LastManager);
+    assert_eq!(app.code(set_role(&rui, Role::Reviewer)), last);
+    app.enter("rui", PASSWORD);
+    let required = Some(CommandErrorCode::ManagerRequired);
+    assert_eq!(app.code(set_member(&id, &rui, false)), required);
+}
+
+/// Se a `app.db` falhar, fica o registo sem o acesso, e nunca o contrário.
+#[test]
+fn an_interrupted_restore_can_be_repeated() {
+    let app = App::with_team();
+    let id = app.create_case("ivo").id;
+    let ivo = app.id_of("ivo");
+    let temporary = app.reset("ivo");
+    app.enter("ivo", &temporary);
+    app.core.dispatch(set_password(NEW_PASSWORD)).unwrap();
+    app.core.dispatch(verify("eva", PASSWORD)).unwrap();
+    app.enter("rui", PASSWORD);
+
+    let refuse = "CREATE TRIGGER fail BEFORE INSERT ON custody_event
+                  BEGIN SELECT RAISE(ABORT, 'x'); END;";
+    app.tamper(&id, refuse);
+    assert!(app.code(restore(&id, &ivo)).is_some());
+    assert_eq!(app.access(&id, "ivo"), MemberAccess::Restorable);
+    app.tamper(&id, "DROP TRIGGER fail");
+
+    app.sql(
+        "CREATE TRIGGER fail BEFORE INSERT ON wrapped_case_key
+         BEGIN SELECT RAISE(ABORT, 'x'); END;",
+    );
+    assert!(app.code(restore(&id, &ivo)).is_some());
+    assert_eq!(app.access(&id, "ivo"), MemberAccess::Restorable);
+    app.sql("DROP TRIGGER fail;");
+    app.core.dispatch(restore(&id, &ivo)).unwrap();
+    assert_eq!(app.events(&id).len(), 3);
+    app.enter("ivo", NEW_PASSWORD);
+    app.case(&id).unwrap();
+}
+
+/// KEY-007: repor outra vez invalida a palavra-passe anterior e começa um prazo novo.
+#[test]
+fn only_the_last_temporary_password_of_a_reset_works() {
+    let app = App::with_team();
+    app.enter("ana", PASSWORD);
+    let own = app.id_of("ana");
+    let own_account = Some(CommandErrorCode::OwnAccount);
+    assert_eq!(app.code(reset(&own)), own_account);
+    let first = app.reset("ivo");
+    app.advance(Duration::from_secs(23 * 3600));
+    let second = app.reset("ivo");
+    app.advance(Duration::from_secs(2 * 3600));
+    app.core.tick();
+    let wrong = Some(CommandErrorCode::InvalidCredentials);
+    let _ = app.core.dispatch(Command::Logout);
+    assert_eq!(app.code(login("ivo", &first)), wrong);
+    app.enter("ivo", &second);
 }

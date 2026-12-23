@@ -47,13 +47,13 @@ const errors: Record<
   USERNAME_TAKEN:
     "Já existe uma conta com este nome de utilizador, talvez desativada. Escolha outro.",
   OWN_ACCOUNT:
-    "Não pode mudar o perfil nem desativar a sua própria conta. Peça a outro administrador.",
+    "Não pode mudar o perfil, repor a palavra-passe nem desativar a sua própria conta. Peça a outro administrador.",
   ACCOUNT_CHANGED:
     "Esta conta está desativada ou mudou entretanto. Atualize a lista e tente de novo.",
   VERIFIED_ADMINISTRATOR:
-    "Um administrador com a chave verificada não pode mudar de perfil. Se a pessoa precisar de outro, crie-lhe uma conta nova e desative esta.",
+    "Um administrador com a chave verificada não pode mudar de perfil. Se a pessoa precisar de outro, crie-lhe uma conta nova e desative esta, ou reponha-lhe a conta primeiro.",
   VERIFIER_NOT_ALLOWED:
-    "Esta pessoa não pode verificar a chave: é o próprio dono, participou na criação da conta, ou ainda não tem a própria chave verificada. Peça a uma pessoa com a chave verificada. Se ninguém nessas condições a puder verificar, como numa instalação nova, serve qualquer pessoa que não tenha participado na criação da conta.",
+    "Esta pessoa não pode verificar a chave: é o próprio dono, participou na criação ou na reposição da conta, ou ainda não tem a própria chave verificada. Peça a uma pessoa com a chave verificada. Se ninguém nessas condições a puder verificar, como numa instalação nova, serve qualquer pessoa que não tenha participado na criação nem na reposição da conta.",
   KEY_ALREADY_VERIFIED: "Esta chave já está verificada.",
   KEY_NOT_VERIFIED: "Primeiro, outra pessoa tem de verificar a sua chave.",
   RECOVERY_KEY_CHANGED:
@@ -67,9 +67,9 @@ const errors: Record<
   MEMBER_NOT_ELIGIBLE:
     "Escolha outra pessoa: um membro novo não pode ser quem cria o caso, um administrador nem uma conta desativada. Se a lista estiver desatualizada, feche o caso ou o formulário e volte a abri-lo.",
   MEMBER_NOT_VERIFIED:
-    "A chave desta pessoa ainda não está verificada. Só depois disso pode receber casos.",
+    "Esta pessoa ainda não tem uma chave verificada. Só depois disso pode receber casos.",
   MANAGER_REQUIRED:
-    "O caso tem de ter sempre um responsável de laboratório com a conta ativa. Escolha outra pessoa ou, se está a retirar o último, inclua primeiro outro responsável.",
+    "O caso tem de ter sempre um responsável de laboratório que o consiga abrir. Escolha outra pessoa ou, se está a retirar o último, inclua primeiro outro responsável, ou restaure-lhe o acesso.",
   TWO_MEMBERS_REQUIRED:
     "O caso tem de ter pelo menos dois membros. Inclua primeiro outra pessoa.",
   CASE_CHANGED:
@@ -77,11 +77,11 @@ const errors: Record<
   INVALID_REASON:
     "Escreva o motivo, com 500 caracteres no máximo. Se colou o texto de outro programa, pode ter caracteres invisíveis: escreva-o à mão.",
   LAST_MANAGER:
-    "É o único responsável de laboratório de pelo menos um caso. Mude primeiro para esse perfil outro membro do caso, ou peça a esta pessoa que inclua outro responsável.",
+    "Nenhum outro responsável de laboratório consegue abrir pelo menos um dos casos desta pessoa. Mude primeiro para esse perfil outro membro do caso. Se esta pessoa ainda abrir o caso, também pode incluir outro responsável.",
   MEMBER_OF_CASES:
     "Esta pessoa é membro de casos, e um administrador não os pode abrir. Um responsável tem primeiro de a retirar deles. Em alternativa, crie-lhe outra conta.",
   CASE_NOT_FOUND:
-    "O caso não existe ou não é membro dele. Atualize a lista e tente de novo.",
+    "O caso não existe, não é membro dele, ou a sua conta foi reposta e ainda ninguém lhe restaurou o acesso. Atualize a lista e tente de novo.",
   CASE_UNREADABLE:
     "Não foi possível abrir este caso: os ficheiros estão danificados ou foram trocados. Nada foi apagado. Contacte o suporte e não apague a pasta de dados.",
   BROKER_UNAVAILABLE:
@@ -140,6 +140,7 @@ const custodyActions = new Map([
   ["CASE_CREATED", "Caso criado"],
   ["CASE_MEMBER_ADDED", "Membro incluído"],
   ["CASE_MEMBER_REMOVED", "Membro retirado"],
+  ["CASE_MEMBER_RESTORED", "Acesso restaurado"],
   ["CASE_CLOSED", "Caso fechado"],
   ["CASE_REOPENED", "Caso reaberto"],
   ["CASE_ARCHIVED", "Caso arquivado"],
@@ -259,6 +260,14 @@ export const messages = {
     removeMember: "Retirar membro",
     removeMemberHint:
       "Deixa de abrir o caso, mas isso não apaga o que já tenha copiado. Se se retirar a si, só outro responsável o pode voltar a incluir.",
+    access: {
+      ACTIVE: "",
+      RESTORABLE: " (sem acesso: a conta foi reposta)",
+      NONE: " (sem acesso: conta desativada, ou reposta e ainda sem chave verificada)",
+    },
+    restoreMember: "Restaurar acesso",
+    restoreMemberHint:
+      "Para quem teve a conta reposta e já tem a chave nova verificada. Antes, confirme com o colega, em pessoa, que foi ele que pediu a reposição, e veja na lista de utilizadores quem verificou a chave nova: quem repôs a conta pode estar a fazer-se passar por ele. A pessoa volta a abrir este caso; os outros têm de ser restaurados um a um.",
     left: "Retirou-se do caso e deixou de o poder abrir.",
     changedButUnseen: (error: string) =>
       `A mudança foi feita, mas não foi possível mostrar o caso atualizado. ${error}`,
@@ -315,15 +324,22 @@ export const messages = {
     noKey: "Ainda sem chave",
     pending: (expiresAt: number) =>
       `À espera da palavra-passe definitiva, até ${dateTime.format(expiresAt)}`,
-    noPassword: "Sem palavra-passe válida: a temporária foi usada ou expirou",
+    noPassword: "Sem palavra-passe válida: a temporária foi usada ou expirou. É preciso repô-la.",
     disabled: "Desativada",
     changeRole: "Mudar perfil",
     changeRoleHint:
-      "Um administrador com a chave verificada não pode voltar a mudar de perfil.",
+      "Um administrador com a chave verificada não pode mudar de perfil, a não ser que outro administrador lhe reponha a conta.",
     disable: "Desativar",
     confirmDisable: "Confirmar desativação",
+    withoutManagerSeen: "Já anotei estes casos",
     withoutManager: (numbers: string[]) =>
-      `A conta foi desativada. Sem responsável de laboratório com a conta ativa: ${numbers.join(", ")}. Até outro membro de cada um destes casos ter esse perfil, ninguém pode mudar os membros nem o estado.`,
+      `A conta foi desativada. Sem responsável de laboratório que os consiga abrir: ${numbers.join(", ")}. Até outro membro de cada um destes casos ter esse perfil, ou um responsável recuperar o acesso, ninguém pode mudar os membros nem o estado.`,
+    oneAdministrator:
+      "Só há um administrador com chave. Se perder a palavra-passe, ninguém lha pode repor: crie outra conta de administrador, para outra pessoa.",
+    reset: "Repor palavra-passe",
+    confirmReset: "Confirmar reposição",
+    resetHint:
+      "Só para quem a perdeu. A palavra-passe atual deixa de servir e a pessoa perde o acesso a todos os seus casos. Para o recuperar, define uma nova, outra pessoa verifica-lhe a chave, e um membro de cada caso restaura-lhe o acesso. Se mais nenhum membro conseguir abrir um caso, ninguém o restaura: não reponha as duas pessoas do mesmo caso ao mesmo tempo.",
     cancel: "Cancelar",
     create: "Criar conta",
     created: (name: string) => `Palavra-passe temporária de ${name}`,

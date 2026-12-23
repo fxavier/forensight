@@ -55,9 +55,14 @@ pub struct NewCaseFile<'a> {
 /// Mudança num caso aberto. Fica na custódia, na mesma transação.
 #[derive(Debug)]
 pub enum CaseFileChange<'a> {
-    Status { from: &'a str, to: &'a str },
+    Status {
+        from: &'a str,
+        to: &'a str,
+    },
     AddMember(&'a str),
     RemoveMember(&'a str),
+    /// Só fica o evento: quem é restaurado já consta como membro, e tem de continuar a constar.
+    RestoreMember(&'a str),
 }
 
 pub struct CaseDb {
@@ -226,6 +231,11 @@ impl CaseDb {
                 CaseFileChange::RemoveMember(user_id) => {
                     transaction.execute("DELETE FROM case_member WHERE user_id = ?1", [user_id])?
                 }
+                CaseFileChange::RestoreMember(user_id) => transaction.query_row(
+                    "SELECT COUNT(*) FROM case_member WHERE user_id = ?1",
+                    [user_id],
+                    |row| row.get::<_, bool>(0).map(usize::from),
+                )?,
             };
             if changed == 1 {
                 Ok(())
@@ -431,6 +441,7 @@ mod tests {
         for change in [
             CaseFileChange::AddMember("eva"),
             CaseFileChange::RemoveMember("rui"),
+            CaseFileChange::RestoreMember("rui"),
             close,
         ] {
             let refused = db.change(&change, &event("5"));
