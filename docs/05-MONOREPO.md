@@ -81,6 +81,7 @@ forensight/
 ### Acquisition worker
 - Implements provider protocols. Receives one grant and no vault key.
 - Reports every device command before executing it.
+- Reads the files of an import, so the broker never opens hostile files (ADR-022). Rejects symbolic links and anything that is not a regular file or folder.
 
 ### Parser worker
 - Reads bytes supplied by the broker, writes derived output back to it.

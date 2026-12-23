@@ -3,7 +3,7 @@
 Plataforma desktop, offline, de aquisição autorizada e análise forense de dispositivos móveis. Primeiro cliente: polícia, em Moçambique.
 
 **Baseline:** 2.1, 2026-12-23
-**Estado:** documentação alinhada com o ADR-013 (backend em Rust). Spike 001 aprovado em Linux, macOS e Windows Server. Em aberto: spike 002 (ADR-016) e confirmação do ADR-019 com o cliente.
+**Estado:** documentação alinhada com o ADR-013 (backend em Rust). Spike 001 aprovado em Linux, macOS e Windows Server. Em aberto: spike 002 (ADR-016).
 
 ## Decisões de produto
 
@@ -40,20 +40,19 @@ Plataforma desktop, offline, de aquisição autorizada e análise forense de dis
 ## Princípios não negociáveis
 
 1. Nunca modificar o artefacto original depois de adquirido.
-2. Cada aquisição exige âmbito, plano aprovado, operador identificado e registo de custódia.
-3. Não alegar que um método extrai dados que não foram efetivamente adquiridos.
-4. Separar a **capacidade** de um método (`NOT_SUPPORTED`, `PERMISSION_DENIED`...) do **resultado** de cada item (`ACQUIRED`, `FAILED`, `NOT_ATTEMPTED`...).
-5. O hash comprova a estabilidade do objeto a partir do momento em que foi calculado; não prova, isoladamente, a integridade do processo anterior.
-6. Parsers processam dados hostis e correm isolados, com limites de CPU, memória e tempo.
-7. Nenhum dado de evidência sai da máquina sem uma ação explícita e auditada.
-8. Compatibilidade é declarada por modelo, versão do SO, estado de bloqueio, interface e método.
-9. Um registo recuperado de espaço livre é um indício: aparece sempre rotulado e nunca misturado com os vivos.
-10. A garantia da custódia é "adulteração detetável até ao último checkpoint externo". Nada mais forte.
+1. Cada aquisição exige âmbito, plano aprovado, operador identificado e registo de custódia.
+2. Não alegar que um método extrai dados que não foram efetivamente adquiridos.
+3. Separar a **capacidade** de um método (`NOT_SUPPORTED`, `PERMISSION_DENIED`...) do **resultado** de cada item (`ACQUIRED`, `FAILED`, `NOT_ATTEMPTED`...).
+4. O hash comprova a estabilidade do objeto a partir do momento em que foi calculado; não prova, isoladamente, a integridade do processo anterior.
+5. Parsers processam dados hostis e correm isolados, com limites de CPU, memória e tempo.
+6. Nenhum dado de evidência sai da máquina sem uma ação explícita e auditada.
+7. Compatibilidade é declarada por modelo, versão do SO, estado de bloqueio, interface e método.
+8. Um registo recuperado de espaço livre é um indício: aparece sempre rotulado e nunca misturado com os vivos.
+9. A garantia da custódia é "adulteração detetável até ao último checkpoint externo". Nada mais forte.
 
 ## Como iniciar o trabalho
 
-1. Confirmar o ADR-019 com o cliente: que sistema usam as workstations.
-2. Continuar pela ordem do backlog, com a estimativa em `backlog/ESTIMATIVA-0.1.md`. Antes de cada épico: plano, ficheiros afetados, riscos e testes.
+10. Continuar pela ordem do backlog, com a estimativa em `backlog/ESTIMATIVA-0.1.md`. Antes de cada épico: plano, ficheiros afetados, riscos e testes.
 
 ## Aviso de âmbito
 

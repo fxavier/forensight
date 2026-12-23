@@ -159,7 +159,7 @@ Os IDs FR-020, FR-029, FR-030 e FR-031 foram retirados na versão 2.1 e não sã
 
 ### Metas de desempenho
 
-Valores propostos, a confirmar com o hardware do cliente. Hardware mínimo assumido: 4 núcleos, 8 GB de RAM, SSD.
+Valores propostos, a confirmar com o hardware do cliente. Hardware mínimo: 16 GB de RAM e 1 TB de disco, indicado em 2026-12-23. Assumidos, por confirmar: 4 núcleos e SSD.
 
 | Métrica | Meta | Referência |
 |---|---|---|
