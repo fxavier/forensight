@@ -89,7 +89,7 @@ erDiagram
   CASE_INFO ||--o{ DEVICE : references
   CASE_INFO ||--o{ INGEST_SESSION : contains
   DEVICE |o--o{ INGEST_SESSION : source_of
-  INGEST_SESSION ||--o{ PLAN : planned_by
+  INGEST_SESSION ||--|| PLAN : planned_by
   PLAN ||--|{ PLAN_ITEM : contains
   PLAN ||--o{ PLAN_CLEARANCE : cleared_by
   INGEST_SESSION ||--o{ CLOCK_READING : measures
@@ -138,6 +138,7 @@ erDiagram
     string authorization_reference
     string device_id FK
     string operator_id
+    string operator_name
     string status
     string source_description
     string voided_by
@@ -149,8 +150,7 @@ erDiagram
   }
   PLAN {
     string id PK
-    string session_id FK
-    int revision
+    string session_id FK,UK
     string plan_jcs
     string plan_hash UK
     string provider_id
@@ -159,6 +159,7 @@ erDiagram
   PLAN_ITEM {
     string id PK
     string plan_id FK
+    int position
     string descriptor_json
     string outcome
     string reason_code
@@ -298,6 +299,8 @@ stateDiagram-v2
 
 An `IMPORT` session uses the same machine with a plan generated from the user's file selection. The operator's confirmation makes it `READY`: no approver is needed, the different-approver policy does not apply, and custody records that there was no third-party approval.
 
+`DRAFT` and `PLANNED` exist only in the memory of the app: `case.db` gets the session, its single plan and its items when the plan is approved or confirmed. Preparing a plan again creates another session. A confirmed import whose grant was not used does not go back to `PLANNED`: it ends as `FAILED` or `INTERRUPTED` and the operator prepares another.
+
 Voiding a mistaken import is a mark, not a state: the session keeps its outcome, and both voiding and its reversal are custody events. A `CASE_BACKUP` includes voided sessions, because it is a full copy.
 
 ## Enumerations
@@ -309,7 +312,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 | `INGEST_SESSION.source_type` | `IMPORT`, `ACQUISITION` |
 | `PLAN_CLEARANCE.kind` | `APPROVED` (acquisition), `CONFIRMED` (import) |
 | `PLAN_ITEM.outcome` | `ACQUIRED`, `PARTIAL`, `NOT_AVAILABLE`, `PERMISSION_DENIED`, `FAILED`, `CANCELLED`, `NOT_ATTEMPTED` |
-| `EVIDENCE_OBJECT.state` | `STAGING`, `HASHED`, `MOVED`, `SEALED`, `QUARANTINED` |
+| `EVIDENCE_OBJECT.state` | `SEALED`, `QUARANTINED`. `STAGING`, `HASHED` and `MOVED` exist only in the vault journal |
 | `EVIDENCE_OBJECT.hash_origin` | `DEVICE_AND_HOST`, `HOST_ONLY` |
 | `ARTIFACT.origin` | `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED`, `RECOVERED` |
 | `EXPORT.kind` | `REPORT`, `EVIDENCE_PACKAGE`, `CASE_BACKUP` |
@@ -318,7 +321,9 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 
 - IDs are UUIDv7. Object IDs in the vault are random (UUIDv4), so names reveal neither content nor order.
 - Vault path: `cases/<caseId>/objects/<aa>/<objectId>`. The hash lives only in the encrypted database. No deduplication across cases.
-- `state = SEALED` only after the ciphertext is durable, reread, decrypted and its hash confirmed. The row update and its custody event share one transaction.
+- An `EVIDENCE_OBJECT` row is inserted once, as `SEALED`, only after the ciphertext is durable, reread, decrypted and its hash confirmed, or as `QUARANTINED` if that check failed. The insert and its custody event share one transaction. Triggers reject any later change, as they do for a cleared plan and for a used clearance. A quarantined object may have no hash or size: what was read back is not trusted.
+- `INGEST_SESSION.operator_name`, like the names in custody, is readable without `app.db`.
+- Migration 002 of `case.db` creates the import tables without `device_id`, the void columns, `parent_object_id`, `object_group_id` and `object_type`, which arrive with the stories that fill them.
 - `object_group_id` ties files that are only meaningful together, such as `db`, `-wal`, `-shm` and `-journal`.
 - `CUSTODY_EVENT` and `AUDIT_EVENT`: `seq` starts at 1 without gaps; triggers reject `UPDATE`, `DELETE` and inserts that break `seq` or `prev_hash`. Triggers prevent mistakes; proof comes from the chain plus an external checkpoint.
 - `event_hash = SHA-256("forensight/custody/v1\0" || JCS([caseId, seq, payload, prevHash]))`, with JCS as in [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785).

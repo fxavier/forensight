@@ -17,6 +17,7 @@ mod envelope;
 mod exchange;
 mod framing;
 mod grant;
+mod ingest;
 mod manifest;
 mod session;
 mod values;
@@ -34,6 +35,12 @@ pub use framing::{
     Frame, FrameKind, FramingError, MAX_MESSAGE, read_frame, read_line, write_frame, write_message,
 };
 pub use grant::ExecutionGrant;
+pub use ingest::{
+    CommitObjectRequest, IMPORT_PROVIDER, INGEST_FINISHED, INGEST_ITEM_FINISHED,
+    INGEST_OBJECT_READY, INGEST_START, ITEM_READ, ImportPlan, IngestFinished, ItemFinished,
+    ItemRead, OBJECT_COMMIT, ObjectReady, PlanItem, PlanVersion, ReasonCode, StartIngestRequest,
+    unix_ms,
+};
 pub use manifest::{
     Acquisition, AcquisitionOutcome, EvidenceManifest, HashAlgorithm, HashOrigin, ManifestVersion,
     ObjectHash, SealedObject, Software, Source,

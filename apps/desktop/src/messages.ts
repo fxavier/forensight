@@ -2,6 +2,8 @@ import type {
   BreakKind,
   CaseStatus,
   CommandErrorCode,
+  ImportItemView,
+  ImportStatus,
   Role,
   StorageState,
 } from "./generated";
@@ -77,13 +79,21 @@ const errors: Record<
   INVALID_REASON:
     "Escreva o motivo, com 500 caracteres no máximo. Se colou o texto de outro programa, pode ter caracteres invisíveis: escreva-o à mão.",
   LAST_MANAGER:
-    "Nenhum outro responsável de laboratório consegue abrir pelo menos um dos casos desta pessoa. Mude primeiro para esse perfil outro membro do caso. Se esta pessoa ainda abrir o caso, também pode incluir outro responsável.",
+    "Nenhum outro responsável de laboratório consegue abrir pelo menos um dos casos desta pessoa. Mude primeiro para esse perfil outro membro que consiga abrir o caso. Se esta pessoa ainda abrir o caso, também pode incluir outro responsável.",
   MEMBER_OF_CASES:
     "Esta pessoa é membro de casos, e um administrador não os pode abrir. Um responsável tem primeiro de a retirar deles. Em alternativa, crie-lhe outra conta.",
   CASE_NOT_FOUND:
     "O caso não existe, não é membro dele, ou a sua conta foi reposta e ainda ninguém lhe restaurou o acesso. Atualize a lista e tente de novo.",
   CASE_UNREADABLE:
     "Não foi possível abrir este caso: os ficheiros estão danificados ou foram trocados. Nada foi apagado. Contacte o suporte e não apague a pasta de dados.",
+  SOURCE_NOT_USABLE:
+    "Não é possível importar este ficheiro. Escolha um ficheiro normal, que não seja um atalho nem uma pasta, e confirme que o consegue abrir.",
+  INVALID_IMPORT_DETAILS:
+    "Escreva a descrição da origem, com 500 caracteres no máximo. A finalidade e a referência podem ficar vazias, e têm no máximo 10 000 caracteres.",
+  PLAN_CHANGED:
+    "Este plano já não serve, e nada foi importado. Cancele, escolha o ficheiro outra vez e reveja o plano novo.",
+  IMPORT_RUNNING:
+    "Já há uma importação a correr. Espere que acabe e tente de novo.",
   BROKER_UNAVAILABLE:
     "O serviço de evidência não respondeu. Aguarde uns segundos e tente de novo.",
   KEY_UNAVAILABLE: keyUnavailable,
@@ -144,7 +154,33 @@ const custodyActions = new Map([
   ["CASE_CLOSED", "Caso fechado"],
   ["CASE_REOPENED", "Caso reaberto"],
   ["CASE_ARCHIVED", "Caso arquivado"],
+  ["IMPORT_CONFIRMED", "Importação confirmada por quem a fez"],
+  ["IMPORT_STARTED", "Importação iniciada"],
+  ["EVIDENCE_SEALED", "Evidência selada, SHA-256"],
+  ["IMPORT_ITEM_FAILED", "Ficheiro não importado"],
+  ["IMPORT_FINISHED", "Importação terminada"],
+  ["IMPORT_INTERRUPTED", "Importação interrompida"],
 ]);
+
+/** Porque um ficheiro não foi importado (`ReasonCode`, em `crates/protocol`). */
+const importReasons = new Map([
+  ["SOURCE_NOT_FOUND", "o ficheiro já não existe"],
+  ["SOURCE_NOT_A_FILE", "já não é um ficheiro normal"],
+  ["SOURCE_CHANGED", "o ficheiro mudou depois de escolhido ou durante a leitura"],
+  ["SOURCE_UNREADABLE", "não foi possível ler o ficheiro até ao fim"],
+  ["PERMISSION_DENIED", "sem permissão para ler o ficheiro"],
+  ["STORAGE_FULL", "o disco está cheio"],
+  ["STORAGE_UNAVAILABLE", "não foi possível escrever no disco"],
+  [
+    "INTEGRITY_CHECK_FAILED",
+    "o que ficou gravado não é igual ao que foi lido. A cópia ficou em quarentena",
+  ],
+  ["WORKER_FAILED", "o processo que lê os ficheiros falhou"],
+]);
+
+const number = new Intl.NumberFormat("pt-PT");
+const bytes = (size: number) =>
+  size === 1 ? "1 byte" : `${number.format(size)} bytes`;
 
 /** Texto da interface em português (pt-MZ), num só lugar. */
 export const messages = {
@@ -307,7 +343,48 @@ export const messages = {
     action: (action: string | null, detail: string | null) => {
       if (action === null) return "Ilegível";
       const name = custodyActions.get(action) ?? action;
-      return detail === null ? name : `${name}: ${detail}`;
+      if (detail === null) return name;
+      return `${name}: ${importReasons.get(detail) ?? detail}`;
+    },
+  },
+  evidence: {
+    heading: "Evidência",
+    empty: "Ainda não foi importado nenhum ficheiro.",
+    file: "Ficheiro",
+    size: "Tamanho",
+    who: "Quem",
+    result: "Resultado",
+    bytes,
+    choose: "Importar ficheiro",
+    describe: "Descrever a origem",
+    chosen: (name: string, size: number) => `${name} (${bytes(size)})`,
+    source: "Origem",
+    sourceHint: "De onde vem este ficheiro. Fica na cadeia de custódia.",
+    purpose: "Finalidade",
+    purposeOptional: "Finalidade (opcional)",
+    reference: "Referência da autorização",
+    referenceOptional: "Referência da autorização (opcional)",
+    freeHint:
+      "Texto livre. O programa não verifica a autorização nem a exige.",
+    notGiven: "Não indicada",
+    review: "Rever o plano",
+    plan: "Plano da importação",
+    planHint:
+      "Confirme que é este o ficheiro e que os dados estão certos: depois não se podem corrigir. O ficheiro original só é lido, nunca alterado. Fica registado que foi você quem confirmou, e não que outra pessoa aprovou.",
+    planHash: "Código do plano",
+    confirm: "Confirmar e importar",
+    importing:
+      "Há uma importação a correr. Pode continuar a trabalhar, bloquear a sessão ou sair dela, mas não feche a aplicação.",
+    outcome: (status: ImportStatus, item: ImportItemView) => {
+      if (item.evidence && !item.evidence.quarantined) return "Selada";
+      if (item.reasonCode !== null) {
+        const reason = importReasons.get(item.reasonCode) ?? item.reasonCode;
+        return `Não importado: ${reason}.`;
+      }
+      if (status === "RUNNING") return "A importar…";
+      return status === "INTERRUPTED"
+        ? "Interrompida antes de acabar. Este ficheiro não conta como evidência."
+        : "Não importado.";
     },
   },
   users: {
@@ -328,18 +405,18 @@ export const messages = {
     disabled: "Desativada",
     changeRole: "Mudar perfil",
     changeRoleHint:
-      "Um administrador com a chave verificada não pode mudar de perfil, a não ser que outro administrador lhe reponha a conta.",
+      "Um administrador com a chave verificada não pode mudar de perfil, a não ser que outro administrador lhe reponha a conta, e antes de a chave nova ser verificada.",
     disable: "Desativar",
     confirmDisable: "Confirmar desativação",
     withoutManagerSeen: "Já anotei estes casos",
     withoutManager: (numbers: string[]) =>
       `A conta foi desativada. Sem responsável de laboratório que os consiga abrir: ${numbers.join(", ")}. Até outro membro de cada um destes casos ter esse perfil, ou um responsável recuperar o acesso, ninguém pode mudar os membros nem o estado.`,
     oneAdministrator:
-      "Só há um administrador com chave. Se perder a palavra-passe, ninguém lha pode repor: crie outra conta de administrador, para outra pessoa.",
+      "Só há um administrador com chave. Se perder a palavra-passe, ninguém lha pode repor: crie outra conta de administrador, para outra pessoa. Se já a criou, falta essa pessoa entrar e definir a palavra-passe.",
     reset: "Repor palavra-passe",
     confirmReset: "Confirmar reposição",
     resetHint:
-      "Só para quem a perdeu. A palavra-passe atual deixa de servir e a pessoa perde o acesso a todos os seus casos. Para o recuperar, define uma nova, outra pessoa verifica-lhe a chave, e um membro de cada caso restaura-lhe o acesso. Se mais nenhum membro conseguir abrir um caso, ninguém o restaura: não reponha as duas pessoas do mesmo caso ao mesmo tempo.",
+      "Só para quem a perdeu. A palavra-passe atual deixa de servir e a pessoa perde o acesso a todos os seus casos. Para o recuperar, define uma nova, outra pessoa verifica-lhe a chave, e um membro de cada caso restaura-lhe o acesso. Se mais nenhum membro conseguir abrir um caso, ninguém o restaura: não reponha ao mesmo tempo todos os membros que ainda abrem o mesmo caso.",
     cancel: "Cancelar",
     create: "Criar conta",
     created: (name: string) => `Palavra-passe temporária de ${name}`,

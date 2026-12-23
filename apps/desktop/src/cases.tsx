@@ -6,11 +6,13 @@ import {
   useState,
 } from "react";
 
+import { EvidenceList, ImportFile } from "./evidence";
 import { CredentialsForm, TextField, focus } from "./form";
 import type {
   CaseSummary,
   CaseView,
   CustodyView,
+  ImportView,
   Role,
   SessionStatus,
   UserSummary,
@@ -244,6 +246,7 @@ function ManageCase(props: CaseActions & { users: UserSummary[] }) {
 function CaseDetails(props: {
   view: CaseView;
   custody: CustodyView;
+  evidence: ReactNode;
   /** O que se pode fazer ao caso. */
   children: ReactNode;
   onClose: () => void;
@@ -279,6 +282,7 @@ function CaseDetails(props: {
           </div>
         ))}
       </dl>
+      {props.evidence}
       <h5>{text.custody}</h5>
       {custody.broken ? (
         <p role="alert">
@@ -321,22 +325,30 @@ function CaseDetails(props: {
 
 const CREATORS: Role[] = ["OPERATOR", "LAB_MANAGER"];
 
+/** O caso à vista. */
+interface Opened {
+  view: CaseView;
+  custody: CustodyView;
+  users: UserSummary[];
+  imports: ImportView[];
+  /** Muda quando a pessoa o abre ou muda, e não quando se atualiza sozinho. */
+  shown: number;
+}
+
 export function CasesPanel({
   session,
+  importing,
   run,
 }: {
   session: SessionStatus;
+  importing: boolean;
   run: Run;
 }) {
   const [cases, setCases] = useState<CaseSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [preparation, setPreparation] = useState<Preparation | null>(null);
-  const [opened, setOpened] = useState<{
-    view: CaseView;
-    custody: CustodyView;
-    users: UserSummary[];
-  } | null>(null);
+  const [opened, setOpened] = useState<Opened | null>(null);
   const [left, setLeft] = useState(false);
   const isAdmin = session.role === "ADMIN";
 
@@ -359,9 +371,14 @@ export function CasesPanel({
     setError(failure);
   };
 
-  const open = async (caseId: string) => {
+  /** Lê tudo de novo. Só no fim substitui o que está à vista. */
+  const read = async (
+    caseId: string,
+    onRead: (next: Omit<Opened, "shown">) => void,
+  ) => {
     let view: CaseView | undefined;
     let users: UserSummary[] = [];
+    let imports: ImportView[] = [];
     return (
       (await run("get_case", { caseId }, (reply) => {
         view = reply;
@@ -371,10 +388,28 @@ export function CasesPanel({
             users = reply;
           })
         : null) ??
+      (await run("list_evidence", { caseId }, (reply) => {
+        imports = reply;
+      })) ??
       (await run("list_custody", { caseId }, (custody) => {
-        if (view) setOpened({ view, custody, users });
+        if (view) onRead({ view, custody, users, imports });
       }))
     );
+  };
+
+  const open = (caseId: string) =>
+    read(caseId, (next) => {
+      setOpened((last) => ({ ...next, shown: (last?.shown ?? 0) + 1 }));
+    });
+
+  /** O fim de uma importação não tira o foco nem apaga o que se está a escrever. */
+  const update = async (caseId: string) => {
+    const failure = await read(caseId, (next) => {
+      setOpened((last) =>
+        last?.view.id === caseId ? { ...next, shown: last.shown } : last,
+      );
+    });
+    if (failure !== null) setError(text.changedButUnseen(failure));
   };
 
   /** A mudança já está feita: o que falhar a seguir não pode parecer uma mudança falhada. */
@@ -509,9 +544,27 @@ export function CasesPanel({
       {opened && (
         <CaseDetails
           // Outro caso, ou o mesmo depois de mudar, volta a receber o foco.
-          key={`${opened.view.id} ${String(opened.custody.events.length)}`}
+          key={opened.shown}
           view={opened.view}
           custody={opened.custody}
+          evidence={
+            <>
+              <EvidenceList
+                imports={opened.imports}
+                importing={importing}
+                onSettled={() => update(opened.view.id)}
+              />
+              {CREATORS.includes(session.role) &&
+                opened.view.status === "OPEN" && (
+                  <ImportFile
+                    caseId={opened.view.id}
+                    importing={importing}
+                    run={run}
+                    onStarted={() => reopen(opened.view.id)}
+                  />
+                )}
+            </>
+          }
           onClose={() => {
             setOpened(null);
           }}

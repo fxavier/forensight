@@ -3,8 +3,10 @@
 use std::{
     collections::{HashMap, VecDeque},
     error::Error,
+    ffi::OsString,
     fmt,
     io::{self, BufReader, Read, Write},
+    num::NonZeroU64,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -16,9 +18,9 @@ use std::{
 };
 
 use protocol::{
-    ErrorCode, HEARTBEAT, HELLO, HelloRequest, HelloResponse, Id, InboundSequences, Message,
-    MessageType, Outcome, Payload, Request, Response, from_payload, read_line, to_payload,
-    write_message,
+    Ack, AckKind, ErrorCode, Event, HEARTBEAT, HELLO, HelloRequest, HelloResponse, Id,
+    InboundSequences, Message, MessageType, Outcome, Payload, ProtocolVersion, Request, Response,
+    from_payload, read_line, to_payload, write_message,
 };
 use serde::Serialize;
 
@@ -117,8 +119,8 @@ struct Status {
     stopping: bool,
     /// O processo atual tem de ser substituído.
     condemned: bool,
-    /// Pedidos para a thread que escreve. Largá-lo fecha o stdin e pede ao broker para terminar.
-    outgoing: Option<Sender<Request>>,
+    /// Mensagens para a thread que escreve. Largá-lo fecha o stdin e pede ao broker para terminar.
+    outgoing: Option<Sender<Message>>,
     pending: HashMap<Id, Pending>,
 }
 
@@ -135,6 +137,8 @@ struct Shared {
     status: Mutex<Status>,
     changed: Condvar,
     on_lost: OnceLock<OnLost>,
+    /// Eventos para quem os regista, com o processo de onde vieram.
+    events: OnceLock<Sender<(u32, Event)>>,
 }
 
 impl Shared {
@@ -150,6 +154,7 @@ impl Shared {
             }),
             changed: Condvar::new(),
             on_lost: OnceLock::new(),
+            events: OnceLock::new(),
         }
     }
 
@@ -180,7 +185,7 @@ impl Shared {
             };
             // Só entra na fila: um broker que não lê não pode prender quem tem este mutex.
             match &status.outgoing {
-                Some(outgoing) if outgoing.send(request).is_ok() => {}
+                Some(outgoing) if outgoing.send(Message::Request(request)).is_ok() => {}
                 _ => return Err(RequestError::Unavailable),
             }
             status.pending.insert(id, pending);
@@ -235,23 +240,25 @@ pub struct Broker {
 }
 
 impl Broker {
-    /// Começa a vigiar o broker em `program`. Não espera que ele fique ativo.
+    /// Começa a vigiar o broker em `program`, que guarda os objetos dos casos em `folder`, a pasta de
+    /// dados da aplicação. Não espera que ele fique ativo.
     ///
     /// # Errors
-    /// Se `program` não for um caminho absoluto ou se não for possível criar a thread.
-    pub fn start(program: PathBuf, timeouts: Timeouts) -> io::Result<Self> {
-        if !program.is_absolute() {
+    /// Se um dos caminhos não for absoluto ou se não for possível criar a thread.
+    pub fn start(program: PathBuf, folder: &Path, timeouts: Timeouts) -> io::Result<Self> {
+        if !program.is_absolute() || !folder.is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "broker path is not absolute",
+                "broker or data folder path is not absolute",
             ));
         }
         let shared = Arc::new(Shared::new());
         let supervisor = {
             let shared = Arc::clone(&shared);
+            let arguments = [OsString::from("broker"), folder.into()];
             thread::Builder::new()
                 .name("broker-supervisor".to_owned())
-                .spawn(move || supervise(&shared, &program, timeouts))?
+                .spawn(move || supervise(&shared, &program, &arguments, timeouts))?
         };
         Ok(Self {
             shared,
@@ -263,6 +270,28 @@ impl Broker {
     /// Define quem regista a morte do broker. Só a primeira chamada conta.
     pub(crate) fn on_lost(&self, record: impl Fn(&str) -> bool + Send + Sync + 'static) {
         let _ = self.shared.on_lost.set(Box::new(record));
+    }
+
+    /// Os eventos do broker, a partir de agora. Só o primeiro a chamar os recebe.
+    pub(crate) fn events(&self) -> Receiver<(u32, Event)> {
+        let (sender, receiver) = mpsc::channel();
+        let _ = self.shared.events.set(sender);
+        receiver
+    }
+
+    /// Confirma um evento ao processo que o enviou. Se já for outro, não há a quem confirmar.
+    pub(crate) fn acknowledge(&self, pid: u32, correlation_id: Id, sequence: NonZeroU64) {
+        let status = self.shared.lock();
+        if status.pid == Some(pid)
+            && let Some(outgoing) = &status.outgoing
+        {
+            let _ = outgoing.send(Message::Ack(Ack {
+                protocol_version: ProtocolVersion::current(),
+                kind: AckKind::Ack,
+                correlation_id,
+                sequence,
+            }));
+        }
     }
 
     #[must_use]
@@ -315,10 +344,10 @@ impl Drop for Broker {
     }
 }
 
-fn supervise(shared: &Shared, program: &Path, timeouts: Timeouts) {
+fn supervise(shared: &Shared, program: &Path, arguments: &[OsString], timeouts: Timeouts) {
     let mut restarts = VecDeque::new();
     loop {
-        let result = run_once(shared, program, timeouts);
+        let result = run_once(shared, program, arguments, timeouts);
         {
             let mut status = shared.lock();
             status.disconnect();
@@ -371,8 +400,13 @@ fn pause(shared: &Shared, wait: Duration) -> bool {
 }
 
 /// Arranca o broker e vigia-o até ele morrer. Quando devolve, o processo já não existe.
-fn run_once(shared: &Shared, program: &Path, timeouts: Timeouts) -> Result<(), Failure> {
-    let mut child = command(program).spawn()?;
+fn run_once(
+    shared: &Shared,
+    program: &Path,
+    arguments: &[OsString],
+    timeouts: Timeouts,
+) -> Result<(), Failure> {
+    let mut child = command(program, arguments).spawn()?;
     let result = watch(shared, &mut child, timeouts);
     let stopping = {
         let mut status = shared.lock();
@@ -389,10 +423,10 @@ fn run_once(shared: &Shared, program: &Path, timeouts: Timeouts) -> Result<(), F
     result
 }
 
-fn command(program: &Path) -> Command {
+fn command(program: &Path, arguments: &[OsString]) -> Command {
     let mut command = Command::new(program);
     command
-        .arg("broker")
+        .args(arguments)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
@@ -456,6 +490,12 @@ fn converse(
             {
                 sequences.accept(&event)?;
             }
+            // Só em fila: a janela do contrato limita quantos podem estar por registar.
+            Message::Event(event) if event.message_type.as_str() != HEARTBEAT => {
+                sequences.accept(&event)?;
+                let listener = shared.events.get().ok_or("nobody handles broker events")?;
+                listener.send((pid, event))?;
+            }
             Message::Response(response) => shared.deliver(response)?,
             _ => return Err("unexpected message from the broker".into()),
         }
@@ -494,14 +534,14 @@ fn check_hello(request: &Request, message: Message) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Escreve os pedidos numa thread, que fecha o stdin quando o canal é largado.
-fn write_in_background(mut stdin: impl Write + Send + 'static) -> io::Result<Sender<Request>> {
-    let (sender, requests) = mpsc::channel::<Request>();
+/// Escreve as mensagens numa thread, que fecha o stdin quando o canal é largado.
+fn write_in_background(mut stdin: impl Write + Send + 'static) -> io::Result<Sender<Message>> {
+    let (sender, messages) = mpsc::channel::<Message>();
     thread::Builder::new()
         .name("broker-writer".to_owned())
         .spawn(move || {
-            for request in requests {
-                if write_message(&mut stdin, &request).is_err() {
+            for message in messages {
+                if write_message(&mut stdin, &message).is_err() {
                     return;
                 }
             }

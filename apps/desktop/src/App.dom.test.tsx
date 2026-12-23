@@ -10,6 +10,7 @@ import type {
   CaseSummary,
   CommandError,
   CustodyView,
+  ImportView,
   RecoveryKeyStatus,
   Role,
   UserSummary,
@@ -33,12 +34,16 @@ let slowList: Promise<unknown> | null = null;
 let members: CaseMember[] = [];
 let withoutManager: string[] = [];
 let custody: CustodyView;
+let importing = false;
+let imports: ImportView[] = [];
+let chosen = true;
 let root: Root;
 
 const status = (): AppStatus => ({
   version: "9.8.7",
   broker: "active",
   storage: "ready",
+  importing,
   session: {
     displayName: "Ana",
     role,
@@ -46,6 +51,31 @@ const status = (): AppStatus => ({
     passwordRequired: false,
     key: { code: "1a2b-3c4d-5e6f-7a8b", verified },
   },
+});
+
+const imported = (
+  status: ImportView["status"],
+  item: Partial<ImportView["items"][0]> = {},
+): ImportView => ({
+  sessionId: "i1",
+  status,
+  sourceDescription: "Telemóvel",
+  purpose: null,
+  authorizationReference: "12/B",
+  operator: "Ana (ana)",
+  createdAt: "2026-12-23T09:50:00Z",
+  finishedAt: null,
+  planHash: "sha256:abc",
+  items: [
+    {
+      path: "/origem/chat.db",
+      sizeBytes: 2048,
+      outcome: "NOT_ATTEMPTED",
+      reasonCode: null,
+      evidence: null,
+      ...item,
+    },
+  ],
 });
 
 function button(text: string) {
@@ -74,6 +104,9 @@ beforeEach(async () => {
     { id: "1", name: "Ana (ana)", role: "LAB_MANAGER", access: "ACTIVE" },
   ];
   withoutManager = [];
+  importing = false;
+  imports = [];
+  chosen = true;
   custody = {
     events: [
       {
@@ -149,6 +182,27 @@ beforeEach(async () => {
       });
     }
     if (command === "list_custody") return Promise.resolve(custody);
+    if (command === "list_evidence") return Promise.resolve(imports);
+    if (command === "select_import_source") {
+      return Promise.resolve(
+        chosen ? { selectionId: "s1", name: "chat.db", sizeBytes: 2048 } : null,
+      );
+    }
+    if (command === "prepare_import") {
+      return Promise.resolve({
+        planHash: "sha256:abc",
+        path: "/origem/chat.db",
+        sizeBytes: 2048,
+        sourceDescription: "Telemóvel",
+        purpose: null,
+        authorizationReference: "12/B",
+      });
+    }
+    if (command === "start_import") {
+      importing = true;
+      imports = [imported("RUNNING")];
+      return Promise.resolve(null);
+    }
     if (command === "create_user" || command === "reset_user") {
       return Promise.resolve({ temporaryPassword: "aaaa-bbbb" });
     }
@@ -707,4 +761,120 @@ it("asks for a second administrator while there is only one", async () => {
   users = [person("1", "ana", "ADMIN", true), other];
   await press("Atualizar");
   expect(document.body.textContent).not.toContain(warning);
+});
+
+it("imports a file only after its plan is confirmed", async () => {
+  await openCase("OPERATOR");
+  expect(document.body.textContent).toContain("Ainda não foi importado");
+  await press("Importar ficheiro");
+  expect(document.body.textContent).toContain("chat.db (2048 bytes)");
+  fill("Rever o plano", "sourceDescription", "Telemóvel");
+  fill("Rever o plano", "authorizationReference", "12/B");
+  await press("Rever o plano");
+
+  // A interface identifica a escolha e o plano, e nunca indica um caminho.
+  expect(invoke).toHaveBeenCalledWith("select_import_source", undefined);
+  expect(invoke).toHaveBeenCalledWith("prepare_import", {
+    input: {
+      caseId: "c1",
+      selectionId: "s1",
+      sourceDescription: "Telemóvel",
+      purpose: "",
+      authorizationReference: "12/B",
+    },
+  });
+  expect(document.activeElement?.textContent).toContain("Confirme que é este");
+  for (const seen of ["/origem/chat.db", "12/B", "Não indicada", "sha256:abc"]) {
+    expect(document.body.textContent).toContain(seen);
+  }
+  expect(calls("start_import")).toBe(0);
+  await press("Confirmar e importar");
+  expect(invoke).toHaveBeenCalledWith("start_import", {
+    input: { caseId: "c1", planHash: "sha256:abc" },
+  });
+  expect(document.body.textContent).toContain("A importar…");
+  expect(document.body.textContent).toContain("não feche a aplicação");
+  expect(document.body.textContent).not.toContain("Confirmar e importar");
+});
+
+it("shows the end of an import by itself, without taking the focus", async () => {
+  importing = true;
+  imports = [imported("RUNNING")];
+  await openCase("OPERATOR");
+  const before = calls("list_evidence");
+  await wait(6000);
+  // Cada comando conta como atividade: perguntar sempre impedia o bloqueio automático.
+  expect(calls("list_evidence")).toBe(before);
+
+  button("Atualizar casos").focus();
+  importing = false;
+  imports = [
+    imported("COMPLETED", {
+      outcome: "ACQUIRED",
+      evidence: {
+        objectId: "o1",
+        quarantined: false,
+        sha256: "ab".repeat(32),
+        acquiredAt: "2026-12-23T09:55:00Z",
+      },
+    }),
+  ];
+  await wait(4000);
+  expect(calls("list_evidence")).toBe(before + 1);
+  expect(document.body.textContent).toContain("Selada");
+  expect(document.body.textContent).toContain("ab".repeat(32));
+  expect(document.activeElement).toBe(button("Atualizar casos"));
+  expect(document.body.textContent).toContain("Importar ficheiro");
+});
+
+it("never calls something sealed when it is not", async () => {
+  const quarantined = {
+    objectId: "o1",
+    quarantined: true,
+    sha256: null,
+    acquiredAt: "2026-12-23T09:55:00Z",
+  };
+  imports = [
+    imported("FAILED", {
+      reasonCode: "INTEGRITY_CHECK_FAILED",
+      evidence: quarantined,
+    }),
+    { ...imported("INTERRUPTED"), sessionId: "i2" },
+    {
+      ...imported("FAILED", { reasonCode: "SOURCE_CHANGED" }),
+      sessionId: "i3",
+    },
+  ];
+  await openCase("OPERATOR");
+  const text = document.body.textContent;
+  expect(text).toContain("ficou em quarentena");
+  expect(text).toContain("Interrompida antes de acabar");
+  expect(text).toContain("o ficheiro mudou");
+  expect(text).not.toContain("Selada");
+});
+
+it("lets go of a choice and does nothing when none is made", async () => {
+  chosen = false;
+  await openCase("OPERATOR");
+  await press("Importar ficheiro");
+  expect(document.querySelector("[name=sourceDescription]")).toBeNull();
+  chosen = true;
+  await press("Importar ficheiro");
+  await press("Cancelar");
+  expect(document.querySelector("[name=sourceDescription]")).toBeNull();
+  expect(calls("prepare_import")).toBe(0);
+});
+
+it("offers imports only to who can make them, in an open case", async () => {
+  await openCase("OPERATOR");
+  expect(document.body.textContent).toContain("Importar ficheiro");
+  role = "EXAMINER";
+  await wait(2000);
+  expect(document.body.textContent).not.toContain("Importar ficheiro");
+  role = "OPERATOR";
+  cases = cases.map((item) => ({ ...item, status: "CLOSED" }));
+  await wait(2000);
+  await press("Abrir");
+  expect(document.body.textContent).toContain("Evidência");
+  expect(document.body.textContent).not.toContain("Importar ficheiro");
 });

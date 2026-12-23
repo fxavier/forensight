@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-select-import-source"
+description = "Enables the select_import_source command without any pre-configured scope."
+commands.allow = ["select_import_source"]
+
+[[permission]]
+identifier = "deny-select-import-source"
+description = "Denies the select_import_source command without any pre-configured scope."
+commands.deny = ["select_import_source"]

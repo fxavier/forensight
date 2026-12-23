@@ -8,9 +8,13 @@ publish.workspace = true
 hex = "0.4.3"
 keys = { path = "../../crates/keys" }
 platform-keystore = { path = "../../crates/platform/keystore" }
+platform-process = { path = "../../crates/platform/process" }
 protocol = { path = "../../crates/protocol" }
 serde = "1.0.230"
+serde_json = "1.0.157"
+vault = { path = "../../crates/vault" }
+zeroize = "1.9.2"
 
 [dev-dependencies]
 app-services = { path = "../../crates/app-services" }
-serde_json = "1.0.157"
+tempfile = "3.27.0"

@@ -1,0 +1,504 @@
+//! Importações e evidência de um caso.
+
+use rusqlite::{Transaction, params};
+
+use super::{CaseDb, CustodyEvent};
+use crate::connection::StorageError;
+
+/// Uma importação que o operador acabou de confirmar.
+#[derive(Debug)]
+pub struct NewImport<'a> {
+    pub session_id: &'a str,
+    pub plan_id: &'a str,
+    pub clearance_id: &'a str,
+    pub source_description: &'a str,
+    pub purpose: Option<&'a str>,
+    pub authorization_reference: Option<&'a str>,
+    pub plan_jcs: &'a str,
+    pub plan_hash: &'a str,
+    pub provider_id: &'a str,
+    pub provider_version: &'a str,
+    /// Identificador e descrição, em JSON, de cada item, pela ordem do plano.
+    pub items: &'a [(String, String)],
+    pub grant_hash: &'a str,
+    pub expires_at: &'a str,
+}
+
+/// Um objeto do cofre e o item do plano de que veio.
+#[derive(Debug, Clone, Copy)]
+pub struct NewEvidence<'a> {
+    pub object_id: &'a str,
+    pub session_id: &'a str,
+    pub plan_item_id: &'a str,
+    pub key_version: u32,
+    /// Hash do conteúdo e tamanho. `None` se falhou a verificação: fica em quarentena.
+    pub sealed: Option<(&'a str, u64)>,
+}
+
+/// Mudança numa importação. Fica na custódia, na mesma transação.
+#[derive(Debug)]
+pub enum ImportChange<'a> {
+    Confirmed(NewImport<'a>),
+    /// O broker aceitou a autorização, que não volta a servir.
+    Started {
+        session_id: &'a str,
+    },
+    Sealed(NewEvidence<'a>),
+    /// Um item que não foi adquirido, com o objeto em quarentena se o houver.
+    ItemFailed {
+        plan_item_id: &'a str,
+        outcome: &'a str,
+        reason_code: &'a str,
+        quarantined: Option<NewEvidence<'a>>,
+    },
+    Finished {
+        session_id: &'a str,
+        status: &'a str,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportRecord {
+    pub session_id: String,
+    pub source_description: String,
+    pub purpose: Option<String>,
+    pub authorization_reference: Option<String>,
+    pub operator_name: String,
+    pub status: String,
+    pub created_at: String,
+    pub finished_at: Option<String>,
+    pub plan_hash: String,
+    /// `CONFIRMED` ou `APPROVED`.
+    pub clearance: String,
+    pub items: Vec<ImportItemRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportItemRecord {
+    pub path: String,
+    pub size_bytes: u64,
+    pub outcome: String,
+    pub reason_code: Option<String>,
+    pub evidence: Option<EvidenceRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvidenceRecord {
+    pub object_id: String,
+    pub state: String,
+    pub sha256: Option<String>,
+    pub acquired_at: String,
+}
+
+impl CaseDb {
+    /// Muda uma importação e regista o evento.
+    ///
+    /// # Errors
+    /// [`StorageError::Conflict`] se a importação já não estiver como a mudança espera, ou se o caso
+    /// já não estiver aberto quando é confirmada; ou se a escrita falhar.
+    pub fn change_import(
+        &mut self,
+        change: &ImportChange<'_>,
+        event: &CustodyEvent,
+    ) -> Result<(), StorageError> {
+        self.write(event, |transaction| match change {
+            ImportChange::Confirmed(import) => confirm(transaction, import, event),
+            ImportChange::Started { session_id } => {
+                one(transaction.execute(
+                    "UPDATE ingest_session SET status = 'RUNNING', started_at = ?2
+                     WHERE id = ?1 AND status = 'READY'",
+                    [session_id, event.occurred_at.as_str()],
+                )?)?;
+                one(transaction.execute(
+                    "UPDATE plan_clearance SET grant_consumed_at = ?2
+                     WHERE plan_hash = (SELECT plan_hash FROM plan WHERE session_id = ?1)",
+                    [session_id, event.occurred_at.as_str()],
+                )?)
+            }
+            ImportChange::Sealed(evidence) => {
+                finish_item(transaction, evidence.plan_item_id, "ACQUIRED", None)?;
+                add_evidence(transaction, evidence, event)
+            }
+            ImportChange::ItemFailed {
+                plan_item_id,
+                outcome,
+                reason_code,
+                quarantined,
+            } => {
+                finish_item(transaction, plan_item_id, outcome, Some(reason_code))?;
+                match quarantined {
+                    Some(evidence) => add_evidence(transaction, evidence, event),
+                    None => Ok(()),
+                }
+            }
+            ImportChange::Finished { session_id, status } => one(transaction.execute(
+                "UPDATE ingest_session SET status = ?2, finished_at = ?3
+                 WHERE id = ?1 AND status IN ('READY', 'RUNNING')",
+                [session_id, status, event.occurred_at.as_str()],
+            )?),
+        })
+    }
+
+    /// Itens adquiridos e itens do plano de uma sessão.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn import_progress(&self, session_id: &str) -> Result<(u64, u64), StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT COUNT(*) FILTER (WHERE outcome = 'ACQUIRED'), COUNT(*)
+             FROM plan_item JOIN plan ON plan.id = plan_id WHERE session_id = ?1",
+            [session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?)
+    }
+
+    /// As importações do caso, da mais recente para a mais antiga.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    // ponytail: tudo de uma vez; ler por páginas quando houver pastas com muitos ficheiros (#13).
+    pub fn imports(&self) -> Result<Vec<ImportRecord>, StorageError> {
+        let mut sessions = self.connection.prepare(
+            "SELECT s.id, source_description, purpose, authorization_reference, operator_name,
+                    status, created_at, finished_at, plan.plan_hash, kind
+             FROM ingest_session AS s
+             JOIN plan ON plan.session_id = s.id
+             JOIN plan_clearance USING (plan_hash)
+             ORDER BY created_at DESC, s.id DESC",
+        )?;
+        let mut items = self.connection.prepare(
+            "SELECT json_extract(descriptor_json, '$.path'),
+                    json_extract(descriptor_json, '$.sizeBytes'),
+                    outcome, reason_code, e.id, e.state, e.hash_value, e.acquired_at
+             FROM plan_item JOIN plan ON plan.id = plan_id
+             LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id
+             WHERE plan.session_id = ?1 ORDER BY position",
+        )?;
+        let mut records = sessions
+            .query_map([], |row| {
+                Ok(ImportRecord {
+                    session_id: row.get(0)?,
+                    source_description: row.get(1)?,
+                    purpose: row.get(2)?,
+                    authorization_reference: row.get(3)?,
+                    operator_name: row.get(4)?,
+                    status: row.get(5)?,
+                    created_at: row.get(6)?,
+                    finished_at: row.get(7)?,
+                    plan_hash: row.get(8)?,
+                    clearance: row.get(9)?,
+                    items: Vec::new(),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        for record in &mut records {
+            record.items = items
+                .query_map([&record.session_id], |row| {
+                    let evidence = match row.get::<_, Option<String>>(4)? {
+                        Some(object_id) => Some(EvidenceRecord {
+                            object_id,
+                            state: row.get(5)?,
+                            sha256: row.get(6)?,
+                            acquired_at: row.get(7)?,
+                        }),
+                        None => None,
+                    };
+                    Ok(ImportItemRecord {
+                        path: row.get(0)?,
+                        size_bytes: row.get(1)?,
+                        outcome: row.get(2)?,
+                        reason_code: row.get(3)?,
+                        evidence,
+                    })
+                })?
+                .collect::<Result<_, _>>()?;
+        }
+        Ok(records)
+    }
+}
+
+fn confirm(
+    transaction: &Transaction<'_>,
+    import: &NewImport<'_>,
+    event: &CustodyEvent,
+) -> Result<(), StorageError> {
+    // Só um caso aberto recebe evidência.
+    one(transaction.execute(
+        "INSERT INTO ingest_session (id, source_type, source_description, purpose,
+           authorization_reference, operator_id, operator_name, status, created_at)
+         SELECT ?1, 'IMPORT', ?2, ?3, ?4, ?5, ?6, 'READY', ?7
+         FROM case_info WHERE status = 'OPEN'",
+        params![
+            import.session_id,
+            import.source_description,
+            import.purpose,
+            import.authorization_reference,
+            event.actor_id,
+            event.actor_name,
+            event.occurred_at,
+        ],
+    )?)?;
+    transaction.execute(
+        "INSERT INTO plan (id, session_id, plan_jcs, plan_hash, provider_id, provider_version)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            import.plan_id,
+            import.session_id,
+            import.plan_jcs,
+            import.plan_hash,
+            import.provider_id,
+            import.provider_version,
+        ],
+    )?;
+    let mut insert = transaction.prepare(
+        "INSERT INTO plan_item (id, plan_id, position, descriptor_json) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for (position, (id, descriptor)) in (1_i64..).zip(import.items) {
+        insert.execute(params![id, import.plan_id, position, descriptor])?;
+    }
+    transaction.execute(
+        "INSERT INTO plan_clearance (id, plan_hash, kind, cleared_by, cleared_at, expires_at,
+           grant_hash)
+         VALUES (?1, ?2, 'CONFIRMED', ?3, ?4, ?5, ?6)",
+        params![
+            import.clearance_id,
+            import.plan_hash,
+            event.actor_id,
+            event.occurred_at,
+            import.expires_at,
+            import.grant_hash,
+        ],
+    )?;
+    Ok(())
+}
+
+fn finish_item(
+    transaction: &Transaction<'_>,
+    id: &str,
+    outcome: &str,
+    reason_code: Option<&str>,
+) -> Result<(), StorageError> {
+    one(transaction.execute(
+        "UPDATE plan_item SET outcome = ?2, reason_code = ?3
+         WHERE id = ?1 AND outcome = 'NOT_ATTEMPTED'",
+        params![id, outcome, reason_code],
+    )?)
+}
+
+fn add_evidence(
+    transaction: &Transaction<'_>,
+    evidence: &NewEvidence<'_>,
+    event: &CustodyEvent,
+) -> Result<(), StorageError> {
+    let (hash, size) = evidence.sealed.unzip();
+    // O item tem de ser desta sessão; o caminho é o do plano, e não o que alguém disser agora.
+    one(transaction.execute(
+        "INSERT INTO evidence_object (id, session_id, plan_item_id, source_path, hash_algorithm,
+           hash_value, hash_origin, size_bytes, key_version, state, acquired_at)
+         SELECT ?1, plan.session_id, plan_item.id, json_extract(descriptor_json, '$.path'),
+           'SHA-256', ?4, 'HOST_ONLY', ?5, ?6, ?7, ?8
+         FROM plan_item JOIN plan ON plan.id = plan_id
+         WHERE plan_item.id = ?3 AND plan.session_id = ?2",
+        params![
+            evidence.object_id,
+            evidence.session_id,
+            evidence.plan_item_id,
+            hash,
+            size,
+            evidence.key_version,
+            if evidence.sealed.is_some() {
+                "SEALED"
+            } else {
+                "QUARANTINED"
+            },
+            event.occurred_at,
+        ],
+    )?)
+}
+
+fn one(changed: usize) -> Result<(), StorageError> {
+    if changed == 1 {
+        Ok(())
+    } else {
+        Err(StorageError::Conflict)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        super::tests::{database, event},
+        *,
+    };
+    use crate::CaseFileChange;
+
+    const HASH: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    fn items() -> Vec<(String, String)> {
+        ["i1", "i2"]
+            .map(|id| {
+                let descriptor = format!(r#"{{"path":"/origem/{id}","sizeBytes":5}}"#);
+                (id.to_owned(), descriptor)
+            })
+            .to_vec()
+    }
+
+    fn import(items: &[(String, String)]) -> ImportChange<'_> {
+        ImportChange::Confirmed(NewImport {
+            session_id: "s",
+            plan_id: "p",
+            clearance_id: "c",
+            source_description: "Telemóvel",
+            purpose: None,
+            authorization_reference: Some("ref"),
+            plan_jcs: "{}",
+            plan_hash: "sha256:x",
+            provider_id: "import.local",
+            provider_version: "0.1.0",
+            items,
+            grant_hash: "sha256:g",
+            expires_at: "t",
+        })
+    }
+
+    fn evidence(item: &'static str, sealed: bool) -> NewEvidence<'static> {
+        NewEvidence {
+            object_id: if item == "i1" { "o1" } else { "o2" },
+            session_id: "s",
+            plan_item_id: item,
+            key_version: 1,
+            sealed: sealed.then_some((HASH, 5)),
+        }
+    }
+
+    const STARTED: ImportChange<'_> = ImportChange::Started { session_id: "s" };
+    const PARTIAL: ImportChange<'_> = ImportChange::Finished {
+        session_id: "s",
+        status: "PARTIAL",
+    };
+
+    #[test]
+    fn an_import_goes_from_confirmation_to_its_result() {
+        let (_folder, mut db) = database();
+        let items = items();
+        db.change_import(&import(&items), &event("2")).unwrap();
+        db.change_import(&STARTED, &event("3")).unwrap();
+        let sealed = ImportChange::Sealed(evidence("i1", true));
+        db.change_import(&sealed, &event("4")).unwrap();
+        assert_eq!(db.import_progress("s"), Ok((1, 2)));
+        let failed = ImportChange::ItemFailed {
+            plan_item_id: "i2",
+            outcome: "FAILED",
+            reason_code: "INTEGRITY_CHECK_FAILED",
+            quarantined: Some(evidence("i2", false)),
+        };
+        db.change_import(&failed, &event("5")).unwrap();
+        db.change_import(&PARTIAL, &event("6")).unwrap();
+
+        let [found] = &db.imports().unwrap()[..] else {
+            panic!("one import expected");
+        };
+        assert_eq!(
+            (found.status.as_str(), &*found.clearance),
+            ("PARTIAL", "CONFIRMED")
+        );
+        assert_eq!(found.operator_name, "Ana Sitoe");
+        assert_eq!(found.authorization_reference.as_deref(), Some("ref"));
+        let [first, second] = &found.items[..] else {
+            panic!("two items expected");
+        };
+        assert_eq!((first.path.as_str(), first.size_bytes), ("/origem/i1", 5));
+        let object = first.evidence.as_ref().unwrap();
+        assert_eq!(
+            (&*object.state, object.sha256.as_deref()),
+            ("SEALED", Some(HASH))
+        );
+        assert_eq!(
+            second.reason_code.as_deref(),
+            Some("INTEGRITY_CHECK_FAILED")
+        );
+        let object = second.evidence.as_ref().unwrap();
+        assert_eq!(
+            (&*object.state, object.sha256.as_deref()),
+            ("QUARANTINED", None)
+        );
+
+        // Nada disto se repete, e uma recusa não deixa evento.
+        for change in [STARTED, sealed, failed, PARTIAL] {
+            let refused = db.change_import(&change, &event("7"));
+            assert_eq!(refused, Err(StorageError::Conflict), "{change:?}");
+        }
+        assert!(db.change_import(&import(&items), &event("7")).is_err());
+        let (events, intact) = db.custody().unwrap();
+        assert_eq!((events.len(), intact), (6, Ok(())));
+    }
+
+    #[test]
+    fn a_closed_case_receives_nothing_new() {
+        let (_folder, mut db) = database();
+        let close = CaseFileChange::Status {
+            from: "OPEN",
+            to: "CLOSED",
+        };
+        db.change(&close, &event("2")).unwrap();
+        let refused = db.change_import(&import(&items()), &event("3"));
+        assert_eq!(refused, Err(StorageError::Conflict));
+        assert!(db.imports().unwrap().is_empty());
+    }
+
+    /// EVD-002.
+    #[test]
+    fn sealed_evidence_and_its_plan_cannot_be_changed() {
+        let (_folder, mut db) = database();
+        db.change_import(&import(&items()), &event("2")).unwrap();
+        db.change_import(&STARTED, &event("3")).unwrap();
+        let sealed = ImportChange::Sealed(evidence("i1", true));
+        db.change_import(&sealed, &event("4")).unwrap();
+        let before = db.imports().unwrap();
+        for change in [
+            "UPDATE evidence_object SET hash_value = 'x'",
+            "UPDATE evidence_object SET state = 'QUARANTINED'",
+            "UPDATE evidence_object SET source_path = 'x'",
+            "DELETE FROM evidence_object",
+            "INSERT OR REPLACE INTO evidence_object
+               SELECT id, session_id, plan_item_id, 'x', hash_algorithm, hash_value, hash_origin,
+                 size_bytes, key_version, state, acquired_at FROM evidence_object",
+            "UPDATE plan SET plan_jcs = 'x'",
+            "DELETE FROM plan",
+            "UPDATE plan_item SET descriptor_json = '{}'",
+            "UPDATE plan_item SET outcome = 'FAILED' WHERE id = 'i1'",
+            "DELETE FROM plan_item",
+            "UPDATE plan_clearance SET kind = 'APPROVED'",
+            "UPDATE plan_clearance SET grant_consumed_at = NULL",
+            "DELETE FROM plan_clearance",
+            // Selado sem hash, ou com um estado que não existe aqui.
+            "INSERT INTO evidence_object SELECT 'o9', 's', 'i2', 'x', 'SHA-256', NULL, 'HOST_ONLY',
+               5, 1, 'SEALED', 't'",
+            "INSERT INTO evidence_object SELECT 'o9', 's', 'i2', 'x', 'SHA-256', 'h', 'HOST_ONLY',
+               5, 1, 'HASHED', 't'",
+        ] {
+            assert!(db.connection.execute_batch(change).is_err(), "{change}");
+        }
+        assert_eq!(db.imports().unwrap(), before);
+    }
+
+    #[test]
+    fn evidence_only_enters_for_an_item_of_its_session() {
+        let (_folder, mut db) = database();
+        db.change_import(&import(&items()), &event("2")).unwrap();
+        for wrong in [
+            NewEvidence {
+                session_id: "outra",
+                ..evidence("i1", true)
+            },
+            NewEvidence {
+                plan_item_id: "outro",
+                ..evidence("i1", true)
+            },
+        ] {
+            let refused = db.change_import(&ImportChange::Sealed(wrong), &event("3"));
+            assert_eq!(refused, Err(StorageError::Conflict), "{wrong:?}");
+        }
+        assert_eq!(db.import_progress("s"), Ok((0, 2)));
+    }
+}

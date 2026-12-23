@@ -137,6 +137,19 @@ text_value!(
     is_hex_digest
 );
 
+impl Sha256Hex {
+    /// `text` já tem o formato, por construção.
+    pub(crate) fn trusted(text: String) -> Self {
+        Self(text)
+    }
+}
+
+impl Sha256 {
+    pub(crate) fn from_hex(hash: &Sha256Hex) -> Self {
+        Self(format!("sha256:{}", hash.as_str()))
+    }
+}
+
 /// Identificador opaco: UUID em minúsculas e com hífenes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -188,6 +201,13 @@ impl Timestamp {
             .format(&Rfc3339)
             .map(Self)
             .map_err(|_| InvalidValue("timestamp"))
+    }
+
+    /// Se este instante já passou, pelo relógio do sistema.
+    #[must_use]
+    pub fn has_passed(&self) -> bool {
+        // Só há valores que se conseguem ler; se não fosse assim, contava como passado.
+        OffsetDateTime::parse(&self.0, &Rfc3339).map_or(true, |at| at <= OffsetDateTime::now_utc())
     }
 }
 

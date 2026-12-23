@@ -2,7 +2,10 @@
 
 #![forbid(unsafe_code)]
 
+mod acquire;
 mod broker;
 mod identity;
+mod ingest;
 
+pub use acquire::acquire;
 pub use broker::run;

@@ -21,7 +21,7 @@ fn input(second_member_id: &str) -> CreateCaseInput {
 impl App {
     /// Com a chave de recuperação testada e `rui`, responsável de laboratório, lá dentro. Só `por`
     /// tem a chave por verificar.
-    fn with_team() -> Self {
+    pub(super) fn with_team() -> Self {
         let app = Self::with_users(&[
             ("rui", Role::LabManager),
             ("eva", Role::LabManager),
@@ -42,7 +42,7 @@ impl App {
         app
     }
 
-    fn create_case(&self, second: &str) -> CaseCreated {
+    pub(super) fn create_case(&self, second: &str) -> CaseCreated {
         let input = input(&self.id_of(second));
         match self.core.dispatch(Command::CreateCase(input)).unwrap() {
             Reply::CaseCreated(created) => created,
@@ -80,7 +80,7 @@ impl App {
         }
     }
 
-    fn data(&self) -> PathBuf {
+    pub(super) fn data(&self) -> PathBuf {
         self.folder.path().join("data")
     }
 
@@ -543,7 +543,7 @@ fn an_existing_installation_gets_the_case_tables() {
 }
 
 impl App {
-    fn close(&self, case_id: &str) -> Option<CommandErrorCode> {
+    pub(super) fn close(&self, case_id: &str) -> Option<CommandErrorCode> {
         self.code(Command::CloseCase(super::case(case_id)))
     }
 
@@ -559,7 +559,7 @@ impl App {
     }
 
     /// Ação e pormenor de cada evento de custódia, com a cadeia confirmada.
-    fn events(&self, case_id: &str) -> Vec<(String, Option<String>)> {
+    pub(super) fn events(&self, case_id: &str) -> Vec<(String, Option<String>)> {
         let custody = self.custody(case_id).unwrap();
         assert_eq!(custody.broken, None);
         let events = custody.events.into_iter();

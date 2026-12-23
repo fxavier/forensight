@@ -12,5 +12,8 @@ pub use app_db::{
     NewCaseCopy, NewUser, Recipient, RecoveryRecord, StoredKey, StoredPublicKey, TemporaryPassword,
     UserRecord,
 };
-pub use case_db::{CaseDb, CaseFileChange, CaseInfo, CustodyEvent, NewCaseFile};
+pub use case_db::{
+    CaseDb, CaseFileChange, CaseInfo, CustodyEvent, EvidenceRecord, ImportChange, ImportItemRecord,
+    ImportRecord, NewCaseFile, NewEvidence, NewImport,
+};
 pub use connection::StorageError;

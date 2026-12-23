@@ -142,9 +142,11 @@ function Actions({ run, lock }: { run: Run; lock: boolean }) {
 
 export function SessionView({
   session,
+  importing,
   run,
 }: {
   session: SessionStatus;
+  importing: boolean;
   run: Run;
 }) {
   if (session.passwordRequired) {
@@ -166,7 +168,7 @@ export function SessionView({
         {/* As `key` separam os ecrãs: o erro de um não passa para o outro. */}
         <Actions key="active" run={run} lock />
         {session.key && <KeyPanel status={session.key} run={run} />}
-        <CasesPanel session={session} run={run} />
+        <CasesPanel session={session} importing={importing} run={run} />
         <RecoveryPanel
           isManager={session.role === "LAB_MANAGER"}
           keyVerified={session.key?.verified ?? false}

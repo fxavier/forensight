@@ -41,7 +41,8 @@ forensight/
 │   └── platform/                 # unsafe allowed here and in parser-api
 │       ├── keystore/
 │       ├── usb/
-│       └── durability/
+│       ├── durability/
+│       └── process/              # children die with their parent
 ├── contracts/                    # JSON Schemas and validated examples
 ├── fuzz/
 ├── test-fixtures/

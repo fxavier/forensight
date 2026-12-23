@@ -32,9 +32,13 @@ passwordRequired: boolean,
  */
 key: KeyStatus | null, };
 
-export type AppStatus = { version: string, broker: BrokerState, storage: StorageState, session: SessionStatus | null, };
+export type AppStatus = { version: string, broker: BrokerState, storage: StorageState, session: SessionStatus | null, 
+/**
+ * Se há uma importação a correr.
+ */
+importing: boolean, };
 
-export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
+export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
 
 export type CommandError = { code: CommandErrorCode, 
 /**
@@ -157,3 +161,51 @@ export type UserDisabled = {
  * Números dos casos que ficaram sem um responsável que os consiga abrir.
  */
 casesWithoutManager: Array<string>, };
+
+export type ImportSource = { selectionId: string, name: string, sizeBytes: number, };
+
+export type PrepareImportInput = { caseId: string, 
+/**
+ * O que `select_import_source` devolveu.
+ */
+selectionId: string, sourceDescription: string, 
+/**
+ * Texto livre, ou vazio.
+ */
+purpose: string, 
+/**
+ * Texto livre, ou vazio.
+ */
+authorizationReference: string, };
+
+export type ImportPlanView = { planHash: string, path: string, sizeBytes: number, sourceDescription: string, purpose: string | null, authorizationReference: string | null, };
+
+export type StartImportInput = { caseId: string, planHash: string, };
+
+export type ImportStatus = "RUNNING" | "COMPLETED" | "PARTIAL" | "FAILED" | "INTERRUPTED";
+
+export type EvidenceView = { objectId: string, 
+/**
+ * Falhou a verificação: não é evidência selada.
+ */
+quarantined: boolean, sha256: string | null, 
+/**
+ * RFC 3339, em UTC.
+ */
+acquiredAt: string, };
+
+export type ImportItemView = { path: string, sizeBytes: number, 
+/**
+ * Um dos valores de `PLAN_ITEM.outcome` (`docs/04-ERD.md`).
+ */
+outcome: string, reasonCode: string | null, evidence: EvidenceView | null, };
+
+export type ImportView = { sessionId: string, status: ImportStatus, sourceDescription: string, purpose: string | null, authorizationReference: string | null, 
+/**
+ * Quem confirmou o plano e o executou.
+ */
+operator: string, 
+/**
+ * RFC 3339, em UTC.
+ */
+createdAt: string, finishedAt: string | null, planHash: string, items: Array<ImportItemView>, };

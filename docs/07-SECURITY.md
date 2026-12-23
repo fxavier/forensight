@@ -55,7 +55,7 @@ Case actions also require case membership. Commands for later releases are added
 | `close_case`, `reopen_case`, `archive_case` | – | – | ✓ | – | – |
 | `set_case_member` | – | – | ✓ | – | – |
 | `restore_case_member` | ✓ | ✓ | ✓ | ✓ | – |
-| `select_import_source`, `start_import` | ✓ | – | ✓ | – | – |
+| `select_import_source`, `prepare_import`, `start_import` | ✓ | – | ✓ | – | – |
 | `void_import`, `restore_voided_import` | – | – | ✓ | – | – |
 | `get_case`, `list_evidence`, `get_evidence`, `verify_evidence`, `list_custody`, `verify_custody` | ✓ | ✓ | ✓ | ✓ | – |
 | `create_checkpoint`, `anchor_checkpoint` | ✓ | ✓ | ✓ | – | – |
@@ -89,7 +89,8 @@ CaseKey ──HKDF──► K_db ──► case.db
         └─HKDF──► K_vault ──HKDF(header, objectId)──► object key ──► segments
 ```
 
-- Objects use segmented AEAD: AES-256-GCM in the STREAM construction, 1 MiB segments, header and object identity bound to key derivation and associated data. A single GCM invocation is limited to 2^39−256 bits ([NIST SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final)) and authenticates only at the end; segmentation removes both problems.
+- Objects use segmented AEAD: AES-256-GCM in the STREAM construction, 1 MiB segments, header and object identity bound to key derivation. A single GCM invocation is limited to 2^39−256 bits ([NIST SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final)) and authenticates only at the end; segmentation removes both problems.
+- An object is a 40-byte header, 8 of format and version and 32 of random salt, followed by the segments. Key and nonce come from HKDF-SHA256 with the header as salt and the object ID as information, so every object has its own key. The object name is random and its size on disk reveals the approximate size of the file.
 - Use maintained implementations. Do not design new constructions.
 - Unauthenticated plaintext never leaves the vault crate.
 - The OS key store binds keys to the workstation. Its loss is recoverable with the offline key; it is never the only copy.

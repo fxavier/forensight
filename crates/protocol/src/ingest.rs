@@ -1,0 +1,230 @@
+//! Importação: plano, resultado de cada item e pedidos ao worker
+//! (`docs/06-INTEGRATION-CONTRACTS.md`, secções 3, 4 e 6).
+
+use std::{
+    fmt::Write as _,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256 as Hasher};
+
+use crate::{
+    grant::ExecutionGrant,
+    values::{Id, ProviderId, Sha256, Sha256Hex},
+};
+
+/// Começa uma importação. Responde logo; o resto chega em eventos com a mesma correlação.
+pub const INGEST_START: &str = "ingest.start";
+/// A aplicação já registou o resultado de um objeto na `case.db`.
+pub const OBJECT_COMMIT: &str = "object.commit";
+
+/// Evento: um objeto está no cofre, relido e com o hash confirmado.
+pub const INGEST_OBJECT_READY: &str = "ingest.object_ready";
+/// Evento: um item acabou sem dar um objeto selado.
+pub const INGEST_ITEM_FINISHED: &str = "ingest.item_finished";
+/// Evento: não há mais nada a esperar desta sessão.
+pub const INGEST_FINISHED: &str = "ingest.finished";
+
+/// Pedido do broker ao worker. A resposta vem depois dos bytes do ficheiro.
+pub const ITEM_READ: &str = "item.read";
+
+/// `providerId` reservado às importações (ADR-022).
+pub const IMPORT_PROVIDER: &str = "import.local";
+
+/// O que se vai importar e porquê. O seu hash é o que o operador confirma: mudar um campo dá outro
+/// plano.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ImportPlan {
+    pub plan_version: PlanVersion,
+    pub case_id: Id,
+    pub session_id: Id,
+    pub provider_id: ProviderId,
+    pub provider_version: String,
+    pub source_description: String,
+    /// Texto livre, nunca interpretado (ADR-020). `null` se não foi indicado.
+    pub purpose: Option<String>,
+    pub authorization_reference: Option<String>,
+    pub items: Vec<PlanItem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PlanVersion {
+    #[serde(rename = "1.0")]
+    V1,
+}
+
+/// Um ficheiro, como estava quando foi escolhido.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlanItem {
+    pub plan_item_id: Id,
+    /// Caminho absoluto, escolhido no diálogo nativo.
+    pub path: String,
+    pub size_bytes: u64,
+    /// Milissegundos desde 1970. `null` se o sistema de ficheiros não o souber.
+    pub modified_at_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartIngestRequest {
+    pub grant: ExecutionGrant,
+    /// O [`ImportPlan`] em JSON canónico: `planHash` é o SHA-256 destes bytes.
+    pub plan: String,
+    pub case_key_version: u32,
+    /// Cópia do utilizador da sessão.
+    pub wrapped_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CommitObjectRequest {
+    pub case_id: Id,
+    pub object_id: Id,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectReady {
+    pub session_id: Id,
+    pub plan_item_id: Id,
+    pub object_id: Id,
+    /// Do conteúdo em claro.
+    pub sha256: Sha256Hex,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemFinished {
+    pub session_id: Id,
+    pub plan_item_id: Id,
+    pub reason_code: ReasonCode,
+    /// Só com [`ReasonCode::IntegrityCheckFailed`]: o objeto que ficou em quarentena.
+    pub quarantined_object_id: Option<Id>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IngestFinished {
+    pub session_id: Id,
+}
+
+/// Porque um item não foi adquirido.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ReasonCode {
+    SourceNotFound,
+    /// Um link simbólico, uma pasta ou um dispositivo.
+    SourceNotAFile,
+    /// Já não é o ficheiro que foi confirmado, ou mudou durante a leitura.
+    SourceChanged,
+    SourceUnreadable,
+    PermissionDenied,
+    StorageFull,
+    StorageUnavailable,
+    /// O que ficou no disco não é o que foi escrito.
+    IntegrityCheckFailed,
+    /// O worker acabou antes de responder, ou não cumpriu o contrato.
+    WorkerFailed,
+}
+
+impl ReasonCode {
+    /// O texto do contrato, o mesmo do JSON.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SourceNotFound => "SOURCE_NOT_FOUND",
+            Self::SourceNotAFile => "SOURCE_NOT_A_FILE",
+            Self::SourceChanged => "SOURCE_CHANGED",
+            Self::SourceUnreadable => "SOURCE_UNREADABLE",
+            Self::PermissionDenied => "PERMISSION_DENIED",
+            Self::StorageFull => "STORAGE_FULL",
+            Self::StorageUnavailable => "STORAGE_UNAVAILABLE",
+            Self::IntegrityCheckFailed => "INTEGRITY_CHECK_FAILED",
+            Self::WorkerFailed => "WORKER_FAILED",
+        }
+    }
+}
+
+/// Resposta do worker a [`ITEM_READ`], depois de enviar os bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ItemRead {
+    /// `null` se o ficheiro foi lido por inteiro e não mudou.
+    pub failure: Option<ReasonCode>,
+}
+
+/// Milissegundos desde 1970, como o plano os guarda. `None` fora do que cabe.
+///
+/// A aplicação e o worker têm de fazer a mesma conta: é o que confirma que o ficheiro é o mesmo.
+#[must_use]
+pub fn unix_ms(at: SystemTime) -> Option<i64> {
+    match at.duration_since(UNIX_EPOCH) {
+        Ok(after) => i64::try_from(after.as_millis()).ok(),
+        Err(before) => i64::try_from(before.duration().as_millis())
+            .ok()?
+            .checked_neg(),
+    }
+}
+
+impl Sha256 {
+    /// Hash de `bytes`.
+    #[must_use]
+    pub fn of(bytes: &[u8]) -> Self {
+        Self::from_digest(&Hasher::digest(bytes).into())
+    }
+
+    /// Dos 32 bytes de um hash já calculado.
+    #[must_use]
+    pub fn from_digest(digest: &[u8; 32]) -> Self {
+        Self::from_hex(&Sha256Hex::from_digest(digest))
+    }
+}
+
+impl Sha256Hex {
+    /// Dos 32 bytes de um hash já calculado.
+    #[must_use]
+    pub fn from_digest(digest: &[u8; 32]) -> Self {
+        let mut text = String::with_capacity(64);
+        for byte in digest {
+            // Escrever numa `String` não falha.
+            let _ = write!(text, "{byte:02x}");
+        }
+        Self::trusted(text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hashes_have_the_text_of_the_contract() {
+        let empty = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        assert_eq!(Sha256::of(b"").as_str(), format!("sha256:{empty}"));
+        let digest: [u8; 32] = Hasher::digest(b"").into();
+        assert_eq!(Sha256Hex::from_digest(&digest).as_str(), empty);
+        assert!(Sha256Hex::try_from(empty.to_owned()).is_ok());
+    }
+
+    #[test]
+    fn reasons_are_written_as_the_contract_names_them() {
+        use ReasonCode as R;
+        for reason in [
+            R::SourceNotFound,
+            R::SourceNotAFile,
+            R::SourceChanged,
+            R::SourceUnreadable,
+            R::PermissionDenied,
+            R::StorageFull,
+            R::StorageUnavailable,
+            R::IntegrityCheckFailed,
+            R::WorkerFailed,
+        ] {
+            assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_str());
+        }
+    }
+}

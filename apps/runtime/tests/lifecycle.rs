@@ -24,7 +24,12 @@ const ID: &str = "0194f2c0-7a8a-7b00-a000-000000000001";
 const WAIT: Duration = Duration::from_secs(30);
 
 fn start() -> Broker {
-    Broker::start(PathBuf::from(RUNTIME), Timeouts::default()).unwrap()
+    Broker::start(
+        PathBuf::from(RUNTIME),
+        &env::temp_dir(),
+        Timeouts::default(),
+    )
+    .unwrap()
 }
 
 fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
@@ -152,7 +157,7 @@ fn a_broker_that_keeps_dying_is_reported_as_unavailable() {
     } else {
         PathBuf::from("/usr/bin/false")
     };
-    let broker = Broker::start(program, Timeouts::default()).unwrap();
+    let broker = Broker::start(program, &env::temp_dir(), Timeouts::default()).unwrap();
     wait_until("unavailable", || broker.state() == BrokerState::Unavailable);
     let closing = Instant::now();
     drop(broker);
@@ -170,7 +175,7 @@ fn a_frozen_broker_is_replaced() {
         heartbeat: Duration::from_secs(10),
         ..Timeouts::default()
     };
-    let broker = Broker::start(PathBuf::from(RUNTIME), timeouts).unwrap();
+    let broker = Broker::start(PathBuf::from(RUNTIME), &env::temp_dir(), timeouts).unwrap();
     let first = active_pid(&broker);
     // Mais do que o prazo: os sinais de vida mantêm-no.
     thread::sleep(Duration::from_secs(12));
@@ -219,6 +224,7 @@ fn no_process_listens_on_a_tcp_port() {
 fn raw_broker() -> Child {
     Command::new(RUNTIME)
         .arg("broker")
+        .arg(env::temp_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -349,7 +355,13 @@ fn the_broker_sends_numbered_heartbeats() {
 
 #[test]
 fn the_other_modes_still_fail() {
-    for arguments in [&["acquire"][..], &["parse"], &[], &["broker", "extra"]] {
+    for arguments in [
+        &["acquire", "extra"][..],
+        &["parse"],
+        &[],
+        &["broker"],
+        &["broker", "pasta", "extra"],
+    ] {
         let output = run(RUNTIME, arguments);
         assert_eq!(output.status.code(), Some(2), "{arguments:?}");
         assert!(output.stdout.is_empty(), "{arguments:?}");
@@ -380,4 +392,42 @@ fn the_shipped_runtime_has_no_test_key_store() {
     };
     assert!(contains("mz.forensight.desktop"), "the check finds nothing");
     assert!(!contains("FORENSIGHT_TEST_KEYSTORE"));
+}
+
+/// Um worker preso a meio de um ficheiro também acaba quando o broker desaparece.
+#[test]
+fn a_busy_worker_ends_when_its_channel_closes() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("grande.bin");
+    fs::write(&path, vec![7; 8 << 20]).unwrap();
+    let metadata = fs::metadata(&path).unwrap();
+    let modified = protocol::unix_ms(metadata.modified().unwrap());
+    let item = json!({"planItemId": ID, "path": path, "sizeBytes": metadata.len(),
+        "modifiedAtMs": modified});
+
+    let mut worker = Command::new(RUNTIME)
+        .arg("acquire")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = worker.stdin.take().unwrap();
+    let bytes = request("item.read", ID, item);
+    protocol::write_frame(&mut input, protocol::FrameKind::Control, bytes.trim_ascii()).unwrap();
+    // Um só bloco: depois ninguém lê, e o worker fica preso a escrever.
+    let mut output = BufReader::new(worker.stdout.take().unwrap());
+    let frame = protocol::read_frame(&mut output).unwrap().unwrap();
+    assert_eq!(frame.kind, protocol::FrameKind::Data);
+    thread::sleep(Duration::from_millis(300));
+    assert!(worker.try_wait().unwrap().is_none());
+
+    drop(input);
+    let deadline = Instant::now() + WAIT;
+    while worker.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            worker.kill().unwrap();
+            panic!("orphan worker");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
 }

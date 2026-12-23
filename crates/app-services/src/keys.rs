@@ -14,7 +14,7 @@ use storage_sqlite::StoredKey;
 
 use crate::broker::{Channel, RequestError};
 
-fn ask<T: DeserializeOwned>(
+pub(crate) fn ask<T: DeserializeOwned>(
     broker: &dyn Channel,
     message_type: &str,
     request: &impl Serialize,
