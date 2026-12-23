@@ -4,7 +4,7 @@
 
 ## 1. Contract principles
 
-- Rust types in `crates/protocol` are the source; JSON Schemas and TypeScript types are generated from them, and CI fails on drift. Until DF-002 delivers it, the files in `contracts/` are hand-written and authoritative.
+- Rust types in `crates/protocol` are the source; JSON Schemas and TypeScript types are generated from them, and a test fails on drift. Regenerate with `UPDATE_CONTRACTS=1 cargo test -p protocol -p app-services`; never edit the generated files.
 - Raw evidence never travels in JSON messages.
 - stdout is protocol-only for child processes; logs go to stderr.
 - Every request carries `requestId`, `protocolVersion` and `correlationId`.
@@ -39,10 +39,10 @@ Transport: child process stdin/stdout, NDJSON, one UTF-8 object per line, at mos
 
 Lifecycle:
 1. The app launches the broker by absolute path, after checking it against the signed component manifest.
-2. Both exchange `hello` with protocol version and a random nonce. Any other message before it closes the channel.
+2. The app sends `hello` with its product version and a random nonce; the broker answers with its own and repeats the app's nonce. Any other message before it, or an invalid message at any time, closes the channel.
 3. `vault.unlock` carries the password once. Argon2id runs in the broker, which returns the user's identity and per-case database keys, never vault keys.
-4. The broker emits `heartbeat` every 5 s. After 3 misses the app treats it as dead.
-5. On broker death, running sessions become `INTERRUPTED` and the app records the event before restarting it.
+4. The broker emits `heartbeat` every 5 s. After 3 misses the app treats it as dead. The heartbeat goes one way only: the broker learns of the app's death from EOF.
+5. On broker death, running sessions become `INTERRUPTED` and the app records the event before restarting it, at most 3 times per minute. Until `app.db` exists (DF-005.1) the record is a line on stderr.
 6. On app death the broker sees EOF, cancels workers, completes or rolls back the current journal step and exits.
 
 | Request | Purpose |
@@ -57,9 +57,9 @@ Lifecycle:
 | `package.export` | Builds an export package |
 | `journal.pending` | Startup reconciliation |
 
-**Backpressure:** each stream has a window of 64 unacknowledged events; the sender blocks when it is full. Progress events may be coalesced, outcomes may not.
+**Backpressure:** each stream has a window of 64 unacknowledged events; the sender blocks when it is full. The receiver answers with `ack`, which confirms every event of that `correlationId` up to `sequence`. Heartbeats need no `ack` and do not count. Progress events may be coalesced, outcomes may not.
 
-**Idempotency:** repeating a `requestId` returns the original response.
+**Idempotency:** repeating a `requestId` with the same content returns the original response; with other content it is a protocol violation. The broker remembers the last 256 responses. Responses with secrets, such as `vault.unlock`, must not be kept there; DF-005.1 decides how they are handled.
 
 ## 4. Execution grant
 
@@ -113,9 +113,15 @@ Event:
 
 `sequence` starts at 1 per correlation ID, without gaps. A gap is a protocol error.
 
+Acknowledgement:
+
+```json
+{ "protocolVersion": "1.0", "kind": "ack", "correlationId": "0194f2c0-7a8a-7b00-a000-000000000002", "sequence": 12 }
+```
+
 ## 6. Broker ↔ workers
 
-Workers move bytes, so they use length-prefixed binary frames: 1 byte type, 4 bytes little-endian length, at most 1 MiB of payload. Control frames contain the JSON envelopes above; data frames contain raw bytes for one open object.
+Workers move bytes, so they use length-prefixed binary frames: 1 byte type (1 control, 2 data), 4 bytes little-endian length, at most 1 MiB of payload. Control frames contain the JSON envelopes above; data frames contain raw bytes for one open object.
 
 A worker never receives a vault path or key.
 
@@ -182,5 +188,5 @@ User messages are actionable and never leak secrets, paths or device content.
 ## 13. Versioning
 
 - Breaking changes require a new major protocol version. Minor versions add optional fields and event types.
-- CI validates every example in `contracts/examples/` against its schema.
+- CI validates every example in `contracts/examples/` against its schema. The name up to the first dot selects the schema.
 - App and runtime ship together; mixed versions are refused at `hello`.

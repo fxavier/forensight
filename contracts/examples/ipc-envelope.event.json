@@ -1,0 +1,13 @@
+{
+  "protocolVersion": "1.0",
+  "kind": "event",
+  "type": "ingest.item_finished",
+  "correlationId": "0194f2c0-7a8a-7b00-a000-000000000002",
+  "sequence": 12,
+  "occurredAt": "2026-12-23T09:30:00Z",
+  "payload": {
+    "planItemId": "0194f2c0-7a8a-7b00-a000-0000000000b1",
+    "outcome": "PERMISSION_DENIED",
+    "reasonCode": "PERMISSION_DENIED"
+  }
+}

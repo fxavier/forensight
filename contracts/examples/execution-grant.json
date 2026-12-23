@@ -1,0 +1,9 @@
+{
+  "grantId": "0194f2c0-7a8a-7b00-a000-0000000000aa",
+  "sessionId": "0194f2c0-7a8a-7b00-a000-000000000003",
+  "caseId": "0194f2c0-7a8a-7b00-a000-000000000005",
+  "planHash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "providerId": "android.adb.usb",
+  "deviceRef": "device-local-ref",
+  "expiresAt": "2026-12-23T11:30:00Z"
+}

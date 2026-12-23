@@ -1,78 +1,266 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "forensight/ipc-envelope/1.0",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "IPC envelope",
-  "oneOf": [
-    { "$ref": "#/$defs/request" },
-    { "$ref": "#/$defs/success" },
-    { "$ref": "#/$defs/failure" },
-    { "$ref": "#/$defs/event" }
+  "description": "Qualquer mensagem do canal.",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/Request"
+    },
+    {
+      "$ref": "#/$defs/Response"
+    },
+    {
+      "$ref": "#/$defs/Event"
+    },
+    {
+      "$ref": "#/$defs/Ack"
+    }
   ],
   "$defs": {
-    "version": { "type": "string", "pattern": "^1\\.[0-9]+$" },
-    "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" },
-    "type": { "type": "string", "pattern": "^[a-z]+(\\.[a-z_]+)?$" },
-    "code": { "type": "string", "pattern": "^[A-Z][A-Z_]+$" },
-    "request": {
+    "Ack": {
+      "description": "Confirma todos os eventos da correlação até `sequence`, inclusive.",
       "type": "object",
-      "required": ["protocolVersion", "kind", "type", "requestId", "correlationId", "payload"],
       "properties": {
-        "protocolVersion": { "$ref": "#/$defs/version" },
-        "kind": { "const": "request" },
-        "type": { "$ref": "#/$defs/type" },
-        "requestId": { "$ref": "#/$defs/uuid" },
-        "correlationId": { "$ref": "#/$defs/uuid" },
-        "payload": { "type": "object" }
-      },
-      "additionalProperties": false
-    },
-    "success": {
-      "type": "object",
-      "required": ["protocolVersion", "kind", "type", "requestId", "payload"],
-      "properties": {
-        "protocolVersion": { "$ref": "#/$defs/version" },
-        "kind": { "const": "response" },
-        "type": { "$ref": "#/$defs/type" },
-        "requestId": { "$ref": "#/$defs/uuid" },
-        "correlationId": { "$ref": "#/$defs/uuid" },
-        "payload": { "type": "object" }
-      },
-      "not": { "required": ["error"] }
-    },
-    "failure": {
-      "type": "object",
-      "required": ["protocolVersion", "kind", "type", "requestId", "error"],
-      "properties": {
-        "protocolVersion": { "$ref": "#/$defs/version" },
-        "kind": { "const": "response" },
-        "type": { "$ref": "#/$defs/type" },
-        "requestId": { "$ref": "#/$defs/uuid" },
-        "correlationId": { "$ref": "#/$defs/uuid" },
-        "error": {
-          "type": "object",
-          "required": ["code", "retryable"],
-          "properties": {
-            "code": { "$ref": "#/$defs/code" },
-            "retryable": { "type": "boolean" },
-            "detail": { "type": "string", "maxLength": 500 }
-          },
-          "additionalProperties": false
+        "correlationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "ack"
+          ]
+        },
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 1
         }
       },
-      "not": { "required": ["payload"] }
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "kind",
+        "correlationId",
+        "sequence"
+      ]
     },
-    "event": {
+    "ErrorCode": {
+      "description": "Códigos estáveis de `docs/06-INTEGRATION-CONTRACTS.md`, secção 12.",
+      "type": "string",
+      "enum": [
+        "DEVICE_NOT_FOUND",
+        "DEVICE_DISCONNECTED",
+        "PERMISSION_REQUIRED",
+        "PERMISSION_DENIED",
+        "UNSUPPORTED_DEVICE",
+        "UNSUPPORTED_METHOD",
+        "NOT_AUTHENTICATED",
+        "NOT_AUTHORIZED",
+        "REAUTHENTICATION_REQUIRED",
+        "OUT_OF_SCOPE",
+        "PLAN_CHANGED",
+        "GRANT_INVALID",
+        "GRANT_CONSUMED",
+        "CANCELLED",
+        "STORAGE_FULL",
+        "STORAGE_UNAVAILABLE",
+        "KEY_UNAVAILABLE",
+        "INTEGRITY_CHECK_FAILED",
+        "CUSTODY_BROKEN",
+        "CHECKPOINT_REGRESSION",
+        "PARSER_TIMEOUT",
+        "PARSER_RESOURCE_LIMIT",
+        "PARSER_PROTOCOL_VIOLATION",
+        "PROTOCOL_VERSION_MISMATCH",
+        "PROTOCOL_VIOLATION",
+        "INTERNAL_ERROR"
+      ]
+    },
+    "Event": {
+      "description": "Evento. Campos desconhecidos são ignorados.",
       "type": "object",
-      "required": ["protocolVersion", "kind", "type", "correlationId", "sequence", "occurredAt", "payload"],
       "properties": {
-        "protocolVersion": { "$ref": "#/$defs/version" },
-        "kind": { "const": "event" },
-        "type": { "$ref": "#/$defs/type" },
-        "correlationId": { "$ref": "#/$defs/uuid" },
-        "sequence": { "type": "integer", "minimum": 1 },
-        "occurredAt": { "type": "string", "pattern": "^[0-9-]{10}T[0-9:.]+Z$" },
-        "payload": { "type": "object" }
-      }
+        "correlationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "event"
+          ]
+        },
+        "occurredAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "sequence": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 1
+        },
+        "type": {
+          "$ref": "#/$defs/MessageType"
+        }
+      },
+      "required": [
+        "protocolVersion",
+        "kind",
+        "type",
+        "correlationId",
+        "sequence",
+        "occurredAt",
+        "payload"
+      ]
+    },
+    "Failure": {
+      "description": "Falha de um pedido.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "detail": {
+          "description": "Explicação curta. Nunca contém segredos, caminhos nem conteúdo de evidência.",
+          "type": "string",
+          "maxLength": 500
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "retryable"
+      ]
+    },
+    "Id": {
+      "description": "Identificador opaco: UUID em minúsculas e com hífenes.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    },
+    "MessageType": {
+      "description": "Tipo da mensagem, como `checkpoint.sign`.",
+      "type": "string",
+      "pattern": "^[a-z]+(\\.[a-z_]+)?$"
+    },
+    "ProtocolVersion": {
+      "description": "Versão do protocolo. Só a versão maior 1 é aceite.",
+      "type": "string",
+      "pattern": "^1\\.[0-9]+$"
+    },
+    "Request": {
+      "description": "Pedido. Campos desconhecidos são rejeitados.",
+      "type": "object",
+      "properties": {
+        "correlationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "request"
+          ]
+        },
+        "payload": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Id"
+        },
+        "type": {
+          "$ref": "#/$defs/MessageType"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "protocolVersion",
+        "kind",
+        "type",
+        "requestId",
+        "correlationId",
+        "payload"
+      ]
+    },
+    "Response": {
+      "description": "Resposta a um pedido, com o mesmo `requestId`.",
+      "type": "object",
+      "properties": {
+        "correlationId": {
+          "$ref": "#/$defs/Id"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "response"
+          ]
+        },
+        "protocolVersion": {
+          "$ref": "#/$defs/ProtocolVersion"
+        },
+        "requestId": {
+          "$ref": "#/$defs/Id"
+        },
+        "type": {
+          "$ref": "#/$defs/MessageType"
+        }
+      },
+      "not": {
+        "required": [
+          "payload",
+          "error"
+        ]
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "payload": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "required": [
+            "payload"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/Failure"
+            }
+          },
+          "required": [
+            "error"
+          ]
+        }
+      ],
+      "required": [
+        "protocolVersion",
+        "kind",
+        "type",
+        "requestId"
+      ]
+    },
+    "Timestamp": {
+      "description": "Instante em UTC, em RFC 3339 terminado em `Z`.",
+      "type": "string",
+      "pattern": "^[0-9-]{10}T[0-9:.]+Z$"
     }
   }
 }

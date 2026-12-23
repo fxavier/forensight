@@ -1,0 +1,7 @@
+{
+  "protocolVersion": "1.0",
+  "kind": "response",
+  "type": "checkpoint.sign",
+  "requestId": "0194f2c0-7a8a-7b00-a000-000000000001",
+  "error": { "code": "CHECKPOINT_REGRESSION", "retryable": false, "detail": "seq 41 < 42" }
+}
