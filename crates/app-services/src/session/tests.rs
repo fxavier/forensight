@@ -151,11 +151,15 @@ impl App {
     }
 
     fn start(folder: TempDir, broker: Shared) -> Self {
-        let wall = OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap();
-        let clock = Arc::new(TestClock(Mutex::new(Moment {
+        let now = Moment {
             monotonic: Duration::from_secs(1000),
-            wall,
-        })));
+            wall: OffsetDateTime::from_unix_timestamp(1_800_000_000).unwrap(),
+        };
+        Self::start_at(folder, broker, now)
+    }
+
+    fn start_at(folder: TempDir, broker: Shared, now: Moment) -> Self {
+        let clock = Arc::new(TestClock(Mutex::new(now)));
         let core = Core::new(
             Arc::clone(&broker) as _,
             Box::new(Arc::clone(&clock)),
@@ -194,9 +198,7 @@ impl App {
             ..
         } = self;
         drop(core);
-        let app = Self::start(folder, broker);
-        *lock(&app.clock.0) = now;
-        app
+        Self::start_at(folder, broker, now)
     }
 
     fn advance(&self, time: Duration) {
@@ -1282,7 +1284,8 @@ fn a_key_is_verified_by_a_third_person_in_the_session_of_its_owner() {
 
     let users = app.users();
     let listed = users.iter().find(|user| user.id == rui).unwrap();
-    assert!(listed.verification.is_some());
+    // O nome da pessoa não chega: duas contas podem ter o mesmo.
+    assert_eq!(listed.verification.as_ref().unwrap().by, "Rui Tembe (eva)");
 
     app.enter("rui", PASSWORD);
     assert!(app.session().key.unwrap().verified, "kept in the database");
@@ -1338,6 +1341,57 @@ fn setting_the_clock_back_does_not_extend_a_temporary_password() {
     app.core.dispatch(Command::Logout).unwrap();
     app.advance(TEMPORARY_PASSWORD);
     lock(&app.clock.0).wall -= TEMPORARY_PASSWORD;
+    assert_eq!(
+        app.code(login("rui", &temporary)),
+        Some(CommandErrorCode::InvalidCredentials)
+    );
+}
+
+#[test]
+fn correcting_a_clock_that_was_ahead_leaves_at_most_24_hours() {
+    const YEAR: Duration = Duration::from_secs(365 * 24 * 3600);
+    // Acertado antes ou depois de criar a conta, com ou sem uma procura antes de fechar.
+    for (before, ticked) in [(true, true), (true, false), (false, true), (false, false)] {
+        let app = App::logged_in();
+        if before {
+            lock(&app.clock.0).wall -= YEAR;
+        }
+        let temporary = app.create("rui", Role::Operator);
+        if !before {
+            lock(&app.clock.0).wall -= YEAR;
+        }
+        if ticked {
+            app.advance(EXPIRY_CHECK);
+            app.core.tick();
+            let user = app.users().into_iter().find(|user| user.username == "rui");
+            let expires = user.unwrap().temporary_password_expires_at.unwrap();
+            let limit = app.clock.now().unix_ms() + millis(TEMPORARY_PASSWORD);
+            assert!(expires <= limit, "{before} {ticked}");
+            // Ainda serve: acertar o relógio não a deita fora.
+            let expired = "TEMPORARY_PASSWORD_EXPIRED".to_owned();
+            assert!(!app.actions().contains(&expired));
+        }
+        let app = app.restart();
+        app.advance(TEMPORARY_PASSWORD);
+        assert_eq!(
+            app.code(login("rui", &temporary)),
+            Some(CommandErrorCode::InvalidCredentials),
+            "{before} {ticked}"
+        );
+    }
+}
+
+/// Reiniciar não devolve o tempo que passou antes de o relógio ser atrasado.
+#[test]
+fn a_clock_set_back_before_a_restart_does_not_extend_a_temporary_password() {
+    let app = App::logged_in();
+    let temporary = app.create("rui", Role::Operator);
+    let half = TEMPORARY_PASSWORD / 2;
+    app.advance(half);
+    lock(&app.clock.0).wall -= half;
+    app.core.tick();
+    let app = app.restart();
+    app.advance(half);
     assert_eq!(
         app.code(login("rui", &temporary)),
         Some(CommandErrorCode::InvalidCredentials)

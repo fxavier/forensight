@@ -133,6 +133,9 @@ struct Work {
     /// pelo hash: o que foi escrito pode ser uma palavra-passe.
     unknown: HashMap<u64, Throttle>,
     hasher: RandomState,
+    /// Fim do prazo de cada palavra-passe temporária por usar, em milissegundos do relógio que não
+    /// recua.
+    deadlines: HashMap<String, i64>,
     /// Próxima procura de palavras-passe temporárias fora de prazo, no relógio que não recua.
     next_expiry_check: Duration,
 }
@@ -141,8 +144,6 @@ pub(crate) struct Core {
     broker: Arc<dyn Channel>,
     clock: Box<dyn Clock>,
     folder: PathBuf,
-    /// Instante de arranque, para o prazo das palavras-passe temporárias.
-    started: Moment,
     // Ordem: primeiro `work`, depois `view`. A morte do broker também pede `work`, mas antes disso
     // já fez falhar o pedido de quem o tiver.
     work: Mutex<Work>,
@@ -153,11 +154,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn millis(time: Duration) -> i64 {
+    i64::try_from(time.as_millis()).unwrap_or(i64::MAX)
+}
+
 impl Core {
     pub fn new(broker: Arc<dyn Channel>, clock: Box<dyn Clock>, folder: PathBuf) -> Self {
         Self {
             broker,
-            started: clock.now(),
             clock,
             folder,
             work: Mutex::new(Work {
@@ -165,6 +169,7 @@ impl Core {
                 db: None,
                 unknown: HashMap::new(),
                 hasher: RandomState::new(),
+                deadlines: HashMap::new(),
                 next_expiry_check: Duration::ZERO,
             }),
             view: Mutex::new(View {
@@ -473,19 +478,30 @@ impl Core {
         Ok(())
     }
 
-    /// Hora para o prazo das palavras-passe temporárias: atrasar o relógio com a aplicação aberta
-    /// não o prolonga.
-    fn steady_ms(&self) -> i64 {
-        let now = self.clock.now();
-        let elapsed = now.monotonic.saturating_sub(self.started.monotonic);
-        let elapsed = i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX);
-        now.unix_ms()
-            .max(self.started.unix_ms().saturating_add(elapsed))
-    }
-
     /// Apaga as palavras-passe temporárias fora de prazo.
+    ///
+    /// Acertar o relógio só pode encurtar um prazo: vale o que acabar primeiro entre a hora
+    /// guardada, 24 horas a partir de agora e o relógio que não recua.
+    // ponytail: atrasar o relógio com a aplicação fechada ainda dá até mais 24 horas; só uma fonte
+    // de tempo de confiança o evitava.
     fn expire_passwords(&self, work: &mut Work) -> Result<(), CommandError> {
-        let now = self.steady_ms();
+        let moment = self.clock.now();
+        let (now, steady) = (moment.unix_ms(), millis(moment.monotonic));
+        let db = self.db(&mut work.db)?;
+        let mut deadlines = HashMap::new();
+        for (user_id, stored) in db.temporary_passwords()? {
+            let mut left = stored.saturating_sub(now).min(millis(TEMPORARY_PASSWORD));
+            if let Some(deadline) = work.deadlines.get(&user_id) {
+                left = left.min(deadline.saturating_sub(steady));
+            }
+            let expires = now.saturating_add(left);
+            // Os dois relógios nunca andam exatamente a par: não se escreve por tão pouco.
+            if left <= 0 || stored.saturating_sub(expires) > millis(EXPIRY_CHECK) {
+                db.shorten_temporary_password(&user_id, expires)?;
+            }
+            deadlines.insert(user_id, steady.saturating_add(left));
+        }
+        work.deadlines = deadlines;
         let expired = self.event(None, action::TEMPORARY_PASSWORD_EXPIRED, None, json!({}))?;
         self.db(&mut work.db)?
             .expire_temporary_passwords(now, |user_id| AuditEvent {
@@ -588,8 +604,8 @@ impl Core {
         let admin = self.session()?.user_id;
         let id = Uuid::now_v7().to_string();
         let issued = keys::issue_temporary(&*self.broker, &id)?;
-        let lifetime = i64::try_from(TEMPORARY_PASSWORD.as_millis())
-            .map_err(|_| CommandErrorCode::InternalError)?;
+        let now = self.clock.now();
+        let lifetime = millis(TEMPORARY_PASSWORD);
         let detail = json!({"role": input.role.as_str()});
         let event = self.event(Some(&admin), action::USER_CREATED, Some(&id), detail)?;
         db.create_user(
@@ -600,12 +616,14 @@ impl Core {
                 role: input.role,
                 password: TemporaryPassword {
                     verifier: &issued.verifier,
-                    expires_at: self.steady_ms().saturating_add(lifetime),
+                    expires_at: now.unix_ms().saturating_add(lifetime),
                 },
                 issued_by: &admin,
             },
             &event,
         )?;
+        let deadline = millis(now.monotonic).saturating_add(lifetime);
+        work.deadlines.insert(id, deadline);
         Ok(UserCreated {
             temporary_password: issued.password,
         })

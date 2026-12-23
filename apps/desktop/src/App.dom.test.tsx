@@ -151,6 +151,17 @@ it("shows a temporary password once", async () => {
   expect(document.body.textContent).not.toContain("aaaa-bbbb");
 });
 
+it.each(["Terminar sessão", "Bloquear"])(
+  "does not keep the old screen after %s",
+  async (leave) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    offline = true;
+    await press(leave);
+    expect(document.querySelector("[role=alert]")).not.toBeNull();
+    expect(document.body.textContent).not.toContain("1a2b-3c4d");
+  },
+);
+
 it("reads the list again once the key is verified", async () => {
   verified = false;
   await wait(2000);

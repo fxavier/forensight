@@ -52,7 +52,7 @@ export function App() {
   const [state, setState] = useState<StatusState>({ kind: "loading" });
 
   const refresh = useCallback(
-    () =>
+    (keep = true) =>
       invoke<AppStatus>("get_app_status").then(
         (status) => {
           setState({ kind: "loaded", status, stale: false });
@@ -61,7 +61,7 @@ export function App() {
           console.error("get_app_status", error);
           // O ecrã fica: pode ter o que não volta a aparecer, como uma palavra-passe temporária.
           setState((last) =>
-            last.kind === "loaded" ? { ...last, stale: true } : { kind: "error" },
+            keep && last.kind === "loaded" ? { ...last, stale: true } : { kind: "error" },
           );
         },
       ),
@@ -82,8 +82,9 @@ export function App() {
   const run: Run = useCallback(
     async (command, input, onReply) => {
       const failure = await runCommand(command, input, onReply);
-      // O ecrã muda já, sem esperar pela próxima consulta.
-      await refresh();
+      // O ecrã muda já, sem esperar pela próxima consulta. Depois de sair, o anterior não fica.
+      const left = !failure && (command === "logout" || command === "lock");
+      await refresh(!left);
       return failure;
     },
     [refresh],

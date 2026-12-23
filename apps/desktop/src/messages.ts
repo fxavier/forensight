@@ -45,7 +45,7 @@ const errors: Record<
   ACCOUNT_CHANGED:
     "Esta conta está desativada ou mudou entretanto. Atualize a lista e tente de novo.",
   VERIFIER_NOT_ALLOWED:
-    "Esta pessoa não pode verificar a chave: é o próprio dono, quem lhe criou a conta, ou alguém cuja chave ainda não está verificada. Peça a uma pessoa com a chave verificada.",
+    "Esta pessoa não pode verificar a chave: é o próprio dono, participou na criação da conta, ou ainda não tem a própria chave verificada. Peça a uma pessoa com a chave verificada. Numa instalação nova, em que ninguém a tem, serve qualquer pessoa que não tenha criado esta conta nem a de quem a criou.",
   KEY_ALREADY_VERIFIED: "Esta chave já está verificada.",
   BROKER_UNAVAILABLE:
     "O serviço de evidência não respondeu. Aguarde uns segundos e tente de novo.",
@@ -139,7 +139,7 @@ export const messages = {
     code: "Código",
     verified: "Verificada. Já pode receber casos.",
     unverified:
-      "Por verificar. Até lá, não pode receber casos. Anote o código e confirme-o com outra pessoa, que não pode ser quem lhe criou a conta e deve já ter a própria chave verificada.",
+      "Por verificar. Até lá, não pode receber casos. Anote o código e confirme-o com outra pessoa, que não pode ser quem lhe criou a conta e deve já ter a própria chave verificada, se houver alguém nessas condições.",
     verify: "Verificar com outra pessoa",
     verifyIntro: (code: string) =>
       `Para quem verifica: confirme que está com o dono desta sessão e que o código dele é ${code}. Depois escreva as suas próprias credenciais. A sessão continua a ser do dono.`,

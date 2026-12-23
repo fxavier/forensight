@@ -14,7 +14,7 @@ code: string, verified: boolean, };
 
 export type KeyVerification = { 
 /**
- * Nome da pessoa.
+ * Nome da pessoa e, entre parênteses, o nome de utilizador, que é único.
  */
 by: string, 
 /**

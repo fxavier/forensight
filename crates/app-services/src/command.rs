@@ -212,7 +212,7 @@ pub struct KeyStatus {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct KeyVerification {
-    /// Nome da pessoa.
+    /// Nome da pessoa e, entre parênteses, o nome de utilizador, que é único.
     pub by: String,
     /// RFC 3339, em UTC.
     pub at: String,
