@@ -30,7 +30,7 @@ Confidentiality, integrity, provenance, availability and accountability of evide
 - Local accounts. Password unwraps the user's private key through Argon2id; parameters are benchmarked on minimum hardware and versioned.
 - Roles: `ADMIN`, `LAB_MANAGER`, `OPERATOR`, `EXAMINER`, `REVIEWER`. Case membership is separate and is enforced by possession of the wrapped case key.
 - Permissions are checked in the dispatcher for every command, never only in the UI.
-- Recent reauthentication, in the last 5 minutes, is required for approval, export and recovery.
+- Recent reauthentication, in the last 5 minutes, is required for approval, export, generating the recovery key and recovery.
 - Policy option: plan approver must differ from operator.
 - Auto-lock after 10 minutes of inactivity discards keys in the broker. Every command except `get_app_status` counts as activity. Running sessions keep only the keys of their case.
 - The audit records how each session ends: by the user, replaced by another login, or because the application closed. Ending a locked session proves no identity, so that event has no actor. A login with no later end means the process was killed, the machine lost power or the event could not be written.
@@ -61,11 +61,12 @@ Case actions also require case membership. Commands for later releases are added
 | `create_checkpoint`, `anchor_checkpoint` | ✓ | ✓ | ✓ | – | – |
 | `preview_export`, `export_package` (`REPORT`) | ✓ | ✓ | ✓ | – | – |
 | `preview_export`, `export_package` (`EVIDENCE_PACKAGE`) | – | ✓ | ✓ | – | – |
-| `list_users`, `verify_user_key` | ✓ | ✓ | ✓ | ✓ | ✓ |
+| `list_users`, `verify_user_key`, `get_recovery_key` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `create_user`, `reset_user`, `disable_user`, `set_user_role` | – | – | – | – | ✓ |
 | `create_recovery_key`, `test_recovery_key`, `recover_case_access` | – | – | ✓ | – | – |
 
 - `list_users` shows every role the enabled accounts, their role and key code, because members are chosen from it. Only `ADMIN` also sees disabled accounts and pending temporary passwords.
+- `set_user_role` is refused for an `ADMIN` with a verified key, who otherwise could become a lab manager through another account of their own (ADR-023). They need a new account.
 - `set_user_role` and `disable_user` are refused on one's own account, so there is always an administrator who can log in.
 - `set_password` runs only in a session started with a temporary password.
 - `list_cases` is open to every role: members see their own cases, `ADMIN` sees number and status only.
@@ -86,6 +87,9 @@ CaseKey ──HKDF──► K_db ──► case.db
 - Unauthenticated plaintext never leaves the vault crate.
 - The OS key store binds keys to the workstation. Its loss is recoverable with the offline key; it is never the only copy.
 - Recovery key: generated and tested by a `LAB_MANAGER` with a verified key, never by the administrator, before the first case can be created. It is stored outside the machine under the client's custody. Who generated it and when is audited and shown when a case is created.
+- The recovery private key is derived with HKDF from a random 128-bit code, the same strength as X25519. The code is shown once, in 8 groups of 4 hexadecimal characters, to be written on paper; the product writes it to no file. The test asks for the code again after it leaves the screen, and neither process keeps it. The product cannot tell whether the person typed it from paper or from another copy they made.
+- "Never by the administrator" is about the role, not the person. An administrator with several accounts can still generate the key while the exception of ADR-023 applies, and a lab manager who holds the code may later become an administrator. Both leave events in the audit, and the screen shows who generated the key.
+- An untested recovery key can be replaced, because its code may be lost. A tested one cannot, in 0.1: replacing it means wrapping every case key again. If a tested code is lost or exposed, existing cases still open for their members, but there is no recovery.
 - Removing a member prevents future unwraps. It does not erase keys that person already obtained; rotate the case key when required.
 - `app.db` is encrypted with a key held by the OS key store. It contains no case content.
 - Algorithm and version identifiers are stored with every object. No secrets in logs.

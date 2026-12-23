@@ -7,10 +7,11 @@ use std::io::{self, Write};
 use keys::{KeyError, Owner, PrivateKey};
 use platform_keystore::{KeyStore, Secret, Unavailable};
 use protocol::{
-    CheckPasswordRequest, CreateKeyRequest, DecodeError, ErrorCode, Id, IssuePasswordRequest,
-    IssuePasswordResponse, Payload, STORAGE_UNLOCK, StorageUnlockRequest, StorageUnlockResponse,
-    USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK,
-    VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
+    CheckPasswordRequest, CheckRecoveryKeyRequest, CreateKeyRequest, CreateRecoveryKeyResponse,
+    DecodeError, ErrorCode, Id, IssuePasswordRequest, IssuePasswordResponse, Payload,
+    RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, STORAGE_UNLOCK, StorageUnlockRequest,
+    StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey,
+    VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
 };
 
 /// Chave da `app.db`.
@@ -58,6 +59,8 @@ impl<S: KeyStore> Identities<S> {
                 self.unlocked = None;
                 Ok(Payload::new())
             }
+            RECOVERY_CREATE_KEY if payload.is_empty() => create_recovery_key(),
+            RECOVERY_CHECK_KEY => check_recovery_key(&parse(payload)?),
             _ => Err(ErrorCode::ProtocolViolation),
         }
     }
@@ -156,6 +159,23 @@ impl<S: KeyStore> Identities<S> {
     fn create(&self, name: &str) -> Result<Secret, ErrorCode> {
         self.store.create(name).map_err(|error| report(&error))
     }
+}
+
+/// Não fica cá nada: a privada sai na resposta e não se volta a ver.
+fn create_recovery_key() -> Result<Payload, ErrorCode> {
+    let key = keys::create_recovery_key().map_err(code)?;
+    reply(&CreateRecoveryKeyResponse {
+        public_key: hex::encode(key.public_key),
+        code: key.code.as_str().to_owned().into(),
+    })
+}
+
+fn check_recovery_key(request: &CheckRecoveryKeyRequest) -> Result<Payload, ErrorCode> {
+    let public_key = from_hex(&request.public_key)?
+        .try_into()
+        .map_err(|_| ErrorCode::ProtocolViolation)?;
+    keys::open_recovery_key(request.code.expose(), &public_key).map_err(code)?;
+    Ok(Payload::new())
 }
 
 /// A aplicação só recebe o código; a razão do sistema fica no stderr, para o suporte.
@@ -421,6 +441,26 @@ mod tests {
         assert_eq!(unlocked(&broker), None);
     }
 
+    /// O broker não guarda nada: só o código escrito pela pessoa responde ao teste.
+    #[test]
+    fn the_recovery_key_exists_only_in_the_answer() {
+        let mut broker = installed();
+        let first = ask(&mut broker, RECOVERY_CREATE_KEY, json!({})).unwrap();
+        let second = ask(&mut broker, RECOVERY_CREATE_KEY, json!({})).unwrap();
+        assert_eq!(broker.store.names(), [DATABASE_KEY, KEK_SALT]);
+        assert_eq!(unlocked(&broker), None);
+        // Outro broker, como depois de reiniciar ou noutra máquina.
+        let mut broker = Identities::new(Memory::default());
+        let mut check = |key: &Value, code: &Value| {
+            let request = json!({"publicKey": key["publicKey"], "code": code});
+            ask(&mut broker, RECOVERY_CHECK_KEY, request)
+        };
+        assert_eq!(check(&first, &first["code"]), Ok(json!({})));
+        let refused = Err(ErrorCode::NotAuthenticated);
+        assert_eq!(check(&first, &second["code"]), refused);
+        assert_eq!(check(&first, &json!("")), refused);
+    }
+
     #[test]
     fn a_failed_unlock_keeps_the_previous_state() {
         let mut broker = installed();
@@ -496,6 +536,8 @@ mod tests {
             (VAULT_UNLOCK, altered("wrappedPrivateKey", json!("00"))),
             (VAULT_UNLOCK, altered("kdfParams", json!(""))),
             (VAULT_LOCK, json!({"userId": ANA})),
+            (RECOVERY_CREATE_KEY, json!({"userId": ANA})),
+            (RECOVERY_CHECK_KEY, json!({"publicKey": "00", "code": "x"})),
             ("case.grant", json!({})),
         ];
         for (kind, payload) in cases {

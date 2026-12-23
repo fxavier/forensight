@@ -17,7 +17,7 @@
 |---|---|
 | Session | `get_app_status`, `bootstrap`, `login`, `set_password`, `logout`, `lock`, `reauthenticate` |
 | Users | `list_users`, `create_user`, `set_user_role`, `disable_user`, `reset_user`, `verify_user_key` |
-| Recovery | `create_recovery_key`, `test_recovery_key`, `recover_case_access` |
+| Recovery | `get_recovery_key`, `create_recovery_key`, `test_recovery_key`, `recover_case_access` |
 | Cases | `list_cases`, `create_case`, `get_case`, `close_case`, `reopen_case`, `archive_case`, `set_case_member`, `restore_case_member` |
 | Import | `select_import_source`, `start_import`, `void_import`, `restore_voided_import` |
 | Devices | `discover_devices`, `get_device_capabilities` |
@@ -30,7 +30,7 @@
 Rules:
 - The UI cannot supply filesystem paths, shell commands or URLs. `select_import_source` and `export_package` open a native dialog in the host and return an opaque reference.
 - All commands require a session except `get_app_status`, `bootstrap` and `login`.
-- `approve_plan`, `export_package` and `recover_case_access` require recent reauthentication.
+- `approve_plan`, `export_package`, `create_recovery_key` and `recover_case_access` require recent reauthentication.
 - Progress reaches the UI through Tauri events, at most 4 per second per session.
 
 ## 3. App process ↔ broker
@@ -52,6 +52,7 @@ Lifecycle:
 | `vault.unlock`, `vault.lock` | Session keys. A wrong password is `NOT_AUTHENTICATED`; unlocking again is how the app reauthenticates |
 | `vault.check` | Checks another user's password without changing the open key. Used by the person who verifies a key in its owner's session |
 | `user.issue_password`, `user.check_password` | Generates a temporary password with its Argon2id verifier; checks one. Neither opens nor creates a key |
+| `recovery.create_key`, `recovery.check_key` | Generates the recovery key and returns its public key and code; checks a code against the public key. The broker keeps neither |
 | `case.create_key`, `case.grant`, `case.restore`, `case.revoke` | Case key wrapping |
 | `ingest.start`, `ingest.cancel` | Import or acquisition, with a grant |
 | `object.verify`, `object.commit` | Rehash; confirm that `case.db` recorded the seal |
@@ -63,7 +64,7 @@ Lifecycle:
 
 **Backpressure:** each stream has a window of 64 unacknowledged events; the sender blocks when it is full. The receiver answers with `ack`, which confirms every event of that `correlationId` up to `sequence`. Heartbeats need no `ack` and do not count. Progress events may be coalesced, outcomes may not.
 
-**Idempotency:** repeating a `requestId` with the same content returns the original response; with other content it is a protocol violation. The broker remembers the last 256 responses, up to 8 MiB in total. Requests that carry secrets (`storage.unlock`, every `user.*` and `vault.*` except `vault.lock`) are never remembered: a repetition is executed again. `user.create_key` and `user.issue_password` then give another result, but change no state in the broker, so the app simply keeps the last answer.
+**Idempotency:** repeating a `requestId` with the same content returns the original response; with other content it is a protocol violation. The broker remembers the last 256 responses, up to 8 MiB in total. Requests that carry secrets (`storage.unlock`, every `recovery.*`, `user.*` and `vault.*` except `vault.lock`) are never remembered: a repetition is executed again. `user.create_key` and `user.issue_password` then give another result, but change no state in the broker, so the app simply keeps the last answer.
 
 ## 4. Execution grant
 

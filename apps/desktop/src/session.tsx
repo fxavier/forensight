@@ -4,6 +4,7 @@ import { KeyPanel, UsersPanel } from "./accounts";
 import { CredentialsForm, TextField, withConfirmation } from "./form";
 import type { SessionStatus } from "./generated";
 import { messages } from "./messages";
+import { RecoveryPanel } from "./recovery";
 import type { Run } from "./run";
 
 export function bootstrapWith(run: Run, values: Map<string, string>) {
@@ -164,6 +165,11 @@ export function SessionView({
         {/* As `key` separam os ecrãs: o erro de um não passa para o outro. */}
         <Actions key="active" run={run} lock />
         {session.key && <KeyPanel status={session.key} run={run} />}
+        <RecoveryPanel
+          isManager={session.role === "LAB_MANAGER"}
+          keyVerified={session.key?.verified ?? false}
+          run={run}
+        />
         <UsersPanel
           isAdmin={session.role === "ADMIN"}
           keyVerified={session.key?.verified ?? false}

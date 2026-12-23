@@ -1,10 +1,11 @@
 //! Pedidos de chaves ao broker (`protocol::session`).
 
 use protocol::{
-    CheckPasswordRequest, CreateKeyRequest, ErrorCode, Id, IssuePasswordRequest,
-    IssuePasswordResponse, Payload, STORAGE_UNLOCK, Secret, StorageUnlockRequest,
-    StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey,
-    VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
+    CheckPasswordRequest, CheckRecoveryKeyRequest, CreateKeyRequest, CreateRecoveryKeyResponse,
+    ErrorCode, Id, IssuePasswordRequest, IssuePasswordResponse, Payload, RECOVERY_CHECK_KEY,
+    RECOVERY_CREATE_KEY, STORAGE_UNLOCK, Secret, StorageUnlockRequest, StorageUnlockResponse,
+    USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK,
+    VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use storage_sqlite::StoredKey;
@@ -104,6 +105,23 @@ pub(crate) fn check_temporary(
         verifier: verifier.to_owned(),
     };
     accepted(broker, USER_CHECK_PASSWORD, &request)
+}
+
+/// Chave de recuperação nova. O código só existe nesta resposta.
+pub(crate) fn create_recovery(
+    broker: &dyn Channel,
+) -> Result<CreateRecoveryKeyResponse, RequestError> {
+    ask(broker, RECOVERY_CREATE_KEY, &Payload::new())
+}
+
+/// Confirma o código de recuperação.
+pub(crate) fn check_recovery(
+    broker: &dyn Channel,
+    public_key: String,
+    code: Secret,
+) -> Result<bool, RequestError> {
+    let request = CheckRecoveryKeyRequest { public_key, code };
+    accepted(broker, RECOVERY_CHECK_KEY, &request)
 }
 
 fn opening(

@@ -24,14 +24,7 @@ pub fn issue_password(
     keystore_secret: &[u8; 32],
 ) -> Result<IssuedPassword, KeyError> {
     let bytes = Zeroizing::new(random::<10>()?);
-    // Em hexadecimal não há letras que se confundam com algarismos.
-    let mut password = Zeroizing::new(String::with_capacity(24));
-    for (index, pair) in bytes.chunks(2).enumerate() {
-        if index > 0 {
-            password.push('-');
-        }
-        password.push_str(&Zeroizing::new(hex::encode(pair)));
-    }
+    let password = crate::grouped(bytes.as_slice());
     let params = KdfParams::current(random()?);
     let tag = params.derive(password.as_bytes(), keystore_secret, &info(user_id))?;
     Ok(IssuedPassword {

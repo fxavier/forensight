@@ -25,8 +25,9 @@ use crate::{
     clock::{Clock, Moment},
     command::{
         AppStatus, BootstrapInput, Command, CommandError, CommandErrorCode, CreateUserInput,
-        DisableUserInput, KeyStatus, KeyVerification, LoginInput, ReauthenticateInput, Reply,
-        SessionState, SessionStatus, SetPasswordInput, SetUserRoleInput, StorageState, UserCreated,
+        DisableUserInput, KeyStatus, KeyVerification, LoginInput, ReauthenticateInput,
+        RecoveryKeyCreated, RecoveryKeyStatus, Reply, SessionState, SessionStatus,
+        SetPasswordInput, SetUserRoleInput, StorageState, TestRecoveryKeyInput, UserCreated,
         UserSummary, VerifyUserKeyInput,
     },
     keys,
@@ -61,6 +62,9 @@ mod action {
     pub const KEY_VERIFIED: &str = "KEY_VERIFIED";
     pub const KEY_VERIFICATION_FAILED: &str = "KEY_VERIFICATION_FAILED";
     pub const KEY_VERIFICATION_REFUSED: &str = "KEY_VERIFICATION_REFUSED";
+    pub const RECOVERY_KEY_CREATED: &str = "RECOVERY_KEY_CREATED";
+    pub const RECOVERY_KEY_TESTED: &str = "RECOVERY_KEY_TESTED";
+    pub const RECOVERY_KEY_TEST_FAILED: &str = "RECOVERY_KEY_TEST_FAILED";
 }
 
 /// Para que se está a confirmar uma palavra-passe. Decide o que fica na auditoria se falhar.
@@ -205,6 +209,15 @@ impl Core {
             Command::SetUserRole(input) => self.set_user_role(&mut work, &input)?,
             Command::DisableUser(input) => self.disable_user(&mut work, &input)?,
             Command::VerifyUserKey(input) => self.verify_user_key(&mut work, input)?,
+            Command::GetRecoveryKey => {
+                return Ok(Reply::RecoveryKey(self.recovery_key(&mut work)?));
+            }
+            Command::CreateRecoveryKey => {
+                return Ok(Reply::RecoveryKeyCreated(
+                    self.create_recovery_key(&mut work)?,
+                ));
+            }
+            Command::TestRecoveryKey(input) => self.test_recovery_key(&mut work, input)?,
         }
         Ok(Reply::Done)
     }
@@ -643,9 +656,20 @@ impl Core {
         let db = self.db(&mut work.db)?;
         let users = db.users()?;
         let user = users.iter().find(|user| user.id == input.user_id);
-        let from = user.ok_or(CommandErrorCode::AccountChanged)?.role;
+        let user = user.ok_or(CommandErrorCode::AccountChanged)?;
+        let from = user.role;
         if from == input.role {
             return Ok(());
+        }
+        // Senão, um administrador promovia-se através de outra conta sua e gerava a chave de
+        // recuperação (KEY-004). Retirar a verificação não serve: permitia tirá-la a toda a gente,
+        // e sem ninguém verificado aplica-se a exceção do ADR-023.
+        let verified = user
+            .key
+            .as_ref()
+            .is_some_and(|key| key.verification.is_some());
+        if from == Role::Admin && verified {
+            return Err(CommandErrorCode::VerifiedAdministrator.into());
         }
         let detail = json!({"from": from.as_str(), "to": input.role.as_str()});
         let target = Some(input.user_id.as_str());
@@ -719,6 +743,71 @@ impl Core {
             status.verified = true;
         }
         Ok(())
+    }
+
+    fn recovery_key(&self, work: &mut Work) -> Result<Option<RecoveryKeyStatus>, CommandError> {
+        let key = self.db(&mut work.db)?.recovery_key()?;
+        Ok(key.map(|key| RecoveryKeyStatus {
+            created_by: key.created_by,
+            created_at: key.created_at,
+            tested_at: key.tested_at,
+        }))
+    }
+
+    /// Dono da sessão, se tiver a chave verificada.
+    fn verified_user(&self) -> Result<String, CommandError> {
+        let session = self.session()?;
+        match session.key() {
+            Some((_, status)) if status.verified => Ok(session.user_id),
+            _ => Err(CommandErrorCode::KeyNotVerified.into()),
+        }
+    }
+
+    /// Gera a chave de recuperação, que abre todos os casos (ADR-015). Uma que nunca foi testada é
+    /// substituída: o código pode ter-se perdido.
+    fn create_recovery_key(&self, work: &mut Work) -> Result<RecoveryKeyCreated, CommandError> {
+        let user = self.verified_user()?;
+        self.require_recent_authentication()?;
+        let db = self.db(&mut work.db)?;
+        let previous = db.recovery_key()?;
+        if previous.as_ref().is_some_and(|key| key.tested_at.is_some()) {
+            return Err(CommandErrorCode::RecoveryKeyChanged.into());
+        }
+        let key = keys::create_recovery(&*self.broker)?;
+        let id = Uuid::now_v7().to_string();
+        let mut detail = json!({"recoveryKeyId": id, "publicKey": key.public_key});
+        if let Some(previous) = previous {
+            detail["replaces"] = json!(previous.id);
+        }
+        let event = self.event(Some(&user), action::RECOVERY_KEY_CREATED, None, detail)?;
+        db.create_recovery_key(&id, &key.public_key, &user, &event)?;
+        Ok(RecoveryKeyCreated { code: key.code })
+    }
+
+    /// Prova que a cópia guardada funciona. A aplicação e o broker já não têm o código: só o pode
+    /// dar quem o guardou.
+    fn test_recovery_key(
+        &self,
+        work: &mut Work,
+        input: TestRecoveryKeyInput,
+    ) -> Result<(), CommandError> {
+        let user = self.verified_user()?;
+        let db = self.db(&mut work.db)?;
+        let key = db.recovery_key()?.filter(|key| key.tested_at.is_none());
+        let key = key.ok_or(CommandErrorCode::RecoveryKeyChanged)?;
+        let right = may_be_password(input.code.expose())
+            && keys::check_recovery(&*self.broker, key.public_key, input.code)?;
+        let action = if right {
+            action::RECOVERY_KEY_TESTED
+        } else {
+            action::RECOVERY_KEY_TEST_FAILED
+        };
+        let event = self.event(Some(&user), action, None, json!({"recoveryKeyId": key.id}))?;
+        if right {
+            return Ok(db.mark_recovery_key_tested(&key.id, &event)?);
+        }
+        db.append(&[event])?;
+        Err(CommandErrorCode::RecoveryCodeWrong.into())
     }
 
     /// Confirma a palavra-passe, respeitando e contando as falhas da conta. Só uma palavra-passe

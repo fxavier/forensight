@@ -15,6 +15,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "set_user_role",
         "disable_user",
         "verify_user_key",
+        "get_recovery_key",
+        "create_recovery_key",
+        "test_recovery_key",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())

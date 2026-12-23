@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "A janela principal só pode ler o estado da aplicação e gerir a sessão e as contas.",
+  "description": "A janela principal só pode ler o estado da aplicação e gerir a sessão, as contas e a chave de recuperação.",
   "windows": ["main"],
   "permissions": [
     "allow-get-app-status",
@@ -15,6 +15,9 @@
     "allow-create-user",
     "allow-set-user-role",
     "allow-disable-user",
-    "allow-verify-user-key"
+    "allow-verify-user-key",
+    "allow-get-recovery-key",
+    "allow-create-recovery-key",
+    "allow-test-recovery-key"
   ]
 }

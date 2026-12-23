@@ -6,7 +6,7 @@ mod app_db;
 mod connection;
 
 pub use app_db::{
-    Account, AppDb, AuditEvent, Credential, NewAccount, NewUser, StoredKey, StoredPublicKey,
-    TemporaryPassword, UserRecord,
+    Account, AppDb, AuditEvent, Credential, NewAccount, NewUser, RecoveryRecord, StoredKey,
+    StoredPublicKey, TemporaryPassword, UserRecord,
 };
 pub use connection::StorageError;

@@ -22,6 +22,9 @@ pub enum Command {
     SetUserRole(SetUserRoleInput),
     DisableUser(DisableUserInput),
     VerifyUserKey(VerifyUserKeyInput),
+    GetRecoveryKey,
+    CreateRecoveryKey,
+    TestRecoveryKey(TestRecoveryKeyInput),
 }
 
 /// Primeira conta, sempre de administrador.
@@ -98,6 +101,15 @@ pub struct VerifyUserKeyInput {
     pub password: Secret,
 }
 
+/// O código, copiado do papel.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct TestRecoveryKeyInput {
+    #[cfg_attr(test, ts(type = "string"))]
+    pub code: Secret,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionState {
     None,
@@ -112,6 +124,10 @@ impl Command {
     /// tabela de permissões). Sem `_`, para que um comando novo não compile sem ser classificado.
     pub(crate) fn check(&self, session: SessionState) -> Result<(), CommandError> {
         let active = matches!(session, SessionState::Active(_));
+        let only = |role| match session {
+            SessionState::Active(own) if own != role => Err(CommandErrorCode::Forbidden),
+            _ => Ok(active),
+        };
         let allowed = match self {
             Self::GetAppStatus => true,
             Self::Bootstrap(_) => session == SessionState::None,
@@ -120,13 +136,9 @@ impl Command {
             Self::Logout => session != SessionState::None,
             Self::Reauthenticate(_) => active || session == SessionState::Locked,
             Self::SetPassword(_) => session == SessionState::PasswordRequired,
-            Self::Lock | Self::ListUsers | Self::VerifyUserKey(_) => active,
-            Self::CreateUser(_) | Self::SetUserRole(_) | Self::DisableUser(_) => {
-                if active && session != SessionState::Active(Role::Admin) {
-                    return Err(CommandErrorCode::Forbidden.into());
-                }
-                active
-            }
+            Self::Lock | Self::ListUsers | Self::VerifyUserKey(_) | Self::GetRecoveryKey => active,
+            Self::CreateUser(_) | Self::SetUserRole(_) | Self::DisableUser(_) => only(Role::Admin)?,
+            Self::CreateRecoveryKey | Self::TestRecoveryKey(_) => only(Role::LabManager)?,
         };
         if allowed {
             return Ok(());
@@ -148,6 +160,8 @@ pub enum Reply {
     AppStatus(AppStatus),
     Users(Vec<UserSummary>),
     UserCreated(UserCreated),
+    RecoveryKey(Option<RecoveryKeyStatus>),
+    RecoveryKeyCreated(RecoveryKeyCreated),
     /// Feito, sem mais nada a dizer.
     Done,
 }
@@ -246,6 +260,26 @@ pub struct UserCreated {
     pub temporary_password: Secret,
 }
 
+/// Quem gerou a chave de recuperação, quando, e se já se provou que a cópia guardada funciona.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RecoveryKeyStatus {
+    /// Nome da pessoa e, entre parênteses, o nome de utilizador.
+    pub created_by: String,
+    /// RFC 3339, em UTC.
+    pub created_at: String,
+    pub tested_at: Option<String>,
+}
+
+/// A única vez que o código de recuperação é mostrado.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RecoveryKeyCreated {
+    #[cfg_attr(test, ts(type = "string"))]
+    pub code: Secret,
+}
+
 /// Porque um comando falhou. A interface traduz o código; nunca há texto livre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -283,12 +317,20 @@ pub enum CommandErrorCode {
     UsernameTaken,
     /// Ninguém muda o perfil nem desativa a sua própria conta.
     OwnAccount,
+    /// Um administrador com a chave verificada não muda de perfil.
+    VerifiedAdministrator,
     /// A conta não existe, está desativada ou mudou entretanto.
     AccountChanged,
     /// Quem verifica é o dono da chave, quem lhe criou a conta, ou alguém com a própria chave por
     /// verificar quando já há quem a tenha verificada.
     VerifierNotAllowed,
     KeyAlreadyVerified,
+    /// O comando exige que o dono da sessão tenha a chave verificada.
+    KeyNotVerified,
+    /// Já há uma chave de recuperação testada, ou não há nenhuma por testar.
+    RecoveryKeyChanged,
+    /// O código escrito não é o da chave de recuperação.
+    RecoveryCodeWrong,
     BrokerUnavailable,
     KeyUnavailable,
     AppInUse,

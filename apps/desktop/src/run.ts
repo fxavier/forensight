@@ -7,8 +7,11 @@ import type {
   DisableUserInput,
   LoginInput,
   ReauthenticateInput,
+  RecoveryKeyCreated,
+  RecoveryKeyStatus,
   SetPasswordInput,
   SetUserRoleInput,
+  TestRecoveryKeyInput,
   UserCreated,
   UserSummary,
   VerifyUserKeyInput,
@@ -28,6 +31,9 @@ export interface Commands {
   set_user_role: [SetUserRoleInput, null];
   disable_user: [DisableUserInput, null];
   verify_user_key: [VerifyUserKeyInput, null];
+  get_recovery_key: [undefined, RecoveryKeyStatus | null];
+  create_recovery_key: [undefined, RecoveryKeyCreated];
+  test_recovery_key: [TestRecoveryKeyInput, null];
 }
 
 /**

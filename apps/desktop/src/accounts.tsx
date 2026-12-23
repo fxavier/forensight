@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useState } from "react";
 
-import { CredentialsForm, TextField } from "./form";
+import { CredentialsForm, OneTimeSecret, TextField } from "./form";
 import type { KeyStatus, Role, UserSummary } from "./generated";
 import { messages } from "./messages";
 import type { Run } from "./run";
@@ -70,11 +70,6 @@ function RoleField({ value }: { value?: Role }) {
   );
 }
 
-/** Referência estável: só foca quando o elemento aparece. */
-const focus = (element: HTMLElement | null) => {
-  element?.focus();
-};
-
 /** Os valores vêm das opções de `RoleField`; o comando recusa qualquer outro. */
 const roleOf = (values: Map<string, string>) => values.get("role") as Role;
 
@@ -94,6 +89,7 @@ function ManageUser({ user, run }: { user: UserSummary; run: Run }) {
           run("set_user_role", { userId: user.id, role: roleOf(values) })
         }
       >
+        <p>{messages.users.changeRoleHint}</p>
         <RoleField value={user.role} />
       </CredentialsForm>
       {confirming ? (
@@ -206,21 +202,15 @@ export function UsersPanel({
         {messages.users.refresh}
       </button>
       {created && (
-        <div role="status">
-          <h4>{messages.users.created(created.name)}</h4>
-          <output tabIndex={-1} ref={focus}>
-            {created.password}
-          </output>
-          <p>{messages.users.deliver}</p>
-          <button
-            type="button"
-            onClick={() => {
-              setCreated(null);
-            }}
-          >
-            {messages.users.delivered}
-          </button>
-        </div>
+        <OneTimeSecret
+          title={messages.users.created(created.name)}
+          secret={created.password}
+          instructions={messages.users.deliver}
+          done={messages.users.delivered}
+          onDone={() => {
+            setCreated(null);
+          }}
+        />
       )}
       {isAdmin && !created && (
         <CredentialsForm
