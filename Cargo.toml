@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/runtime",
+    "apps/verify",
+    "crates/app-services",
+    "crates/domain/*",
+    "crates/keys",
+    "crates/package-format",
+    "crates/parsers/*",
+    "crates/platform/*",
+    "crates/protocol",
+    "crates/providers/*",
+    "crates/storage-sqlite",
+    "crates/vault",
+    "crates/wasm-host",
+]
+exclude = ["spikes"]
+
+[workspace.package]
+# Igual ao ficheiro VERSION; um teste de app-services confirma-o.
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[profile.release]
+overflow-checks = true
