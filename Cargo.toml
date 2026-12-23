@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "apps/desktop/src-tauri",
     "apps/runtime",
     "apps/verify",
     "crates/app-services",
