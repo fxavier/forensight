@@ -779,9 +779,10 @@ fn an_interrupted_change_never_leaves_access_and_is_reconciled() {
          CREATE TRIGGER fail_case BEFORE UPDATE ON case_directory
            BEGIN SELECT RAISE(ABORT, 'x'); END;",
     );
-    let failed = Some(CommandErrorCode::StorageUnavailable);
-    assert_eq!(app.code(set_member(&id, &ivo, false)), failed);
-    assert_eq!(app.close(&id), failed);
+    // Já estão feitas e na custódia: não se diz que falharam.
+    app.core.dispatch(set_member(&id, &ivo, false)).unwrap();
+    assert_eq!(app.close(&id), None);
+    assert_eq!(app.events(&id).len(), 4);
     // A cópia continua por revogar, mas já não abre nada.
     app.enter("ivo", PASSWORD);
     assert_eq!(app.case(&id), Err(CommandErrorCode::CaseNotFound));

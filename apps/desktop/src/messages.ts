@@ -69,7 +69,7 @@ const errors: Record<
   MEMBER_NOT_VERIFIED:
     "Esta pessoa ainda não tem uma chave verificada. Só depois disso pode receber casos.",
   MANAGER_REQUIRED:
-    "O caso tem de ter sempre um responsável de laboratório que o consiga abrir. Escolha outra pessoa ou restaure primeiro o acesso de outro responsável.",
+    "O caso tem de ter sempre um responsável de laboratório que o consiga abrir. Escolha outra pessoa ou, se está a retirar o último, inclua primeiro outro responsável, ou restaure-lhe o acesso.",
   TWO_MEMBERS_REQUIRED:
     "O caso tem de ter pelo menos dois membros. Inclua primeiro outra pessoa.",
   CASE_CHANGED:
@@ -268,6 +268,9 @@ export const messages = {
     restoreMember: "Restaurar acesso",
     restoreMemberHint:
       "Para quem teve a conta reposta e já tem a chave nova verificada. Volta a abrir este caso; os outros têm de ser restaurados um a um.",
+    left: "Retirou-se do caso e deixou de o poder abrir.",
+    changedButUnseen: (error: string) =>
+      `A mudança foi feita, mas não foi possível mostrar o caso atualizado. ${error}`,
     closeCase: "Fechar caso",
     closeCaseHint: "Pode voltar a abri-lo, indicando o motivo.",
     reopenCase: "Reabrir caso",

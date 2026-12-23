@@ -196,7 +196,11 @@ export function UsersPanel({
   /** Depois de uma mudança, a lista é lida de novo. */
   const change: Run = async (command, input, onReply) => {
     const failure = await run(command, input, onReply);
-    if (failure === null) await load();
+    if (failure === null) {
+      // Pode ter dado um responsável aos casos que não o tinham.
+      if (command === "set_user_role") setOrphans([]);
+      await load();
+    }
     return failure;
   };
 
@@ -240,7 +244,12 @@ export function UsersPanel({
                     <ManageUser
                       user={user}
                       run={change}
-                      onDisabled={setOrphans}
+                      onDisabled={(numbers) => {
+                        // Um aviso anterior não se perde por desativar outra conta.
+                        setOrphans((known) => [
+                          ...new Set([...known, ...numbers]),
+                        ]);
+                      }}
                       onReset={(password) => {
                         setCreated({ name: user.displayName, password });
                       }}

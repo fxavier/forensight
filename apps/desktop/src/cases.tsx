@@ -337,6 +337,7 @@ export function CasesPanel({
     custody: CustodyView;
     users: UserSummary[];
   } | null>(null);
+  const [left, setLeft] = useState(false);
   const isAdmin = session.role === "ADMIN";
 
   const load = useCallback(
@@ -350,6 +351,7 @@ export function CasesPanel({
   /** Um botão de cada vez; o erro de um não fica depois do seguinte. */
   const execute = async (work: () => Promise<string | null>) => {
     if (busy) return;
+    setLeft(false);
     setError(null);
     setBusy(true);
     const failure = await work();
@@ -382,13 +384,13 @@ export function CasesPanel({
       setCases(next);
       mine = next;
     });
-    if (failure === null && !mine.some((item) => item.id === caseId)) {
-      // Quem se retirou a si próprio já não o pode ver.
-      setOpened(null);
-      setError(null);
-    } else {
-      setError(failure ?? (await open(caseId)));
-    }
+    const left =
+      failure === null && !mine.some((item) => item.id === caseId);
+    const unseen = left ? null : (failure ?? (await open(caseId)));
+    // Não se mostra o caso como estava antes da mudança.
+    if (left || unseen !== null) setOpened(null);
+    setLeft(left);
+    setError(unseen && text.changedButUnseen(unseen));
   };
 
   // Lido na altura: a chave de recuperação ou a lista podem ter mudado nos outros painéis.
@@ -445,6 +447,11 @@ export function CasesPanel({
     <section className="panel">
       <h3>{text.heading}</h3>
       {error !== null && <p role="alert">{error}</p>}
+      {left && (
+        <p role="status" tabIndex={-1} ref={focus}>
+          {text.left}
+        </p>
+      )}
       {cases?.length === 0 && <p>{isAdmin ? text.noneAdmin : text.empty}</p>}
       {cases !== null && cases.length > 0 && (
         <table>
