@@ -30,6 +30,10 @@ const ALLOWED_IN_DOMAIN = new Set([
   "typenum", // sha2: tamanhos no sistema de tipos
   "const-oid", // sha2: constantes que identificam algoritmos
   "cfg-if", // sha2: compilação condicional
+  // Ativadas no `digest` pelas cifras do broker, que usam o mesmo sha2; sem I/O.
+  "ctutils", // digest: comparação em tempo constante
+  "cmov", // ctutils: a instrução que a faz
+  "zeroize", // digest: apaga memória
   "cpufeatures", // sha2: deteta as instruções SHA do processador
   "libc", // cpufeatures: a mesma deteção em ARM; não é usada para I/O
 ]);

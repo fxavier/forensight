@@ -1,4 +1,7 @@
-//! Broker verdadeiro, em processos verdadeiros: PROC-003, IPC-001 e OFFLINE-001 para esta parte.
+//! Broker do produto, em processos verdadeiros. Nada aqui pode pedir chaves: seriam as do keystore
+//! desta conta. Esses testes estão em `crates/test-support/broker`.
+//!
+//! Cobre PROC-003, IPC-001 e OFFLINE-001 para esta parte.
 
 #![forbid(unsafe_code)]
 
@@ -12,7 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use app_services::{Broker, BrokerState, Command as AppCommand, Dispatcher, Reply, Timeouts};
+use app_services::{Broker, BrokerState, Timeouts};
 use protocol::{HEARTBEAT, Message, Outcome};
 use serde_json::{Value, json};
 
@@ -22,13 +25,6 @@ const WAIT: Duration = Duration::from_secs(30);
 
 fn start() -> Broker {
     Broker::start(PathBuf::from(RUNTIME), Timeouts::default()).unwrap()
-}
-
-/// Com uma pasta de dados só deste teste.
-fn dispatcher(test: &str) -> Dispatcher {
-    let folder = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("dispatcher-{test}-{}", process::id()));
-    Dispatcher::new(start(), folder).unwrap()
 }
 
 fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
@@ -99,18 +95,6 @@ fn listening_ports(pid: u32) -> Vec<String> {
         })
         .map(str::to_owned)
         .collect()
-}
-
-#[test]
-fn the_dispatcher_reports_the_broker_without_tauri() {
-    let dispatcher = dispatcher("status");
-    wait_until("status active", || {
-        let Ok(Reply::AppStatus(status)) = dispatcher.dispatch(AppCommand::GetAppStatus) else {
-            panic!("the status is always available");
-        };
-        assert_eq!(status.version, env!("CARGO_PKG_VERSION"));
-        status.broker == BrokerState::Active
-    });
 }
 
 #[test]
@@ -203,14 +187,11 @@ fn a_frozen_broker_is_replaced() {
 #[cfg(unix)]
 #[test]
 fn closing_the_app_ends_a_frozen_broker() {
-    let dispatcher = dispatcher("frozen");
-    wait_until("broker active", || {
-        dispatcher.broker().state() == BrokerState::Active
-    });
-    let pid = dispatcher.broker().pid().unwrap();
+    let broker = start();
+    let pid = active_pid(&broker);
     assert!(run("kill", &["-STOP", &pid.to_string()]).status.success());
     let closing = Instant::now();
-    dispatcher.shutdown();
+    broker.shutdown();
     assert!(!is_running(pid));
     assert!(
         closing.elapsed() < Duration::from_secs(9),

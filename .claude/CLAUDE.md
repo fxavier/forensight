@@ -6,7 +6,7 @@ ForenSight is an offline desktop platform for authorised acquisition and forensi
 
 ## Current state
 
-**DF-001.1 and DF-002: the workspace, CI, the IPC protocol, and a supervised broker whose state the window shows.** The broker only answers `hello` and sends heartbeats. Crates follow `docs/05-MONOREPO.md` but, except for `protocol`, `app-services`, `apps/runtime` and `apps/desktop`, are empty placeholders. `forensight-runtime acquire`, `forensight-runtime parse` and `forensight-verify` exit with an error on purpose until they are implemented. The spike in `spikes/` has its own Cargo workspace.
+**DF-001.1, DF-002 and the first part of DF-005.1: the workspace, CI, the IPC protocol, a supervised broker, the encrypted `app.db`, and the administrator's session (bootstrap, login, lock, reauthenticate) with a chained audit.** The broker holds user keys only; there are no cases, vault or workers yet. Crates follow `docs/05-MONOREPO.md` but, except for `protocol`, `keys`, `platform/keystore`, `storage-sqlite`, `app-services`, `domain/identity`, `domain/custody`, `test-support/broker`, `apps/runtime` and `apps/desktop`, are empty placeholders. `forensight-runtime acquire`, `forensight-runtime parse` and `forensight-verify` exit with an error on purpose until they are implemented. The spike in `spikes/` has its own Cargo workspace.
 
 Decisions and gates (see `backlog/README.md`):
 - Spike 001 is **approved**, including C10 on a GitHub Windows Server runner (`.github/workflows/spike-001.yml`). That does not certify the product: installer, USB and DPAPI still need Windows 10/11.
@@ -31,6 +31,8 @@ cargo deny --all-features --locked check          # needs cargo-deny installed
 npm run tauri -- dev                              # run the app
 npm run tauri -- build --no-bundle                # release binary, no installer
 ```
+
+**Never let a test or a manual run ask the shipped `forensight-runtime` for keys:** it uses the OS key store of whoever runs it. `crates/test-support/broker` is the same broker over a fake key store; tests that use the dispatcher belong there.
 
 Single tests:
 

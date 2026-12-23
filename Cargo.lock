@@ -3827,10 +3827,12 @@ dependencies = [
 name = "test-broker"
 version = "0.1.0"
 dependencies = [
+ "app-services",
  "forensight-runtime",
  "platform-keystore",
  "protocol",
  "serde_json",
+ "tempfile",
  "zeroize",
 ]
 

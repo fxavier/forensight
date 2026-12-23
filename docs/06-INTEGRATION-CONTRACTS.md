@@ -40,7 +40,7 @@ Transport: child process stdin/stdout, NDJSON, one UTF-8 object per line, at mos
 Lifecycle:
 1. The app launches the broker by absolute path, after checking it against the signed component manifest.
 2. The app sends `hello` with its product version and a random nonce; the broker answers with its own and repeats the app's nonce. Any other message before it, or an invalid message at any time, closes the channel.
-3. `vault.unlock` carries the password once. Argon2id runs in the broker, which returns the user's identity and per-case database keys, never vault keys.
+3. `vault.unlock` carries the password once. Argon2id runs in the broker, which returns the per-case database keys (from DF-005.2), never vault keys.
 4. The broker emits `heartbeat` every 5 s. After 3 misses the app treats it as dead. The heartbeat goes one way only: the broker learns of the app's death from EOF.
 5. On broker death, running sessions become `INTERRUPTED` and the app records the event before restarting it, at most 3 times per minute. Until `app.db` exists (DF-005.1) the record is a line on stderr.
 6. On app death the broker sees EOF, cancels workers, completes or rolls back the current journal step and exits.
@@ -185,6 +185,8 @@ Objects are exported in clear only after explicit confirmation; otherwise the pa
 ## 12. Error codes
 
 `DEVICE_NOT_FOUND`, `DEVICE_DISCONNECTED`, `PERMISSION_REQUIRED`, `PERMISSION_DENIED`, `UNSUPPORTED_DEVICE`, `UNSUPPORTED_METHOD`, `NOT_AUTHENTICATED`, `NOT_AUTHORIZED`, `REAUTHENTICATION_REQUIRED`, `OUT_OF_SCOPE`, `PLAN_CHANGED`, `GRANT_INVALID`, `GRANT_CONSUMED`, `CANCELLED`, `STORAGE_FULL`, `STORAGE_UNAVAILABLE`, `KEY_UNAVAILABLE`, `INTEGRITY_CHECK_FAILED`, `CUSTODY_BROKEN`, `CHECKPOINT_REGRESSION`, `PARSER_TIMEOUT`, `PARSER_RESOURCE_LIMIT`, `PARSER_PROTOCOL_VIOLATION`, `PROTOCOL_VERSION_MISMATCH`, `PROTOCOL_VIOLATION`, `INTERNAL_ERROR`.
+
+These are the codes between processes. The UI gets its own closed list, `CommandErrorCode` in `crates/app-services`, generated into TypeScript; it adds states that only the app knows, such as `SESSION_LOCKED`, `THROTTLED` and `APP_IN_USE`.
 
 User messages are actionable and never leak secrets, paths or device content.
 

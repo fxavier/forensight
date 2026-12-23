@@ -1,7 +1,7 @@
 //! O broker do produto com um keystore falso, em ficheiros. **Só para testes, nunca distribuído.**
 //!
-//! Uso: `test-broker broker`, com a pasta em `FORENSIGHT_TEST_KEYSTORE`. Cada segredo é um ficheiro
-//! com o seu nome. Enquanto a pasta não existir, ou tiver um ficheiro `unavailable`, o keystore está
+//! Uso: `test-broker broker`, com a pasta em `FORENSIGHT_TEST_KEYSTORE`; sem ela, a pasta é
+//! `keystore`, ao lado do executável. Cada segredo é um ficheiro com o seu nome. Enquanto a pasta não existir, ou tiver um ficheiro `unavailable`, o keystore está
 //! indisponível.
 
 #![forbid(unsafe_code)]
@@ -55,13 +55,12 @@ impl KeyStore for FileKeyStore {
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
-    match (
-        arguments.as_slice(),
-        env::var_os("FORENSIGHT_TEST_KEYSTORE"),
-    ) {
-        ([mode], Some(folder)) if mode == "broker" => {
-            forensight_runtime::run(FileKeyStore(folder.into()))
-        }
+    // A aplicação só dá ao broker o modo: os testes dela copiam o executável para a sua pasta.
+    let folder = env::var_os("FORENSIGHT_TEST_KEYSTORE")
+        .map(PathBuf::from)
+        .or_else(|| Some(env::current_exe().ok()?.with_file_name("keystore")));
+    match (arguments.as_slice(), folder) {
+        ([mode], Some(folder)) if mode == "broker" => forensight_runtime::run(FileKeyStore(folder)),
         _ => {
             eprintln!("usage: FORENSIGHT_TEST_KEYSTORE=<folder> test-broker broker");
             ExitCode::from(2)
