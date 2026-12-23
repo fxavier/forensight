@@ -6,12 +6,33 @@ import { StatusView } from "./App";
 describe("StatusView", () => {
   it("shows the product version once loaded", () => {
     const html = renderToStaticMarkup(
-      <StatusView state={{ kind: "loaded", version: "9.8.7" }} />,
+      <StatusView 
+        state={{
+          kind: "loaded",
+          status: { version: "9.8.7", broker: "active" },
+        }}
+      />,
     );
 
     expect(html).toMatch(/<main[ >]/);
     expect(html).toMatch(/<h1[^>]*>ForenSight<\/h1>/);
     expect(html).toContain("Versão 9.8.7");
+  });
+
+  it.each([
+    ["starting", "a arrancar"],
+    ["active", "ativo"],
+    ["unavailable", "indisponível"],
+  ] as const)("announces the broker as %s", (broker, text) => {
+    const html = renderToStaticMarkup(
+      <StatusView
+        state={{ kind: "loaded", status: { version: "9.8.7", broker } }}
+      />,
+    );
+
+    expect(html).toMatch(
+      new RegExp(`role="status"[^>]*>Serviço de evidência: ${text}`),
+    );
   });
 
   it("says that it is loading", () => {

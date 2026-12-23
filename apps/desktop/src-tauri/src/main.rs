@@ -4,21 +4,33 @@
 // Sem consola em Windows; em debug fica, para ver os erros.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use app_services::AppStatus;
+use std::{env, io, path::PathBuf};
+
+use app_services::{Broker, Command, Dispatcher, Reply, Timeouts};
+use tauri::State;
 
 #[tauri::command]
-fn get_app_status() -> AppStatus {
-    app_services::app_status()
+fn get_app_status(dispatcher: State<'_, Dispatcher>) -> Reply {
+    dispatcher.dispatch(Command::GetAppStatus)
+}
+
+/// O broker está na pasta da aplicação. A DF-001.2 passa a confirmá-lo contra o manifesto assinado.
+fn runtime_path() -> io::Result<PathBuf> {
+    let name = format!("forensight-runtime{}", env::consts::EXE_SUFFIX);
+    Ok(env::current_exe()?.with_file_name(name))
 }
 
 fn context() -> tauri::Context {
     tauri::generate_context!()
 }
 
-fn main() -> tauri::Result<()> {
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let broker = Broker::start(runtime_path()?, Timeouts::default())?;
     tauri::Builder::default()
+        .manage(Dispatcher::new(broker))
         .invoke_handler(tauri::generate_handler![get_app_status])
-        .run(context())
+        .run(context())?;
+    Ok(())
 }
 
 #[cfg(test)]
