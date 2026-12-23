@@ -1,20 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkDomain, checkUnsafe } from "./check-boundaries.mjs";
+import { checkDomain, checkLocal, checkUnsafe } from "./check-boundaries.mjs";
 
 const FORBID = "#![forbid(unsafe_code)]\n";
 
 // Metadados mínimos do Cargo. `dir` é relativo à raiz; sem `dir`, a crate vem de crates.io.
+// `member: false`: crate local que não pertence ao workspace.
 // `deps`: "nome" (dependência normal) ou ["nome", "dev" | "build", alvo].
 function metadata(packages, { root = "/repo", sep = "/" } = {}) {
   const abs = (path) => [root, ...path.split("/")].join(sep);
   const id = (name) => `id:${name}`;
   return {
     workspace_root: root,
-    workspace_members: packages.filter((p) => p.dir).map((p) => id(p.name)),
+    workspace_members: packages.filter((p) => p.dir && p.member !== false).map((p) => id(p.name)),
     packages: packages.map(({ name, dir, targets = ["src/lib.rs"] }) => ({
       id: id(name),
       name,
+      source: dir ? null : "registry+https://github.com/rust-lang/crates.io-index",
       manifest_path: dir ? abs(`${dir}/Cargo.toml`) : `/registry/${name}/Cargo.toml`,
       targets: targets.map((t) => ({ src_path: dir ? abs(`${dir}/${t}`) : `/registry/${name}/${t}` })),
     })),
@@ -101,6 +103,15 @@ test("um ciclo por dev-dependency termina", () => {
   assert.deepEqual(checkDomain(m), []);
 });
 
+test("crate local fora do workspace falha", () => {
+  const m = metadata([
+    { name: "vault", dir: "crates/vault", deps: ["experiencia", "serde"] },
+    { name: "experiencia", dir: "spikes/x", member: false },
+    { name: "serde" },
+  ]);
+  assert.deepEqual(checkLocal(m), ["crate local fora do workspace: experiencia (spikes/x/Cargo.toml)"]);
+});
+
 test("zero crates de domínio falha", () => {
   const m = metadata([{ name: "domain-falso", dir: "crates/domain-falso" }]);
   assert.match(checkDomain(m).join("\n"), /nenhuma crate/);
@@ -143,6 +154,7 @@ const rejected = {
   "texto dentro de outro atributo": '#![doc = "\n#![forbid(unsafe_code)]\n"]\n',
   "texto raw dentro de outro atributo": '#![doc = r#""]\n#![forbid(unsafe_code)]\n"#]\n',
   "atributo condicional": "#![cfg_attr(windows, forbid(unsafe_code))]\n",
+  "depois de comentário de bloco: mais estrito do que o Rust": `/* a */\n${FORBID}`,
   "deny em vez de forbid": "#![deny(unsafe_code)]\n",
   "atributo de um módulo interior": "mod m {\n#![forbid(unsafe_code)]\n}\n",
 };
@@ -154,8 +166,7 @@ for (const [name, source] of Object.entries(rejected)) {
 
 const accepted = {
   "depois de documentação": `//! Cofre.\r\n\r\n${FORBID}`,
-  "depois de comentário de bloco e de outro atributo": `/* a /* b */ c */\n#![doc = "]"]\n#![allow(dead_code)]\n${FORBID}`,
-  "com BOM, shebang e espaços": "\uFEFF#!/usr/bin/env run-cargo-script\n#![ forbid( unsafe_code ) ]\n",
+  "depois de outro atributo": `#![allow(dead_code)]\n${FORBID}`,
 };
 for (const [name, source] of Object.entries(accepted)) {
   test(`forbid conta: ${name}`, () => {

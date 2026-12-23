@@ -60,7 +60,13 @@ mod tests {
         let app = &context.config().app;
         let csp = app.security.csp.as_ref().expect("CSP is set").to_string();
 
-        assert!(csp.starts_with("default-src 'none';"), "{csp}");
+        // Texto completo: abrir a CSP tem de ser uma decisão visível aqui.
+        assert_eq!(
+            csp,
+            "default-src 'none'; script-src 'self'; style-src 'self'; \
+             connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'"
+        );
+        assert!(app.security.capabilities.is_empty());
         assert!(!app.with_global_tauri);
     }
 }

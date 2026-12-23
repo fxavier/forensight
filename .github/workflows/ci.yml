@@ -67,18 +67,7 @@ jobs:
       - run: npm run lint
       - run: npm run typecheck
       - run: npm run test
-      # Antes do Cargo: o Tauri embute o frontend compilado no binário.
       - run: npm run build
-
-      # Lista oficial do Tauri 2 para Debian e Ubuntu; repetida no job `testes`.
-      - name: Pacotes do Tauri
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
-            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   dependencias:
     runs-on: ubuntu-latest
@@ -105,6 +94,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Lista oficial do Tauri 2 para Debian e Ubuntu.
       - name: Pacotes do Tauri
         if: runner.os == 'Linux'
         run: |
@@ -120,7 +110,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: npm ci
       - run: npm run build
-      - run: cargo test --workspace --locked
+      # Nos dois sistemas e com todas as features: `forbid` só vê o código que é compilado.
+      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --workspace --all-features --locked
+      - run: cargo build --workspace --release --locked
       - name: Aplicação sem instalador
         run: npm run tauri -- build --no-bundle
 
@@ -142,5 +135,6 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: npm ci
       - run: npm run build
+      - run: cargo build --workspace --release --all-features --locked
       - name: Aplicação sem instalador
         run: npm run tauri -- build --no-bundle

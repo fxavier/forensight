@@ -12,7 +12,7 @@ Decisions and gates (see `backlog/README.md`):
 - Spike 001 is **approved**, including C10 on a GitHub Windows Server runner (`.github/workflows/spike-001.yml`). That does not certify the product: installer, USB and DPAPI still need Windows 10/11.
 - ADR-014 to ADR-018 are *Accepted* (process split, key recovery, ADB transport, no Android agent in the MVP, time model). ADR-016 is conditional on spike 002.
 - ADR-019 (Windows x64 as the first certified platform) is still *Proposed*, pending client confirmation. Items marked † in `docs/02-C4.md` are the pending ones; do not treat them as settled.
-- The estimate for slice 0.1 is frozen in `backlog/ESTIMATIVA-0.1.md` (ADR-013, condition 2). Record actual days per story, split into domain and rest; never edit the estimate.
+- The estimate for slice 0.1 is frozen in `backlog/ESTIMATIVA-0.1.md` (ADR-013, condition 2). Record actual days per story, whose type says whether they count as domain or rest; never edit the estimate.
 
 **Git:** this folder has its own repository (`fxavier/forensight`). The user's home directory is also a repository, with an unrelated `origin`: if `.git` is ever missing here, git would silently use that one. Check that `git rev-parse --show-toplevel` ends in `/forensight` before any git operation.
 
@@ -23,8 +23,8 @@ From the repository root. Needs rustup and Node 24 (`.nvmrc`); `rust-toolchain.t
 ```bash
 npm run lint && npm run typecheck && npm run test
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo test --workspace --locked
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+cargo test --workspace --all-features --locked
 node scripts/check-boundaries.mjs                 # domain dependencies and #![forbid(unsafe_code)]
 node --test scripts/check-boundaries.test.mjs
 cargo deny --all-features --locked check          # needs cargo-deny installed

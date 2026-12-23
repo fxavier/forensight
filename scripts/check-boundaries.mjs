@@ -1,6 +1,7 @@
 // Fronteiras entre crates (docs/05-MONOREPO.md):
 //  1. crates/domain/* só depende de crates/domain/* e das bibliotecas puras autorizadas abaixo;
-//  2. todas as crates têm `#![forbid(unsafe_code)]`, exceto as isentas.
+//  2. todas as crates têm `#![forbid(unsafe_code)]`, exceto as isentas;
+//  3. nenhuma dependência local fica fora do workspace.
 // Uso: node scripts/check-boundaries.mjs
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -56,39 +57,16 @@ export function checkDomain(metadata, allowed = ALLOWED_IN_DOMAIN) {
   );
 }
 
-// Atributos interiores só são válidos no topo do ficheiro, antes de qualquer item. Basta ler esse
-// prefixo, saltando comentários, para não confundir código com comentários ou texto.
-function innerAttributes(source) {
-  let rest = source.replace(/^\uFEFF/, "").replace(/^#!(?!\s*\[).*/, "");
-  const take = (pattern) => {
-    const text = pattern.exec(rest)?.[0] ?? "";
-    rest = rest.slice(text.length);
-    return text;
-  };
-  const skipTrivia = () => {
-    while (take(/^(\s+|\/\/.*)/) || skipBlockComment());
-  };
-  const skipBlockComment = () => {
-    if (!take(/^\/\*/)) return false;
-    // Em Rust os comentários de bloco aninham.
-    for (let depth = 1; depth > 0 && rest; ) {
-      const token = take(/^(\/\*|\*\/|[\s\S])/);
-      depth += token === "/*" ? 1 : token === "*/" ? -1 : 0;
-    }
-    return true;
-  };
+// O forbid tem de estar numa linha própria, antes de qualquer código. Antes dele só se aceitam linhas
+// vazias, comentários `//` e atributos simples: mais estrito do que o Rust, para nunca aceitar a mais.
+const FORBID_UNSAFE = /^(?:(?:\/\/.*|#!\[[^\]"\n]*\])?\r?\n)*#!\[forbid\(unsafe_code\)\](?:\r?\n|$)/;
 
-  const attributes = [];
-  for (skipTrivia(); take(/^#!\s*\[/); skipTrivia()) {
-    let body = "";
-    for (let depth = 1; depth > 0 && rest; ) {
-      const token = take(/^(r(#*)"[\s\S]*?"\2|"(\\[\s\S]|[^"\\])*"|[\s\S])/);
-      depth += token === "[" ? 1 : token === "]" ? -1 : 0;
-      if (depth > 0) body += token;
-    }
-    attributes.push(body.replace(/\s/g, ""));
-  }
-  return attributes;
+// Uma crate local fora do workspace, como as de spikes/, escaparia a todas as outras verificações.
+export function checkLocal(metadata) {
+  const members = new Set(metadata.workspace_members);
+  return metadata.packages
+    .filter((pkg) => pkg.source === null && !members.has(pkg.id))
+    .map((pkg) => `crate local fora do workspace: ${pkg.name} (${relativeTo(metadata, pkg.manifest_path)})`);
 }
 
 export function checkUnsafe(metadata, readSource) {
@@ -96,7 +74,7 @@ export function checkUnsafe(metadata, readSource) {
     .filter((pkg) => !UNSAFE_ALLOWED.some((dir) => pkg.manifest.startsWith(dir)))
     .flatMap((pkg) =>
       pkg.targets
-        .filter((target) => !innerAttributes(readSource(target.src_path)).includes("forbid(unsafe_code)"))
+        .filter((target) => !FORBID_UNSAFE.test(readSource(target.src_path)))
         .map((target) => `falta #![forbid(unsafe_code)]: ${pkg.name} (${relativeTo(metadata, target.src_path)})`),
     );
 }
@@ -106,7 +84,11 @@ function main() {
   const args = ["metadata", "--format-version", "1", "--all-features", "--locked"];
   const options = { cwd: `${import.meta.dirname}/..`, maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"] };
   const metadata = JSON.parse(execFileSync("cargo", args, options));
-  const violations = [...checkDomain(metadata), ...checkUnsafe(metadata, (path) => readFileSync(path, "utf8"))];
+  const violations = [
+    ...checkDomain(metadata),
+    ...checkLocal(metadata),
+    ...checkUnsafe(metadata, (path) => readFileSync(path, "utf8")),
+  ];
   for (const violation of violations) console.error(`erro: ${violation}`);
   if (violations.length > 0) process.exitCode = 1;
   else console.log("Fronteiras entre crates respeitadas.");
