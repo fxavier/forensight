@@ -1,0 +1,15 @@
+[package]
+name = "guest"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+sqlite-evidence = { path = "../sqlite-evidence" }
+
+[profile.release]
+overflow-checks = true
+panic = "abort"

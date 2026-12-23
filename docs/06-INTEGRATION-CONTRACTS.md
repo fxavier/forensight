@@ -1,0 +1,186 @@
+# Integration contracts
+
+**Version:** 2.1. Machine-readable schemas in `contracts/`. The former OpenAPI file described an HTTP transport the product does not have; it is archived in `docs/_historico/`.
+
+## 1. Contract principles
+
+- Rust types in `crates/protocol` are the source; JSON Schemas and TypeScript types are generated from them, and CI fails on drift. Until DF-002 delivers it, the files in `contracts/` are hand-written and authoritative.
+- Raw evidence never travels in JSON messages.
+- stdout is protocol-only for child processes; logs go to stderr.
+- Every request carries `requestId`, `protocolVersion` and `correlationId`.
+- Unknown major versions are rejected. Unknown optional fields are ignored on events and rejected on requests.
+- Credentials, full device identifiers and evidence content never appear in logs.
+
+## 2. UI ↔ app process (Tauri commands)
+
+| Area | Commands |
+|---|---|
+| Session | `get_app_status`, `bootstrap`, `login`, `logout`, `lock`, `reauthenticate` |
+| Users | `list_users`, `create_user`, `set_user_role`, `disable_user` |
+| Recovery | `create_recovery_key`, `test_recovery_key`, `recover_case_access` |
+| Cases | `list_cases`, `create_case`, `get_case`, `close_case`, `reopen_case`, `archive_case`, `set_case_member` |
+| Import | `select_import_source`, `start_import` |
+| Devices | `discover_devices`, `get_device_capabilities` |
+| Acquisition | `create_plan`, `approve_plan`, `start_session`, `cancel_session`, `get_session` |
+| Evidence | `list_evidence`, `get_evidence`, `verify_evidence` |
+| Custody | `list_custody`, `verify_custody`, `create_checkpoint` |
+| Processing | `start_processing`, `get_job`, `cancel_job`, `search_artifacts`, `get_timeline` |
+| Export | `preview_export`, `export_package` |
+
+Rules:
+- The UI cannot supply filesystem paths, shell commands or URLs. `select_import_source` and `export_package` open a native dialog in the host and return an opaque reference.
+- All commands require a session except `get_app_status`, `bootstrap` and `login`.
+- `approve_plan`, `export_package` and `recover_case_access` require recent reauthentication.
+- Progress reaches the UI through Tauri events, at most 4 per second per session.
+
+## 3. App process ↔ broker
+
+Transport: child process stdin/stdout, NDJSON, one UTF-8 object per line, at most 1 MiB.
+
+Lifecycle:
+1. The app launches the broker by absolute path, after checking it against the signed component manifest.
+2. Both exchange `hello` with protocol version and a random nonce. Any other message before it closes the channel.
+3. `vault.unlock` carries the password once. Argon2id runs in the broker, which returns the user's identity and per-case database keys, never vault keys.
+4. The broker emits `heartbeat` every 5 s. After 3 misses the app treats it as dead.
+5. On broker death, running sessions become `INTERRUPTED` and the app records the event before restarting it.
+6. On app death the broker sees EOF, cancels workers, completes or rolls back the current journal step and exits.
+
+| Request | Purpose |
+|---|---|
+| `vault.unlock`, `vault.lock` | Session keys |
+| `case.create_key`, `case.grant`, `case.revoke` | Case key wrapping |
+| `ingest.start`, `ingest.cancel` | Import or acquisition, with a grant |
+| `object.verify`, `object.commit` | Rehash; confirm that `case.db` recorded the seal |
+| `parse.start`, `parse.cancel` | Parser job |
+| `derived.read` | Bounded pages of parser output, for import into `case.db` |
+| `checkpoint.sign` | Signs `{caseId, seq, eventHash}`; refuses a `seq` lower than the last one signed |
+| `package.export` | Builds an export package |
+| `journal.pending` | Startup reconciliation |
+
+**Backpressure:** each stream has a window of 64 unacknowledged events; the sender blocks when it is full. Progress events may be coalesced, outcomes may not.
+
+**Idempotency:** repeating a `requestId` returns the original response.
+
+## 4. Execution grant
+
+Created by the app after checking session, permission and plan approval. The pipe already authenticates the peer, so the grant is not signed; its hash is recorded in custody.
+
+```json
+{
+  "grantId": "0194f2c0-7a8a-7b00-a000-0000000000aa",
+  "sessionId": "0194f2c0-7a8a-7b00-a000-000000000003",
+  "caseId": "0194f2c0-7a8a-7b00-a000-000000000005",
+  "planHash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+  "providerId": "android.adb.usb",
+  "deviceRef": "device-local-ref",
+  "expiresAt": "2026-12-23T11:30:00Z"
+}
+```
+
+- Single use. The broker rejects a repeated `grantId`, an expired grant or a plan whose hash differs.
+- `ingest.start` carries the grant and the canonical plan. There is no separate `scope`: the plan is the only source.
+
+## 5. Message envelopes
+
+Request:
+
+```json
+{
+  "protocolVersion": "1.0",
+  "kind": "request",
+  "type": "checkpoint.sign",
+  "requestId": "0194f2c0-7a8a-7b00-a000-000000000001",
+  "correlationId": "0194f2c0-7a8a-7b00-a000-000000000002",
+  "payload": { "caseId": "0194f2c0-7a8a-7b00-a000-000000000005", "seq": 42, "eventHash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" }
+}
+```
+
+A response has `kind: "response"`, the same `requestId` and either `payload` or `error: { code, retryable, detail }`.
+
+Event:
+
+```json
+{
+  "protocolVersion": "1.0",
+  "kind": "event",
+  "type": "ingest.item_finished",
+  "correlationId": "0194f2c0-7a8a-7b00-a000-000000000002",
+  "sequence": 12,
+  "occurredAt": "2026-12-23T09:30:00Z",
+  "payload": { "planItemId": "0194f2c0-7a8a-7b00-a000-0000000000b1", "outcome": "PERMISSION_DENIED", "reasonCode": "PERMISSION_DENIED" }
+}
+```
+
+`sequence` starts at 1 per correlation ID, without gaps. A gap is a protocol error.
+
+## 6. Broker ↔ workers
+
+Workers move bytes, so they use length-prefixed binary frames: 1 byte type, 4 bytes little-endian length, at most 1 MiB of payload. Control frames contain the JSON envelopes above; data frames contain raw bytes for one open object.
+
+A worker never receives a vault path or key.
+
+## 7. Seal sequence
+
+1. Broker opens a journal entry and writes ciphertext to staging: `STAGING`.
+2. Hash and size computed while writing; compared with the device hash when available: `HASHED`.
+3. Durable flush, atomic move into the case namespace: `MOVED`.
+4. Broker rereads from disk, decrypts, rehashes and emits `ingest.object_ready` with the manifest.
+5. App writes the evidence row as `SEALED` and the custody event in one transaction.
+6. App sends `object.commit`; the broker closes the journal entry.
+
+On startup, `journal.pending` is reconciled: an object present in both sides is committed; one missing in `case.db` is offered again from step 4; one failing verification becomes `QUARANTINED`. Nothing is deleted automatically.
+
+## 8. Provider interface
+
+Conceptual contract:
+
+```rust
+pub trait AcquisitionProvider: Send + Sync {
+    fn id(&self) -> &'static str;
+    fn version(&self) -> &'static str;
+    fn discover<'a>(&'a self, cancel: &'a CancellationToken)
+        -> BoxFuture<'a, Result<Vec<DeviceDescriptor>, ProviderError>>;
+    fn assess<'a>(&'a self, device: &'a DeviceDescriptor)
+        -> BoxFuture<'a, Result<CapabilityReport, ProviderError>>;
+    fn plan<'a>(&'a self, device: &'a DeviceDescriptor, scope: AcquisitionScope)
+        -> BoxFuture<'a, Result<AcquisitionPlan, ProviderError>>;
+    fn execute<'a>(&'a self, plan: &'a AcquisitionPlan, cx: &'a mut AcquisitionContext)
+        -> BoxFuture<'a, Result<AcquisitionOutcome, ProviderError>>;
+}
+```
+
+`AcquisitionContext` offers `log_interaction`, `read_clock`, `open_object`, `finish_item` and cancellation. The provider cannot choose output paths.
+
+**Capability status:** `SUPPORTED`, `SUPPORTED_WITH_LIMITATIONS`, `NOT_SUPPORTED`, `NOT_AVAILABLE`, `PERMISSION_REQUIRED`, `PERMISSION_DENIED`, `DEVICE_LOCKED`, `UNKNOWN`. Each includes evidence source, provider version, device facts and validation date. `UNKNOWN` is never rendered as supported.
+
+**Item outcome:** see `PLAN_ITEM.outcome` in `04-ERD.md`.
+
+**Session outcome:** `COMPLETED` when every item is `ACQUIRED`; `PARTIAL` when at least one object was sealed and some item was not acquired; `FAILED` when nothing was sealed; `CANCELLED` when cancellation was acknowledged. Sealed objects are always kept.
+
+## 9. Parser host interface
+
+WebAssembly module, no WASI, three imports: `size(src)`, `read_at(src, off, ptr, len)`, `emit(ptr, len)`. Limits per job: linear memory, fuel and wall time. The host treats all output as untrusted and rejects malformed blocks. This interface was exercised in spike 001.
+
+Output goes to a derived object in the vault. The app imports it through `derived.read` in transactions of bounded size, never as one message per artifact.
+
+## 10. Evidence manifest
+
+Schema: `contracts/evidence-manifest.schema.json`. Example: `contracts/examples/evidence-manifest.json`.
+
+## 11. Export package
+
+A ZIP without compression containing `manifest.json`, `custody.jsonl`, `checkpoint.json`, `report.json`, selected objects and `VERIFY.txt`. `report.json` is canonical JSON without generation time, so the same input yields the same bytes. The PDF is a rendering and is not the reference.
+
+Objects are exported in clear only after explicit confirmation; otherwise the package is encrypted to a recipient key or passphrase.
+
+## 12. Error codes
+
+`DEVICE_NOT_FOUND`, `DEVICE_DISCONNECTED`, `PERMISSION_REQUIRED`, `PERMISSION_DENIED`, `UNSUPPORTED_DEVICE`, `UNSUPPORTED_METHOD`, `NOT_AUTHENTICATED`, `NOT_AUTHORIZED`, `REAUTHENTICATION_REQUIRED`, `OUT_OF_SCOPE`, `PLAN_CHANGED`, `GRANT_INVALID`, `GRANT_CONSUMED`, `CANCELLED`, `STORAGE_FULL`, `STORAGE_UNAVAILABLE`, `KEY_UNAVAILABLE`, `INTEGRITY_CHECK_FAILED`, `CUSTODY_BROKEN`, `CHECKPOINT_REGRESSION`, `PARSER_TIMEOUT`, `PARSER_RESOURCE_LIMIT`, `PARSER_PROTOCOL_VIOLATION`, `PROTOCOL_VERSION_MISMATCH`, `PROTOCOL_VIOLATION`, `INTERNAL_ERROR`.
+
+User messages are actionable and never leak secrets, paths or device content.
+
+## 13. Versioning
+
+- Breaking changes require a new major protocol version. Minor versions add optional fields and event types.
+- CI validates every example in `contracts/examples/` against its schema.
+- App and runtime ship together; mixed versions are refused at `hello`.

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "forensight/execution-grant/1.0",
+  "title": "Execution grant",
+  "type": "object",
+  "required": ["grantId", "sessionId", "caseId", "planHash", "providerId", "expiresAt"],
+  "properties": {
+    "grantId": { "$ref": "#/$defs/uuid" },
+    "sessionId": { "$ref": "#/$defs/uuid" },
+    "caseId": { "$ref": "#/$defs/uuid" },
+    "planHash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+    "providerId": { "type": "string", "pattern": "^[a-z0-9]+(\\.[a-z0-9]+)+$" },
+    "deviceRef": { "type": "string", "minLength": 1 },
+    "expiresAt": { "$ref": "#/$defs/utc" }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" },
+    "utc": { "type": "string", "pattern": "^[0-9-]{10}T[0-9:.]+Z$" }
+  }
+}

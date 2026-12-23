@@ -1,0 +1,109 @@
+# Monorepo structure
+
+**Version:** 2.1, aligned with ADR-013.
+
+```text
+forensight/
+├── apps/
+│   ├── desktop/                  # Tauri 2 + React + TypeScript
+│   │   ├── src/                  # UI, feature folders
+│   │   └── src-tauri/            # host: commands, lifecycle, broker client wiring
+│   │       └── capabilities/
+│   ├── runtime/                  # forensight-runtime: broker | acquire | parse
+│   └── verify/                   # forensight-verify: standalone CLI
+├── crates/
+│   ├── domain/                   # pure rules; no I/O, no Tauri, no SQLite
+│   │   ├── identity/
+│   │   ├── cases/
+│   │   ├── acquisition/          # plans and state machine
+│   │   ├── evidence/
+│   │   ├── custody/              # ledger, canonicalisation, checkpoints
+│   │   ├── processing/
+│   │   ├── search/
+│   │   └── reporting/
+│   ├── app-services/             # use cases, dispatcher, permission checks
+│   ├── storage-sqlite/           # encrypted repositories, migrations
+│   ├── protocol/                 # IPC types, framing, schema generation
+│   ├── vault/                    # segmented AEAD, seal journal
+│   ├── keys/                     # key hierarchy, recovery
+│   ├── package-format/           # export package, shared with verify
+│   ├── providers/
+│   │   ├── provider-api/
+│   │   └── android/
+│   ├── parsers/                  # compiled to wasm32-unknown-unknown
+│   │   ├── parser-api/
+│   │   ├── sqlite/
+│   │   ├── structured-text/      # JSON, XML, plist
+│   │   └── exif/
+│   ├── wasm-host/                # Wasmtime embedding and limits
+│   └── platform/                 # only place where unsafe is allowed
+│       ├── keystore/
+│       ├── usb/
+│       └── durability/
+├── contracts/                    # JSON Schemas and validated examples
+├── fuzz/
+├── test-fixtures/
+│   ├── synthetic/
+│   └── device-lab-manifests/
+├── packaging/
+│   ├── windows/
+│   ├── macos/
+│   └── linux/
+├── docs/
+├── backlog/
+├── spikes/                       # disposable; never a dependency
+├── scripts/
+├── .claude/CLAUDE.md             # build and test commands added in DF-001
+├── .github/workflows/
+├── Cargo.toml
+├── rust-toolchain.toml
+├── package.json
+├── VERSION
+└── README.md
+```
+
+## Ownership boundaries
+
+### Presentation
+- Calls allowlisted Tauri commands through generated TypeScript types.
+- Never decides permissions or evidence state.
+
+### Domain crates and app services
+- Source of truth for cases, users, sessions, custody and processing metadata.
+- `domain/*` depends only on other `domain/*` crates and pure libraries. CI rejects any dependency on Tauri, SQLite, Tokio or `platform/*`.
+- `storage-sqlite` is the only code that writes to databases.
+
+### Broker
+- Only holder of vault keys and only reader or writer of vault files.
+- Validates grants, supervises workers, signs checkpoints.
+- Never decides whether a user is authorised, nor writes to SQLite.
+
+### Acquisition worker
+- Implements provider protocols. Receives one grant and no vault key.
+- Reports every device command before executing it.
+
+### Parser worker
+- Reads bytes supplied by the broker, writes derived output back to it.
+- Parsers import only host functions for read, size and emit. No WASI.
+
+### Verifier
+- Depends only on `package-format`, `domain/custody` and hashing or signature crates, so it can be audited in isolation.
+
+## Build and versioning
+
+- `VERSION` is the product version. `rust-toolchain.toml` pins the compiler.
+- Every IPC message carries `protocolVersion`. App and runtime versions are pinned together in a signed component manifest.
+- Parser modules are identified by the SHA-256 of their `.wasm`, recorded in each job.
+- Wasmtime follows its LTS line.
+- Migrations are forward-only; rollback is restore from backup.
+- Locked dependencies: `Cargo.lock`, npm lockfile. `cargo-deny` checks licences and advisories; `cargo-vet` or equivalent for new crates.
+- SBOM and signed binaries from 0.1.
+
+## Conventions
+
+- **Rust:** `#![forbid(unsafe_code)]` everywhere except `platform/*` and the parser guest binding, where each block carries a `SAFETY` comment. `unwrap`, `expect`, `panic` and unchecked indexing are denied in parsers, protocol and vault. `overflow-checks = true` in release.
+- **Async:** Tokio in runtime and host only. Providers use boxed futures or an enum, because `async fn` in traits is not usable through `dyn`.
+- **Errors:** typed per crate; stable codes at IPC and UI boundaries.
+- **TypeScript:** strict mode; DTOs generated from Rust types, never hand-written.
+- **Parsers:** structured warnings; malformed or skipped records are never dropped silently.
+- **Naming:** domain terms in English in code; user-facing text in Portuguese, externalised.

@@ -1,0 +1,11 @@
+[package]
+name = "runner"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+sqlite-evidence = { path = "../sqlite-evidence" }
+vault = { path = "../vault" }
+sha2 = "0.11"
+wasmtime = { version = "48", default-features = false, features = ["cranelift", "runtime", "std", "wat"] }

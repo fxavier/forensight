@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["crates/sqlite-evidence", "crates/vault", "crates/runner"]
+exclude = ["crates/guest"]
+
+[profile.release]
+overflow-checks = true
+debug = 1

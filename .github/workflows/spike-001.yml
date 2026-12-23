@@ -1,0 +1,71 @@
+# Critério C10 do spike 001: correr os testes em Windows real.
+# O runner é Windows Server; instalador, USB e DPAPI continuam a exigir Windows 10/11.
+name: Spike 001
+
+on:
+  push:
+    paths:
+      - "spikes/001-sqlite-wal-hostil/**"
+      - ".github/workflows/spike-001.yml"
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: "Correr também em macOS (gasta mais minutos)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike-001-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: spikes/001-sqlite-wal-hostil
+
+env:
+  # Os scripts têm texto fora de ASCII; o Windows não assume UTF-8.
+  PYTHONUTF8: "1"
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      # Sem isto o git converteria fins de linha e alteraria o hash dos critérios.
+      - run: git config --global core.autocrlf false
+        working-directory: .
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Critérios inalterados
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash CRITERIOS.md -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne 'bafad1aab8c92bdb49b1f380f1a0c3d98a7dd8e78c57061c3698d6f5ff75bf07') { throw "CRITERIOS.md foi alterado: $h" }
+      - name: Versões
+        shell: pwsh
+        run: |
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          rustup toolchain install 1.97.0 --profile minimal --target wasm32-unknown-unknown --component clippy --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw 'rustup falhou' }
+          rustc --version
+          python --version
+      - name: Testes do spike
+        shell: pwsh
+        run: ./testar-windows.ps1
+
+  macos:
+    if: github.event_name == 'workflow_dispatch' && inputs.macos
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      FUZZ_NATIVO: "100000"
+      FUZZ_SANDBOX: "10000"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: bash testar.sh

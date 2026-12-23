@@ -1,0 +1,125 @@
+# Test strategy and release validation
+
+**Version:** 2.1, aligned with ADR-013.
+
+## 1. Test levels
+
+1. **Unit:** domain rules, state machine, canonicalisation, key hierarchy. No I/O.
+2. **Property-based:** state machine transitions, ledger, protocol framing, normalisation.
+3. **Component:** encrypted repositories, vault and seal journal, provider fakes, parsers in the sandbox.
+4. **Contract:** JSON Schemas, examples, generated TypeScript types, version mismatch.
+5. **Integration:** app + broker + workers with real processes and OS key store.
+6. **Fault injection:** kill at every seal step, full disk, USB disconnect, clock change.
+7. **Fuzzing:** every parser, WAL, protocol frames, ADB messages, package verifier.
+8. **Hardware in the loop:** physical test devices.
+9. **Acceptance:** complete case-to-report workflow on certified platforms.
+
+## 2. Platform matrix
+
+| OS | Architecture | CI | Certified from |
+|---|---|---|---|
+| Windows 10/11 | x64 | Build + full tests | 0.1 |
+| Linux | x86_64 | Build + full tests | 0.4 |
+| macOS | arm64, x64 | Build + tests without USB | 0.4 |
+
+Wine results do not count as Windows certification. Windows 10 is supported only while the client keeps it under a security update programme.
+
+## 3. Functional test cases
+
+### Identity and keys
+- `AUTH-001`: no command except `get_app_status`, `bootstrap` and `login` runs without a session.
+- `AUTH-002`: every role × command pair matches the permission table.
+- `KEY-001`: a non-member cannot decrypt a case, even with full disk access.
+- `KEY-002`: full recovery on a new machine using only backup and offline key.
+- `KEY-003`: an administrator cannot open case content.
+- `KEY-004`: no case can be created before the recovery key is tested.
+
+### Cases
+- `CASE-001`: create, close, reopen with reason, archive; unique reference; every change in custody.
+
+### Ingest and evidence
+- `IMP-001`: import of files and folders with provenance; no device required.
+- `EVD-001`: SHA-256 matches a known fixture.
+- `EVD-002`: sealed evidence cannot be modified through the application.
+- `EVD-003`: verification detects altered, truncated, swapped and reordered segments.
+- `SEAL-001`: killing any process at each journal step never yields false success; reconciliation converges.
+- `SEAL-002`: full disk and power loss leave prior evidence intact.
+- `DB-001`: no known fixture string appears in clear on disk, including WAL, FTS, temporary files and logs.
+
+### Custody and export
+- `CUST-001`: intact chain validates; altered, removed or inserted event is located.
+- `CUST-002`: tail truncation and database rollback are detected with an external checkpoint.
+- `CUST-003`: broker refuses to sign a sequence lower than the last one.
+- `EXPORT-001`: export requires confirmation and reauthentication, and creates event and checkpoint.
+- `EXPORT-002`: `forensight-verify` accepts a valid package and rejects every tampered variant, on a machine without the product.
+- `REPORT-001`: report contains method, scope, free-text authorisation reference when present, item outcomes, interactions, clock offset, hashes, versions, limitations and custody.
+- `REPORT-002`: same input yields identical `report.json` bytes.
+
+### Device and acquisition
+- `DEVICE-001`: discovery never triggers acquisition.
+- `DEVICE-002`: unknown capability stays `UNKNOWN`.
+- `ACQ-001`: blocked without an approved plan or outside its scope; changed plan invalidates approval.
+- `ACQ-002`: expired, repeated or mismatched grant rejected.
+- `ACQ-003`: disconnect yields `PARTIAL` or `FAILED` with an outcome per item.
+- `ACQ-004`: every command sent to the device appears in `DEVICE_INTERACTION`.
+- `ACQ-005`: device and host hashes compared; mismatch quarantines the object.
+- `TIME-001`: clock offset recorded at start and end, preserved and presented; raw value never overwritten.
+
+### Processing and search
+- `PROC-001`: each artifact references exact source object, location, parser version and module hash.
+- `PROC-002`: parser crash, timeout or resource limit does not affect evidence or the app.
+- `PROC-003`: death of app or broker leaves no orphan worker.
+- `SQL-001`: live rows equal to official SQLite, with and without WAL; original hashes unchanged.
+- `SQL-002`: recovered rows always labelled; false rate measured on every fixture, including databases without deletions, UTF-16, 64 KiB pages and random data.
+- `SEARCH-001`: search and filters over content return source and origin label.
+- `TL-001`: timeline shows timezone source, precision and offset.
+
+### Operation
+- `OFFLINE-001`: complete workflow with network disabled; no egress and no listening TCP port.
+- `IPC-001`: malformed, oversized, out-of-order and wrong-version messages are rejected without state change.
+- `BACKUP-001`: case backup restores and verifies on another machine.
+- `INST-001`: install, upgrade, offline update with invalid signature rejected, uninstall preserves cases.
+- `I18N-001`: no untranslated user-facing text in pt-MZ.
+
+## 4. Device lab
+
+Inventory records manufacturer, exact model, chipset, OS build, patch level, lock and setup state, USB mode, provider version, expected and observed result, date and operator.
+
+**Initial target for 0.2:** 3 manufacturers × 2 Android versions, chosen from the client's list of most frequently seized models. Only synthetic data or consented devices.
+
+## 5. Parser validation
+
+- Golden fixtures: valid, truncated, malformed, oversized.
+- Ground truth from an independent implementation, for example official SQLite over copies.
+- Hostile inputs: at least 1 million mutated executions per release for each parser, plus coverage-guided fuzzing in CI.
+- Determinism: same input, module and configuration yield identical output, native and sandboxed.
+- Differential comparison with an established open tool on consented device data.
+- A negative control proves that each comparison can fail.
+
+## 6. Release gates
+
+Release is blocked by:
+- open critical or high exploitable vulnerability;
+- plaintext evidence on disk;
+- evidence mutation;
+- custody inconsistency or an undetected tampering case;
+- failure of `EXPORT-002`, `SEAL-001` or `KEY-002`;
+- unexpected network traffic or listening port;
+- sandbox escape or orphan worker;
+- a recovered record presented as live;
+- secret or evidence content in logs.
+
+## 7. Performance baselines
+
+Targets in `01-PRD.md`, section 8. Measure ingest, parsing, search, start-up, memory and encryption overhead on the minimum hardware. Publish hardware, OS, dataset, cache state and version with each result.
+
+Reference from spike 001: 60–80 MiB/s (warm cache) and 30 MiB of RAM on a synthetic 1 GiB database, 2 vCPU, Linux.
+
+## 8. Current status
+
+| Item | Status |
+|---|---|
+| Spike 001, Linux | 10 of 11 criteria pass |
+| Spike 001, real Windows (C10) | **Pending** |
+| Spike 002, ADB over USB | Not started |
+| Everything else in this document | Not implemented |

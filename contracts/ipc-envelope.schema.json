@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "forensight/ipc-envelope/1.0",
+  "title": "IPC envelope",
+  "oneOf": [
+    { "$ref": "#/$defs/request" },
+    { "$ref": "#/$defs/success" },
+    { "$ref": "#/$defs/failure" },
+    { "$ref": "#/$defs/event" }
+  ],
+  "$defs": {
+    "version": { "type": "string", "pattern": "^1\\.[0-9]+$" },
+    "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" },
+    "type": { "type": "string", "pattern": "^[a-z]+(\\.[a-z_]+)?$" },
+    "code": { "type": "string", "pattern": "^[A-Z][A-Z_]+$" },
+    "request": {
+      "type": "object",
+      "required": ["protocolVersion", "kind", "type", "requestId", "correlationId", "payload"],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/version" },
+        "kind": { "const": "request" },
+        "type": { "$ref": "#/$defs/type" },
+        "requestId": { "$ref": "#/$defs/uuid" },
+        "correlationId": { "$ref": "#/$defs/uuid" },
+        "payload": { "type": "object" }
+      },
+      "additionalProperties": false
+    },
+    "success": {
+      "type": "object",
+      "required": ["protocolVersion", "kind", "type", "requestId", "payload"],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/version" },
+        "kind": { "const": "response" },
+        "type": { "$ref": "#/$defs/type" },
+        "requestId": { "$ref": "#/$defs/uuid" },
+        "correlationId": { "$ref": "#/$defs/uuid" },
+        "payload": { "type": "object" }
+      },
+      "not": { "required": ["error"] }
+    },
+    "failure": {
+      "type": "object",
+      "required": ["protocolVersion", "kind", "type", "requestId", "error"],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/version" },
+        "kind": { "const": "response" },
+        "type": { "$ref": "#/$defs/type" },
+        "requestId": { "$ref": "#/$defs/uuid" },
+        "correlationId": { "$ref": "#/$defs/uuid" },
+        "error": {
+          "type": "object",
+          "required": ["code", "retryable"],
+          "properties": {
+            "code": { "$ref": "#/$defs/code" },
+            "retryable": { "type": "boolean" },
+            "detail": { "type": "string", "maxLength": 500 }
+          },
+          "additionalProperties": false
+        }
+      },
+      "not": { "required": ["payload"] }
+    },
+    "event": {
+      "type": "object",
+      "required": ["protocolVersion", "kind", "type", "correlationId", "sequence", "occurredAt", "payload"],
+      "properties": {
+        "protocolVersion": { "$ref": "#/$defs/version" },
+        "kind": { "const": "event" },
+        "type": { "$ref": "#/$defs/type" },
+        "correlationId": { "$ref": "#/$defs/uuid" },
+        "sequence": { "type": "integer", "minimum": 1 },
+        "occurredAt": { "type": "string", "pattern": "^[0-9-]{10}T[0-9:.]+Z$" },
+        "payload": { "type": "object" }
+      }
+    }
+  }
+}

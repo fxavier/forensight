@@ -1,0 +1,92 @@
+openapi: 3.1.0
+info:
+  title: Desktop Forensics Local Control API
+  version: 1.0.0
+  description: >
+    Logical API contract for the local control plane. In the standalone MVP,
+    operations are invoked through the Tauri host bridge; do not expose a
+    network listener unless a future ADR explicitly approves it.
+servers:
+  - url: http://127.0.0.1
+    description: Logical local endpoint only; not enabled by default.
+tags:
+  - name: status
+  - name: cases
+  - name: devices
+  - name: acquisition
+  - name: evidence
+paths:
+  /v1/status:
+    get:
+      tags: [status]
+      operationId: getStatus
+      responses:
+        "200":
+          description: Local service status
+  /v1/cases:
+    get:
+      tags: [cases]
+      operationId: listCases
+      responses:
+        "200":
+          description: Cases
+    post:
+      tags: [cases]
+      operationId: createCase
+      responses:
+        "201":
+          description: Case created
+  /v1/cases/{caseId}:
+    parameters:
+      - in: path
+        name: caseId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [cases]
+      operationId: getCase
+      responses:
+        "200": { description: Case }
+        "404": { description: Not found }
+  /v1/devices:
+    get:
+      tags: [devices]
+      operationId: discoverDevices
+      responses:
+        "200": { description: Devices and observed facts }
+  /v1/devices/{deviceId}/capabilities:
+    get:
+      tags: [devices]
+      operationId: getCapabilities
+      responses:
+        "200": { description: Capability report }
+  /v1/acquisitions:
+    post:
+      tags: [acquisition]
+      operationId: createAcquisitionPlan
+      responses:
+        "201": { description: Acquisition plan created }
+  /v1/acquisitions/{sessionId}/authorize:
+    post:
+      tags: [acquisition]
+      operationId: authorizeAcquisition
+      responses:
+        "200": { description: Acquisition authorized }
+  /v1/acquisitions/{sessionId}/start:
+    post:
+      tags: [acquisition]
+      operationId: startAcquisition
+      responses:
+        "202": { description: Acquisition accepted }
+  /v1/acquisitions/{sessionId}:
+    get:
+      tags: [acquisition]
+      operationId: getAcquisition
+      responses:
+        "200": { description: Session status and item outcomes }
+  /v1/evidence/{evidenceId}/verify:
+    post:
+      tags: [evidence]
+      operationId: verifyEvidence
+      responses:
+        "200": { description: Verification result }

@@ -1,0 +1,200 @@
+# Architecture Decision Records
+
+## ADR-001 — Desktop standalone, offline-first
+
+**Status:** Accepted  
+**Decision:** Product ships as a standalone desktop application; no cloud dependency.  
+**Context:** Evidence is sensitive and some laboratories operate air-gapped.  
+**Consequences:** Local lifecycle, backup, key recovery, updates and access control become product responsibilities. Enterprise server mode is not part of this baseline.
+
+## ADR-002 — Cross-platform targets
+
+**Status:** Accepted  
+**Decision:** Windows, macOS and Linux are product targets.  
+**Consequences:** Platform-specific USB, signing, packaging and secure-storage adapters are required. Release support is determined by an explicit OS/version/architecture matrix; “all OS” does not mean every distribution or hardware combination is guaranteed.
+**Amended 2026-12-23:** targets unchanged; certification order proposed in ADR-019.  
+
+## ADR-003 — Tauri 2 + React + TypeScript
+
+**Status:** Accepted  
+**Decision:** Tauri 2 shell with React/TypeScript UI.  
+**Rationale:** Native desktop integration with a web UI and Rust host.  
+**Consequences:** Strict Tauri capability allowlists, CSP, no arbitrary frontend filesystem access, and command-level authorization are mandatory.
+
+## ADR-004 — Hybrid backend: Java control plane + Rust device plane
+
+**Status:** Superseded by ADR-013 (2026-12-23)  
+**Decision:** Java 21/Spring Boot Modular Monolith owns case/workflow/business APIs; Rust owns USB, device providers, acquisition and evidence ingestion.  
+**Rationale:** Reuse mature Java application engineering while keeping hardware-facing and binary-intensive operations in Rust.  
+**Consequences:** Versioned IPC contract, process supervision, crash recovery and compatibility tests are required. Avoid duplicating domain rules in both languages.
+
+## ADR-005 — Local process IPC, no public network API
+
+**Status:** Accepted; Java references superseded by ADR-013  
+**Decision:** Tauri host supervises Java service; Java launches Rust workers. Use authenticated local IPC with versioned JSON-RPC/NDJSON over inherited stdin/stdout pipes for worker processes. Logs go to stderr. Do not expose a listening TCP port in the MVP.  
+**Rationale:** Reduces attack surface and port collision/CSRF risks.  
+**Consequences:** Protocol framing, request IDs, backpressure, cancellation, process death and stdout purity must be rigorously tested. If future external integrations require HTTP, add a separately reviewed loopback-only API.
+**Amended 2026-12-23:** processes are app, broker and workers (ADR-013, ADR-014). NDJSON between app and broker; length-prefixed binary frames between broker and workers. No HTTP contract is maintained. ADB transport in ADR-016.  
+
+## ADR-006 — SQLite metadata + encrypted filesystem vault
+
+**Status:** Accepted  
+**Decision:** SQLite is the local transactional metadata store; evidence is stored as immutable content-addressed objects in an encrypted vault.  
+**Rationale:** Zero external service dependency and standalone operation.  
+**Consequences:** Implement atomic writes, WAL policy, integrity checks, backup/restore and migration tests. Do not store large binary evidence as SQLite BLOBs.
+**Amended 2026-12-23:** one encrypted database per case plus `app.db`. Vault object names are random IDs, not content hashes: a hash in the name reveals known files without decryption, and deduplication across cases would prevent per-case cryptographic erasure.  
+
+## ADR-007 — Encryption strategy
+
+**Status:** Accepted  
+**Decision:** Prefer an OS-encrypted volume/container for evidence and application-managed envelope encryption for vault objects where feasible. Protect wrapping keys with OS key stores (DPAPI/CNG, macOS Keychain, Linux Secret Service); use AES-256-GCM with unique nonce per object/key.  
+**Consequences:** Define recovery and key-loss policy before production. Do not invent a universal cross-platform secure enclave abstraction. Do not claim encryption at rest if the key is stored beside ciphertext without OS protection.
+**Amended 2026-12-23:** application-managed encryption is mandatory, not "where feasible". Keys are hierarchical per case and wrapped per member. Objects use segmented AEAD (STREAM over AES-256-GCM). Recovery in ADR-015.  
+
+## ADR-008 — Android before iOS
+
+**Status:** Accepted  
+**Decision:** Implement Android authorized acquisition first; keep provider abstraction ready for iOS.  
+**Consequences:** iOS starts only after Android pipeline, evidence model and custody controls are stable. Pairing/backups/services are the initial supported scope.
+
+## ADR-009 — No bypass or exploit acquisition in MVP
+
+**Status:** Accepted  
+**Decision:** No lock bypass, exploit chain, stealth installation, privilege escalation or security-control circumvention.  
+**Rationale:** Safety, legality, reproducibility and scope control.  
+**Consequences:** Capability reporting must clearly state unsupported/permission denied/not available; never imply universal access.
+
+## ADR-010 — Immutable evidence and append-only custody
+
+**Status:** Accepted  
+**Decision:** Original acquired objects are immutable; every transfer, verification, processing action and export creates custody/audit records.  
+**Consequences:** Derived artefacts are separate objects linked to source evidence. Custody events are hash-chained and periodically signed.
+**Amended 2026-12-23:** chain per case with gapless sequence, RFC 8785 canonical JSON and mandatory external checkpoints. A chain without an external checkpoint does not detect removal of its last events.  
+
+## ADR-011 — Parsers are untrusted-code boundaries
+
+**Status:** Accepted  
+**Decision:** Parse imported/acquired data in isolated worker processes with resource limits and read-only access to originals.  
+**Consequences:** Parser manifests, version pinning, fuzzing, timeouts and crash containment are required.
+**Amended 2026-12-23:** parsers are WebAssembly modules in Wasmtime, without WASI, inside a separate process. Validated in spike 001.  
+
+## ADR-012 — No microservices / no Kubernetes
+
+**Status:** Accepted; Java references superseded by ADR-013  
+**Decision:** Java backend remains a Modular Monolith; Rust runtime and processing workers are local child processes, not independently deployed network services.  
+**Consequences:** Internal module boundaries and contracts are enforced in CI. Do not add Kafka, Redis, Kubernetes or a server database to standalone MVP without a documented ADR.
+**Amended 2026-12-23:** the backend is a modular Rust workspace. Module boundaries are crates and are enforced in CI.  
+
+## ADR-013 — Rust em todo o backend local
+
+**Status:** Accepted (2026-12-23). O fecho da arquitetura depende de C10 em Windows real.
+**Decisor:** Xavier Francisco Nhagumbe
+**Substitui:** ADR-004. Altera as referências a Java nos ADR-005 e ADR-012.
+
+**Contexto.** O ADR-004 dividia o backend entre Java (domínio) e Rust (dispositivo e evidência). O primeiro cliente é a polícia, em Moçambique. O produto é uma aplicação desktop offline que lê ficheiros controlados pelo investigado.
+
+**Decisão.** Todo o backend local é escrito em Rust: domínio, custódia, vault, aquisição e parsing. A interface mantém-se em Tauri + React. Não há JVM. Python fica fora do MVP. Regras associadas:
+- `forbid(unsafe_code)` por omissão. `unsafe` só em crates de fronteira com o SO, com justificação por bloco.
+- Parsers de dados adquiridos correm em WebAssembly (Wasmtime, linha LTS), sem WASI, com limites de memória, instruções e tempo.
+- O domínio não depende de Tauri, SQLite nem USB, para poder ser testado e, se necessário, reescrito isoladamente.
+
+**Razões.**
+1. Controlo de memória previsível, acesso de baixo nível e parsing seguro de binários, sem GC nem JNI/FFM.
+2. Um só runtime: desaparecem o IPC entre Java e Rust, a supervisão da JVM e a sua distribuição assinada por plataforma.
+3. Chaves e custódia ficam num só modelo de processos, com menor superfície de ataque.
+
+**Precisões, para não justificar a decisão com o que ela não dá.**
+- Na opção Java, o parsing também seria em Rust. O que esta decisão muda de facto é o domínio e a eliminação de um runtime: pesa sobretudo a razão 2.
+- Continua a haver FFI para USB, keystore do SO e SQLite cifrado. Deixa de haver a da JVM.
+- Rust seguro não evita erros de lógica nem negação de serviço. O spike encontrou ambos.
+
+**Alternativa rejeitada: control plane em Java + Spring Boot, com Rust para dispositivo e evidência.**
+- A favor: domínio na stack em que a equipa tem mais experiência; ecossistema maduro para migrações, relatórios e assinatura de documentos.
+- Contra: dois runtimes, contrato IPC interno versionado, instalador maior, arranque mais lento e benefício reduzido do Spring numa aplicação sem HTTP.
+- Não foi medida: foi rejeitada por decisão, sem spike comparativo.
+
+**Evidência.** Spike 001, `spikes/001-sqlite-wal-hostil/`. Critérios congelados antes do código, SHA-256 `bafad1aab8c92bdb49b1f380f1a0c3d98a7dd8e78c57061c3698d6f5ff75bf07`. Resultado: **aprovado com pendentes**.
+- 79 321 linhas iguais às do SQLite oficial, em 49 bases, com WAL.
+- 2,03 milhões de entradas mutadas sem falhas, com a versão corrigida.
+- 1 GiB lido do vault cifrado, na sandbox, a 60–80 MiB/s com 30 MiB de RAM.
+- Pendente: Windows real. Os testes passam em Wine.
+
+O spike valida a viabilidade do Rust no caso mais arriscado. Não demonstra que o Rust é melhor do que o Java para o domínio.
+
+**Consequências.**
+- O domínio (casos, permissões, relatórios) passa a ser escrito fora da stack principal da equipa. É o maior custo e o principal risco de prazo.
+- Spring Modulith, Flyway e Spring Security deixam de estar disponíveis: fronteiras de módulos por crates, migrações e autorização passam a ser responsabilidade do projeto.
+- O PRD, C4, ERD, monorepo, contratos, segurança, plano de testes e backlog foram atualizados na baseline 2.0.
+
+**Condições que reabrem a decisão.** Basta uma. Só reabrem o **control plane**; vault, aquisição e parsers ficam em Rust em qualquer caso.
+1. **Windows:** a C10 falha em Windows real por causa da stack Rust e não há correção em 10 dias úteis.
+2. **Prazo:** a fatia 0.1 ultrapassa 1,5× a estimativa registada antes de começar, e mais de metade do desvio está em código de domínio.
+3. **Ecossistema:** um requisito obrigatório do cliente, como assinatura qualificada de relatórios, não tem biblioteca Rust mantida nem pode ser isolado num processo auxiliar.
+4. **Natureza do produto:** passa a existir um servidor central multiutilizador, o que também revê o ADR-001.
+5. **Continuidade:** à data da 1.0 não há uma segunda pessoa capaz de rever e manter o código Rust.
+
+Não reabrem a decisão: preferência pessoal, comparações genéricas de desempenho ou uma biblioteca Java mais cómoda.
+
+**Revisão:** no fim da fatia 0.1, com as condições 1 a 3 verificadas por escrito.
+
+## ADR-014 — Processos: aplicação, broker e workers
+
+**Status:** Accepted (2026-12-23)
+
+**Contexto.** A baseline não dizia quem detinha as chaves do vault nem como chegavam a quem lê e escreve.
+**Decisão.** O núcleo de domínio corre no processo da aplicação Tauri, em crates sem dependência de Tauri. Um broker separado é o único com chaves do vault e acesso aos ficheiros. Aquisição e parsing correm em processos próprios, sem chaves.
+**Alternativas.** Tudo num processo: mais simples, mas um defeito na webview ou num parser alcança as chaves. Domínio num terceiro processo: mais isolamento, à custa de mais um protocolo e ciclo de vida, sem ameaça que o justifique agora.
+**Consequências.** Um protocolo interno a manter e testar. Não protege contra malware na mesma conta do SO.
+
+## ADR-015 — Recuperação de chaves
+
+**Status:** Accepted (2026-12-23)
+
+**Contexto.** Perder o perfil do SO ou a máquina significaria perder a evidência.
+**Decisão.** Cada chave de caso é também cifrada para uma chave pública de recuperação. A privada é gerada no bootstrap, sai da máquina e tem de ser testada antes do primeiro caso.
+**Alternativas.** Só keystore do SO: perda definitiva. Partilha M-de-N: melhor separação de poderes, com mais complexidade operacional; fica para evolução.
+**Consequências.** Quem detém a chave de recuperação consegue ler todos os casos. O cliente tem de nomear o responsável e guardá-la fisicamente.
+
+## ADR-016 — Transporte ADB
+
+**Status:** Accepted (2026-12-23), condicionado ao spike 002
+
+**Contexto.** O servidor `adb` oficial escuta na porta TCP 5037, o que contradiz o ADR-005 e permite a outros processos locais comandar o dispositivo.
+**Decisão.** Falar ADB diretamente por USB em Rust, avaliando a crate [`adb_client`](https://github.com/cocool97/adb_client).
+**Alternativa.** Binário oficial com exceção documentada à regra de portas, se o spike falhar em drivers Windows ou fabricantes relevantes.
+**Consequências.** O produto assume a compatibilidade do protocolo. A chave ADB é própria e guardada pelo broker.
+
+## ADR-017 — Agente Android visível
+
+**Status:** Accepted (2026-12-23): não incluir no MVP
+
+**Contexto.** Uma aplicação instalada com consentimento e removida no fim aumentaria o acesso a SMS, chamadas e contactos. O ADR-009 só proíbe instalação furtiva.
+**Decisão.** Não incluir na 0.2. Decidir com dados do laboratório sobre o que o ADB consegue sem agente.
+**Razões.** Altera o dispositivo e aumenta o âmbito do MVP.
+
+## ADR-018 — Modelo temporal
+
+**Status:** Accepted (2026-12-23)
+
+**Contexto.** A timeline depende do relógio do dispositivo, que pode estar errado ou ter sido alterado.
+**Decisão.** Registar hora do dispositivo e da workstation no início e no fim da sessão, com incerteza. Cada artefacto guarda valor bruto, UTC calculado, origem do timezone e precisão. A correção é uma opção de visualização, sempre assinalada.
+**Consequências.** Sem dispositivo ligado, como numa importação, o desvio é desconhecido e é apresentado como tal.
+
+## ADR-019 — Plataforma certificada inicial
+
+**Status:** Proposed (2026-12-23). Pendente de confirmação do cliente
+
+**Contexto.** Certificar três sistemas em paralelo multiplica drivers, assinatura, keystore e laboratório.
+**Proposta.** Certificar apenas Windows 10/11 x64 até à 0.3. macOS e Linux compilam na CI desde o início e são certificados na 0.4.
+**Pressuposto a confirmar.** O cliente usa workstations Windows.
+
+## ADR-020 — O sistema não aplica leis
+
+**Status:** Accepted (2026-12-23)
+**Decisor:** Xavier Francisco Nhagumbe
+
+**Contexto.** A baseline 2.0 propunha bases legais tipificadas, prazos, apreciação judicial e um perfil de jurisdição versionado.
+**Decisão.** O ForenSight limita-se a extrair dados, analisá-los e criar relatórios. Interpretar e aplicar a lei cabe às pessoas. O sistema não valida autorizações, não controla prazos e não bloqueia ações por motivos legais.
+**Mantém-se,** por razões técnicas: operador identificado, plano aprovado, custódia, integridade e registo opcional, em texto livre, da finalidade e da referência da autorização.
+**Alternativa rejeitada.** Perfil de jurisdição com regras e prazos: acoplava o produto a leis locais em mudança e aumentava o âmbito do MVP.
+**Consequências.** Produto mais simples e independente do país. O cumprimento legal depende inteiramente do procedimento do cliente: o sistema não avisa quando um prazo ou uma formalidade falha. O ADR-009 mantém-se: não há bypass nem exploits.

@@ -1,0 +1,28 @@
+{
+  "manifestVersion": "2.0",
+  "evidenceObjectId": "4f0c2b7e-3f1a-4c55-9d0e-0a1b2c3d4e5f",
+  "caseId": "0194f2c0-7a8a-7b00-a000-000000000005",
+  "sessionId": "0194f2c0-7a8a-7b00-a000-000000000003",
+  "source": {
+    "type": "ACQUISITION",
+    "path": "/sdcard/DCIM/Camera/IMG_0001.jpg",
+    "providerId": "android.adb.usb",
+    "providerVersion": "0.2.0",
+    "deviceRef": "device-local-ref",
+    "planItemId": "0194f2c0-7a8a-7b00-a000-0000000000b1"
+  },
+  "object": {
+    "sizeBytes": 123456,
+    "mediaType": "image/jpeg",
+    "hash": { "algorithm": "SHA-256", "value": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08" },
+    "hashOrigin": "DEVICE_AND_HOST"
+  },
+  "acquisition": {
+    "startedAt": "2026-12-23T09:00:00Z",
+    "finishedAt": "2026-12-23T09:02:00Z",
+    "outcome": "ACQUIRED",
+    "limitations": [],
+    "planHash": "sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+  },
+  "software": { "productVersion": "0.2.0", "runtimeVersion": "0.2.0" }
+}

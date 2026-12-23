@@ -1,0 +1,14 @@
+[package]
+name = "vault"
+version = "0.0.1"
+edition = "2024"
+publish = false
+
+[dependencies]
+sqlite-evidence = { path = "../sqlite-evidence" }
+aes-gcm = "0.11"
+aead-stream = { version = "0.6", features = ["alloc"] }
+hkdf = "0.13"
+sha2 = "0.11"
+getrandom = "0.4"
+zeroize = "1"
