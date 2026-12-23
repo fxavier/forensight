@@ -2,17 +2,40 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { StatusView } from "./App";
+import type { AppStatus } from "./generated";
+import type { Run } from "./session";
+
+const run: Run = () => Promise.resolve(null);
+
+function view(status: Partial<AppStatus>) {
+  const loaded: AppStatus = {
+    version: "9.8.7",
+    broker: "active",
+    storage: "ready",
+    session: null,
+    ...status,
+  };
+  return renderToStaticMarkup(
+    <StatusView state={{ kind: "loaded", status: loaded }} run={run} />,
+  );
+}
+
+const inputs = (html: string) => html.match(/<input [^>]*>/g) ?? [];
+
+const attribute = (tag: string, name: string) =>
+  new RegExp(` ${name}="([^"]*)"`).exec(tag)?.[1] ?? "";
+
+/** Cada campo tem de ter uma etiqueta ligada a ele. */
+function labels(html: string) {
+  return inputs(html).map((input) => {
+    expect(html).toContain(`<label for="${attribute(input, "id")}">`);
+    return attribute(input, "name");
+  });
+}
 
 describe("StatusView", () => {
   it("shows the product version once loaded", () => {
-    const html = renderToStaticMarkup(
-      <StatusView 
-        state={{
-          kind: "loaded",
-          status: { version: "9.8.7", broker: "active" },
-        }}
-      />,
-    );
+    const html = view({});
 
     expect(html).toMatch(/<main[ >]/);
     expect(html).toMatch(/<h1[^>]*>ForenSight<\/h1>/);
@@ -24,31 +47,81 @@ describe("StatusView", () => {
     ["active", "ativo"],
     ["unavailable", "indisponível"],
   ] as const)("announces the broker as %s", (broker, text) => {
-    const html = renderToStaticMarkup(
-      <StatusView
-        state={{ kind: "loaded", status: { version: "9.8.7", broker } }}
-      />,
-    );
-
-    expect(html).toMatch(
+    expect(view({ broker })).toMatch(
       new RegExp(`role="status"[^>]*>Serviço de evidência: ${text}`),
     );
   });
 
   it("says that it is loading", () => {
     const html = renderToStaticMarkup(
-      <StatusView state={{ kind: "loading" }} />,
+      <StatusView state={{ kind: "loading" }} run={run} />,
     );
 
     expect(html).toContain("A carregar a versão…");
   });
 
   it("announces the failure instead of a version", () => {
-    const html = renderToStaticMarkup(<StatusView state={{ kind: "error" }} />);
+    const html = renderToStaticMarkup(
+      <StatusView state={{ kind: "error" }} run={run} />,
+    );
 
     expect(html).toMatch(
       /role="alert"[^>]*>Não foi possível obter a versão da aplicação\./,
     );
     expect(html).not.toContain("Versão ");
+  });
+
+  it("asks for the first administrator, without suggesting credentials", () => {
+    const html = view({ storage: "setupRequired" });
+
+    expect(html).toContain("Criar a conta de administrador");
+    expect(labels(html)).toEqual([
+      "displayName",
+      "username",
+      "password",
+      "confirmation",
+    ]);
+    expect(html).not.toMatch(/value=|placeholder=/);
+    expect(html).toMatch(/<button type="submit"/);
+  });
+
+  it("asks who is entering", () => {
+    const html = view({});
+
+    expect(labels(html)).toEqual(["username", "password"]);
+    const [username = "", password = ""] = inputs(html);
+    expect(username).toMatch(/autofocus/i);
+    expect(attribute(password, "type")).toBe("password");
+  });
+
+  it("asks only for the password of a locked session", () => {
+    const html = view({ session: { displayName: "Ana Sitoe", locked: true } });
+
+    expect(html).toContain("A sessão de Ana Sitoe está bloqueada");
+    expect(labels(html)).toEqual(["password"]);
+    expect(html).toContain("Terminar sessão");
+    expect(html).not.toContain(">Bloquear<");
+  });
+
+  it("lets an active session be locked or ended", () => {
+    const html = view({ session: { displayName: "Ana Sitoe", locked: false } });
+
+    expect(html).toContain("Sessão de Ana Sitoe");
+    expect(html).toContain(">Bloquear<");
+    expect(html).toContain(">Terminar sessão<");
+    expect(labels(html)).toEqual([]);
+  });
+
+  it.each([
+    ["inUse", "já está aberta"],
+    ["keyUnavailable", "não entregou a chave"],
+    ["unreadable", "danificada"],
+    ["newer", "versão mais recente"],
+    ["unavailable", "Não foi possível usar a base de dados"],
+  ] as const)("explains %s and offers no form", (storage, text) => {
+    const html = view({ storage });
+
+    expect(html).toMatch(new RegExp(`role="alert"[^>]*>[^<]*${text}`));
+    expect(labels(html)).toEqual([]);
   });
 });

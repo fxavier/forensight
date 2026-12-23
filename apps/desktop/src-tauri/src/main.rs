@@ -6,12 +6,44 @@
 
 use std::{env, io, path::PathBuf};
 
-use app_services::{Broker, Command, Dispatcher, Reply, Timeouts};
+use app_services::{
+    BootstrapInput, Broker, Command, CommandError, Dispatcher, LoginInput, ReauthenticateInput,
+    Reply, Timeouts,
+};
 use tauri::{Manager, RunEvent, State};
 
+type Answer = Result<Reply, CommandError>;
+
 #[tauri::command]
-fn get_app_status(dispatcher: State<'_, Dispatcher>) -> Reply {
+fn get_app_status(dispatcher: State<'_, Dispatcher>) -> Answer {
     dispatcher.dispatch(Command::GetAppStatus)
+}
+
+// Os restantes esperam pelo broker: `async` tira-os da thread que desenha a janela.
+
+#[tauri::command(async)]
+fn bootstrap(dispatcher: State<'_, Dispatcher>, input: BootstrapInput) -> Answer {
+    dispatcher.dispatch(Command::Bootstrap(input))
+}
+
+#[tauri::command(async)]
+fn login(dispatcher: State<'_, Dispatcher>, input: LoginInput) -> Answer {
+    dispatcher.dispatch(Command::Login(input))
+}
+
+#[tauri::command(async)]
+fn logout(dispatcher: State<'_, Dispatcher>) -> Answer {
+    dispatcher.dispatch(Command::Logout)
+}
+
+#[tauri::command(async)]
+fn lock(dispatcher: State<'_, Dispatcher>) -> Answer {
+    dispatcher.dispatch(Command::Lock)
+}
+
+#[tauri::command(async)]
+fn reauthenticate(dispatcher: State<'_, Dispatcher>, input: ReauthenticateInput) -> Answer {
+    dispatcher.dispatch(Command::Reauthenticate(input))
 }
 
 /// O broker está na pasta da aplicação. A DF-001.2 passa a confirmá-lo contra o manifesto assinado.
@@ -25,17 +57,26 @@ fn context() -> tauri::Context {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let app = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            get_app_status,
+            bootstrap,
+            login,
+            logout,
+            lock,
+            reauthenticate
+        ])
+        .build(context())?;
+    // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
+    let folder = app.path().app_local_data_dir()?;
     let broker = Broker::start(runtime_path()?, Timeouts::default())?;
-    tauri::Builder::default()
-        .manage(Dispatcher::new(broker))
-        .invoke_handler(tauri::generate_handler![get_app_status])
-        .build(context())?
-        .run(|app, event| {
-            // O Tauri termina o processo sem largar o estado: um broker preso ficaria órfão.
-            if matches!(event, RunEvent::Exit) {
-                app.state::<Dispatcher>().shutdown();
-            }
-        });
+    app.manage(Dispatcher::new(broker, folder)?);
+    app.run(|app, event| {
+        // O Tauri termina o processo sem largar o estado: um broker preso ficaria órfão.
+        if matches!(event, RunEvent::Exit) {
+            app.state::<Dispatcher>().shutdown();
+        }
+    });
     Ok(())
 }
 
@@ -48,7 +89,7 @@ mod tests {
     use super::context;
 
     #[test]
-    fn the_window_can_only_read_the_app_status() {
+    fn the_window_can_only_run_the_listed_commands() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities");
         let files: Vec<_> = std::fs::read_dir(dir)
             .unwrap()
@@ -66,7 +107,17 @@ mod tests {
             .map(|permission| permission.identifier().get())
             .collect();
 
-        assert_eq!(granted, ["allow-get-app-status"]);
+        assert_eq!(
+            granted,
+            [
+                "allow-get-app-status",
+                "allow-bootstrap",
+                "allow-login",
+                "allow-logout",
+                "allow-lock",
+                "allow-reauthenticate"
+            ]
+        );
         assert_eq!(capability.windows, ["main"]);
         assert!(capability.webviews.is_empty());
         assert!(capability.remote.is_none());

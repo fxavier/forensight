@@ -1,8 +1,15 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import type { AppStatus } from "./generated";
 import { messages } from "./messages";
+import {
+  BootstrapForm,
+  LoginForm,
+  type Run,
+  run as runCommand,
+  SessionView,
+} from "./session";
 
 const POLL_INTERVAL_MS = 2000;
 
@@ -11,15 +18,32 @@ type StatusState =
   | { kind: "loaded"; status: AppStatus }
   | { kind: "error" };
 
-export function StatusView({ state }: { state: StatusState }) {
+function Screen({ status, run }: { status: AppStatus; run: Run }) {
+  if (status.session) return <SessionView session={status.session} run={run} />;
+  switch (status.storage) {
+    case "starting":
+      return <p role="status">{messages.storageStarting}</p>;
+    case "setupRequired":
+      return <BootstrapForm run={run} />;
+    case "ready":
+      return <LoginForm run={run} />;
+    default:
+      return <p role="alert">{messages.storage[status.storage]}</p>;
+  }
+}
+
+export function StatusView({ state, run }: { state: StatusState; run: Run }) {
   return (
     <main>
       <h1>{messages.productName}</h1>
       {state.kind === "loading" && <p role="status">{messages.loading}</p>}
       {state.kind === "loaded" && (
         <>
-          <p>{messages.version(state.status.version)}</p>
-          <p role="status">{messages.broker[state.status.broker]}</p>
+          <Screen status={state.status} run={run} />
+          <footer>
+            <p>{messages.version(state.status.version)}</p>
+            <p role="status">{messages.broker[state.status.broker]}</p>
+          </footer>
         </>
       )}
       {state.kind === "error" && <p role="alert">{messages.statusError}</p>}
@@ -30,9 +54,8 @@ export function StatusView({ state }: { state: StatusState }) {
 export function App() {
   const [state, setState] = useState<StatusState>({ kind: "loading" });
 
-  // Consulta em vez de eventos: a janela mantém a permissão para um só comando.
-  useEffect(() => {
-    const refresh = () => {
+  const refresh = useCallback(
+    () =>
       invoke<AppStatus>("get_app_status").then(
         (status) => {
           setState({ kind: "loaded", status });
@@ -41,14 +64,27 @@ export function App() {
           console.error("get_app_status", error);
           setState({ kind: "error" });
         },
-      );
-    };
-    refresh();
-    const timer = setInterval(refresh, POLL_INTERVAL_MS);
+      ),
+    [],
+  );
+
+  // Consulta em vez de eventos: a janela só tem permissão para os comandos.
+  useEffect(() => {
+    void refresh();
+    const timer = setInterval(() => {
+      void refresh();
+    }, POLL_INTERVAL_MS);
     return () => {
       clearInterval(timer);
     };
-  }, []);
+  }, [refresh]);
 
-  return <StatusView state={state} />;
+  const run: Run = async (command, input) => {
+    const failure = await runCommand(command, input);
+    // O ecrã muda já, sem esperar pela próxima consulta.
+    await refresh();
+    return failure;
+  };
+
+  return <StatusView state={state} run={run} />;
 }
