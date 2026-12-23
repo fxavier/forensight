@@ -6,14 +6,15 @@ ForenSight is an offline desktop platform for authorised acquisition and forensi
 
 ## Current state
 
-**Documentation only (baseline 2.1); there is no application code, `Cargo.toml` or `package.json` yet.** `docs/05-MONOREPO.md` describes the target layout, not what exists. When DF-001 lands, add the real build, lint and test commands (including a single test) here.
+**Documentation plus a disposable spike (baseline 2.1); there is no application code yet.** The only Cargo workspace is in `spikes/001-sqlite-wal-hostil/`. `docs/05-MONOREPO.md` describes the target layout, not what exists. When DF-001 lands, add the real build, lint and test commands (including a single test) here.
 
 Gates before DF-001 (see `backlog/README.md`):
-- Spike 001 criterion C10 must pass on real Windows; Wine does not count. The spike's code and its `testar-windows.ps1` are referenced but are not in this folder.
-- ADR-014 to ADR-019 are still *Proposed* (process split, key recovery, ADB transport, Android agent, time model, certified platform). Other docs already assume them, sometimes marked †. Do not treat them as settled.
+- Spike 001 criterion C10 must pass on real Windows; Wine does not count. `.github/workflows/spike-001.yml` runs `testar-windows.ps1` on a GitHub Windows Server runner. That can close the spike but does not certify the product: installer, USB and DPAPI still need Windows 10/11. Current status is in `spikes/001-sqlite-wal-hostil/RESULTADOS.md`.
+- ADR-014 to ADR-018 are *Accepted* (process split, key recovery, ADB transport, no Android agent in the MVP, time model). ADR-016 is conditional on spike 002.
+- ADR-019 (Windows x64 as the first certified platform) is still *Proposed*, pending client confirmation. Items marked † in `docs/02-C4.md` are the pending ones; do not treat them as settled.
 - The estimate for slice 0.1 must be recorded (ADR-013, condition 2).
 
-**Git:** unless this folder has since been given its own repository, the enclosing repo is the user's home directory and its `origin` is an unrelated project. Check `git rev-parse --show-toplevel` before any git operation.
+**Git:** this folder has its own repository (`fxavier/forensight`). The user's home directory is also a repository, with an unrelated `origin`: if `.git` is ever missing here, git would silently use that one. Check that `git rev-parse --show-toplevel` ends in `/forenSight` before any git operation.
 
 ## Commands
 
@@ -23,6 +24,16 @@ Validate the contracts:
 uvx check-jsonschema --check-metaschema contracts/*.schema.json
 uvx check-jsonschema --schemafile contracts/evidence-manifest.schema.json contracts/examples/evidence-manifest.json
 ```
+
+Spike 001, from `spikes/001-sqlite-wal-hostil/` (needs rustup and Python 3):
+
+```bash
+./testar.sh                                                   # everything; fuzzing prints nothing for minutes
+FUZZ_NATIVO=50000 FUZZ_SANDBOX=2000 ./testar.sh               # quick pass
+cargo test --release -p vault --lib every_tamper_is_detected  # single test
+```
+
+`testar.sh` generates the fixtures and builds the WASM guest, so run it once before any single `runner` test.
 
 ## Architecture
 
@@ -74,7 +85,7 @@ Rules that span several documents:
 ## Technology
 - Language: Rust
 - Package manager: Cargo
-- Toolchain: stable
+- Toolchain: stable, pinned in rust-toolchain.toml
 - Edition: 2024
 
 ## Architecture
