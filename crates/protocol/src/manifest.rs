@@ -14,7 +14,11 @@ pub struct EvidenceManifest {
     pub evidence_object_id: Id,
     pub case_id: Id,
     pub session_id: Id,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::values::not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(test, schemars(with = "Id"))]
     pub object_group_id: Option<Id>,
     pub source: Source,
@@ -42,16 +46,32 @@ pub enum ManifestVersion {
 pub enum Source {
     Import {
         path: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "crate::values::not_null",
+            skip_serializing_if = "Option::is_none"
+        )]
         #[cfg_attr(test, schemars(with = "String"))]
         provider_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "crate::values::not_null",
+            skip_serializing_if = "Option::is_none"
+        )]
         #[cfg_attr(test, schemars(with = "String"))]
         provider_version: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "crate::values::not_null",
+            skip_serializing_if = "Option::is_none"
+        )]
         #[cfg_attr(test, schemars(with = "String"))]
         device_ref: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(
+            default,
+            deserialize_with = "crate::values::not_null",
+            skip_serializing_if = "Option::is_none"
+        )]
         #[cfg_attr(test, schemars(with = "Id"))]
         plan_item_id: Option<Id>,
     },
@@ -69,7 +89,11 @@ pub enum Source {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct SealedObject {
     pub size_bytes: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::values::not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(test, schemars(with = "String"))]
     pub media_type: Option<String>,
     pub hash: ObjectHash,
@@ -108,7 +132,11 @@ pub struct Acquisition {
     pub finished_at: Timestamp,
     pub outcome: AcquisitionOutcome,
     pub limitations: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::values::not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(test, schemars(with = "String"))]
     pub authorization_reference: Option<String>,
     pub plan_hash: Sha256,

@@ -37,6 +37,17 @@ impl Dispatcher {
         Self { broker }
     }
 
+    /// Broker que serve os comandos, para diagnóstico.
+    #[must_use]
+    pub fn broker(&self) -> &Broker {
+        &self.broker
+    }
+
+    /// Termina o broker. A chamar ao fechar a aplicação.
+    pub fn shutdown(&self) {
+        self.broker.shutdown();
+    }
+
     #[must_use]
     pub fn dispatch(&self, command: Command) -> Reply {
         match command {

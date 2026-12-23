@@ -59,7 +59,7 @@ Lifecycle:
 
 **Backpressure:** each stream has a window of 64 unacknowledged events; the sender blocks when it is full. The receiver answers with `ack`, which confirms every event of that `correlationId` up to `sequence`. Heartbeats need no `ack` and do not count. Progress events may be coalesced, outcomes may not.
 
-**Idempotency:** repeating a `requestId` with the same content returns the original response; with other content it is a protocol violation. The broker remembers the last 256 responses. Responses with secrets, such as `vault.unlock`, must not be kept there; DF-005.1 decides how they are handled.
+**Idempotency:** repeating a `requestId` with the same content returns the original response; with other content it is a protocol violation. The broker remembers the last 256 responses, up to 8 MiB in total. Responses with secrets, such as `vault.unlock`, must not be kept there; DF-005.1 decides how they are handled.
 
 ## 4. Execution grant
 

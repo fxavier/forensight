@@ -115,6 +115,10 @@ fn malformed_messages_are_rejected() {
                 json!({"code": "INTERNAL_ERROR", "retryable": false}),
             ),
         ),
+        (
+            "null correlation",
+            with(response(), "correlationId", Value::Null),
+        ),
         ("sequence zero", event(0)),
         (
             "local time",
@@ -131,6 +135,10 @@ fn malformed_messages_are_rejected() {
     let mut neither = response();
     neither.as_object_mut().unwrap().remove("payload");
     assert_eq!(decode(&neither), Err(DecodeError::Malformed));
+    let mut not_utf8 = serde_json::to_vec(&with(event(1), "extra", json!("?"))).unwrap();
+    let position = not_utf8.iter().position(|byte| *byte == b'?').unwrap();
+    not_utf8[position] = 0xff;
+    assert_eq!(Message::decode(&not_utf8), Err(DecodeError::Malformed));
     let twice = br#"{"protocolVersion":"1.0","protocolVersion":"1.0","kind":"ack"}"#;
     assert_eq!(Message::decode(twice), Err(DecodeError::Malformed));
 }
@@ -271,7 +279,7 @@ fn a_repeated_request_gets_the_original_response() {
     assert_eq!(cache.lookup(&first), Lookup::New);
 
     let answer = first.respond(Outcome::Payload(Payload::new()));
-    cache.store(first.clone(), answer.clone());
+    cache.store(&first, answer.clone());
     assert_eq!(cache.lookup(&first), Lookup::Repeated(answer));
 
     let changed = decode_request(&with(request(), "payload", json!({"other": true})));
@@ -288,16 +296,39 @@ fn the_cache_forgets_only_the_oldest_response() {
         })
         .collect();
     for request in &requests {
-        cache.store(
-            request.clone(),
-            request.respond(Outcome::Payload(Payload::new())),
-        );
+        cache.store(request, request.respond(Outcome::Payload(Payload::new())));
     }
     let found: Vec<_> = requests
         .iter()
         .map(|r| cache.lookup(r) != Lookup::New)
         .collect();
     assert_eq!(found, [false, true, true]);
+}
+
+#[test]
+fn the_cache_is_limited_in_bytes() {
+    let mut cache = ResponseCache::new(256);
+    let text = "a".repeat(MAX_MESSAGE / 2);
+    let requests: Vec<_> = (0..32)
+        .map(|_| Request {
+            request_id: Id::random(),
+            ..decode_request(&request())
+        })
+        .collect();
+    for request in &requests {
+        let Value::Object(payload) = json!({ "text": text }) else {
+            unreachable!()
+        };
+        cache.store(request, request.respond(Outcome::Payload(payload)));
+    }
+    let kept = requests
+        .iter()
+        .filter(|r| cache.lookup(r) != Lookup::New)
+        .count();
+    assert_eq!(
+        kept, 15,
+        "8 MiB hold fifteen responses of just over 512 KiB"
+    );
 }
 
 /// Mensagem válida com um campo trocado por um valor qualquer.

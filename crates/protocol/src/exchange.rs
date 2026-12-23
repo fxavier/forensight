@@ -7,8 +7,11 @@ use std::{
     sync::{Condvar, Mutex, MutexGuard, PoisonError},
 };
 
+use sha2::{Digest as _, Sha256};
+
 use crate::{
     envelope::{Event, Request, Response},
+    framing::MAX_MESSAGE,
     values::Id,
 };
 
@@ -113,22 +116,37 @@ pub enum Lookup {
     Conflict,
 }
 
+/// Bytes de respostas que a [`ResponseCache`] guarda, no total.
+const CACHED_BYTES: usize = 8 * MAX_MESSAGE;
+
+type Digest = [u8; 32];
+
+#[derive(Debug)]
+struct Remembered {
+    request: Digest,
+    response: Response,
+    size: usize,
+}
+
 /// Últimas respostas dadas, para que repetir um pedido não o execute outra vez.
 ///
-/// Guarda pedidos e respostas por inteiro. **Não usar com segredos:** `vault.unlock` precisa de
-/// outra solução, a decidir na DF-005.1.
+/// Do pedido só fica o hash; a resposta fica por inteiro. **Não usar com segredos:** `vault.unlock`
+/// precisa de outra solução, a decidir na DF-005.1.
 #[derive(Debug)]
 pub struct ResponseCache {
     capacity: usize,
-    entries: HashMap<Id, (Request, Response)>,
+    bytes: usize,
+    entries: HashMap<Id, Remembered>,
     order: VecDeque<Id>,
 }
 
 impl ResponseCache {
+    /// Guarda até `capacity` respostas, e nunca mais de 8 MiB.
     #[must_use]
     pub fn new(capacity: usize) -> Self {
         Self {
             capacity,
+            bytes: 0,
             entries: HashMap::new(),
             order: VecDeque::new(),
         }
@@ -138,21 +156,47 @@ impl ResponseCache {
     pub fn lookup(&self, request: &Request) -> Lookup {
         match self.entries.get(&request.request_id) {
             None => Lookup::New,
-            Some((original, response)) if original == request => Lookup::Repeated(response.clone()),
+            Some(known) if digest(request) == Some(known.request) => {
+                Lookup::Repeated(known.response.clone())
+            }
             Some(_) => Lookup::Conflict,
         }
     }
 
-    /// Guarda a resposta de um pedido novo e esquece a mais antiga, se não couber.
-    pub fn store(&mut self, request: Request, response: Response) {
+    /// Guarda a resposta de um pedido novo e esquece as mais antigas, se não couber.
+    pub fn store(&mut self, request: &Request, response: Response) {
         let id = request.request_id;
-        if self.entries.insert(id, (request, response)).is_none() {
-            self.order.push_back(id);
+        let (Some(request), Ok(encoded)) = (digest(request), serde_json::to_vec(&response)) else {
+            return;
+        };
+        if self.entries.contains_key(&id) {
+            return;
         }
-        while self.order.len() > self.capacity {
-            if let Some(oldest) = self.order.pop_front() {
-                self.entries.remove(&oldest);
+        let size = encoded.len();
+        self.entries.insert(
+            id,
+            Remembered {
+                request,
+                response,
+                size,
+            },
+        );
+        self.order.push_back(id);
+        self.bytes += size;
+        while self.order.len() > self.capacity || self.bytes > CACHED_BYTES {
+            let Some(oldest) = self.order.pop_front() else {
+                return;
+            };
+            if let Some(forgotten) = self.entries.remove(&oldest) {
+                self.bytes -= forgotten.size;
             }
         }
     }
+}
+
+/// `None` não acontece: um pedido é sempre representável em JSON.
+fn digest(request: &Request) -> Option<Digest> {
+    serde_json::to_vec(request)
+        .ok()
+        .map(|bytes| Sha256::digest(bytes).into())
 }

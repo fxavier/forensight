@@ -70,7 +70,7 @@ fn kill(pid: u32) {
 fn listening_ports(pid: u32) -> Vec<String> {
     let pid = pid.to_string();
     let (program, arguments, owner): (_, &[&str], _) = if cfg!(windows) {
-        ("netstat", &["-ano", "-p", "TCP"], format!(" {pid}"))
+        ("netstat", &["-ano"], format!(" {pid}"))
     } else if cfg!(target_os = "macos") {
         (
             "lsof",
@@ -156,8 +156,13 @@ fn killing_the_app_leaves_no_orphan() {
 
 #[test]
 fn a_broker_that_keeps_dying_is_reported_as_unavailable() {
-    // Este executável não conhece o argumento "broker" como modo: corre zero testes e sai.
-    let broker = Broker::start(env::current_exe().unwrap(), Timeouts::default()).unwrap();
+    // Um programa do sistema que recusa o argumento "broker" e sai logo.
+    let program = if cfg!(windows) {
+        PathBuf::from(env::var_os("SystemRoot").unwrap()).join("System32\\whoami.exe")
+    } else {
+        PathBuf::from("/usr/bin/false")
+    };
+    let broker = Broker::start(program, Timeouts::default()).unwrap();
     wait_until("unavailable", || broker.state() == BrokerState::Unavailable);
     let closing = Instant::now();
     drop(broker);
@@ -172,13 +177,13 @@ fn a_broker_that_keeps_dying_is_reported_as_unavailable() {
 #[test]
 fn a_frozen_broker_is_replaced() {
     let timeouts = Timeouts {
-        heartbeat: Duration::from_secs(7),
+        heartbeat: Duration::from_secs(10),
         ..Timeouts::default()
     };
     let broker = Broker::start(PathBuf::from(RUNTIME), timeouts).unwrap();
     let first = active_pid(&broker);
     // Mais do que o prazo: os sinais de vida mantêm-no.
-    thread::sleep(Duration::from_secs(9));
+    thread::sleep(Duration::from_secs(12));
     assert_eq!(broker.pid(), Some(first));
 
     assert!(run("kill", &["-STOP", &first.to_string()]).status.success());
@@ -186,6 +191,26 @@ fn a_frozen_broker_is_replaced() {
         broker.state() == BrokerState::Active && broker.pid().is_some_and(|pid| pid != first)
     });
     assert!(!is_running(first));
+}
+
+/// Fechar a aplicação não espera pelo prazo dos sinais de vida, só pela tolerância de saída.
+#[cfg(unix)]
+#[test]
+fn closing_the_app_ends_a_frozen_broker() {
+    let dispatcher = Dispatcher::new(start());
+    wait_until("broker active", || {
+        dispatcher.broker().state() == BrokerState::Active
+    });
+    let pid = dispatcher.broker().pid().unwrap();
+    assert!(run("kill", &["-STOP", &pid.to_string()]).status.success());
+    let closing = Instant::now();
+    dispatcher.shutdown();
+    assert!(!is_running(pid));
+    assert!(
+        closing.elapsed() < Duration::from_secs(9),
+        "{:?}",
+        closing.elapsed()
+    );
 }
 
 #[test]

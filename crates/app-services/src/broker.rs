@@ -3,7 +3,7 @@
 use std::{
     collections::VecDeque,
     error::Error,
-    io::BufReader,
+    io::{self, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
@@ -84,7 +84,7 @@ impl Shared {
 #[derive(Debug)]
 pub struct Broker {
     shared: Arc<Shared>,
-    supervisor: Option<JoinHandle<()>>,
+    supervisor: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Broker {
@@ -92,10 +92,10 @@ impl Broker {
     ///
     /// # Errors
     /// Se `program` não for um caminho absoluto ou se não for possível criar a thread.
-    pub fn start(program: PathBuf, timeouts: Timeouts) -> std::io::Result<Self> {
+    pub fn start(program: PathBuf, timeouts: Timeouts) -> io::Result<Self> {
         if !program.is_absolute() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
                 "broker path is not absolute",
             ));
         }
@@ -116,7 +116,7 @@ impl Broker {
         };
         Ok(Self {
             shared,
-            supervisor: Some(supervisor),
+            supervisor: Mutex::new(Some(supervisor)),
         })
     }
 
@@ -130,26 +130,34 @@ impl Broker {
     pub fn pid(&self) -> Option<u32> {
         self.shared.lock().pid
     }
-}
 
-impl Drop for Broker {
-    fn drop(&mut self) {
+    /// Fecha o canal e espera que o broker termine; se ele não terminar a tempo, mata-o.
+    pub fn shutdown(&self) {
         {
             let mut status = self.shared.lock();
             status.stopping = true;
             status.stdin = None;
         }
         self.shared.changed.notify_all();
-        if let Some(supervisor) = self.supervisor.take() {
+        let mut supervisor = self
+            .supervisor
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(supervisor) = supervisor.take() {
             let _ = supervisor.join();
         }
     }
 }
 
+impl Drop for Broker {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
 fn supervise(shared: &Shared, program: &Path, timeouts: Timeouts) {
-    let mut starts: VecDeque<Instant> = VecDeque::new();
+    let mut restarts = VecDeque::new();
     loop {
-        starts.push_back(Instant::now());
         let result = run_once(shared, program, timeouts);
         {
             let mut status = shared.lock();
@@ -162,24 +170,29 @@ fn supervise(shared: &Shared, program: &Path, timeouts: Timeouts) {
         }
         // Fica no app.db quando ele existir (DF-005.1).
         if let Err(error) = result {
-            eprintln!("forensight: broker lost: {error}");
+            // Sem `eprintln!`, que entra em pânico se o stderr estiver fechado.
+            let _ = writeln!(io::stderr(), "forensight: broker lost: {error}");
         }
-        if !wait_for_a_turn(shared, &mut starts) {
+        if !pause(shared, restart_delay(&mut restarts, Instant::now())) {
             return;
         }
     }
 }
 
-/// Espera até haver direito a outro arranque. `false` se entretanto a aplicação fechar.
-fn wait_for_a_turn(shared: &Shared, starts: &mut VecDeque<Instant>) -> bool {
-    // O primeiro arranque não é um reinício.
-    if starts.len() <= RESTART_LIMIT {
-        return true;
+/// Quanto esperar para que nenhum período tenha mais de [`RESTART_LIMIT`] reinícios.
+fn restart_delay(restarts: &mut VecDeque<Instant>, now: Instant) -> Duration {
+    let mut at = now;
+    if restarts.len() >= RESTART_LIMIT
+        && let Some(oldest) = restarts.pop_front()
+    {
+        at = now.max(oldest + RESTART_PERIOD);
     }
-    let Some(oldest) = starts.pop_front() else {
-        return true;
-    };
-    let wait = RESTART_PERIOD.saturating_sub(oldest.elapsed());
+    restarts.push_back(at);
+    at - now
+}
+
+/// Mostra o broker como indisponível durante `wait`. `false` se entretanto a aplicação fechar.
+fn pause(shared: &Shared, wait: Duration) -> bool {
     if wait.is_zero() {
         return true;
     }
@@ -249,13 +262,16 @@ fn watch(shared: &Shared, child: &mut Child, timeouts: Timeouts) -> Result<(), F
         status.pid = Some(child.id());
         status.stdin = Some(stdin);
     }
-    check_hello(&hello, next(&messages, timeouts.hello)?)?;
+    check_hello(&hello, next(shared, &messages, timeouts.hello)?)?;
     shared.lock().state = BrokerState::Active;
 
     let mut sequences = InboundSequences::default();
     loop {
-        match next(&messages, timeouts.heartbeat)? {
-            Message::Event(event) if event.message_type.as_str() == HEARTBEAT => {
+        match next(shared, &messages, timeouts.heartbeat)? {
+            Message::Event(event)
+                if event.message_type.as_str() == HEARTBEAT
+                    && event.correlation_id == hello.correlation_id =>
+            {
                 sequences.accept(&event)?;
             }
             _ => return Err("unexpected message from the broker".into()),
@@ -296,7 +312,7 @@ fn check_hello(request: &Request, message: Message) -> Result<(), Failure> {
 }
 
 /// Lê mensagens numa thread, que acaba quando o processo morre ou o recetor desaparece.
-fn read_in_background(stdout: ChildStdout) -> std::io::Result<Receiver<Result<Message, Failure>>> {
+fn read_in_background(stdout: ChildStdout) -> io::Result<Receiver<Result<Message, Failure>>> {
     // Fila curta: se a aplicação se atrasar, o pipe enche e o broker espera.
     let (sender, receiver) = mpsc::sync_channel(16);
     thread::Builder::new()
@@ -320,13 +336,66 @@ fn read_messages(stdout: ChildStdout, sender: &SyncSender<Result<Message, Failur
     }
 }
 
+/// Próxima mensagem. Desiste logo que a aplicação esteja a fechar, mesmo que cheguem mensagens.
+// ponytail: consulta `stopping` a cada fatia; um canal próprio só se a demora se notar.
 fn next(
+    shared: &Shared,
     messages: &Receiver<Result<Message, Failure>>,
     timeout: Duration,
 ) -> Result<Message, Failure> {
-    match messages.recv_timeout(timeout) {
-        Ok(message) => message,
-        Err(mpsc::RecvTimeoutError::Timeout) => Err("broker stopped responding".into()),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err("broker closed the channel".into()),
+    const SLICE: Duration = Duration::from_millis(100);
+    let deadline = Instant::now() + timeout;
+    loop {
+        if shared.lock().stopping {
+            return Err("the app is closing".into());
+        }
+        match messages.recv_timeout(SLICE) {
+            Ok(message) => return message,
+            Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => return Err("broker stopped responding".into()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err("broker closed the channel".into());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn at_most_three_restarts_in_any_minute() {
+        let start = Instant::now();
+        let mut restarts = VecDeque::new();
+        let mut now = start;
+        // Um broker que morre no instante em que arranca.
+        let times: Vec<_> = (0..7)
+            .map(|_| {
+                now += restart_delay(&mut restarts, now);
+                (now - start).as_secs()
+            })
+            .collect();
+        assert_eq!(times, [0, 0, 0, 60, 60, 60, 120]);
+
+        now += Duration::from_secs(300);
+        assert_eq!(restart_delay(&mut restarts, now), Duration::ZERO);
+    }
+
+    /// Um broker preso pode continuar a dar sinais de vida; isso não impede o fecho.
+    #[test]
+    fn closing_wins_over_messages_still_arriving() {
+        let shared = Shared {
+            status: Mutex::new(Status {
+                state: BrokerState::Active,
+                pid: None,
+                stopping: true,
+                stdin: None,
+            }),
+            changed: Condvar::new(),
+        };
+        let (sender, receiver) = mpsc::sync_channel(1);
+        sender.send(Ok(Message::Request(hello().unwrap()))).unwrap();
+        assert!(next(&shared, &receiver, Duration::from_secs(60)).is_err());
     }
 }

@@ -64,7 +64,7 @@ pub fn serve(
         return Err("hello refused: different product version".into());
     }
     start_heartbeat(Arc::clone(&output), request.correlation_id, heartbeat)?;
-    responses.store(request, response);
+    responses.store(&request, response);
 
     while let Some(request) = next_request(&mut input)? {
         let response = match responses.lookup(&request) {
@@ -73,7 +73,7 @@ pub fn serve(
             Lookup::New => {
                 // Nenhum pedido além do `hello` existe ainda.
                 let response = request.fail(ErrorCode::ProtocolViolation);
-                responses.store(request, response.clone());
+                responses.store(&request, response.clone());
                 response
             }
         };

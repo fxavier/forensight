@@ -60,7 +60,11 @@ pub struct Response {
     #[serde(rename = "type")]
     pub message_type: MessageType,
     pub request_id: Id,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::values::not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(test, schemars(with = "Id"))]
     pub correlation_id: Option<Id>,
     #[serde(flatten)]
@@ -83,7 +87,11 @@ pub enum Outcome {
 pub struct Failure {
     pub code: ErrorCode,
     pub retryable: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::values::not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(test, schemars(with = "ErrorDetail"))]
     pub detail: Option<ErrorDetail>,
 }
@@ -242,23 +250,25 @@ impl Message {
     /// # Errors
     /// Se a versão maior não for suportada ou se a mensagem não cumprir o contrato.
     pub fn decode(bytes: &[u8]) -> Result<Self, DecodeError> {
-        let head: Head = parse(bytes)?;
+        // O serde não valida o UTF-8 dos campos que ignora.
+        let text = str::from_utf8(bytes).map_err(|_| DecodeError::Malformed)?;
+        let head: Head = parse(text)?;
         ProtocolVersion::try_from(head.protocol_version)
             .map_err(|_| DecodeError::VersionMismatch)?;
         match head.kind.as_str() {
-            "request" => parse(bytes).map(Self::Request),
+            "request" => parse(text).map(Self::Request),
             // O `flatten` ficaria com o primeiro dos dois e ignoraria o outro.
             "response" if head.payload && head.error => Err(DecodeError::Malformed),
-            "response" => parse(bytes).map(Self::Response),
-            "event" => parse(bytes).map(Self::Event),
-            "ack" => parse(bytes).map(Self::Ack),
+            "response" => parse(text).map(Self::Response),
+            "event" => parse(text).map(Self::Event),
+            "ack" => parse(text).map(Self::Ack),
             _ => Err(DecodeError::Malformed),
         }
     }
 }
 
-fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, DecodeError> {
-    serde_json::from_slice(bytes).map_err(|_| DecodeError::Malformed)
+fn parse<T: DeserializeOwned>(text: &str) -> Result<T, DecodeError> {
+    serde_json::from_str(text).map_err(|_| DecodeError::Malformed)
 }
 
 /// Interpreta o conteúdo de uma mensagem.

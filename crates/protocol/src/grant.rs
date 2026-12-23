@@ -15,7 +15,11 @@ pub struct ExecutionGrant {
     pub case_id: Id,
     pub plan_hash: Sha256,
     pub provider_id: ProviderId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "crate::values::not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
     #[cfg_attr(test, schemars(with = "DeviceRef"))]
     pub device_ref: Option<DeviceRef>,
     pub expires_at: Timestamp,

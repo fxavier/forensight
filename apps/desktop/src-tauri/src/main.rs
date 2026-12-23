@@ -7,7 +7,7 @@
 use std::{env, io, path::PathBuf};
 
 use app_services::{Broker, Command, Dispatcher, Reply, Timeouts};
-use tauri::State;
+use tauri::{Manager, RunEvent, State};
 
 #[tauri::command]
 fn get_app_status(dispatcher: State<'_, Dispatcher>) -> Reply {
@@ -29,7 +29,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     tauri::Builder::default()
         .manage(Dispatcher::new(broker))
         .invoke_handler(tauri::generate_handler![get_app_status])
-        .run(context())?;
+        .build(context())?
+        .run(|app, event| {
+            // O Tauri termina o processo sem largar o estado: um broker preso ficaria órfão.
+            if matches!(event, RunEvent::Exit) {
+                app.state::<Dispatcher>().shutdown();
+            }
+        });
     Ok(())
 }
 

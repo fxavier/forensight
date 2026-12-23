@@ -2,9 +2,18 @@
 
 use std::fmt;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
+
+/// Um campo opcional pode faltar, mas não pode ser `null`: os schemas não o permitem.
+pub(crate) fn not_null<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
 
 /// O texto não tem o formato exigido. Não inclui o texto, que pode ser sensível.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
