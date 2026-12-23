@@ -77,6 +77,20 @@ Rules that span several documents:
 - Before each epic: plan, affected files, risks and tests.
 - Language: domain terms in code are in English; user-facing text is Portuguese (pt-MZ) and externalised. Existing docs mix both, so follow the language of the file or section being edited.
 
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues in `fxavier/forensight`, via `gh`; external PRs are not a triage surface. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default role names, unchanged. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context; ADRs live in the single file `docs/03-ADRs.md`. See `docs/agents/domain.md`.
+
 
 
 
