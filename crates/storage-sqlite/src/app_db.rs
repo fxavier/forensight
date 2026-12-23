@@ -29,7 +29,6 @@ pub struct StoredKey {
 pub struct Account {
     pub id: String,
     pub display_name: String,
-    pub role: Role,
     pub key: StoredKey,
 }
 
@@ -154,7 +153,7 @@ impl AppDb {
 
     fn account(&self, condition: &str, value: &str) -> Result<Option<Account>, StorageError> {
         let query = format!(
-            "SELECT user.id, display_name, role, version, public_key, wrapped_private_key, kdf_params
+            "SELECT user.id, display_name, version, public_key, wrapped_private_key, kdf_params
              FROM user JOIN user_key ON user_key.user_id = user.id
              WHERE user.enabled = 1 AND user_key.revoked_at IS NULL AND {condition} LIMIT 1"
         );
@@ -205,35 +204,39 @@ impl AppDb {
                     params![user_id, throttle.failures, throttle.last_failure_at],
                 )?;
             }
-            events
-                .iter()
-                .try_for_each(|event| append(transaction, event))
+            append_all(transaction, events)
         })
     }
 
-    /// Acrescenta um evento sem outra mudança de estado.
+    /// Acrescenta eventos, sem outra mudança de estado: ou todos ou nenhum.
     ///
     /// # Errors
     /// Se a escrita falhar.
-    pub fn append(&mut self, event: &AuditEvent) -> Result<(), StorageError> {
-        self.write(|transaction| append(transaction, event))
+    pub fn append(&mut self, events: &[AuditEvent]) -> Result<(), StorageError> {
+        self.write(|transaction| append_all(transaction, events))
     }
 
     /// Confirma a cadeia de auditoria. O segundo resultado diz onde ela se parte.
     ///
     /// # Errors
     /// Se a leitura falhar.
-    // ponytail: lê tudo para a memória; passar a ler por partes se a auditoria crescer muito.
     pub fn verify_audit(&self) -> Result<Result<(), Break>, StorageError> {
+        Ok(Chain::audit().verify(self.audit_events()?))
+    }
+
+    /// Eventos de auditoria, por ordem.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    // ponytail: lê tudo para a memória; passar a ler por partes se a auditoria crescer muito.
+    pub fn audit_events(&self) -> Result<Vec<Link>, StorageError> {
         let mut query = self.connection.prepare(
             "SELECT seq, actor_id, action, target_type, target_id, payload_jcs, occurred_at,
                     prev_hash, event_hash
              FROM audit_event ORDER BY seq",
         )?;
-        let links = query
-            .query_map([], read_link)?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Chain::audit().verify(links))
+        let events = query.query_map([], read_link)?.collect::<Result<_, _>>()?;
+        Ok(events)
     }
 
     fn write<T>(
@@ -255,16 +258,14 @@ fn has_accounts(connection: &Connection) -> rusqlite::Result<bool> {
 }
 
 fn read_account(row: &Row<'_>) -> rusqlite::Result<Account> {
-    let role: String = row.get(2)?;
     Ok(Account {
         id: row.get(0)?,
         display_name: row.get(1)?,
-        role: Role::parse(&role).ok_or(rusqlite::Error::InvalidQuery)?,
         key: StoredKey {
-            version: row.get(3)?,
-            public_key: row.get(4)?,
-            wrapped_private_key: row.get(5)?,
-            kdf_params: row.get(6)?,
+            version: row.get(2)?,
+            public_key: row.get(3)?,
+            wrapped_private_key: row.get(4)?,
+            kdf_params: row.get(5)?,
         },
     })
 }
@@ -287,6 +288,12 @@ fn content(
         "payload": payload,
         "occurredAt": occurred_at,
     })
+}
+
+fn append_all(transaction: &Transaction<'_>, events: &[AuditEvent]) -> Result<(), StorageError> {
+    events
+        .iter()
+        .try_for_each(|event| append(transaction, event))
 }
 
 fn append(transaction: &Transaction<'_>, event: &AuditEvent) -> Result<(), StorageError> {
@@ -415,7 +422,6 @@ mod tests {
         let name = Username::parse("MARCADOR").unwrap();
         let account = db.account_by_username(&name).unwrap().unwrap();
         assert_eq!(account.display_name, "Marca Visível");
-        assert_eq!(account.role, Role::Admin);
         assert_eq!(db.account_by_id(USER), Ok(Some(account.clone())));
         assert_eq!(db.any_account(), Ok(Some(account)));
     }
@@ -518,7 +524,7 @@ mod tests {
     #[test]
     fn audit_events_can_only_be_appended() {
         let (_folder, mut db) = database();
-        db.append(&event("LOGOUT")).unwrap();
+        db.append(&[event("LOGOUT")]).unwrap();
         let hash: String = db
             .connection
             .query_row(
@@ -574,8 +580,8 @@ mod tests {
     /// Altera uma cadeia de três eventos como faria quem removesse os triggers.
     fn tamper(change: &str) -> Result<(), (i64, BreakKind)> {
         let (_folder, mut db) = database();
-        db.append(&event("LOGOUT")).unwrap();
-        db.append(&event("LOGOUT")).unwrap();
+        db.append(&[event("LOGOUT")]).unwrap();
+        db.append(&[event("LOGOUT")]).unwrap();
         db.connection
             .execute_batch(
                 "DROP TRIGGER audit_event_no_update; DROP TRIGGER audit_event_no_delete;",

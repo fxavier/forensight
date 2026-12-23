@@ -11,14 +11,6 @@ pub enum Role {
 }
 
 impl Role {
-    const ALL: [Self; 5] = [
-        Self::Admin,
-        Self::LabManager,
-        Self::Operator,
-        Self::Examiner,
-        Self::Reviewer,
-    ];
-
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -28,11 +20,6 @@ impl Role {
             Self::Examiner => "EXAMINER",
             Self::Reviewer => "REVIEWER",
         }
-    }
-
-    #[must_use]
-    pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|role| role.as_str() == text)
     }
 }
 
@@ -94,14 +81,6 @@ pub fn may_be_password(password: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn roles_survive_a_round_trip() {
-        for role in Role::ALL {
-            assert_eq!(Role::parse(role.as_str()), Some(role));
-        }
-        assert_eq!(Role::parse("admin"), None);
-    }
 
     #[test]
     fn usernames_are_normalised() {
