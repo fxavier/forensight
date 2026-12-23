@@ -270,7 +270,7 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 **Decisão proposta.**
 - Não pode verificar uma chave ninguém da cadeia que criou ou repôs a conta: quem a criou, quem criou a conta dessa pessoa, e assim por diante.
 - Quem verifica tem de ter a própria chave verificada, exceto se não houver outra conta ativa, com chave verificada e fora dessa cadeia, que o possa fazer.
-- Quem deixa de ser administrador fica com a chave por verificar. Senão, um administrador promovia-se a responsável de laboratório através de outra conta sua, e gerava a chave de recuperação.
+- Um administrador com a chave verificada não pode mudar de perfil. Senão, promovia-se a responsável de laboratório através de outra conta sua, e gerava a chave de recuperação.
 - A lista de utilizadores mostra a todos quem verificou cada chave, com o nome de utilizador, e quando.
 - Aceita-se o que resta. Enquanto a exceção se aplicar, um administrador que controle várias contas pode verificar chaves sozinho. Isso acontece:
   - no início, antes de haver uma pessoa verificada;
@@ -285,7 +285,8 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 
 **Consequências.**
 - A ordem importa: nas instalações novas, o responsável de laboratório e outra pessoa devem verificar-se logo um ao outro, e confirmar os nomes na lista.
+- Dar o perfil de administrador a alguém com a chave verificada não se pode desfazer: para voltar a outro perfil, essa pessoa precisa de uma conta nova. O ecrã avisa.
 - A primeira conta está na cadeia de todas as outras e por isso não verifica nenhuma. Numa equipa pequena, deve ser ela a criar todas as contas: se a segunda pessoa criar a da terceira, só uma quarta a pode verificar.
 - Se a única pessoa verificada que pode verificar uma chave estiver ausente, espera-se por ela ou desativa-se a sua conta, o que hoje não se pode desfazer.
 - A reposição de contas (ADR-021) revoga a chave e muda quem emitiu a conta. Quando for construída, tem de decidir o que isso faz à cadeia e à exceção.
-- A regra é mais restritiva do que o ADR-021 e não o contradiz. O código já a aplica; se for recusada, retiram-se duas condições de `verify_key`, a da cadeia e a do verificador verificado, e a perda da verificação em `set_role`.
+- A regra é mais restritiva do que o ADR-021 e não o contradiz. O código já a aplica; se for recusada, retiram-se duas condições de `verify_key`, a da cadeia e a do verificador verificado, e a recusa em `set_user_role`.

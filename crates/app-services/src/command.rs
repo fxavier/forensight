@@ -317,6 +317,8 @@ pub enum CommandErrorCode {
     UsernameTaken,
     /// Ninguém muda o perfil nem desativa a sua própria conta.
     OwnAccount,
+    /// Um administrador com a chave verificada não muda de perfil.
+    VerifiedAdministrator,
     /// A conta não existe, está desativada ou mudou entretanto.
     AccountChanged,
     /// Quem verifica é o dono da chave, quem lhe criou a conta, ou alguém com a própria chave por

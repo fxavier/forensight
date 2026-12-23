@@ -16,8 +16,7 @@ use domain_identity::{
 use protocol::{Id, Secret};
 use serde_json::{Value, json};
 use storage_sqlite::{
-    Account, AppDb, AuditEvent, Credential, NewAccount, NewUser, StorageError, StoredPublicKey,
-    TemporaryPassword,
+    Account, AppDb, AuditEvent, Credential, NewAccount, NewUser, StorageError, TemporaryPassword,
 };
 use uuid::Uuid;
 
@@ -662,11 +661,17 @@ impl Core {
         if from == input.role {
             return Ok(());
         }
-        let mut detail = json!({"from": from.as_str(), "to": input.role.as_str()});
-        let verified = |key: &StoredPublicKey| key.verification.is_some();
-        if from == Role::Admin && user.key.as_ref().is_some_and(verified) {
-            detail["keyVerificationRemoved"] = json!(true);
+        // Senão, um administrador promovia-se através de outra conta sua e gerava a chave de
+        // recuperação (KEY-004). Retirar a verificação não serve: permitia tirá-la a toda a gente,
+        // e sem ninguém verificado aplica-se a exceção do ADR-023.
+        let verified = user
+            .key
+            .as_ref()
+            .is_some_and(|key| key.verification.is_some());
+        if from == Role::Admin && verified {
+            return Err(CommandErrorCode::VerifiedAdministrator.into());
         }
+        let detail = json!({"from": from.as_str(), "to": input.role.as_str()});
         let target = Some(input.user_id.as_str());
         let event = self.event(Some(&admin), action::USER_ROLE_CHANGED, target, detail)?;
         Ok(db.set_role(&input.user_id, input.role, &event)?)

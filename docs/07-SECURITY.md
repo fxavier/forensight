@@ -66,7 +66,7 @@ Case actions also require case membership. Commands for later releases are added
 | `create_recovery_key`, `test_recovery_key`, `recover_case_access` | – | – | ✓ | – | – |
 
 - `list_users` shows every role the enabled accounts, their role and key code, because members are chosen from it. Only `ADMIN` also sees disabled accounts and pending temporary passwords.
-- `set_user_role` removes the verification of the key of whoever stops being `ADMIN`, so another verified person has to confirm them again (ADR-023).
+- `set_user_role` is refused for an `ADMIN` with a verified key, who otherwise could become a lab manager through another account of their own (ADR-023). They need a new account.
 - `set_user_role` and `disable_user` are refused on one's own account, so there is always an administrator who can log in.
 - `set_password` runs only in a session started with a temporary password.
 - `list_cases` is open to every role: members see their own cases, `ADMIN` sees number and status only.

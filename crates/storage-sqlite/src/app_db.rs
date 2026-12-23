@@ -468,9 +468,6 @@ impl AppDb {
 
     /// Muda o perfil de uma conta ativa.
     ///
-    /// Quem deixa de ser administrador fica com a chave por verificar. Senão, um administrador
-    /// promovia-se através de outra conta sua e gerava a chave de recuperação (KEY-004).
-    ///
     /// # Errors
     /// [`StorageError::Conflict`] se a conta não existir ou estiver desativada; ou se a escrita
     /// falhar.
@@ -481,12 +478,6 @@ impl AppDb {
         event: &AuditEvent,
     ) -> Result<(), StorageError> {
         self.write(|transaction| {
-            transaction.execute(
-                "UPDATE user_key SET verified_by = NULL, verified_at = NULL
-                 WHERE user_id = ?1 AND revoked_at IS NULL AND ?2 <> 'ADMIN'
-                   AND EXISTS (SELECT 1 FROM user WHERE id = ?1 AND role = 'ADMIN')",
-                [user_id, role.as_str()],
-            )?;
             one(transaction.execute(
                 "UPDATE user SET role = ?2 WHERE id = ?1 AND enabled = 1",
                 [user_id, role.as_str()],

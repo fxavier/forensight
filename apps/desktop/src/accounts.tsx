@@ -89,6 +89,7 @@ function ManageUser({ user, run }: { user: UserSummary; run: Run }) {
           run("set_user_role", { userId: user.id, role: roleOf(values) })
         }
       >
+        <p>{messages.users.changeRoleHint}</p>
         <RoleField value={user.role} />
       </CredentialsForm>
       {confirming ? (

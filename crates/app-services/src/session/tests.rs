@@ -1653,41 +1653,50 @@ fn a_recovery_key_that_was_never_tested_can_be_replaced() {
     );
 }
 
-/// Com duas pessoas verificadas, `ana` não chega à chave de recuperação por outra conta sua.
+/// Com duas pessoas verificadas, `ana` não chega à chave de recuperação por outras contas suas.
 #[test]
 fn an_administrator_cannot_become_a_verified_manager_alone() {
     let app = App::with_manager();
+    app.enter("eva", PASSWORD);
+    app.core.dispatch(verify("rui", PASSWORD)).unwrap();
     app.enter("ana", PASSWORD);
     app.core.dispatch(verify("rui", PASSWORD)).unwrap();
     let ana = app.id_of("ana");
-    let temporary = app.create("fantoche", Role::Admin);
-    app.enter("fantoche", &temporary);
-    app.core.dispatch(set_password(PASSWORD)).unwrap();
-    app.core.dispatch(set_role(&ana, Role::LabManager)).unwrap();
-    let (_, content) = app.audit().pop().unwrap();
-    assert_eq!(content["payload"]["keyVerificationRemoved"], true);
+    for (username, role) in [("fantoche", Role::Admin), ("boneco", Role::LabManager)] {
+        app.enter("ana", PASSWORD);
+        let temporary = app.create(username, role);
+        app.enter(username, &temporary);
+        app.core.dispatch(set_password(PASSWORD)).unwrap();
+    }
 
+    // Promover-se através de outra conta sua.
+    let refused = Some(CommandErrorCode::VerifiedAdministrator);
+    app.enter("fantoche", PASSWORD);
+    let events = app.audit().len();
+    for role in [Role::LabManager, Role::Operator] {
+        assert_eq!(app.code(set_role(&ana, role)), refused);
+    }
+    assert_eq!(app.audit().len(), events);
     app.enter("ana", PASSWORD);
-    assert!(!app.session().key.unwrap().verified);
+    assert!(app.session().key.unwrap().verified);
+
+    // Tirar a verificação a quem a tem, para que uma conta sua possa verificar outra.
+    for username in ["rui", "eva"] {
+        let id = app.id_of(username);
+        app.core.dispatch(set_role(&id, Role::Admin)).unwrap();
+        assert_eq!(app.code(set_role(&id, Role::LabManager)), refused);
+    }
+    app.enter("boneco", PASSWORD);
+    let not_allowed = Some(CommandErrorCode::VerifierNotAllowed);
+    assert_eq!(app.code(verify("fantoche", PASSWORD)), not_allowed);
     let unverified = Some(CommandErrorCode::KeyNotVerified);
     assert_eq!(app.code(Command::CreateRecoveryKey), unverified);
-    let refused = Some(CommandErrorCode::VerifierNotAllowed);
-    assert_eq!(app.code(verify("fantoche", PASSWORD)), refused);
-    // Outra pessoa verificada pode voltar a verificá-la.
-    app.core.dispatch(verify("rui", PASSWORD)).unwrap();
 
-    // Mudar entre outros perfis não mexe na verificação.
-    app.enter("fantoche", PASSWORD);
+    // Uma promoção por engano ainda se corrige, antes de a chave ser verificada.
+    app.enter("ana", PASSWORD);
     app.core
-        .dispatch(set_role(&app.id_of("rui"), Role::Operator))
+        .dispatch(set_role(&app.id_of("fantoche"), Role::Reviewer))
         .unwrap();
-    let (_, content) = app.audit().pop().unwrap();
-    assert_eq!(
-        content["payload"],
-        json!({"from": "LAB_MANAGER", "to": "OPERATOR"})
-    );
-    app.enter("rui", PASSWORD);
-    assert!(app.session().key.unwrap().verified);
 }
 
 /// Quem encontrasse uma sessão aberta ficaria com uma chave que abre todos os casos.

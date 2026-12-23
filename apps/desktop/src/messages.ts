@@ -44,6 +44,8 @@ const errors: Record<
     "Não pode mudar o perfil nem desativar a sua própria conta. Peça a outro administrador.",
   ACCOUNT_CHANGED:
     "Esta conta está desativada ou mudou entretanto. Atualize a lista e tente de novo.",
+  VERIFIED_ADMINISTRATOR:
+    "Um administrador com a chave verificada não pode mudar de perfil. Se a pessoa precisar de outro, crie-lhe uma conta nova e desative esta.",
   VERIFIER_NOT_ALLOWED:
     "Esta pessoa não pode verificar a chave: é o próprio dono, participou na criação da conta, ou ainda não tem a própria chave verificada. Peça a uma pessoa com a chave verificada. Se ninguém nessas condições a puder verificar, como numa instalação nova, serve qualquer pessoa que não tenha participado na criação da conta.",
   KEY_ALREADY_VERIFIED: "Esta chave já está verificada.",
@@ -189,6 +191,8 @@ export const messages = {
     noPassword: "Sem palavra-passe válida: a temporária foi usada ou expirou",
     disabled: "Desativada",
     changeRole: "Mudar perfil",
+    changeRoleHint:
+      "Um administrador com a chave verificada não pode voltar a mudar de perfil.",
     disable: "Desativar",
     confirmDisable: "Confirmar desativação",
     cancel: "Cancelar",
