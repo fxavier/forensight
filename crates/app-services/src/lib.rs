@@ -3,7 +3,15 @@
 #![forbid(unsafe_code)]
 
 mod broker;
+mod clock;
+mod command;
 mod dispatcher;
+mod keys;
+mod session;
 
 pub use broker::{Broker, BrokerState, Timeouts};
-pub use dispatcher::{AppStatus, Command, Dispatcher, Reply};
+pub use command::{
+    AppStatus, BootstrapInput, Command, CommandError, CommandErrorCode, LoginInput,
+    ReauthenticateInput, Reply, SessionStatus, StorageState,
+};
+pub use dispatcher::Dispatcher;

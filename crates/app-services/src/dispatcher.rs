@@ -1,40 +1,75 @@
 //! Entrada única de todos os comandos da interface.
 
-use serde::Serialize;
+use std::{
+    io,
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, PoisonError,
+        mpsc::{self, RecvTimeoutError, Sender},
+    },
+    thread::{self, JoinHandle},
+    time::Duration,
+};
 
-use crate::broker::{Broker, BrokerState};
+use crate::{
+    broker::Broker,
+    clock::SystemClock,
+    command::{Command, CommandError, Reply},
+    session::Core,
+};
 
-/// Comando pedido pela interface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Command {
-    GetAppStatus,
-}
+/// Intervalo do trabalho periódico. É a demora máxima a notar a inatividade.
+const TICK: Duration = Duration::from_millis(250);
 
-/// Resposta a um comando, serializada sem invólucro.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
-pub enum Reply {
-    AppStatus(AppStatus),
-}
-
-/// Estado da aplicação, visível sem sessão iniciada.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-pub struct AppStatus {
-    pub version: &'static str,
-    pub broker: BrokerState,
-}
-
-/// Executa os comandos. A verificação de sessão e de permissão entra aqui, com a DF-005.
-#[derive(Debug)]
+/// Executa os comandos, sempre pela mesma verificação de sessão.
 pub struct Dispatcher {
-    broker: Broker,
+    broker: Arc<Broker>,
+    core: Arc<Core>,
+    /// Largar o canal termina a thread.
+    timer: Mutex<Option<(Sender<()>, JoinHandle<()>)>>,
 }
 
 impl Dispatcher {
-    #[must_use]
-    pub fn new(broker: Broker) -> Self {
-        Self { broker }
+    /// `folder` é a pasta de dados da aplicação, escolhida pelo host.
+    ///
+    /// # Errors
+    /// Se `folder` não for um caminho absoluto ou se não for possível criar a thread.
+    pub fn new(broker: Broker, folder: PathBuf) -> io::Result<Self> {
+        if !folder.is_absolute() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "data folder path is not absolute",
+            ));
+        }
+        let broker = Arc::new(broker);
+        let core = Arc::new(Core::new(
+            Arc::clone(&broker) as _,
+            Box::new(SystemClock::start()),
+            folder,
+        ));
+        // `Weak`: o broker não pode manter vivo quem o mantém vivo.
+        let recorder = Arc::downgrade(&core);
+        broker.on_lost(move |detail| {
+            recorder
+                .upgrade()
+                .is_some_and(|core| core.broker_lost(detail))
+        });
+        let (stop, stopped) = mpsc::channel();
+        let timer = {
+            let core = Arc::clone(&core);
+            thread::Builder::new()
+                .name("session-timer".to_owned())
+                .spawn(move || {
+                    while stopped.recv_timeout(TICK) == Err(RecvTimeoutError::Timeout) {
+                        core.tick();
+                    }
+                })?
+        };
+        Ok(Self {
+            broker,
+            core,
+            timer: Mutex::new(Some((stop, timer))),
+        })
     }
 
     /// Broker que serve os comandos, para diagnóstico.
@@ -45,17 +80,35 @@ impl Dispatcher {
 
     /// Termina o broker. A chamar ao fechar a aplicação.
     pub fn shutdown(&self) {
+        // Primeiro o broker: assim falha qualquer pedido de que a thread esteja à espera.
         self.broker.shutdown();
+        let mut timer = self.timer.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((stop, thread)) = timer.take() {
+            drop(stop);
+            let _ = thread.join();
+        }
     }
 
-    #[must_use]
-    pub fn dispatch(&self, command: Command) -> Reply {
-        match command {
-            Command::GetAppStatus => Reply::AppStatus(AppStatus {
-                version: env!("CARGO_PKG_VERSION"),
-                broker: self.broker.state(),
-            }),
-        }
+    /// Executa um comando. Pode esperar pelo broker, exceto em `GetAppStatus`.
+    ///
+    /// # Errors
+    /// Se o comando não puder correr no estado atual da sessão ou se falhar.
+    pub fn dispatch(&self, command: Command) -> Result<Reply, CommandError> {
+        self.core.dispatch(command)
+    }
+
+    /// Condição das ações sensíveis: palavra-passe confirmada nos últimos 5 minutos.
+    ///
+    /// # Errors
+    /// Se não houver sessão ativa ou se for preciso reautenticar.
+    pub fn require_recent_authentication(&self) -> Result<(), CommandError> {
+        self.core.require_recent_authentication()
+    }
+}
+
+impl Drop for Dispatcher {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -65,7 +118,13 @@ mod tests {
 
     use ts_rs::{Config, TS};
 
-    use super::{AppStatus, BrokerState};
+    use crate::{
+        broker::BrokerState,
+        command::{
+            AppStatus, BootstrapInput, CommandError, CommandErrorCode, LoginInput,
+            ReauthenticateInput, SessionStatus, StorageState,
+        },
+    };
 
     #[test]
     fn version_matches_the_version_file() {
@@ -81,11 +140,21 @@ mod tests {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/src/generated.ts");
         let config = Config::default();
-        let generated = format!(
-            "// Gerado a partir de crates/app-services. Não editar.\n\nexport {}\n\nexport {}\n",
+        let types = [
             BrokerState::decl(&config),
+            StorageState::decl(&config),
+            SessionStatus::decl(&config),
             AppStatus::decl(&config),
-        );
+            CommandErrorCode::decl(&config),
+            CommandError::decl(&config),
+            BootstrapInput::decl(&config),
+            LoginInput::decl(&config),
+            ReauthenticateInput::decl(&config),
+        ];
+        let mut generated = "// Gerado a partir de crates/app-services. Não editar.\n".to_owned();
+        for declaration in types {
+            generated += &format!("\nexport {declaration}\n");
+        }
         if std::env::var_os("UPDATE_CONTRACTS").is_some() {
             fs::write(&path, &generated).unwrap();
         }

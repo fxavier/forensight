@@ -1,0 +1,202 @@
+//! Comandos da interface, o que devolvem e quando podem correr.
+
+use protocol::{ErrorCode, Secret};
+use serde::{Deserialize, Serialize};
+use storage_sqlite::StorageError;
+
+use crate::broker::{BrokerState, RequestError};
+
+/// Comando pedido pela interface.
+#[derive(Debug)]
+pub enum Command {
+    GetAppStatus,
+    Bootstrap(BootstrapInput),
+    Login(LoginInput),
+    Logout,
+    Lock,
+    Reauthenticate(ReauthenticateInput),
+}
+
+/// Primeira conta, sempre de administrador.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BootstrapInput {
+    pub username: String,
+    pub display_name: String,
+    #[cfg_attr(test, ts(type = "string"))]
+    pub password: Secret,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct LoginInput {
+    pub username: String,
+    #[cfg_attr(test, ts(type = "string"))]
+    pub password: Secret,
+}
+
+/// Palavra-passe do utilizador da sessão.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ReauthenticateInput {
+    #[cfg_attr(test, ts(type = "string"))]
+    pub password: Secret,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SessionState {
+    None,
+    Locked,
+    Active,
+}
+
+impl Command {
+    /// Única decisão sobre o que corre em cada estado da sessão. Sem `_`, para que um comando novo
+    /// não compile sem ser classificado.
+    pub(crate) fn check(&self, session: SessionState) -> Result<(), CommandError> {
+        let allowed = match self {
+            Self::GetAppStatus => true,
+            Self::Bootstrap(_) => session == SessionState::None,
+            // Com a sessão bloqueada, outra pessoa pode entrar em vez de quem a tinha.
+            Self::Login(_) => session != SessionState::Active,
+            Self::Logout | Self::Reauthenticate(_) => session != SessionState::None,
+            Self::Lock => session == SessionState::Active,
+        };
+        if allowed {
+            return Ok(());
+        }
+        Err(match session {
+            SessionState::None => CommandErrorCode::NotAuthenticated,
+            SessionState::Locked => CommandErrorCode::SessionLocked,
+            SessionState::Active => CommandErrorCode::SessionActive,
+        }
+        .into())
+    }
+}
+
+/// Resposta a um comando, serializada sem invólucro.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(untagged)]
+pub enum Reply {
+    AppStatus(AppStatus),
+    /// Feito, sem mais nada a dizer.
+    Done,
+}
+
+/// Estado da aplicação, visível sem sessão iniciada.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AppStatus {
+    pub version: &'static str,
+    pub broker: BrokerState,
+    pub storage: StorageState,
+    pub session: Option<SessionStatus>,
+}
+
+/// Estado da `app.db`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum StorageState {
+    /// Ainda por abrir: falta o broker.
+    Starting,
+    /// Outra instância da aplicação está a usar a mesma pasta.
+    InUse,
+    /// Aberta, sem nenhuma conta.
+    SetupRequired,
+    /// Aberta e com contas.
+    Ready,
+    /// O keystore do SO não deu a chave. Nada foi criado nem apagado.
+    KeyUnavailable,
+    /// Está danificada ou foi cifrada com outra chave.
+    Unreadable,
+    /// Foi escrita por uma versão mais recente da aplicação.
+    Newer,
+    /// O disco não a deixa abrir.
+    Unavailable,
+}
+
+/// Sessão iniciada, ativa ou bloqueada.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SessionStatus {
+    pub display_name: String,
+    pub locked: bool,
+}
+
+/// Porque um comando falhou. A interface traduz o código; nunca há texto livre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CommandError {
+    pub code: CommandErrorCode,
+    /// Só com `THROTTLED`.
+    pub retry_after_seconds: Option<u32>,
+}
+
+/// Códigos estáveis para a interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum CommandErrorCode {
+    /// O comando exige sessão.
+    NotAuthenticated,
+    SessionLocked,
+    /// O comando só corre sem uma sessão ativa.
+    SessionActive,
+    ReauthenticationRequired,
+    /// Utilizador ou palavra-passe errados, sem dizer qual.
+    InvalidCredentials,
+    Throttled,
+    AlreadyInitialised,
+    InvalidUsername,
+    InvalidDisplayName,
+    InvalidPassword,
+    BrokerUnavailable,
+    KeyUnavailable,
+    AppInUse,
+    StorageUnavailable,
+    StorageFull,
+    DatabaseUnreadable,
+    DatabaseNewer,
+    InternalError,
+}
+
+impl From<CommandErrorCode> for CommandError {
+    fn from(code: CommandErrorCode) -> Self {
+        Self {
+            code,
+            retry_after_seconds: None,
+        }
+    }
+}
+
+impl From<StorageError> for CommandError {
+    fn from(error: StorageError) -> Self {
+        match error {
+            StorageError::Unreadable => CommandErrorCode::DatabaseUnreadable,
+            StorageError::NewerSchema => CommandErrorCode::DatabaseNewer,
+            StorageError::AlreadyInitialised => CommandErrorCode::AlreadyInitialised,
+            StorageError::Full => CommandErrorCode::StorageFull,
+            StorageError::Failed(_) => CommandErrorCode::StorageUnavailable,
+        }
+        .into()
+    }
+}
+
+impl From<RequestError> for CommandError {
+    fn from(error: RequestError) -> Self {
+        match error {
+            RequestError::Unavailable | RequestError::TimedOut => {
+                CommandErrorCode::BrokerUnavailable
+            }
+            RequestError::Refused(ErrorCode::KeyUnavailable) => CommandErrorCode::KeyUnavailable,
+            RequestError::Refused(_) | RequestError::Malformed => CommandErrorCode::InternalError,
+        }
+        .into()
+    }
+}
