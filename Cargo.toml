@@ -13,6 +13,7 @@ members = [
     "crates/protocol",
     "crates/providers/*",
     "crates/storage-sqlite",
+    "crates/test-support/*",
     "crates/vault",
     "crates/wasm-host",
 ]
@@ -23,6 +24,13 @@ exclude = ["spikes"]
 version = "0.1.0"
 edition = "2024"
 publish = false
+
+# Sem otimização, cada palavra-passe demoraria segundos nos testes e em `tauri dev`.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 overflow-checks = true

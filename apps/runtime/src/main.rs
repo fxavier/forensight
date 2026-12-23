@@ -2,21 +2,18 @@
 
 #![forbid(unsafe_code)]
 
-mod broker;
+use std::{env, process::ExitCode};
 
-use std::{env, io, process::ExitCode};
+use platform_keystore::NativeKeyStore;
+
+/// Nome dos segredos do produto no keystore do SO. Mudá-lo perde-os.
+const KEYSTORE_SERVICE: &str = "mz.forensight.desktop";
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
     match arguments.as_slice() {
         [mode] if mode == "broker" => {
-            match broker::serve(io::stdin().lock(), io::stdout(), broker::HEARTBEAT_INTERVAL) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(fault) => {
-                    eprintln!("forensight-runtime: {fault}");
-                    ExitCode::FAILURE
-                }
-            }
+            forensight_runtime::run(NativeKeyStore::new(KEYSTORE_SERVICE))
         }
         // Falha sempre: sucesso sem trabalho feito seria um falso positivo.
         [mode] if mode == "acquire" || mode == "parse" => {

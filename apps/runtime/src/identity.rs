@@ -1,0 +1,447 @@
+//! Pedidos de chaves e sessão (`docs/06-INTEGRATION-CONTRACTS.md`, secção 3).
+//!
+//! O keystore guarda dois segredos independentes, criados uma só vez, na instalação.
+
+use std::io::{self, Write};
+
+use keys::{KeyError, Owner, PrivateKey};
+use platform_keystore::{KeyStore, Secret, Unavailable};
+use protocol::{
+    CreateKeyRequest, DecodeError, ErrorCode, Id, Payload, STORAGE_UNLOCK, StorageUnlockRequest,
+    StorageUnlockResponse, USER_CREATE_KEY, UserKey, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest,
+    from_payload, to_payload,
+};
+
+/// Chave da `app.db`.
+const DATABASE_KEY: &str = "app-db-key";
+/// Entra na KEK de todas as chaves privadas: sem ele, nenhuma palavra-passe abre nada.
+const KEK_SALT: &str = "user-kek-salt";
+
+/// Utilizador com a chave privada aberta.
+#[derive(Debug)]
+struct Unlocked {
+    #[cfg_attr(not(test), expect(dead_code, reason = "usado a partir de case.grant"))]
+    user_id: Id,
+    #[cfg_attr(not(test), expect(dead_code, reason = "usado a partir de case.grant"))]
+    private_key: PrivateKey,
+}
+
+/// As chaves do broker: o keystore e, no máximo, um utilizador aberto.
+pub(crate) struct Identities<S> {
+    store: S,
+    unlocked: Option<Unlocked>,
+}
+
+impl<S: KeyStore> Identities<S> {
+    pub(crate) fn new(store: S) -> Self {
+        Self {
+            store,
+            unlocked: None,
+        }
+    }
+
+    /// Executa um pedido. Um tipo desconhecido ou um conteúdo inválido viola o protocolo.
+    pub(crate) fn answer(
+        &mut self,
+        message_type: &str,
+        payload: Payload,
+    ) -> Result<Payload, ErrorCode> {
+        match message_type {
+            STORAGE_UNLOCK => self.unlock_storage(&parse(payload)?),
+            USER_CREATE_KEY => self.create_key(&parse(payload)?),
+            VAULT_UNLOCK => self.unlock(&parse(payload)?),
+            VAULT_LOCK if payload.is_empty() => {
+                self.unlocked = None;
+                Ok(Payload::new())
+            }
+            _ => Err(ErrorCode::ProtocolViolation),
+        }
+    }
+
+    /// Na instalação, o sal é criado antes da chave da base: se a chave existe, o sal existiu.
+    /// Uma falha entre os dois deixa só o sal, que a tentativa seguinte aproveita. O contrário,
+    /// a chave sem o sal, é sempre uma perda e nunca se repara em silêncio.
+    fn unlock_storage(&self, request: &StorageUnlockRequest) -> Result<Payload, ErrorCode> {
+        let salt = self.read(KEK_SALT)?;
+        let database_key = match (self.read(DATABASE_KEY)?, salt) {
+            (Some(key), Some(_)) => key,
+            (None, salt) if request.create_if_missing => {
+                if salt.is_none() {
+                    self.create(KEK_SALT)?;
+                }
+                self.create(DATABASE_KEY)?
+            }
+            _ => return Err(ErrorCode::KeyUnavailable),
+        };
+        reply(&StorageUnlockResponse {
+            database_key: hex::encode(database_key.as_slice()).into(),
+        })
+    }
+
+    fn create_key(&self, request: &CreateKeyRequest) -> Result<Payload, ErrorCode> {
+        let user_id = String::from(request.user_id);
+        let key = keys::create(
+            owner(&user_id, request.key_version),
+            request.password.expose().as_bytes(),
+            &*self.kek_salt()?,
+        )
+        .map_err(code)?;
+        reply(&UserKey {
+            public_key: hex::encode(key.public_key),
+            wrapped_private_key: hex::encode(key.wrapped_private_key),
+            kdf_params: key.kdf_params,
+        })
+    }
+
+    /// Só muda o utilizador aberto se tudo correr bem.
+    fn unlock(&mut self, request: &VaultUnlockRequest) -> Result<Payload, ErrorCode> {
+        let user_id = String::from(request.user_id);
+        let key = keys::UserKey {
+            public_key: from_hex(&request.key.public_key)?
+                .try_into()
+                .map_err(|_| ErrorCode::ProtocolViolation)?,
+            wrapped_private_key: from_hex(&request.key.wrapped_private_key)?,
+            kdf_params: request.key.kdf_params.clone(),
+        };
+        let private_key = keys::unlock(
+            owner(&user_id, request.key_version),
+            request.password.expose().as_bytes(),
+            &*self.kek_salt()?,
+            &key,
+        )
+        .map_err(code)?;
+        self.unlocked = Some(Unlocked {
+            user_id: request.user_id,
+            private_key,
+        });
+        Ok(Payload::new())
+    }
+
+    fn kek_salt(&self) -> Result<Secret, ErrorCode> {
+        self.read(KEK_SALT)?.ok_or(ErrorCode::KeyUnavailable)
+    }
+
+    fn read(&self, name: &str) -> Result<Option<Secret>, ErrorCode> {
+        self.store.get(name).map_err(|error| report(&error))
+    }
+
+    fn create(&self, name: &str) -> Result<Secret, ErrorCode> {
+        self.store.create(name).map_err(|error| report(&error))
+    }
+}
+
+/// A aplicação só recebe o código; a razão do sistema fica no stderr, para o suporte.
+fn report(error: &Unavailable) -> ErrorCode {
+    // Sem `eprintln!`, que entra em pânico se o stderr estiver fechado.
+    let _ = writeln!(io::stderr(), "forensight-runtime: {error}");
+    ErrorCode::KeyUnavailable
+}
+
+fn owner(user_id: &str, key_version: u32) -> Owner<'_> {
+    Owner {
+        user_id,
+        key_version,
+    }
+}
+
+fn code(error: KeyError) -> ErrorCode {
+    match error {
+        KeyError::Unsupported => ErrorCode::ProtocolViolation,
+        KeyError::Rejected => ErrorCode::NotAuthenticated,
+        KeyError::Internal => ErrorCode::InternalError,
+    }
+}
+
+fn parse<T: serde::de::DeserializeOwned>(payload: Payload) -> Result<T, ErrorCode> {
+    from_payload(payload).map_err(|_: DecodeError| ErrorCode::ProtocolViolation)
+}
+
+fn reply(value: &impl serde::Serialize) -> Result<Payload, ErrorCode> {
+    to_payload(value).map_err(|_| ErrorCode::InternalError)
+}
+
+/// Só hexadecimal minúsculo, como o contrato o define.
+fn from_hex(text: &str) -> Result<Vec<u8>, ErrorCode> {
+    hex::decode(text)
+        .ok()
+        .filter(|bytes| hex::encode(bytes) == text)
+        .ok_or(ErrorCode::ProtocolViolation)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        cell::{Cell, RefCell},
+        collections::HashMap,
+    };
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const ANA: &str = "0194f2c0-7a8a-7b00-a000-000000000001";
+    const RUI: &str = "0194f2c0-7a8a-7b00-a000-000000000002";
+
+    #[derive(Default)]
+    struct Memory {
+        secrets: RefCell<HashMap<String, Secret>>,
+        /// Escritas que ainda funcionam; depois disso, o keystore falha.
+        writes_left: Cell<Option<usize>>,
+        unavailable: Cell<bool>,
+    }
+
+    impl Memory {
+        fn names(&self) -> Vec<String> {
+            let mut names: Vec<_> = self.secrets.borrow().keys().cloned().collect();
+            names.sort();
+            names
+        }
+
+        fn forget(&self, name: &str) {
+            assert!(self.secrets.borrow_mut().remove(name).is_some());
+        }
+    }
+
+    impl KeyStore for Memory {
+        fn get(&self, name: &str) -> Result<Option<Secret>, Unavailable> {
+            if self.unavailable.get() {
+                return Err(Unavailable::new("simulated"));
+            }
+            Ok(self.secrets.borrow().get(name).cloned())
+        }
+
+        fn put(&self, name: &str, secret: &Secret) -> Result<(), Unavailable> {
+            if let Some(left) = self.writes_left.get() {
+                self.writes_left.set(Some(
+                    left.checked_sub(1)
+                        .ok_or_else(|| Unavailable::new("simulated"))?,
+                ));
+            }
+            self.secrets
+                .borrow_mut()
+                .insert(name.to_owned(), secret.clone());
+            Ok(())
+        }
+    }
+
+    type Broker = Identities<Memory>;
+
+    fn ask(broker: &mut Broker, kind: &str, payload: Value) -> Result<Value, ErrorCode> {
+        let Value::Object(payload) = payload else {
+            panic!("payload must be an object")
+        };
+        broker.answer(kind, payload).map(Value::Object)
+    }
+
+    fn storage(broker: &mut Broker, create: bool) -> Result<Value, ErrorCode> {
+        ask(broker, STORAGE_UNLOCK, json!({"createIfMissing": create}))
+    }
+
+    fn installed() -> Broker {
+        let mut broker = Identities::new(Memory::default());
+        storage(&mut broker, true).unwrap();
+        broker
+    }
+
+    fn create(broker: &mut Broker, user: &str, password: &str) -> Value {
+        let request = json!({"userId": user, "keyVersion": 1, "password": password});
+        ask(broker, USER_CREATE_KEY, request).unwrap()
+    }
+
+    fn unlock(
+        broker: &mut Broker,
+        user: &str,
+        password: &str,
+        key: &Value,
+    ) -> Result<Value, ErrorCode> {
+        let request = json!({"userId": user, "keyVersion": 1, "password": password, "key": key});
+        ask(broker, VAULT_UNLOCK, request)
+    }
+
+    /// Utilizador aberto e a chave pública da chave privada em memória.
+    fn unlocked(broker: &Broker) -> Option<(String, String)> {
+        broker.unlocked.as_ref().map(|unlocked| {
+            (
+                unlocked.user_id.into(),
+                hex::encode(unlocked.private_key.public_key()),
+            )
+        })
+    }
+
+    #[test]
+    fn storage_unlock_creates_only_when_told_to() {
+        let mut broker = Identities::new(Memory::default());
+        assert_eq!(storage(&mut broker, false), Err(ErrorCode::KeyUnavailable));
+        assert!(broker.store.names().is_empty());
+
+        let created = storage(&mut broker, true).unwrap();
+        assert_eq!(broker.store.names(), [DATABASE_KEY, KEK_SALT]);
+        assert_eq!(created["databaseKey"].as_str().unwrap().len(), 64);
+        assert_eq!(storage(&mut broker, false), Ok(created.clone()));
+        assert_eq!(storage(&mut broker, true), Ok(created));
+    }
+
+    /// O sal não é segredo que sirva para abrir a base: são dois valores independentes.
+    #[test]
+    fn the_two_secrets_are_different() {
+        let broker = installed();
+        let secrets = broker.store.secrets.borrow();
+        assert_ne!(secrets[DATABASE_KEY], secrets[KEK_SALT]);
+    }
+
+    #[test]
+    fn a_crash_between_the_two_secrets_is_recovered() {
+        let mut broker = Identities::new(Memory::default());
+        broker.store.writes_left.set(Some(1));
+        assert_eq!(storage(&mut broker, true), Err(ErrorCode::KeyUnavailable));
+        assert_eq!(broker.store.names(), [KEK_SALT]);
+        let salt = broker.store.secrets.borrow()[KEK_SALT].clone();
+
+        broker.store.writes_left.set(None);
+        assert_eq!(storage(&mut broker, false), Err(ErrorCode::KeyUnavailable));
+        storage(&mut broker, true).unwrap();
+        assert_eq!(broker.store.names(), [DATABASE_KEY, KEK_SALT]);
+        assert_eq!(broker.store.secrets.borrow()[KEK_SALT], salt);
+    }
+
+    #[test]
+    fn a_lost_secret_is_never_replaced() {
+        for lost in [KEK_SALT, DATABASE_KEY] {
+            let mut broker = installed();
+            broker.store.forget(lost);
+            let left = broker.store.names();
+            assert_eq!(
+                storage(&mut broker, false),
+                Err(ErrorCode::KeyUnavailable),
+                "{lost}"
+            );
+            assert_eq!(broker.store.names(), left);
+        }
+
+        // Nem quando a aplicação diz que ainda não há base: a chave prova que o sal existiu.
+        let mut broker = installed();
+        let key = create(&mut broker, ANA, "one");
+        broker.store.forget(KEK_SALT);
+        assert_eq!(storage(&mut broker, true), Err(ErrorCode::KeyUnavailable));
+        assert_eq!(
+            unlock(&mut broker, ANA, "one", &key),
+            Err(ErrorCode::KeyUnavailable)
+        );
+        let request = json!({"userId": ANA, "keyVersion": 2, "password": "one"});
+        assert_eq!(
+            ask(&mut broker, USER_CREATE_KEY, request),
+            Err(ErrorCode::KeyUnavailable)
+        );
+        assert_eq!(broker.store.names(), [DATABASE_KEY]);
+    }
+
+    #[test]
+    fn unlock_and_lock() {
+        let mut broker = installed();
+        let ana = create(&mut broker, ANA, "one");
+        let rui = create(&mut broker, RUI, "two");
+        assert_eq!(unlocked(&broker), None, "creating a key does not open it");
+
+        assert_eq!(unlock(&mut broker, ANA, "one", &ana), Ok(json!({})));
+        let expected = |user: &str, key: &Value| {
+            Some((
+                user.to_owned(),
+                key["publicKey"].as_str().unwrap().to_owned(),
+            ))
+        };
+        assert_eq!(unlocked(&broker), expected(ANA, &ana));
+
+        unlock(&mut broker, RUI, "two", &rui).unwrap();
+        assert_eq!(unlocked(&broker), expected(RUI, &rui), "only one at a time");
+
+        assert_eq!(ask(&mut broker, VAULT_LOCK, json!({})), Ok(json!({})));
+        assert_eq!(unlocked(&broker), None);
+        assert_eq!(ask(&mut broker, VAULT_LOCK, json!({})), Ok(json!({})));
+    }
+
+    #[test]
+    fn a_failed_unlock_keeps_the_previous_state() {
+        let mut broker = installed();
+        let ana = create(&mut broker, ANA, "one");
+        let rui = create(&mut broker, RUI, "two");
+        let mut downgraded = rui.clone();
+        downgraded["kdfParams"] =
+            json!(rui["kdfParams"].as_str().unwrap().replace("m=65536", "m=8"));
+
+        let attempts = [
+            (ANA, "wrong", &ana, ErrorCode::NotAuthenticated),
+            (RUI, "one", &ana, ErrorCode::NotAuthenticated),
+            (RUI, "two", &downgraded, ErrorCode::ProtocolViolation),
+        ];
+        for (user, password, key, expected) in attempts {
+            assert_eq!(unlock(&mut broker, user, password, key), Err(expected));
+            assert_eq!(unlocked(&broker), None);
+        }
+
+        unlock(&mut broker, ANA, "one", &ana).unwrap();
+        let before = unlocked(&broker);
+        assert!(before.is_some());
+        for (user, password, key, expected) in attempts {
+            assert_eq!(unlock(&mut broker, user, password, key), Err(expected));
+            assert_eq!(unlocked(&broker), before);
+        }
+        broker.store.unavailable.set(true);
+        assert_eq!(
+            unlock(&mut broker, RUI, "two", &rui),
+            Err(ErrorCode::KeyUnavailable)
+        );
+        assert_eq!(unlocked(&broker), before);
+    }
+
+    #[test]
+    fn an_unavailable_store_is_not_a_missing_secret() {
+        let mut broker = Identities::new(Memory::default());
+        broker.store.unavailable.set(true);
+        for create in [false, true] {
+            assert_eq!(storage(&mut broker, create), Err(ErrorCode::KeyUnavailable));
+        }
+        assert!(broker.store.names().is_empty());
+    }
+
+    #[test]
+    fn invalid_payloads_violate_the_protocol() {
+        let mut broker = installed();
+        let key = create(&mut broker, ANA, "one");
+        let altered = |field: &str, value: Value| {
+            let mut key = key.clone();
+            key[field] = value;
+            json!({"userId": ANA, "keyVersion": 1, "password": "one", "key": key})
+        };
+        let public_key = key["publicKey"].as_str().unwrap();
+        let cases = [
+            (STORAGE_UNLOCK, json!({})),
+            (STORAGE_UNLOCK, json!({"createIfMissing": true, "other": 1})),
+            (
+                USER_CREATE_KEY,
+                json!({"userId": "ana", "keyVersion": 1, "password": "one"}),
+            ),
+            (
+                USER_CREATE_KEY,
+                json!({"userId": ANA, "keyVersion": -1, "password": "one"}),
+            ),
+            (VAULT_UNLOCK, json!({"userId": ANA})),
+            (VAULT_UNLOCK, altered("publicKey", json!("zz"))),
+            (VAULT_UNLOCK, altered("publicKey", json!(public_key[2..]))),
+            (
+                VAULT_UNLOCK,
+                altered("publicKey", json!(format!("{}AB", &public_key[2..]))),
+            ),
+            (VAULT_UNLOCK, altered("wrappedPrivateKey", json!("00"))),
+            (VAULT_UNLOCK, altered("kdfParams", json!(""))),
+            (VAULT_LOCK, json!({"userId": ANA})),
+            ("case.grant", json!({})),
+        ];
+        for (kind, payload) in cases {
+            assert_eq!(
+                ask(&mut broker, kind, payload.clone()),
+                Err(ErrorCode::ProtocolViolation),
+                "{kind} {payload}"
+            );
+        }
+    }
+}

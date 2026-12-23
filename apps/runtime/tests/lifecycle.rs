@@ -3,7 +3,7 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    env,
+    env, fs,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     path::PathBuf,
@@ -378,4 +378,17 @@ fn the_other_modes_still_fail() {
         child.wait().unwrap().success(),
         "closing before hello is not an error: {errors}"
     );
+}
+
+/// O keystore falso vive noutra crate; no executável distribuído não há como o escolher.
+#[test]
+fn the_shipped_runtime_has_no_test_key_store() {
+    let program = fs::read(RUNTIME).unwrap();
+    let contains = |text: &str| {
+        program
+            .windows(text.len())
+            .any(|window| window == text.as_bytes())
+    };
+    assert!(contains("mz.forensight.desktop"), "the check finds nothing");
+    assert!(!contains("FORENSIGHT_TEST_KEYSTORE"));
 }
