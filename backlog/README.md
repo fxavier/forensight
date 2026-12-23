@@ -8,7 +8,6 @@ Prioridade: P0 = bloqueia o MVP (0.1 + 0.2); P1 = primeira release utilizável; 
 | Item | Responsável | Bloqueia |
 |---|---|---|
 | Confirmação do ADR-019 | Cliente | Certificação |
-| Estimativa registada da 0.1 (condição 2 do ADR-013) | Xavier | DF-001 |
 | Lista dos modelos mais apreendidos, SO das workstations e hardware | Cliente | DF-009, metas de desempenho |
 | Responsável pela chave de recuperação e pelos checkpoints | Cliente | Piloto |
 
@@ -16,7 +15,9 @@ Prioridade: P0 = bloqueia o MVP (0.1 + 0.2); P1 = primeira release utilizável; 
 
 Condição 2 do ADR-013. Valores em dias de trabalho, preenchidos por Xavier e congelados antes do DF-001. **Domínio** é o código em `crates/domain` e `crates/app-services`, com os seus testes; tudo o resto, incluindo a interface, é **resto**. Âmbito acrescentado depois de congelar entra em linhas novas e não conta como desvio.
 
-**Congelada em:** por preencher
+**Congelada em:** 2026-12-23. São 8 dias de trabalho de Xavier (decidir, rever e testar), com agentes a escrever o código; valor proposto pelo Claude e aceite por Xavier. Não inclui a espera pelo certificado de assinatura. Estimada só no total: as linhas por história servem para registar os valores reais.
+
+**Limite da condição 2:** mais de 12 dias no total, com mais de metade do desvio em domínio.
 
 | História | Definido em 2026-12-23 | Domínio, estimado | Resto, estimado | Domínio, real | Resto, real |
 |---|---|--:|--:|--:|--:|
@@ -34,7 +35,7 @@ Condição 2 do ADR-013. Valores em dias de trabalho, preenchidos por Xavier e c
 | DF-007.2 Verificar | — | | | | |
 | DF-008.1 Exportação | Relatório declara anulações e eventos por ancorar | | | | |
 | DF-008.2 `forensight-verify` | — | | | | |
-| **Total** | | 5 no conjunto, por dividir | | | |
+| **Total** | | **3** | **5** | | |
 
 ## Épicos e sequência
 

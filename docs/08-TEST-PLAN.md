@@ -31,7 +31,7 @@ Wine results do not count as Windows certification. Windows 10 is supported only
 - `AUTH-002`: every role × command pair matches the permission table in `07-SECURITY.md`, section 3.
 - `AUTH-003`: changing the role of a case's last lab manager is refused; disabling that account succeeds with a warning.
 - `KEY-001`: a non-member cannot decrypt a case, even with full disk access.
-- `KEY-002`: full recovery on a new machine using only backup and offline key.
+- `KEY-002`: full recovery on a new machine using only backup and offline key. In 0.1, before case backup exists, a manual copy of the data folder stands in for the backup.
 - `KEY-003`: an administrator cannot open case content.
 - `KEY-004`: no case can be created before the recovery key is tested; only a lab manager with a verified key can create it, never an administrator.
 - `KEY-005`: a reset account opens no case until a member restores it; any member can restore, only a lab manager can add; restoring a removed member is refused, as is any grant while the user still has a temporary password.
