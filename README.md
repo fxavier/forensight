@@ -3,7 +3,7 @@
 Plataforma desktop, offline, de aquisição autorizada e análise forense de dispositivos móveis. Primeiro cliente: polícia, em Moçambique.
 
 **Baseline:** 2.1, 2026-12-23
-**Estado:** documentação alinhada com o ADR-013 (backend em Rust). Spike 001 aprovado em Linux, macOS e Windows Server. Em aberto: spike 002 (ADR-016) e confirmação do ADR-019 com o cliente.
+**Estado:** documentação alinhada com o ADR-013 (backend em Rust). Spike 001 aprovado em Linux, macOS e Windows Server. Em aberto: spike 002 (ADR-016).
 
 ## Decisões de produto
 
@@ -52,8 +52,7 @@ Plataforma desktop, offline, de aquisição autorizada e análise forense de dis
 
 ## Como iniciar o trabalho
 
-1. Confirmar o ADR-019 com o cliente: que sistema usam as workstations.
-2. Continuar pela ordem do backlog, com a estimativa em `backlog/ESTIMATIVA-0.1.md`. Antes de cada épico: plano, ficheiros afetados, riscos e testes.
+1. Continuar pela ordem do backlog, com a estimativa em `backlog/ESTIMATIVA-0.1.md`. Antes de cada épico: plano, ficheiros afetados, riscos e testes.
 
 ## Aviso de âmbito
 
