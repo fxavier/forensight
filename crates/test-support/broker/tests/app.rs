@@ -1,0 +1,297 @@
+//! A aplicação sem Tauri, com o broker do produto num processo verdadeiro e um keystore falso.
+
+#![forbid(unsafe_code)]
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command as Process,
+    thread,
+    time::{Duration, Instant},
+};
+
+use app_services::{
+    AppStatus, BootstrapInput, Broker, BrokerState, Command, CommandErrorCode, Dispatcher,
+    LoginInput, ReauthenticateInput, Reply, StorageState, Timeouts,
+};
+use tempfile::TempDir;
+
+const USERNAME: &str = "utilizadora.marcada";
+const NAME: &str = "Nome Marcado";
+const PASSWORD: &str = "palavra-passe marcada";
+
+/// Uma instalação: o broker, o keystore e a pasta de dados.
+struct Machine(TempDir);
+
+impl Machine {
+    fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        fs::create_dir(folder.path().join("keystore")).unwrap();
+        let machine = Self(folder);
+        fs::copy(env!("CARGO_BIN_EXE_test-broker"), machine.program()).unwrap();
+        machine
+    }
+
+    fn installed() -> Self {
+        let machine = Self::new();
+        let app = machine.open(StorageState::SetupRequired);
+        run(&app, bootstrap()).unwrap();
+        machine
+    }
+
+    fn program(&self) -> PathBuf {
+        let name = format!("test-broker{}", std::env::consts::EXE_SUFFIX);
+        self.0.path().join(name)
+    }
+
+    fn keystore(&self) -> PathBuf {
+        self.0.path().join("keystore")
+    }
+
+    fn data(&self) -> PathBuf {
+        self.0.path().join("data")
+    }
+
+    /// Abre a aplicação e espera pelo estado da base.
+    fn open(&self, expected: StorageState) -> Dispatcher {
+        let broker = Broker::start(self.program(), Timeouts::default()).unwrap();
+        let app = Dispatcher::new(broker, self.data()).unwrap();
+        wait_until("storage state", || status(&app).storage == expected);
+        app
+    }
+}
+
+fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !condition() {
+        assert!(Instant::now() < deadline, "timed out: {what}");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn status(app: &Dispatcher) -> AppStatus {
+    match app.dispatch(Command::GetAppStatus) {
+        Ok(Reply::AppStatus(status)) => status,
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+fn run(app: &Dispatcher, command: Command) -> Result<(), CommandErrorCode> {
+    match app.dispatch(command) {
+        Ok(Reply::Done) => Ok(()),
+        Ok(other) => panic!("unexpected {other:?}"),
+        Err(error) => Err(error.code),
+    }
+}
+
+fn bootstrap() -> Command {
+    Command::Bootstrap(BootstrapInput {
+        username: USERNAME.to_owned(),
+        display_name: NAME.to_owned(),
+        password: PASSWORD.to_owned().into(),
+    })
+}
+
+fn login(password: &str) -> Command {
+    Command::Login(LoginInput {
+        username: USERNAME.to_owned(),
+        password: password.to_owned().into(),
+    })
+}
+
+fn reauthenticate(password: &str) -> Command {
+    Command::Reauthenticate(ReauthenticateInput {
+        password: password.to_owned().into(),
+    })
+}
+
+/// `None` sem sessão; `Some(true)` se está bloqueada.
+fn locked(app: &Dispatcher) -> Option<bool> {
+    status(app).session.map(|session| session.locked)
+}
+
+fn files(folder: &Path) -> Vec<PathBuf> {
+    fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect()
+}
+
+#[test]
+fn from_the_first_start_to_a_session() {
+    let machine = Machine::new();
+    let app = machine.open(StorageState::SetupRequired);
+    assert_eq!(status(&app).version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(status(&app).broker, BrokerState::Active);
+    let wrong = Err(CommandErrorCode::InvalidCredentials);
+    assert_eq!(run(&app, login(PASSWORD)), wrong, "no default account");
+
+    run(&app, bootstrap()).unwrap();
+    assert_eq!(
+        run(&app, bootstrap()),
+        Err(CommandErrorCode::AlreadyInitialised)
+    );
+    assert_eq!(locked(&app), None);
+
+    assert_eq!(run(&app, login("outra palavra-passe")), wrong);
+    run(&app, login(PASSWORD)).unwrap();
+    assert_eq!(locked(&app), Some(false));
+
+    run(&app, Command::Lock).unwrap();
+    assert_eq!(locked(&app), Some(true));
+    assert_eq!(run(&app, reauthenticate("outra palavra-passe")), wrong);
+    assert_eq!(locked(&app), Some(true));
+    run(&app, reauthenticate(PASSWORD)).unwrap();
+    assert_eq!(locked(&app), Some(false));
+
+    // Uma falha durante a sessão não a fecha.
+    assert_eq!(run(&app, reauthenticate("outra palavra-passe")), wrong);
+    assert_eq!(locked(&app), Some(false));
+
+    run(&app, Command::Logout).unwrap();
+    assert_eq!(locked(&app), None);
+
+    // Fechar a aplicação também acaba a sessão.
+    run(&app, login(PASSWORD)).unwrap();
+    app.shutdown();
+    assert_eq!(locked(&app), None);
+}
+
+#[test]
+fn accounts_and_throttling_survive_a_restart() {
+    let machine = Machine::installed();
+    let app = machine.open(StorageState::Ready);
+    for _ in 0..5 {
+        let wrong = run(&app, login("outra palavra-passe"));
+        assert_eq!(wrong, Err(CommandErrorCode::InvalidCredentials));
+    }
+    assert_eq!(run(&app, login(PASSWORD)), Err(CommandErrorCode::Throttled));
+    drop(app);
+
+    let app = machine.open(StorageState::Ready);
+    assert_eq!(run(&app, login(PASSWORD)), Err(CommandErrorCode::Throttled));
+}
+
+#[test]
+fn a_dead_broker_locks_the_session_and_the_password_reopens_it() {
+    let machine = Machine::installed();
+    let app = machine.open(StorageState::Ready);
+    run(&app, login(PASSWORD)).unwrap();
+
+    let first = app.broker().pid().unwrap();
+    let pid = first.to_string();
+    let killed = if cfg!(windows) {
+        Process::new("taskkill").args(["/F", "/PID", &pid]).output()
+    } else {
+        Process::new("kill").args(["-KILL", &pid]).output()
+    };
+    assert!(killed.unwrap().status.success());
+
+    wait_until("locked session", || locked(&app) == Some(true));
+    wait_until("new broker", || {
+        app.broker().state() == BrokerState::Active
+            && app.broker().pid().is_some_and(|pid| pid != first)
+    });
+    run(&app, reauthenticate(PASSWORD)).unwrap();
+    assert_eq!(locked(&app), Some(false));
+}
+
+#[test]
+fn an_unavailable_key_store_stops_the_app_without_changing_anything() {
+    let machine = Machine::new();
+    let switch = machine.keystore().join("unavailable");
+    fs::write(&switch, "").unwrap();
+    let app = machine.open(StorageState::KeyUnavailable);
+    assert_eq!(
+        run(&app, bootstrap()),
+        Err(CommandErrorCode::KeyUnavailable)
+    );
+    assert_eq!(
+        run(&app, login(PASSWORD)),
+        Err(CommandErrorCode::KeyUnavailable)
+    );
+    drop(app);
+    assert_eq!(files(&machine.keystore()), std::slice::from_ref(&switch));
+    assert!(!machine.data().join("app.db").exists());
+
+    fs::remove_file(switch).unwrap();
+    machine.open(StorageState::SetupRequired);
+}
+
+#[test]
+fn a_lost_key_never_leads_to_a_new_installation() {
+    let machine = Machine::installed();
+    let before = fs::read(machine.data().join("app.db")).unwrap();
+    let secrets = files(&machine.keystore());
+    assert_eq!(secrets.len(), 2);
+    for secret in secrets {
+        let kept = fs::read(&secret).unwrap();
+        fs::remove_file(&secret).unwrap();
+        let app = machine.open(StorageState::KeyUnavailable);
+        assert_eq!(
+            run(&app, bootstrap()),
+            Err(CommandErrorCode::KeyUnavailable)
+        );
+        drop(app);
+        assert!(!secret.exists(), "the secret was created again");
+        assert_eq!(fs::read(machine.data().join("app.db")).unwrap(), before);
+        fs::write(&secret, kept).unwrap();
+    }
+    let app = machine.open(StorageState::Ready);
+    run(&app, login(PASSWORD)).unwrap();
+}
+
+/// DB-001, com a aplicação aberta e depois de fechada.
+#[test]
+fn nothing_known_is_in_clear_on_disk() {
+    let machine = Machine::installed();
+    let app = machine.open(StorageState::Ready);
+    run(&app, login(PASSWORD)).unwrap();
+    let database_key = fs::read(machine.keystore().join("app-db-key")).unwrap();
+    let mut secrets: Vec<_> = [USERNAME, NAME, PASSWORD, "LOGIN_SUCCEEDED"]
+        .map(|text| text.as_bytes().to_vec())
+        .into();
+    secrets.push(database_key);
+
+    let check = || {
+        let mut read = 0;
+        for file in files(&machine.data()) {
+            // O trinco de `app.lock` impede a leitura em Windows; o ficheiro está sempre vazio.
+            if file.file_name().is_some_and(|name| name == "app.lock") {
+                assert_eq!(fs::metadata(&file).unwrap().len(), 0);
+                continue;
+            }
+            let bytes = fs::read(&file).unwrap();
+            read += bytes.len();
+            for secret in &secrets {
+                let found = bytes.windows(secret.len()).any(|window| window == secret);
+                assert!(
+                    !found,
+                    "{} in {}",
+                    String::from_utf8_lossy(secret),
+                    file.display()
+                );
+            }
+        }
+        assert!(read > 0, "no database to check");
+    };
+    check();
+    drop(app);
+    check();
+}
+
+#[test]
+fn a_second_instance_waits_for_the_first() {
+    let machine = Machine::installed();
+    let first = machine.open(StorageState::Ready);
+    let second = machine.open(StorageState::InUse);
+    assert_eq!(
+        run(&second, login(PASSWORD)),
+        Err(CommandErrorCode::AppInUse)
+    );
+    drop(first);
+    wait_until("the folder is free", || {
+        status(&second).storage == StorageState::Ready
+    });
+    run(&second, login(PASSWORD)).unwrap();
+}

@@ -40,14 +40,16 @@ Transport: child process stdin/stdout, NDJSON, one UTF-8 object per line, at mos
 Lifecycle:
 1. The app launches the broker by absolute path, after checking it against the signed component manifest.
 2. The app sends `hello` with its product version and a random nonce; the broker answers with its own and repeats the app's nonce. Any other message before it, or an invalid message at any time, closes the channel.
-3. `vault.unlock` carries the password once. Argon2id runs in the broker, which returns the user's identity and per-case database keys, never vault keys.
+3. `vault.unlock` carries the password once. Argon2id runs in the broker, which returns the per-case database keys (from DF-005.2), never vault keys.
 4. The broker emits `heartbeat` every 5 s. After 3 misses the app treats it as dead. The heartbeat goes one way only: the broker learns of the app's death from EOF.
 5. On broker death, running sessions become `INTERRUPTED` and the app records the event before restarting it, at most 3 times per minute. Until `app.db` exists (DF-005.1) the record is a line on stderr.
 6. On app death the broker sees EOF, cancels workers, completes or rolls back the current journal step and exits.
 
 | Request | Purpose |
 |---|---|
-| `vault.unlock`, `vault.lock` | Session keys |
+| `storage.unlock` | Returns the `app.db` key, and never a vault key. The key is created only when the app says there is no `app.db` yet; if it is missing for an existing database, the answer is `KEY_UNAVAILABLE` |
+| `user.create_key` | Generates a user's key pair, protected by the password and by a secret in the OS key store |
+| `vault.unlock`, `vault.lock` | Session keys. A wrong password is `NOT_AUTHENTICATED`; unlocking again is how the app reauthenticates |
 | `case.create_key`, `case.grant`, `case.restore`, `case.revoke` | Case key wrapping |
 | `ingest.start`, `ingest.cancel` | Import or acquisition, with a grant |
 | `object.verify`, `object.commit` | Rehash; confirm that `case.db` recorded the seal |
@@ -59,7 +61,7 @@ Lifecycle:
 
 **Backpressure:** each stream has a window of 64 unacknowledged events; the sender blocks when it is full. The receiver answers with `ack`, which confirms every event of that `correlationId` up to `sequence`. Heartbeats need no `ack` and do not count. Progress events may be coalesced, outcomes may not.
 
-**Idempotency:** repeating a `requestId` with the same content returns the original response; with other content it is a protocol violation. The broker remembers the last 256 responses, up to 8 MiB in total. Responses with secrets, such as `vault.unlock`, must not be kept there; DF-005.1 decides how they are handled.
+**Idempotency:** repeating a `requestId` with the same content returns the original response; with other content it is a protocol violation. The broker remembers the last 256 responses, up to 8 MiB in total. `storage.unlock`, `user.create_key` and `vault.unlock` carry secrets and are never remembered: a repetition is executed again. For the first and the last this gives the same result; `user.create_key` changes no state in the broker, so the app simply keeps the last answer.
 
 ## 4. Execution grant
 
@@ -183,6 +185,8 @@ Objects are exported in clear only after explicit confirmation; otherwise the pa
 ## 12. Error codes
 
 `DEVICE_NOT_FOUND`, `DEVICE_DISCONNECTED`, `PERMISSION_REQUIRED`, `PERMISSION_DENIED`, `UNSUPPORTED_DEVICE`, `UNSUPPORTED_METHOD`, `NOT_AUTHENTICATED`, `NOT_AUTHORIZED`, `REAUTHENTICATION_REQUIRED`, `OUT_OF_SCOPE`, `PLAN_CHANGED`, `GRANT_INVALID`, `GRANT_CONSUMED`, `CANCELLED`, `STORAGE_FULL`, `STORAGE_UNAVAILABLE`, `KEY_UNAVAILABLE`, `INTEGRITY_CHECK_FAILED`, `CUSTODY_BROKEN`, `CHECKPOINT_REGRESSION`, `PARSER_TIMEOUT`, `PARSER_RESOURCE_LIMIT`, `PARSER_PROTOCOL_VIOLATION`, `PROTOCOL_VERSION_MISMATCH`, `PROTOCOL_VIOLATION`, `INTERNAL_ERROR`.
+
+These are the codes between processes. The UI gets its own closed list, `CommandErrorCode` in `crates/app-services`, generated into TypeScript; it adds states that only the app knows, such as `SESSION_LOCKED`, `THROTTLED` and `APP_IN_USE`.
 
 User messages are actionable and never leak secrets, paths or device content.
 

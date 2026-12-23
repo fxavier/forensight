@@ -8,8 +8,45 @@ body {
 }
 
 main {
+  box-sizing: border-box;
   display: grid;
+  justify-items: center;
+  align-content: center;
   min-height: 100vh;
-  place-content: center;
+  padding: 1rem;
   text-align: center;
+}
+
+form,
+section,
+[role="alert"] {
+  max-width: 26rem;
+}
+
+form {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.field {
+  display: grid;
+  gap: 0.25rem;
+  text-align: start;
+}
+
+input,
+button {
+  font: inherit;
+  padding: 0.5rem;
+}
+
+.actions {
+  display: flex;
+  gap: 0.75rem;
+  justify-content: center;
+  margin-top: 0.75rem;
+}
+
+footer {
+  font-size: 0.875rem;
 }

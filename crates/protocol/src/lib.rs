@@ -18,6 +18,7 @@ mod exchange;
 mod framing;
 mod grant;
 mod manifest;
+mod session;
 mod values;
 
 #[cfg(test)]
@@ -36,6 +37,10 @@ pub use grant::ExecutionGrant;
 pub use manifest::{
     Acquisition, AcquisitionOutcome, EvidenceManifest, HashAlgorithm, HashOrigin, ManifestVersion,
     ObjectHash, SealedObject, Software, Source,
+};
+pub use session::{
+    CreateKeyRequest, STORAGE_UNLOCK, Secret, StorageUnlockRequest, StorageUnlockResponse,
+    USER_CREATE_KEY, UserKey, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest, carries_secrets,
 };
 pub use values::{
     DeviceRef, Id, InvalidValue, MessageType, ProtocolVersion, ProviderId, Sha256, Sha256Hex,

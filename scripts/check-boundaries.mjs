@@ -8,7 +8,35 @@ import { readFileSync } from "node:fs";
 
 // Bibliotecas puras que o domínio pode usar, pelo nome da crate. Cada entrada precisa de justificação.
 // As dependências de uma crate autorizada também têm de estar aqui.
-const ALLOWED_IN_DOMAIN = new Set([]);
+const ALLOWED_IN_DOMAIN = new Set([
+  // Cadeia de custódia: o conteúdo de um evento é JSON, sem leitura de ficheiros nem rede.
+  "serde_json",
+  "itoa", // serde_json: inteiros para texto
+  "memchr", // serde_json: procura em bytes
+  "zmij", // serde_json: frações para texto
+  "serde", // serde_json: modelo de dados
+  "serde_core", // serde: os traits
+  "serde_derive", // serde: só na compilação
+  "proc-macro2", // serde_derive: só na compilação
+  "quote", // serde_derive: só na compilação
+  "syn", // serde_derive: só na compilação
+  "unicode-ident", // serde_derive: só na compilação
+  // Cadeia de custódia: SHA-256 da RustCrypto, a mesma crate do protocolo.
+  "sha2",
+  "digest", // sha2: os traits
+  "crypto-common", // sha2: os traits
+  "block-buffer", // sha2: blocos incompletos
+  "hybrid-array", // sha2: arrays de tamanho fixo
+  "typenum", // sha2: tamanhos no sistema de tipos
+  "const-oid", // sha2: constantes que identificam algoritmos
+  "cfg-if", // sha2: compilação condicional
+  // Ativadas no `digest` pelas cifras do broker, que usam o mesmo sha2; sem I/O.
+  "ctutils", // digest: comparação em tempo constante
+  "cmov", // ctutils: a instrução que a faz
+  "zeroize", // digest: apaga memória
+  "cpufeatures", // sha2: deteta as instruções SHA do processador
+  "libc", // cpufeatures: a mesma deteção em ARM; não é usada para I/O
+]);
 
 const DOMAIN = "crates/domain/";
 const UNSAFE_ALLOWED = ["crates/platform/", "crates/parsers/parser-api/"];

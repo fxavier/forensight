@@ -36,6 +36,8 @@ forensight/
 │   │   ├── structured-text/      # JSON, XML, plist
 │   │   └── exif/
 │   ├── wasm-host/                # Wasmtime embedding and limits
+│   ├── test-support/             # never shipped
+│   │   └── broker/               # the real broker over a fake key store
 │   └── platform/                 # unsafe allowed here and in parser-api
 │       ├── keystore/
 │       ├── usb/

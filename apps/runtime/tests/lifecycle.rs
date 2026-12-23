@@ -1,9 +1,12 @@
-//! Broker verdadeiro, em processos verdadeiros: PROC-003, IPC-001 e OFFLINE-001 para esta parte.
+//! Broker do produto, em processos verdadeiros. Nada aqui pode pedir chaves: seriam as do keystore
+//! desta conta. Esses testes estão em `crates/test-support/broker`.
+//!
+//! Cobre PROC-003, IPC-001 e OFFLINE-001 para esta parte.
 
 #![forbid(unsafe_code)]
 
 use std::{
-    env,
+    env, fs,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     path::PathBuf,
@@ -12,9 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use app_services::{
-    AppStatus, Broker, BrokerState, Command as AppCommand, Dispatcher, Reply, Timeouts,
-};
+use app_services::{Broker, BrokerState, Timeouts};
 use protocol::{HEARTBEAT, Message, Outcome};
 use serde_json::{Value, json};
 
@@ -94,17 +95,6 @@ fn listening_ports(pid: u32) -> Vec<String> {
         })
         .map(str::to_owned)
         .collect()
-}
-
-#[test]
-fn the_dispatcher_reports_the_broker_without_tauri() {
-    let dispatcher = Dispatcher::new(start());
-    wait_until("status active", || {
-        let Reply::AppStatus(AppStatus { version, broker }) =
-            dispatcher.dispatch(AppCommand::GetAppStatus);
-        assert_eq!(version, env!("CARGO_PKG_VERSION"));
-        broker == BrokerState::Active
-    });
 }
 
 #[test]
@@ -197,14 +187,11 @@ fn a_frozen_broker_is_replaced() {
 #[cfg(unix)]
 #[test]
 fn closing_the_app_ends_a_frozen_broker() {
-    let dispatcher = Dispatcher::new(start());
-    wait_until("broker active", || {
-        dispatcher.broker().state() == BrokerState::Active
-    });
-    let pid = dispatcher.broker().pid().unwrap();
+    let broker = start();
+    let pid = active_pid(&broker);
     assert!(run("kill", &["-STOP", &pid.to_string()]).status.success());
     let closing = Instant::now();
-    dispatcher.shutdown();
+    broker.shutdown();
     assert!(!is_running(pid));
     assert!(
         closing.elapsed() < Duration::from_secs(9),
@@ -378,4 +365,17 @@ fn the_other_modes_still_fail() {
         child.wait().unwrap().success(),
         "closing before hello is not an error: {errors}"
     );
+}
+
+/// O keystore falso vive noutra crate; no executável distribuído não há como o escolher.
+#[test]
+fn the_shipped_runtime_has_no_test_key_store() {
+    let program = fs::read(RUNTIME).unwrap();
+    let contains = |text: &str| {
+        program
+            .windows(text.len())
+            .any(|window| window == text.as_bytes())
+    };
+    assert!(contains("mz.forensight.desktop"), "the check finds nothing");
+    assert!(!contains("FORENSIGHT_TEST_KEYSTORE"));
 }

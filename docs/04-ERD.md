@@ -320,6 +320,9 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - `object_group_id` ties files that are only meaningful together, such as `db`, `-wal`, `-shm` and `-journal`.
 - `CUSTODY_EVENT` and `AUDIT_EVENT`: `seq` starts at 1 without gaps; triggers reject `UPDATE`, `DELETE` and inserts that break `seq` or `prev_hash`. Triggers prevent mistakes; proof comes from the chain plus an external checkpoint.
 - `event_hash = SHA-256("forensight/custody/v1\0" || JCS([caseId, seq, payload, prevHash]))`, with JCS as in [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785).
+- `AUDIT_EVENT` uses the same construction with its own domain: `SHA-256("forensight/audit/v1\0" || JCS(["app.db", seq, content, prevHash]))`, where `content` holds every other column. The first `prev_hash` is `sha256:` followed by 64 zeros.
+- Keys in `USER_KEY` are stored as the lowercase hexadecimal text of the broker contract. Login failures are counted in `LOGIN_THROTTLE(user_id, failures, last_failure_at)`.
+- `app.db` is in the local, non-roaming data folder of the OS account. One app instance at a time uses that folder.
 - `purpose` and `authorization_reference` are optional free text. They are recorded and reported, never interpreted.
 - `PLAN_ITEM.outcome` is `NOT_ATTEMPTED` from creation until execution reaches the item.
 - Foreign keys enabled on every connection; `journal_mode=WAL`, `synchronous=FULL`.

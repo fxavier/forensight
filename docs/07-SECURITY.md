@@ -30,10 +30,11 @@ Confidentiality, integrity, provenance, availability and accountability of evide
 - Local accounts. Password unwraps the user's private key through Argon2id; parameters are benchmarked on minimum hardware and versioned.
 - Roles: `ADMIN`, `LAB_MANAGER`, `OPERATOR`, `EXAMINER`, `REVIEWER`. Case membership is separate and is enforced by possession of the wrapped case key.
 - Permissions are checked in the dispatcher for every command, never only in the UI.
-- Recent reauthentication is required for approval, export and recovery.
+- Recent reauthentication, in the last 5 minutes, is required for approval, export and recovery.
 - Policy option: plan approver must differ from operator.
-- Auto-lock after inactivity discards keys in the broker. Running sessions keep only the keys of their case.
-- Login throttling; no default accounts or passwords.
+- Auto-lock after 10 minutes of inactivity discards keys in the broker. Every command except `get_app_status` counts as activity. Running sessions keep only the keys of their case.
+- The audit records how each session ends: by the user, replaced by another login, or because the application closed. Ending a locked session proves no identity, so that event has no actor. A login with no later end means the process was killed, the machine lost power or the event could not be written.
+- Login throttling: after 5 consecutive failures an account waits 30 seconds, doubling with each new failure up to 15 minutes. The count is kept in `app.db`, so restarting does not clear it. Unknown usernames wait the same way, counted only in memory. No default accounts or passwords.
 - Forgotten password: an administrator resets the same account (ADR-021). This revokes the current key, ends open sessions, grants no case and issues a random, single-use temporary password valid for 24 hours. Any member of a case may *restore* a colleague who is still listed as a member; only a `LAB_MANAGER` may *add* someone new. A removed member cannot be restored. The offline recovery key is used only for cases with no other working member. Every step is audited.
 - Every new public key, from account creation or reset, starts *unverified* and cannot receive any case. Another user compares its short code with the owner, in person and with the owner logged in, and marks it *verified*; whoever created or reset the account cannot do so. Without this, an administrator could reset an account, log in as that user and wait to be added or restored. One person can install the product, but no case can be created until both of its members have verified keys.
 - Every case has at least two members, one of them a `LAB_MANAGER`, chosen by the creator. Removing the last manager is refused. Managers are never added automatically, so a case can be kept from a conflicted one.
@@ -81,6 +82,7 @@ CaseKey ──HKDF──► K_db ──► case.db
 - Removing a member prevents future unwraps. It does not erase keys that person already obtained; rotate the case key when required.
 - `app.db` is encrypted with a key held by the OS key store. It contains no case content.
 - Algorithm and version identifiers are stored with every object. No secrets in logs.
+- Key material is erased from memory when dropped. This does not reach copies made by JSON decoding, the pipe between the processes or the webview.
 
 Neither vault nor disk encryption protects data while a session is unlocked on a compromised host.
 

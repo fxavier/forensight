@@ -6,27 +6,32 @@
 use std::{
     error::Error,
     fmt,
-    io::{BufRead, Write},
+    io::{self, BufRead, Write},
+    mem,
     num::NonZeroU64,
+    process::ExitCode,
     sync::{Arc, Mutex, PoisonError},
     thread,
     time::Duration,
 };
 
+use platform_keystore::KeyStore;
 use protocol::{
     ErrorCode, Event, EventKind, FramingError, HEARTBEAT, HELLO, HelloRequest, HelloResponse, Id,
     Lookup, Message, MessageType, Outcome, Payload, ProtocolVersion, Request, Response,
-    ResponseCache, Timestamp, from_payload, read_line, to_payload, write_message,
+    ResponseCache, Timestamp, carries_secrets, from_payload, read_line, to_payload, write_message,
 };
 
+use crate::identity::Identities;
+
 /// Intervalo entre sinais de vida (`docs/06-INTEGRATION-CONTRACTS.md`, secção 3).
-pub const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 
 const REMEMBERED_RESPONSES: usize = 256;
 
 /// Porque o broker fechou o canal. Nunca inclui o conteúdo recebido.
 #[derive(Debug)]
-pub struct Fault(Box<dyn Error + Send + Sync>);
+struct Fault(Box<dyn Error + Send + Sync>);
 
 impl fmt::Display for Fault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -42,14 +47,31 @@ impl<E: Into<Box<dyn Error + Send + Sync>>> From<E> for Fault {
 
 type Output<W> = Arc<Mutex<W>>;
 
-/// Atende a aplicação até ela fechar o canal.
+/// Atende a aplicação pelo stdin e pelo stdout, com as chaves em `store`.
+pub fn run(store: impl KeyStore) -> ExitCode {
+    match serve(
+        io::stdin().lock(),
+        io::stdout(),
+        HEARTBEAT_INTERVAL,
+        Identities::new(store),
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(fault) => {
+            eprintln!("forensight-runtime: {fault}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Atende a aplicação até ela fechar o canal. As chaves abertas desaparecem com `identities`.
 ///
 /// # Errors
 /// Se a aplicação violar o protocolo ou se o canal falhar.
-pub fn serve(
+fn serve(
     mut input: impl BufRead,
     output: impl Write + Send + 'static,
     heartbeat: Duration,
+    mut identities: Identities<impl KeyStore>,
 ) -> Result<(), Fault> {
     let output = Arc::new(Mutex::new(output));
     let mut responses = ResponseCache::new(REMEMBERED_RESPONSES);
@@ -66,13 +88,17 @@ pub fn serve(
     start_heartbeat(Arc::clone(&output), request.correlation_id, heartbeat)?;
     responses.store(&request, response);
 
-    while let Some(request) = next_request(&mut input)? {
+    while let Some(mut request) = next_request(&mut input)? {
         let response = match responses.lookup(&request) {
             Lookup::Repeated(response) => response,
             Lookup::Conflict => request.fail(ErrorCode::ProtocolViolation),
+            Lookup::New if carries_secrets(request.message_type.as_str()) => {
+                // Uma repetição volta a ser executada: nem o pedido nem a resposta ficam guardados.
+                let payload = mem::take(&mut request.payload);
+                answer(&mut identities, &request, payload)
+            }
             Lookup::New => {
-                // Nenhum pedido além do `hello` existe ainda.
-                let response = request.fail(ErrorCode::ProtocolViolation);
+                let response = answer(&mut identities, &request, request.payload.clone());
                 responses.store(&request, response.clone());
                 response
             }
@@ -80,6 +106,17 @@ pub fn serve(
         send(&output, &response)?;
     }
     Ok(())
+}
+
+fn answer(
+    identities: &mut Identities<impl KeyStore>,
+    request: &Request,
+    payload: Payload,
+) -> Response {
+    match identities.answer(request.message_type.as_str(), payload) {
+        Ok(payload) => request.respond(Outcome::Payload(payload)),
+        Err(code) => request.fail(code),
+    }
 }
 
 fn next_request(input: &mut impl BufRead) -> Result<Option<Request>, Fault> {

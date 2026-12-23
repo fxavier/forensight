@@ -5,6 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+hex = "0.4.3"
+keys = { path = "../../crates/keys" }
+platform-keystore = { path = "../../crates/platform/keystore" }
 protocol = { path = "../../crates/protocol" }
 serde = "1.0.230"
 
