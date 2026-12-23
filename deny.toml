@@ -1,0 +1,45 @@
+# Política de dependências. Uso: cargo deny check
+[graph]
+# Os sistemas onde o produto é compilado. Dependências só de outros alvos não contam.
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+all-features = true
+
+[advisories]
+# Sem exceções: a árvore do Tauri 2.13.1 passa. Uma exceção futura vai em `ignore`, com o id e uma
+# razão que diga o caminho da dependência e a plataforma.
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
+
+[bans]
+wildcards = "deny"
+# As crates internas dependem umas das outras por `path`, sem versão.
+allow-wildcard-paths = true
+# O Tauri traz várias versões das mesmas crates; não as controlamos.
+multiple-versions = "allow"
+
+[licenses]
+# Só o que a árvore usa; uma licença nova obriga a uma decisão.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception", # target-lexicon, na compilação em Linux
+    "BSD-3-Clause",                   # brotli
+    "MIT",
+    "MPL-2.0",                        # copyleft por ficheiro: cssparser, selectors, dtoa-short, option-ext
+    "Unicode-3.0",                    # ICU4X, unicode-ident
+    "Zlib",                           # foldhash
+]
+
+[licenses.private]
+# As crates do projeto (`publish = false`) não declaram licença.
+ignore = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
