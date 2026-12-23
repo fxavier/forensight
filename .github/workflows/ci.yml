@@ -115,6 +115,10 @@ jobs:
       # Nos dois sistemas e com todas as features: `forbid` só vê o código que é compilado.
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --all-features --locked
+      # O Credential Manager verdadeiro; no Linux do runner não há Secret Service.
+      - name: Keystore do Windows
+        if: runner.os == 'Windows'
+        run: cargo test -p platform-keystore --locked -- --ignored
       - run: cargo build --workspace --release --locked
       - name: Aplicação sem instalador
         run: npm run tauri -- build --no-bundle

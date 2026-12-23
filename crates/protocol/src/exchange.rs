@@ -130,8 +130,8 @@ struct Remembered {
 
 /// Últimas respostas dadas, para que repetir um pedido não o execute outra vez.
 ///
-/// Do pedido só fica o hash; a resposta fica por inteiro. **Não usar com segredos:** `vault.unlock`
-/// precisa de outra solução, a decidir na DF-005.1.
+/// Do pedido só fica o hash; a resposta fica por inteiro. **Não usar com segredos:** ver
+/// [`carries_secrets`](crate::carries_secrets).
 #[derive(Debug)]
 pub struct ResponseCache {
     capacity: usize,
