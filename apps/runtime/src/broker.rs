@@ -56,6 +56,11 @@ pub(crate) type Output<W> = Arc<Mutex<W>>;
 /// Atende a aplicação pelo stdin e pelo stdout, com as chaves em `store` e os casos em `folder`, a
 /// pasta de dados da aplicação.
 pub fn run(store: impl KeyStore, folder: &Path) -> ExitCode {
+    // Antes de haver workers: nenhum pode ficar com o canal para a aplicação.
+    if let Err(error) = platform_process::keep_channels_private() {
+        let _ = writeln!(io::stderr(), "forensight-runtime: {error}");
+        return ExitCode::FAILURE;
+    }
     match serve(
         io::stdin().lock(),
         io::stdout(),

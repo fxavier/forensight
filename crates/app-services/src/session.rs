@@ -232,6 +232,11 @@ impl Core {
         }
     }
 
+    /// Se `command` podia correr agora, sem o correr nem contar como atividade.
+    pub fn check(&self, command: &Command) -> Result<(), CommandError> {
+        command.check(self.session_state())
+    }
+
     pub fn dispatch(&self, command: Command) -> Result<Reply, CommandError> {
         // Não espera pelos outros comandos nem conta como atividade.
         if matches!(command, Command::GetAppStatus) {

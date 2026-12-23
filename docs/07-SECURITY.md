@@ -89,7 +89,7 @@ CaseKey ──HKDF──► K_db ──► case.db
         └─HKDF──► K_vault ──HKDF(header, objectId)──► object key ──► segments
 ```
 
-- Objects use segmented AEAD: AES-256-GCM in the STREAM construction, 1 MiB segments, header and object identity bound to key derivation and associated data. A single GCM invocation is limited to 2^39−256 bits ([NIST SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final)) and authenticates only at the end; segmentation removes both problems.
+- Objects use segmented AEAD: AES-256-GCM in the STREAM construction, 1 MiB segments, header and object identity bound to key derivation. A single GCM invocation is limited to 2^39−256 bits ([NIST SP 800-38D](https://csrc.nist.gov/pubs/sp/800/38/d/final)) and authenticates only at the end; segmentation removes both problems.
 - An object is a 40-byte header, 8 of format and version and 32 of random salt, followed by the segments. Key and nonce come from HKDF-SHA256 with the header as salt and the object ID as information, so every object has its own key. The object name is random and its size on disk reveals the approximate size of the file.
 - Use maintained implementations. Do not design new constructions.
 - Unauthenticated plaintext never leaves the vault crate.

@@ -260,6 +260,35 @@ fn a_closed_case_or_an_outsider_cannot_import() {
     assert_eq!(app.code(Command::ListEvidence(super::case(&id))), absent);
 }
 
+/// Um caso fechado não pode receber evidência, nem ficar com um objeto por registar.
+#[test]
+fn a_case_is_not_closed_while_it_receives_evidence() {
+    let (app, id) = App::with_case();
+    let other = app.create_case("ivo").id;
+    assert_eq!(app.import(&id), None);
+    assert_eq!(app.close(&id), Some(CommandErrorCode::ImportRunning));
+    assert_eq!(app.close(&other), None);
+    let (_, plan, _) = app.received();
+    app.event(INGEST_OBJECT_READY, &ready(&plan));
+    app.event(INGEST_FINISHED, &finished(&plan));
+    assert_eq!(app.close(&id), None);
+    assert_eq!(app.events(&id).last().unwrap().0, "CASE_CLOSED");
+}
+
+#[test]
+fn who_cannot_import_is_told_before_choosing_a_file() {
+    let app = App::with_team();
+    let check = || {
+        let command = Command::SelectImportSource(PathBuf::new());
+        app.core.check(&command).err().map(|error| error.code)
+    };
+    assert_eq!(check(), None);
+    app.core.dispatch(Command::Lock).unwrap();
+    assert_eq!(check(), Some(CommandErrorCode::SessionLocked));
+    app.enter("lia", PASSWORD);
+    assert_eq!(check(), Some(CommandErrorCode::Forbidden));
+}
+
 /// Uma recusa é um fim; sem resposta não se sabe o que o broker fez.
 #[test]
 fn a_failed_start_is_recorded_for_what_it_is() {
@@ -275,8 +304,12 @@ fn a_failed_start_is_recorded_for_what_it_is() {
         lock(&app.broker).failure = Some((INGEST_START, error));
         assert!(app.import(&id).is_some());
         assert!(!app.importing());
-        assert_eq!(app.import_status(&id), status);
+        // Sem resposta a tempo, pode estar a correr: esse processo não pode continuar.
+        let replaced = u32::from(error == RequestError::TimedOut);
+        assert_eq!(lock(&app.broker).replaced, replaced);
         lock(&app.broker).failure = None;
+        app.enter("rui", PASSWORD);
+        assert_eq!(app.import_status(&id), status);
         assert_eq!(app.import(&id), None, "another can start");
     }
 }

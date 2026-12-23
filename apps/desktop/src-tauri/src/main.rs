@@ -150,6 +150,7 @@ async fn select_import_source(
     window: WebviewWindow,
     dispatcher: State<'_, Dispatcher>,
 ) -> Result<Option<Reply>, CommandError> {
+    dispatcher.check(&Command::SelectImportSource(PathBuf::new()))?;
     let (sender, dialog) = mpsc::channel();
     let parent = window.clone();
     // Em macOS o diálogo tem de nascer na thread que desenha a janela; a espera faz-se fora dela.

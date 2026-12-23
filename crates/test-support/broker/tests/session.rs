@@ -88,6 +88,17 @@ impl Broker {
         }
     }
 
+    fn wait_for(&mut self, kind: &str) {
+        loop {
+            let line = read_line(&mut self.stdout).unwrap().unwrap();
+            if let Message::Event(event) = Message::decode(&line).unwrap()
+                && event.message_type.as_str() == kind
+            {
+                return;
+            }
+        }
+    }
+
     fn storage(&mut self, create: bool) -> Result<Value, String> {
         self.ask("storage.unlock", json!({"createIfMissing": create}))
     }
@@ -307,6 +318,24 @@ fn an_expired_repeated_or_altered_grant_is_refused() {
     ] {
         assert_eq!(broker.ask("ingest.start", changed), failure(code));
     }
+    // Grande o bastante para ainda estar a correr quando chega o pedido seguinte.
+    let mut second = request.clone();
+    let large = folder.0.join("grande.bin");
+    fs::write(&large, vec![7; 64 << 20]).unwrap();
+    let metadata = fs::metadata(&large).unwrap();
+    let mut plan: Value = serde_json::from_str(&plan).unwrap();
+    plan["items"][0]["path"] = json!(large);
+    plan["items"][0]["sizeBytes"] = json!(metadata.len());
+    plan["items"][0]["modifiedAtMs"] = json!(protocol::unix_ms(metadata.modified().unwrap()));
+    let plan = plan.to_string();
+    second["grant"]["grantId"] = json!(CASE);
+    second["grant"]["planHash"] = json!(String::from(Sha256::of(plan.as_bytes())));
+    second["plan"] = json!(plan);
+    assert_eq!(broker.ask("ingest.start", second), Ok(json!({})));
+    let busy = broker.ask("ingest.start", request.clone());
+    assert_eq!(busy, failure("ProtocolViolation"));
+    broker.wait_for("ingest.finished");
+
     assert_eq!(broker.ask("ingest.start", request.clone()), Ok(json!({})));
     let repeated = broker.ask("ingest.start", request);
     assert_eq!(repeated, failure("GrantConsumed"));

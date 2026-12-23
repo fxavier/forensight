@@ -243,6 +243,29 @@ mod tests {
         assert_eq!(read(&item).1, Some(ReasonCode::SourceNotFound));
     }
 
+    /// O tamanho é o mesmo, mas o ficheiro foi tocado enquanto se lia.
+    #[test]
+    fn a_file_that_changes_while_it_is_read_is_refused() {
+        struct Touch<'a>(&'a str);
+        impl Write for Touch<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                let later = UNIX_EPOCH + Duration::from_secs(2_000_000_000);
+                let file = File::options().write(true).open(self.0)?;
+                file.set_modified(later)?;
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let (_folder, item) = file(b"conteudo");
+        let stopped = send_file(&item, &mut Touch(&item.path));
+        let changed = Err(Stop::Source(ReasonCode::SourceChanged));
+        assert!(
+            matches!((stopped, changed), (Err(Stop::Source(a)), Err::<(), _>(Stop::Source(b))) if a == b)
+        );
+    }
+
     #[test]
     fn only_a_regular_file_is_opened() {
         let (folder, target) = file(b"conteudo");

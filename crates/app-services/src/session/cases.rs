@@ -484,8 +484,16 @@ impl Core {
         reason: Option<&str>,
     ) -> Result<(), CommandError> {
         let manager = self.session()?.user_id;
+        let importing = work
+            .running
+            .as_ref()
+            .is_some_and(|running| running.is_for(case_id));
         let db = self.db(&mut work.db)?;
         let case = self.open_case(db, case_id)?;
+        // Recusar depois o objeto deixá-lo-ia por registar: espera-se pelo fim.
+        if importing {
+            return Err(CommandErrorCode::ImportRunning.into());
+        }
         if !status(&case.info.status)?.can_become(next) {
             return Err(CommandErrorCode::CaseChanged.into());
         }

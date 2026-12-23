@@ -115,6 +115,14 @@ impl Dispatcher {
         self.core.dispatch(command)
     }
 
+    /// Se `command` podia correr agora. Para o que o host tem de fazer antes, como abrir um diálogo.
+    ///
+    /// # Errors
+    /// O mesmo que [`Dispatcher::dispatch`] daria pela sessão ou pelo perfil.
+    pub fn check(&self, command: &Command) -> Result<(), CommandError> {
+        self.core.check(command)
+    }
+
     /// Condição das ações sensíveis: palavra-passe confirmada nos últimos 5 minutos.
     ///
     /// # Errors

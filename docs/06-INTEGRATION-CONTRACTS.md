@@ -30,6 +30,7 @@
 Rules:
 - The UI cannot supply filesystem paths, shell commands or URLs. `select_import_source` and `export_package` open a native dialog in the host and return an opaque reference. The plan shown for confirmation includes the path, which the host already holds.
 - `prepare_import` returns the plan and its hash. `start_import` confirms that hash: a plan prepared again, by someone else, for another case or already used is `PLAN_CHANGED`.
+- A case cannot be closed or archived while it receives an import: `IMPORT_RUNNING`.
 - `get_app_status` says whether an import is running. It is the only command that does not count as activity, so the screen can wait for the end without defeating the automatic lock.
 - All commands require a session except `get_app_status`, `bootstrap` and `login`.
 - `approve_plan`, `export_package`, `create_recovery_key` and `recover_case_access` require recent reauthentication.
@@ -96,7 +97,7 @@ Created by the app after checking session, permission and plan approval (for an 
 
 - Single use. The broker rejects a repeated `grantId`, an expired grant or a plan whose hash differs. It remembers used grants while it runs; after a restart, a grant lasts at most until its expiry, 5 minutes for an import, and the app never sends one twice.
 - `ingest.start` carries the grant and the canonical plan. There is no separate `scope`: the plan is the only source.
-- An import uses the reserved `providerId` `import.local` and no `deviceRef`. Its plan holds the absolute paths chosen in the native dialog; the UI only ever sees an opaque reference. The acquisition worker opens the files and streams their bytes to the broker (ADR-022).
+- An import uses the reserved `providerId` `import.local` and no `deviceRef`. Its plan holds the absolute paths chosen in the native dialog; the UI shows them but only sends back an opaque reference. The acquisition worker opens the files and streams their bytes to the broker (ADR-022).
 
 ## 5. Message envelopes
 
@@ -143,7 +144,7 @@ Workers move bytes, so they use length-prefixed binary frames: 1 byte type (1 co
 
 A worker never receives a vault path or key.
 
-For an import the broker sends one `item.read` request per file, with the plan item. The worker answers with data frames and then a response whose `failure` is a reason code or `null`. The worker refuses links and anything that is not a regular file, and a file whose size or modification time is not the confirmed one, before and after reading. The broker refuses more bytes than the plan says.
+For an import the broker sends one `item.read` request per file, with the plan item. The worker answers with data frames and then a response whose `failure` is a reason code or `null`. The worker refuses links and anything that is not a regular file, and a file whose size or modification time is not the confirmed one, before and after reading. The broker refuses more bytes than the plan says, and believes the worker only about the file: a reason code about storage or integrity counts as `WORKER_FAILED`.
 
 A worker ends when its stdin closes, even in the middle of a read. On Windows a Job Object also ends it with the broker.
 

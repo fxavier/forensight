@@ -6,7 +6,7 @@
 use std::{
     collections::{HashMap, HashSet},
     env,
-    io::{self, BufReader, ErrorKind, Write},
+    io::{self, BufRead, BufReader, ErrorKind, Write},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         Arc,
@@ -280,35 +280,52 @@ impl Worker {
         );
         let bytes = serde_json::to_vec(&request).map_err(|_| failed)?;
         write_frame(&mut self.input, FrameKind::Control, &bytes).map_err(|_| failed)?;
-        let mut received: u64 = 0;
-        loop {
-            let frame = read_frame(&mut self.output)
-                .map_err(|_| failed)?
-                .ok_or(failed)?;
-            if frame.kind == FrameKind::Data {
-                received = received.saturating_add(frame.payload.len() as u64);
-                // Um worker comprometido não enche o disco com mais do que se confirmou.
-                if received > item.size_bytes {
-                    return Err(failed);
-                }
-                sink(&frame.payload).map_err(storage)?;
-                continue;
-            }
-            let Ok(Message::Response(response)) = Message::decode(&frame.payload) else {
-                return Err(failed);
-            };
-            let Outcome::Payload(payload) = response.outcome else {
-                return Err(failed);
-            };
-            if response.request_id != request.request_id {
+        receive(&mut self.output, request.request_id, item.size_bytes, sink)
+    }
+}
+
+/// O que o worker responde a um pedido. Não é de confiança: lê ficheiros hostis.
+fn receive(
+    output: &mut impl BufRead,
+    request_id: Id,
+    size_bytes: u64,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), VaultError>,
+) -> Result<Option<ReasonCode>, ReasonCode> {
+    let failed = ReasonCode::WorkerFailed;
+    let mut received: u64 = 0;
+    loop {
+        let frame = read_frame(output).map_err(|_| failed)?.ok_or(failed)?;
+        if frame.kind == FrameKind::Data {
+            received = received.saturating_add(frame.payload.len() as u64);
+            // Um worker comprometido não enche o disco com mais do que se confirmou.
+            if received > size_bytes {
                 return Err(failed);
             }
-            let ItemRead { failure } = from_payload(payload).map_err(|_| failed)?;
-            if failure.is_none() && received != item.size_bytes {
-                return Err(failed);
-            }
-            return Ok(failure);
+            sink(&frame.payload).map_err(storage)?;
+            continue;
         }
+        let Ok(Message::Response(response)) = Message::decode(&frame.payload) else {
+            return Err(failed);
+        };
+        let Outcome::Payload(payload) = response.outcome else {
+            return Err(failed);
+        };
+        if response.request_id != request_id {
+            return Err(failed);
+        }
+        let ItemRead { failure } = from_payload(payload).map_err(|_| failed)?;
+        return match failure {
+            None if received == size_bytes => Ok(None),
+            // Só pode falar do ficheiro: do cofre e da integridade sabe o broker.
+            Some(
+                ReasonCode::SourceNotFound
+                | ReasonCode::SourceNotAFile
+                | ReasonCode::SourceChanged
+                | ReasonCode::SourceUnreadable
+                | ReasonCode::PermissionDenied,
+            ) => Ok(failure),
+            _ => Err(failed),
+        };
     }
 }
 
@@ -341,4 +358,65 @@ fn storage(error: VaultError) -> ReasonCode {
 fn report(error: &VaultError) {
     // Sem `eprintln!`, que entra em pânico se o stderr estiver fechado.
     let _ = writeln!(io::stderr(), "forensight-runtime: {error}");
+}
+
+#[cfg(test)]
+mod tests {
+    use protocol::Response;
+
+    use super::*;
+
+    /// O que o broker conclui destes bytes e desta resposta, para um ficheiro de 4 bytes.
+    fn hear(
+        blocks: &[&[u8]],
+        failure: &str,
+        same_request: bool,
+    ) -> Result<Option<ReasonCode>, ReasonCode> {
+        let kind = MessageType::try_from(ITEM_READ.to_owned()).unwrap();
+        let request = Request::new(kind, Id::random(), protocol::Payload::new());
+        let payload = serde_json::from_str(&format!(r#"{{"failure":{failure}}}"#)).unwrap();
+        let response: Response = request.respond(Outcome::Payload(payload));
+        let mut output = Vec::new();
+        for block in blocks {
+            write_frame(&mut output, FrameKind::Data, block).unwrap();
+        }
+        let response = serde_json::to_vec(&response).unwrap();
+        write_frame(&mut output, FrameKind::Control, &response).unwrap();
+        let id = if same_request {
+            request.request_id
+        } else {
+            Id::random()
+        };
+        let mut stored = Vec::new();
+        let result = receive(&mut &output[..], id, 4, &mut |bytes| {
+            stored.extend_from_slice(bytes);
+            Ok(())
+        });
+        assert!(stored.len() <= 4, "more than was confirmed");
+        result
+    }
+
+    #[test]
+    fn a_worker_is_only_believed_about_the_file() {
+        let failed = Err(ReasonCode::WorkerFailed);
+        assert_eq!(hear(&[b"ab", b"cd"], "null", true), Ok(None));
+        assert_eq!(hear(&[b"ab", b"cd", b"e"], "null", true), failed);
+        assert_eq!(hear(&[b"abc"], "null", true), failed);
+        assert_eq!(hear(&[b"abcd"], "null", false), failed);
+        assert_eq!(hear(&[], r#""OUTRA""#, true), failed);
+        for (reason, believed) in [
+            (ReasonCode::SourceNotFound, true),
+            (ReasonCode::SourceNotAFile, true),
+            (ReasonCode::SourceChanged, true),
+            (ReasonCode::SourceUnreadable, true),
+            (ReasonCode::PermissionDenied, true),
+            (ReasonCode::StorageFull, false),
+            (ReasonCode::StorageUnavailable, false),
+            (ReasonCode::IntegrityCheckFailed, false),
+            (ReasonCode::WorkerFailed, false),
+        ] {
+            let heard = hear(&[b"ab"], &format!("{:?}", reason.as_str()), true);
+            assert_eq!(heard, if believed { Ok(Some(reason)) } else { failed });
+        }
+    }
 }

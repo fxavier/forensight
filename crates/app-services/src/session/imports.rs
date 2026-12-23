@@ -65,6 +65,12 @@ pub(super) struct Running {
     file: CaseDb,
 }
 
+impl Running {
+    pub(super) fn is_for(&self, case_id: &str) -> bool {
+        String::from(self.case_id) == case_id
+    }
+}
+
 impl Core {
     /// Regista o ficheiro que a pessoa escolheu. Só lhe lê os atributos: quem o abre é o worker.
     pub(super) fn select_import_source(
@@ -218,6 +224,10 @@ impl Core {
                 RequestError::Refused(_) | RequestError::Malformed => SessionStatus::Failed,
                 RequestError::Unavailable | RequestError::TimedOut => SessionStatus::Interrupted,
             };
+            if error == RequestError::TimedOut {
+                // Pode tê-la começado: só um processo novo garante que não continua às escondidas.
+                self.broker.replace();
+            }
             self.finish(&mut running, status);
             return Err(error.into());
         }

@@ -79,6 +79,39 @@ pub fn end_with_this_process(child: &Child) -> io::Result<()> {
     Ok(())
 }
 
+/// Impede os filhos de herdarem o stdin e o stdout deste processo.
+///
+/// Fora do Windows não faz nada: um filho recebe os seus no lugar destes.
+///
+/// # Errors
+/// Se o sistema recusar.
+#[cfg(not(windows))]
+#[allow(clippy::missing_const_for_fn)]
+pub fn keep_channels_private() -> io::Result<()> {
+    Ok(())
+}
+
+/// Impede os filhos de herdarem o stdin e o stdout deste processo.
+///
+/// Em Windows um filho herda todos os handles herdáveis, e não só os que lhe são dados.
+///
+/// # Errors
+/// Se o sistema recusar.
+#[cfg(windows)]
+pub fn keep_channels_private() -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation};
+
+    for handle in [io::stdin().as_raw_handle(), io::stdout().as_raw_handle()] {
+        // SAFETY: a chamada só lê o valor do handle; um que não seja válido faz com que falhe.
+        if !handle.is_null() && unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use std::{
@@ -89,7 +122,48 @@ mod tests {
         time::{Duration, Instant},
     };
 
-    use super::end_with_this_process;
+    use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+
+    use super::{end_with_this_process, keep_channels_private};
+
+    fn inheritable() -> [bool; 2] {
+        use std::os::windows::io::AsRawHandle;
+        let handles = [
+            std::io::stdin().as_raw_handle(),
+            std::io::stdout().as_raw_handle(),
+        ];
+        handles.map(|handle| {
+            let mut flags = 0;
+            // SAFETY: `flags` vive durante a chamada, que só escreve nele.
+            assert_ne!(unsafe { GetHandleInformation(handle, &raw mut flags) }, 0);
+            flags & HANDLE_FLAG_INHERIT != 0
+        })
+    }
+
+    #[test]
+    #[ignore = "helper process"]
+    fn helper_channels() {
+        let before = inheritable();
+        keep_channels_private().unwrap();
+        println!("\nbefore={before:?} after={:?}", inheritable());
+    }
+
+    #[test]
+    fn the_channels_are_not_inherited() {
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::helper_channels",
+                "--ignored",
+                "--nocapture",
+            ])
+            .stdin(Stdio::piped())
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let expected = "before=[true, true] after=[false, false]";
+        assert!(text.contains(expected), "{text}");
+    }
 
     fn is_running(pid: u32) -> bool {
         let filter = format!("PID eq {pid}");
