@@ -2,29 +2,8 @@
 
 #![forbid(unsafe_code)]
 
-/// Estado da aplicação, visível sem sessão iniciada.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct AppStatus {
-    pub version: &'static str,
-}
+mod broker;
+mod dispatcher;
 
-/// Devolve o estado da aplicação.
-#[must_use]
-pub fn app_status() -> AppStatus {
-    AppStatus {
-        version: env!("CARGO_PKG_VERSION"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::app_status;
-
-    #[test]
-    fn version_matches_the_version_file() {
-        assert_eq!(
-            app_status().version,
-            include_str!("../../../VERSION").trim()
-        );
-    }
-}
+pub use broker::{Broker, BrokerState, Timeouts};
+pub use dispatcher::{AppStatus, Command, Dispatcher, Reply};

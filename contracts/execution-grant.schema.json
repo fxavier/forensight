@@ -1,21 +1,66 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "forensight/execution-grant/1.0",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Execution grant",
+  "description": "Autoriza uma sessão com um plano exato. Ver `docs/06-INTEGRATION-CONTRACTS.md`, secção 4.",
   "type": "object",
-  "required": ["grantId", "sessionId", "caseId", "planHash", "providerId", "expiresAt"],
   "properties": {
-    "grantId": { "$ref": "#/$defs/uuid" },
-    "sessionId": { "$ref": "#/$defs/uuid" },
-    "caseId": { "$ref": "#/$defs/uuid" },
-    "planHash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
-    "providerId": { "type": "string", "pattern": "^[a-z0-9]+(\\.[a-z0-9]+)+$" },
-    "deviceRef": { "type": "string", "minLength": 1 },
-    "expiresAt": { "$ref": "#/$defs/utc" }
+    "caseId": {
+      "$ref": "#/$defs/Id"
+    },
+    "deviceRef": {
+      "$ref": "#/$defs/DeviceRef"
+    },
+    "expiresAt": {
+      "$ref": "#/$defs/Timestamp"
+    },
+    "grantId": {
+      "$ref": "#/$defs/Id"
+    },
+    "planHash": {
+      "$ref": "#/$defs/Sha256"
+    },
+    "providerId": {
+      "$ref": "#/$defs/ProviderId"
+    },
+    "sessionId": {
+      "$ref": "#/$defs/Id"
+    }
   },
   "additionalProperties": false,
+  "required": [
+    "grantId",
+    "sessionId",
+    "caseId",
+    "planHash",
+    "providerId",
+    "expiresAt"
+  ],
   "$defs": {
-    "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" },
-    "utc": { "type": "string", "pattern": "^[0-9-]{10}T[0-9:.]+Z$" }
+    "DeviceRef": {
+      "description": "Referência local e opaca de um dispositivo. Nunca vazia.",
+      "type": "string",
+      "pattern": "^[\\s\\S]+$"
+    },
+    "Id": {
+      "description": "Identificador opaco: UUID em minúsculas e com hífenes.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    },
+    "ProviderId": {
+      "description": "Identificador de um provider, como `android.adb.usb`.",
+      "type": "string",
+      "pattern": "^[a-z0-9]+(\\.[a-z0-9]+)+$"
+    },
+    "Sha256": {
+      "description": "SHA-256 com prefixo, como `sha256:9f86…`.",
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "Timestamp": {
+      "description": "Instante em UTC, em RFC 3339 terminado em `Z`.",
+      "type": "string",
+      "pattern": "^[0-9-]{10}T[0-9:.]+Z$"
+    }
   }
 }

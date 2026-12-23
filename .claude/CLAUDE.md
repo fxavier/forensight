@@ -6,7 +6,7 @@ ForenSight is an offline desktop platform for authorised acquisition and forensi
 
 ## Current state
 
-**DF-001.1 only: the workspace, a window that shows the version, and CI.** Crates follow `docs/05-MONOREPO.md` but, except for `app-services` and `apps/desktop`, are empty placeholders. `forensight-runtime` and `forensight-verify` exit with an error on purpose until they are implemented. The spike in `spikes/` has its own Cargo workspace.
+**DF-001.1 and DF-002: the workspace, CI, the IPC protocol, and a supervised broker whose state the window shows.** The broker only answers `hello` and sends heartbeats. Crates follow `docs/05-MONOREPO.md` but, except for `protocol`, `app-services`, `apps/runtime` and `apps/desktop`, are empty placeholders. `forensight-runtime acquire`, `forensight-runtime parse` and `forensight-verify` exit with an error on purpose until they are implemented. The spike in `spikes/` has its own Cargo workspace.
 
 Decisions and gates (see `backlog/README.md`):
 - Spike 001 is **approved**, including C10 on a GitHub Windows Server runner (`.github/workflows/spike-001.yml`). That does not certify the product: installer, USB and DPAPI still need Windows 10/11.
@@ -41,9 +41,10 @@ npm run test --workspace apps/desktop -- -t "shows the product version"
 
 The version lives in both `VERSION` and the root `Cargo.toml`; the first test above checks that they match. A library used by `crates/domain/*` must be listed, with its own dependencies, in `ALLOWED_IN_DOMAIN` in `scripts/check-boundaries.mjs`.
 
-Validate the contracts:
+The contracts and `apps/desktop/src/generated.ts` are generated from Rust types; a test fails when they differ. Regenerate, then validate the examples:
 
 ```bash
+UPDATE_CONTRACTS=1 cargo test -p protocol -p app-services
 uvx check-jsonschema --check-metaschema contracts/*.schema.json
 uvx check-jsonschema --schemafile contracts/evidence-manifest.schema.json contracts/examples/evidence-manifest.json
 ```
@@ -93,7 +94,7 @@ Rules that span several documents:
 
 - Read ADR *Amended* and *Superseded* notes, not just the original decision: ADR-004 is superseded, and Java references in ADR-005 and ADR-012 no longer apply.
 - `docs/09-ARCHITECTURE-REVIEW.md` and `docs/_historico/` are historical records, not current guidance.
-- `contracts/*.json` are hand-written and authoritative until DF-002 generates them from Rust types in `crates/protocol`. Keep them in step with `docs/04-ERD.md` and `docs/06-INTEGRATION-CONTRACTS.md`.
+- `contracts/*.schema.json` are generated from Rust types in `crates/protocol`; never edit them by hand. Keep the types in step with `docs/04-ERD.md` and `docs/06-INTEGRATION-CONTRACTS.md`.
 - `spikes/*/CRITERIOS.md` is frozen, with its SHA-256 recorded in the ADR. Never edit it; deviations go in `RESULTADOS.md`.
 - Requirement changes also touch the traceability table in `backlog/README.md` (FR → epic → test ID). Retired IDs are not reused.
 - Spike code is disposable: never a dependency, never copied into the product without review.

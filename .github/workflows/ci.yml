@@ -53,7 +53,9 @@ jobs:
           pipx run "$CHECK_JSONSCHEMA" --check-metaschema contracts/*.schema.json
           falhou=0
           for exemplo in contracts/examples/*.json; do
-            esquema="contracts/$(basename "$exemplo" .json).schema.json"
+            # ipc-envelope.ack.json é um exemplo de ipc-envelope.schema.json.
+            nome="$(basename "$exemplo")"
+            esquema="contracts/${nome%%.*}.schema.json"
             if [[ ! -f "$esquema" ]]; then
               echo "::error::$exemplo não tem esquema ($esquema)"
               falhou=1

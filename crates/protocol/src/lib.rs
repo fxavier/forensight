@@ -1,3 +1,43 @@
-//! Tipos e enquadramento do IPC entre processos.
+//! Tipos e enquadramento do IPC entre processos (`docs/06-INTEGRATION-CONTRACTS.md`).
+//!
+//! Os schemas em `contracts/` são gerados a partir destes tipos; ver `contracts` nos testes.
 
 #![forbid(unsafe_code)]
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing
+    )
+)]
+
+mod envelope;
+mod exchange;
+mod framing;
+mod grant;
+mod manifest;
+mod values;
+
+#[cfg(test)]
+mod contracts;
+
+pub use envelope::{
+    Ack, AckKind, DecodeError, ErrorCode, ErrorDetail, Event, EventKind, Failure, HEARTBEAT, HELLO,
+    HelloRequest, HelloResponse, Message, Outcome, Payload, Request, RequestKind, Response,
+    ResponseKind, from_payload, to_payload,
+};
+pub use exchange::{EventWindow, InboundSequences, Lookup, ResponseCache, SequenceError, WINDOW};
+pub use framing::{
+    Frame, FrameKind, FramingError, MAX_MESSAGE, read_frame, read_line, write_frame, write_message,
+};
+pub use grant::ExecutionGrant;
+pub use manifest::{
+    Acquisition, AcquisitionOutcome, EvidenceManifest, HashAlgorithm, HashOrigin, ManifestVersion,
+    ObjectHash, SealedObject, Software, Source,
+};
+pub use values::{
+    DeviceRef, Id, InvalidValue, MessageType, ProtocolVersion, ProviderId, Sha256, Sha256Hex,
+    Timestamp,
+};

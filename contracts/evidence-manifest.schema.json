@@ -1,72 +1,254 @@
 {
-  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "forensight/evidence-manifest/2.0",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Evidence manifest",
+  "description": "Descreve um objeto selado, a sua origem e o software que o tratou.",
   "type": "object",
-  "required": ["manifestVersion", "evidenceObjectId", "caseId", "sessionId", "source", "object", "acquisition", "software"],
   "properties": {
-    "manifestVersion": { "const": "2.0" },
-    "evidenceObjectId": { "$ref": "#/$defs/uuid" },
-    "caseId": { "$ref": "#/$defs/uuid" },
-    "sessionId": { "$ref": "#/$defs/uuid" },
-    "objectGroupId": { "$ref": "#/$defs/uuid" },
-    "source": {
-      "type": "object",
-      "required": ["type", "path"],
-      "properties": {
-        "type": { "enum": ["IMPORT", "ACQUISITION"] },
-        "path": { "type": "string" },
-        "providerId": { "type": "string" },
-        "providerVersion": { "type": "string" },
-        "deviceRef": { "type": "string" },
-        "planItemId": { "$ref": "#/$defs/uuid" }
-      },
-      "if": { "properties": { "type": { "const": "ACQUISITION" } } },
-      "then": { "required": ["providerId", "providerVersion", "deviceRef", "planItemId"] },
-      "additionalProperties": false
+    "acquisition": {
+      "$ref": "#/$defs/Acquisition"
+    },
+    "caseId": {
+      "$ref": "#/$defs/Id"
+    },
+    "evidenceObjectId": {
+      "$ref": "#/$defs/Id"
+    },
+    "manifestVersion": {
+      "$ref": "#/$defs/ManifestVersion"
     },
     "object": {
-      "type": "object",
-      "required": ["sizeBytes", "hash", "hashOrigin"],
-      "properties": {
-        "sizeBytes": { "type": "integer", "minimum": 0 },
-        "mediaType": { "type": "string" },
-        "hash": {
-          "type": "object",
-          "required": ["algorithm", "value"],
-          "properties": {
-            "algorithm": { "const": "SHA-256" },
-            "value": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
-          },
-          "additionalProperties": false
-        },
-        "hashOrigin": { "enum": ["DEVICE_AND_HOST", "HOST_ONLY"] }
-      },
-      "additionalProperties": false
+      "$ref": "#/$defs/SealedObject"
     },
-    "acquisition": {
-      "type": "object",
-      "required": ["startedAt", "finishedAt", "outcome", "limitations", "planHash"],
-      "properties": {
-        "startedAt": { "$ref": "#/$defs/utc" },
-        "finishedAt": { "$ref": "#/$defs/utc" },
-        "outcome": { "enum": ["ACQUIRED", "PARTIAL"] },
-        "limitations": { "type": "array", "items": { "type": "string" } },
-        "authorizationReference": { "type": "string" },
-        "planHash": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
-      },
-      "additionalProperties": false
+    "objectGroupId": {
+      "$ref": "#/$defs/Id"
+    },
+    "sessionId": {
+      "$ref": "#/$defs/Id"
     },
     "software": {
-      "type": "object",
-      "required": ["productVersion", "runtimeVersion"],
-      "properties": { "productVersion": { "type": "string" }, "runtimeVersion": { "type": "string" } },
-      "additionalProperties": false
+      "$ref": "#/$defs/Software"
+    },
+    "source": {
+      "$ref": "#/$defs/Source"
     }
   },
   "additionalProperties": false,
+  "required": [
+    "manifestVersion",
+    "evidenceObjectId",
+    "caseId",
+    "sessionId",
+    "source",
+    "object",
+    "acquisition",
+    "software"
+  ],
   "$defs": {
-    "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$" },
-    "utc": { "type": "string", "pattern": "^[0-9-]{10}T[0-9:.]+Z$" }
+    "Acquisition": {
+      "type": "object",
+      "properties": {
+        "authorizationReference": {
+          "type": "string"
+        },
+        "finishedAt": {
+          "$ref": "#/$defs/Timestamp"
+        },
+        "limitations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "outcome": {
+          "$ref": "#/$defs/AcquisitionOutcome"
+        },
+        "planHash": {
+          "$ref": "#/$defs/Sha256"
+        },
+        "startedAt": {
+          "$ref": "#/$defs/Timestamp"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "startedAt",
+        "finishedAt",
+        "outcome",
+        "limitations",
+        "planHash"
+      ]
+    },
+    "AcquisitionOutcome": {
+      "type": "string",
+      "enum": [
+        "ACQUIRED",
+        "PARTIAL"
+      ]
+    },
+    "HashAlgorithm": {
+      "type": "string",
+      "enum": [
+        "SHA-256"
+      ]
+    },
+    "HashOrigin": {
+      "description": "Onde o hash foi calculado.",
+      "type": "string",
+      "enum": [
+        "DEVICE_AND_HOST",
+        "HOST_ONLY"
+      ]
+    },
+    "Id": {
+      "description": "Identificador opaco: UUID em minúsculas e com hífenes.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+    },
+    "ManifestVersion": {
+      "type": "string",
+      "enum": [
+        "2.0"
+      ]
+    },
+    "ObjectHash": {
+      "type": "object",
+      "properties": {
+        "algorithm": {
+          "$ref": "#/$defs/HashAlgorithm"
+        },
+        "value": {
+          "$ref": "#/$defs/Sha256Hex"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "algorithm",
+        "value"
+      ]
+    },
+    "SealedObject": {
+      "type": "object",
+      "properties": {
+        "hash": {
+          "$ref": "#/$defs/ObjectHash"
+        },
+        "hashOrigin": {
+          "$ref": "#/$defs/HashOrigin"
+        },
+        "mediaType": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "sizeBytes",
+        "hash",
+        "hashOrigin"
+      ]
+    },
+    "Sha256": {
+      "description": "SHA-256 com prefixo, como `sha256:9f86…`.",
+      "type": "string",
+      "pattern": "^sha256:[0-9a-f]{64}$"
+    },
+    "Sha256Hex": {
+      "description": "SHA-256 em hexadecimal, sem prefixo.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "Software": {
+      "type": "object",
+      "properties": {
+        "productVersion": {
+          "type": "string"
+        },
+        "runtimeVersion": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "productVersion",
+        "runtimeVersion"
+      ]
+    },
+    "Source": {
+      "description": "Origem do objeto. Uma aquisição identifica sempre o provider, o dispositivo e o item do plano.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "deviceRef": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "planItemId": {
+              "$ref": "#/$defs/Id"
+            },
+            "providerId": {
+              "type": "string"
+            },
+            "providerVersion": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "IMPORT"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "path"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "deviceRef": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "planItemId": {
+              "$ref": "#/$defs/Id"
+            },
+            "providerId": {
+              "type": "string"
+            },
+            "providerVersion": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "ACQUISITION"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "path",
+            "providerId",
+            "providerVersion",
+            "deviceRef",
+            "planItemId"
+          ]
+        }
+      ]
+    },
+    "Timestamp": {
+      "description": "Instante em UTC, em RFC 3339 terminado em `Z`.",
+      "type": "string",
+      "pattern": "^[0-9-]{10}T[0-9:.]+Z$"
+    }
   }
 }

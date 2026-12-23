@@ -1,0 +1,12 @@
+{
+  "protocolVersion": "1.0",
+  "kind": "response",
+  "type": "hello",
+  "requestId": "0194f2c0-7a8a-7b00-a000-000000000001",
+  "correlationId": "0194f2c0-7a8a-7b00-a000-000000000002",
+  "payload": {
+    "productVersion": "0.1.0",
+    "nonce": "0194f2c0-7a8a-7b00-a000-0000000000c2",
+    "peerNonce": "0194f2c0-7a8a-7b00-a000-0000000000c1"
+  }
+}
