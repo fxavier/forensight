@@ -433,6 +433,8 @@ fn measure_a_large_file() {
     while lab.importing() {
         thread::sleep(Duration::from_millis(100));
     }
-    assert_eq!(lab.evidence()[0].status, ImportStatus::Completed);
     println!("{} bytes em {:?}", plan.size_bytes, started.elapsed());
+    // Ao fim de dez minutos a sessão bloqueou-se, e a importação continuou.
+    lab.enter("eva", &phrase("eva"));
+    assert_eq!(lab.evidence()[0].status, ImportStatus::Completed);
 }
