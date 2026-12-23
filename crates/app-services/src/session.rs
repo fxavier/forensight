@@ -150,6 +150,16 @@ impl Core {
             .is_ok()
     }
 
+    /// A aplicação vai fechar, já sem broker. Sem isto, na auditoria uma entrada ficaria sem fim,
+    /// como quando o processo é morto.
+    pub fn close(&self) {
+        let mut work = lock(&self.work);
+        if let Err(error) = self.end_session(&mut work, "APP_CLOSED") {
+            let code = error.code;
+            let _ = writeln!(io::stderr(), "forensight: close not audited: {code:?}");
+        }
+    }
+
     /// Para as ações sensíveis: a palavra-passe tem de ter sido confirmada há pouco, ao entrar ou
     /// ao reautenticar.
     pub fn require_recent_authentication(&self) -> Result<(), CommandError> {
@@ -412,10 +422,21 @@ impl Core {
     }
 
     fn logout(&self, work: &mut Work) -> Result<(), CommandError> {
-        let session = lock(&self.view).session.take();
+        let ended = self.end_session(work, "MANUAL");
         keys::discard(&*self.broker);
-        let user = session.as_ref().map(|session| session.user_id.as_str());
-        let event = self.event(user, action::LOGOUT, user, json!({"reason": "MANUAL"}))?;
+        ended
+    }
+
+    /// Acaba a sessão, se houver, e só depois regista: uma falha da base não a pode manter.
+    fn end_session(&self, work: &mut Work, reason: &str) -> Result<(), CommandError> {
+        let Some(session) = lock(&self.view).session.take() else {
+            return Ok(());
+        };
+        let user = session.user_id.as_str();
+        // Com a sessão bloqueada, ninguém provou ser o seu dono.
+        let actor = (reason == "MANUAL" && !session.locked).then_some(user);
+        let detail = json!({"reason": reason, "locked": session.locked});
+        let event = self.event(actor, action::LOGOUT, Some(user), detail)?;
         Ok(self.db(&mut work.db)?.append(&[event])?)
     }
 

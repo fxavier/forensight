@@ -51,6 +51,9 @@ pub trait KeyStore {
 
     /// Gera e guarda um segredo novo, e confirma que ficou guardado. Nunca substitui um existente.
     ///
+    /// Limite conhecido: os keystores nativos não têm "criar só se faltar". Dois brokers a criar o
+    /// mesmo segredo ao mesmo tempo podem substituí-lo; a aplicação só tem um de cada vez.
+    ///
     /// # Errors
     /// Se o segredo já existir, se o keystore não responder ou se o gerador aleatório falhar.
     fn create(&self, name: &str) -> Result<Secret, Unavailable> {

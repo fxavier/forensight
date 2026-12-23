@@ -188,10 +188,15 @@ export function LoginForm({ run }: { run: Run }) {
 
 /** Botões que não pedem dados. */
 function Actions({ run, lock }: { run: Run; lock: boolean }) {
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const execute = (command: "lock" | "logout") => {
+  const execute = async (command: "lock" | "logout") => {
+    if (busy) return;
     setError(null);
-    void run(command).then(setError);
+    setBusy(true);
+    const failure = await run(command);
+    setBusy(false);
+    setError(failure);
   };
   return (
     <>
@@ -200,8 +205,9 @@ function Actions({ run, lock }: { run: Run; lock: boolean }) {
         {lock && (
           <button
             type="button"
+            aria-disabled={busy}
             onClick={() => {
-              execute("lock");
+              void execute("lock");
             }}
           >
             {messages.session.lock}
@@ -209,8 +215,9 @@ function Actions({ run, lock }: { run: Run; lock: boolean }) {
         )}
         <button
           type="button"
+          aria-disabled={busy}
           onClick={() => {
-            execute("logout");
+            void execute("logout");
           }}
         >
           {messages.session.logout}
@@ -231,7 +238,8 @@ export function SessionView({
     return (
       <section>
         <h2>{messages.session.title(session.displayName)}</h2>
-        <Actions run={run} lock />
+        {/* As `key` separam os dois ecrãs: o erro de um não passa para o outro. */}
+        <Actions key="active" run={run} lock />
       </section>
     );
   }
@@ -252,7 +260,7 @@ export function SessionView({
           autoFocus
         />
       </CredentialsForm>
-      <Actions run={run} lock={false} />
+      <Actions key="locked" run={run} lock={false} />
     </section>
   );
 }

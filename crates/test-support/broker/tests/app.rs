@@ -150,6 +150,11 @@ fn from_the_first_start_to_a_session() {
 
     run(&app, Command::Logout).unwrap();
     assert_eq!(locked(&app), None);
+
+    // Fechar a aplicação também acaba a sessão.
+    run(&app, login(PASSWORD)).unwrap();
+    app.shutdown();
+    assert_eq!(locked(&app), None);
 }
 
 #[test]

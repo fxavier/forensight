@@ -384,6 +384,16 @@ fn a_wrong_password_and_an_unknown_name_look_the_same() {
 }
 
 #[test]
+fn unknown_names_are_counted_in_bounded_memory() {
+    let app = App::installed();
+    lock(&app.core.work)
+        .unknown
+        .extend((0..=UNKNOWN_NAMES as u64).map(|name| (name, Throttle::default())));
+    app.core.dispatch(login("rui", "errada")).unwrap_err();
+    assert_eq!(lock(&app.core.work).unknown.len(), 1);
+}
+
+#[test]
 fn the_wait_doubles_and_survives_a_restart() {
     let mut app = App::installed();
     let wrong = || login("ana", "errada");
@@ -481,6 +491,96 @@ fn locking_and_leaving_discard_the_keys() {
     assert_eq!(audit[2].1["payload"]["reason"], "MANUAL");
     assert_eq!(audit[2].1["actorId"], audit[2].1["targetId"]);
     assert_eq!(audit[3].1["payload"]["unlocked"], true);
+}
+
+/// Sair não pede palavra-passe: com a sessão bloqueada, não se sabe quem saiu.
+#[test]
+fn leaving_a_locked_session_is_not_attributed_to_its_owner() {
+    let app = App::logged_in();
+    app.core.dispatch(Command::Lock).unwrap();
+    app.core.dispatch(Command::Logout).unwrap();
+    app.core.dispatch(login("ana", PASSWORD)).unwrap();
+    app.core.dispatch(Command::Logout).unwrap();
+
+    let audit = app.audit();
+    let exits: Vec<_> = audit
+        .iter()
+        .filter(|(action, _)| action == "LOGOUT")
+        .map(|(_, content)| content)
+        .collect();
+    assert_eq!(exits.len(), 2);
+    assert_eq!(exits[0]["actorId"], Value::Null);
+    assert!(exits[0]["targetId"].is_string());
+    assert_eq!(exits[0]["payload"]["locked"], true);
+    assert_eq!(exits[1]["actorId"], exits[0]["targetId"]);
+    assert_eq!(exits[1]["payload"]["locked"], false);
+}
+
+#[test]
+fn closing_the_app_ends_the_session_once() {
+    for lock_first in [false, true] {
+        let app = App::logged_in();
+        if lock_first {
+            app.core.dispatch(Command::Lock).unwrap();
+        }
+        app.core.close();
+        app.core.close();
+        assert_eq!(app.core.status().session, None);
+        let mut audit = app.audit();
+        let (action, content) = audit.pop().unwrap();
+        assert_eq!(action, "LOGOUT");
+        assert_eq!(content["payload"]["reason"], "APP_CLOSED");
+        assert_eq!(content["payload"]["locked"], lock_first);
+        assert_eq!(content["actorId"], Value::Null);
+        assert!(content["targetId"].is_string());
+        assert_ne!(audit.last().unwrap().0, "LOGOUT");
+    }
+    // Sem sessão não há nada a registar.
+    let app = App::installed();
+    app.core.close();
+    assert_eq!(app.actions(), ["BOOTSTRAP"]);
+}
+
+/// Uma entrada que não fica na auditoria não pode deixar sessão nem chaves abertas.
+#[test]
+fn an_entry_that_cannot_be_recorded_leaves_nothing_open() {
+    for active in [false, true] {
+        let app = if active {
+            App::logged_in()
+        } else {
+            App::installed()
+        };
+        let path = app.folder.path().join("data/app.db");
+        let other = rusqlite::Connection::open(path).unwrap();
+        other
+            .execute_batch(&format!(
+                "PRAGMA key = \"x'{DATABASE_KEY}'\";
+                 CREATE TRIGGER broken BEFORE INSERT ON audit_event
+                 BEGIN SELECT RAISE(ABORT, 'broken'); END;"
+            ))
+            .unwrap();
+
+        let command = if active {
+            reauthenticate(PASSWORD)
+        } else {
+            login("ana", PASSWORD)
+        };
+        assert_eq!(
+            app.code(command),
+            Some(CommandErrorCode::StorageUnavailable)
+        );
+        assert_eq!(
+            lock(&app.broker).requests.last().unwrap(),
+            VAULT_LOCK,
+            "the password was right, so the keys had been opened"
+        );
+        assert!(!app.vault_open());
+        let session = app.core.status().session;
+        assert_eq!(
+            session.map(|session| session.locked),
+            active.then_some(true)
+        );
+    }
 }
 
 #[test]
@@ -631,6 +731,29 @@ fn losing_the_broker_locks_the_session() {
     assert_eq!(detail, "broker closed the channel");
     assert_eq!(audit[4].1["payload"]["reason"], "BROKER_LOST");
     app.core.dispatch(reauthenticate(PASSWORD)).unwrap();
+}
+
+/// O broker morre depois de aceitar a palavra-passe e antes de a sessão existir.
+#[test]
+fn losing_the_broker_during_a_login_leaves_the_session_locked() {
+    let app = App::installed();
+    let (entered, waiting) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    lock(&app.broker).during = Some(Box::new(move || {
+        entered.send(()).unwrap();
+        released.recv().unwrap();
+    }));
+    thread::scope(|scope| {
+        let login = scope.spawn(|| app.core.dispatch(login("ana", PASSWORD)));
+        waiting.recv().unwrap();
+        let lost = scope.spawn(|| app.core.broker_lost("x"));
+        // Tempo para a morte ser notada com a entrada ainda a meio.
+        thread::sleep(Duration::from_millis(100));
+        release.send(()).unwrap();
+        login.join().unwrap().unwrap();
+        assert!(lost.join().unwrap());
+    });
+    assert!(app.core.status().session.unwrap().locked);
 }
 
 #[test]

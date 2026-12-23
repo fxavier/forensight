@@ -78,7 +78,7 @@ impl Dispatcher {
         &self.broker
     }
 
-    /// Termina o broker. A chamar ao fechar a aplicação.
+    /// Termina o broker e a sessão. A chamar ao fechar a aplicação.
     pub fn shutdown(&self) {
         // Primeiro o broker: assim falha qualquer pedido de que a thread esteja à espera.
         self.broker.shutdown();
@@ -87,6 +87,7 @@ impl Dispatcher {
             drop(stop);
             let _ = thread.join();
         }
+        self.core.close();
     }
 
     /// Executa um comando. Pode esperar pelo broker, exceto em `GetAppStatus`.

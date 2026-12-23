@@ -52,7 +52,8 @@ impl DisplayName {
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         let name = text.trim();
-        ((1..=100).contains(&name.chars().count()) && !name.chars().any(char::is_control))
+        let refused = |c: char| c.is_control() || is_invisible(c);
+        ((1..=100).contains(&name.chars().count()) && !name.chars().any(refused))
             .then(|| Self(name.to_owned()))
     }
 
@@ -60,6 +61,26 @@ impl DisplayName {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+/// Caracteres sem imagem ou que mudam a direção do texto: um nome pareceria vazio ou outro.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{61c}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{2800}'
+            | '\u{3164}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e007f}'
+    )
 }
 
 const MIN_PASSWORD: usize = 12;
@@ -97,7 +118,17 @@ mod tests {
             DisplayName::parse(" João Sitoe ").unwrap().as_str(),
             "João Sitoe"
         );
-        for invalid in ["", "   ", "a\nb", "a\u{0}", &"a".repeat(101)] {
+        for invalid in [
+            "",
+            "   ",
+            "a\nb",
+            "a\u{0}",
+            "\u{200b}",
+            "Ana\u{202e}eotiS",
+            "Ana\u{feff}",
+            "\u{3164}",
+            &"a".repeat(101),
+        ] {
             assert_eq!(DisplayName::parse(invalid), None, "{invalid:?}");
         }
     }
