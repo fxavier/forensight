@@ -541,18 +541,21 @@ fn closing_the_app_ends_the_session_once() {
     assert_eq!(app.actions(), ["BOOTSTRAP"]);
 }
 
-/// Uma entrada que não fica na auditoria não pode deixar sessão nem chaves abertas.
+/// O que não fica na auditoria não pode deixar sessão nem chaves abertas.
 #[test]
-fn an_entry_that_cannot_be_recorded_leaves_nothing_open() {
-    for active in [false, true] {
-        let app = if active {
-            App::logged_in()
-        } else {
-            App::installed()
-        };
+fn a_change_that_cannot_be_recorded_leaves_nothing_open() {
+    type Case = (fn() -> App, Command, Option<bool>);
+    let cases: [Case; 4] = [
+        (App::installed, login("ana", PASSWORD), None),
+        (App::logged_in, reauthenticate(PASSWORD), Some(true)),
+        (App::logged_in, Command::Lock, Some(true)),
+        (App::logged_in, Command::Logout, None),
+    ];
+    for (prepare, command, locked) in cases {
+        let app = prepare();
         let path = app.folder.path().join("data/app.db");
-        let other = rusqlite::Connection::open(path).unwrap();
-        other
+        rusqlite::Connection::open(path)
+            .unwrap()
             .execute_batch(&format!(
                 "PRAGMA key = \"x'{DATABASE_KEY}'\";
                  CREATE TRIGGER broken BEFORE INSERT ON audit_event
@@ -560,26 +563,12 @@ fn an_entry_that_cannot_be_recorded_leaves_nothing_open() {
             ))
             .unwrap();
 
-        let command = if active {
-            reauthenticate(PASSWORD)
-        } else {
-            login("ana", PASSWORD)
-        };
-        assert_eq!(
-            app.code(command),
-            Some(CommandErrorCode::StorageUnavailable)
-        );
-        assert_eq!(
-            lock(&app.broker).requests.last().unwrap(),
-            VAULT_LOCK,
-            "the password was right, so the keys had been opened"
-        );
+        let failed = Some(CommandErrorCode::StorageUnavailable);
+        assert_eq!(app.code(command), failed);
+        assert_eq!(lock(&app.broker).requests.last().unwrap(), VAULT_LOCK);
         assert!(!app.vault_open());
         let session = app.core.status().session;
-        assert_eq!(
-            session.map(|session| session.locked),
-            active.then_some(true)
-        );
+        assert_eq!(session.map(|session| session.locked), locked);
     }
 }
 

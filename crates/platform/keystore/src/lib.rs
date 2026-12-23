@@ -52,7 +52,8 @@ pub trait KeyStore {
     /// Gera e guarda um segredo novo, e confirma que ficou guardado. Nunca substitui um existente.
     ///
     /// Limite conhecido: os keystores nativos não têm "criar só se faltar". Dois brokers a criar o
-    /// mesmo segredo ao mesmo tempo podem substituí-lo; a aplicação só tem um de cada vez.
+    /// mesmo segredo ao mesmo tempo podem substituí-lo. Só acontece se a aplicação for morta e
+    /// reaberta com o broker anterior ainda preso no keystore.
     ///
     /// # Errors
     /// Se o segredo já existir, se o keystore não responder ou se o gerador aleatório falhar.
