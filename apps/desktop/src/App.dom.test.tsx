@@ -6,7 +6,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type {
   AppStatus,
+  CaseSummary,
   CommandError,
+  CustodyView,
   RecoveryKeyStatus,
   Role,
   UserSummary,
@@ -25,6 +27,8 @@ let verified = true;
 let offline = false;
 let recovery: RecoveryKeyStatus | null = null;
 let unreadable = false;
+let cases: CaseSummary[] = [];
+let custody: CustodyView;
 let root: Root;
 
 const status = (): AppStatus => ({
@@ -60,6 +64,18 @@ beforeEach(async () => {
   offline = false;
   recovery = null;
   unreadable = false;
+  cases = [];
+  custody = {
+    events: [
+      {
+        seq: 1,
+        action: "CASE_CREATED",
+        actor: "Ana (ana)",
+        occurredAt: "2026-12-23T09:30:00Z",
+      },
+    ],
+    broken: null,
+  };
   users = [
     {
       id: "2",
@@ -97,6 +113,32 @@ beforeEach(async () => {
       recovery = { ...recovery, testedAt: "2026-12-23T09:40:00Z" };
       return Promise.resolve(null);
     }
+    if (command === "list_cases") return Promise.resolve(cases);
+    if (command === "create_case") {
+      cases = [
+        {
+          id: "c1",
+          number: "FS-2026-0001",
+          status: "OPEN",
+          header: { reference: "Praia", title: "Furto" },
+        },
+      ];
+      return Promise.resolve({ id: "c1", number: "FS-2026-0001" });
+    }
+    if (command === "get_case") {
+      return Promise.resolve({
+        id: "c1",
+        number: "FS-2026-0001",
+        status: "OPEN",
+        reference: "Praia",
+        title: "Furto",
+        classification: "Interno",
+        processNumber: null,
+        createdAt: "2026-12-23T09:30:00Z",
+        members: [{ name: "Ana (ana)", role: "LAB_MANAGER" }],
+      });
+    }
+    if (command === "list_custody") return Promise.resolve(custody);
     if (command === "create_user") {
       return Promise.resolve({ temporaryPassword: "aaaa-bbbb" });
     }
@@ -316,4 +358,118 @@ it("does not carry an error over to the next screen", async () => {
   });
   expect(button("Bloquear")).toBeDefined();
   expect(document.querySelector("[role=alert]")).toBeNull();
+});
+
+const person = (
+  id: string,
+  username: string,
+  role: Role,
+  verified: boolean,
+): UserSummary => ({
+  id,
+  username,
+  displayName: username,
+  role,
+  enabled: true,
+  key: { code: `code-${id}`, verified },
+  verification: null,
+  temporaryPasswordExpiresAt: null,
+});
+
+it("creates a case with an eligible second member and opens its custody", async () => {
+  role = "OPERATOR";
+  users = [
+    person("2", "rui", "LAB_MANAGER", true),
+    person("3", "eva", "LAB_MANAGER", false),
+    person("4", "ivo", "EXAMINER", true),
+    person("5", "noa", "ADMIN", true),
+  ];
+  await wait(2000);
+  await press("Criar caso");
+  expect(document.body.textContent).toContain("Ainda não existe. Sem ela");
+  expect(document.querySelector("[name=reference]")).toBeNull();
+
+  recovery = {
+    createdBy: "Eva (eva)",
+    createdAt: "2026-12-23T09:30:00Z",
+    testedAt: null,
+  };
+  await press("Criar caso");
+  expect(document.querySelector("[name=reference]")).toBeNull();
+  recovery = { ...recovery, testedAt: "2026-12-23T09:40:00Z" };
+  await press("Criar caso");
+
+  const form = document.querySelector("[name=reference]")?.closest("form");
+  if (!form) throw new Error("no form");
+  expect(form.textContent).toContain("Foi gerada por Eva (eva), em");
+  const options = [...form.querySelectorAll("option")];
+  expect(options.map((option) => option.value)).toEqual(["", "2"]);
+  const written = {
+    reference: "Praia",
+    title: "Furto",
+    classification: "Interno",
+  };
+  for (const [name, value] of Object.entries(written)) {
+    const field = form.querySelector<HTMLInputElement>(`[name=${name}]`);
+    if (!field) throw new Error(`no field ${name}`);
+    field.value = value;
+  }
+  const submit = () =>
+    act(async () => {
+      form.requestSubmit();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  await submit();
+  expect(form.querySelector("[role=alert]")).not.toBeNull();
+  expect(calls("create_case")).toBe(0);
+  const member = form.querySelector("select");
+  if (!member) throw new Error("no member field");
+  member.value = "2";
+  await submit();
+  expect(invoke).toHaveBeenCalledWith("create_case", {
+    input: {
+      reference: "Praia",
+      title: "Furto",
+      classification: "Interno",
+      processNumber: "",
+      secondMemberId: "2",
+    },
+  });
+  expect(document.querySelector("[name=reference]")).toBeNull();
+  expect(document.activeElement?.textContent).toBe("Caso FS-2026-0001");
+  expect(document.body.textContent).toContain("Caso criado");
+  expect(document.body.textContent).toContain("1 evento, sem alterações");
+});
+
+it("shows where the custody of a case was altered", async () => {
+  role = "REVIEWER";
+  cases = [
+    { id: "c1", number: "FS-2026-0001", status: "OPEN", header: null },
+  ];
+  custody = {
+    events: [{ seq: 1, action: null, actor: null, occurredAt: "ontem" }],
+    broken: { seq: 1, kind: "ALTERED" },
+  };
+  await wait(2000);
+  await press("Atualizar casos");
+  expect(document.body.textContent).toContain("Não foi possível abrir este");
+  expect(document.body.textContent).not.toContain("Criar caso");
+  await press("Abrir");
+  expect(document.querySelector("[role=alert]")?.textContent).toContain(
+    "o evento 1 foi alterado",
+  );
+  expect(document.body.textContent).toContain("ontem");
+  expect(document.body.textContent).not.toContain("sem alterações detetadas");
+});
+
+it("shows an administrator only the number and state of each case", async () => {
+  cases = [
+    { id: "c1", number: "FS-2026-0001", status: "OPEN", header: null },
+  ];
+  await press("Atualizar casos");
+  expect(document.body.textContent).toContain("FS-2026-0001");
+  expect(document.body.textContent).not.toContain("Não foi possível abrir");
+  expect([...document.querySelectorAll("button")].map((b) => b.textContent)).not.toContain(
+    "Abrir",
+  );
 });

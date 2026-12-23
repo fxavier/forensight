@@ -40,7 +40,7 @@ Wine results do not count as Windows certification. Windows 10 is supported only
 
 ### Cases
 - `CASE-001`: create, close, reopen with reason, archive; unique generated case number; every change in custody.
-- `CASE-002`: creation without a second member or without a lab manager is refused, as is removing the last manager; the second member need not be logged in.
+- `CASE-002`: creation without a second member or without a lab manager, or with an administrator, is refused, as is removing the last manager; the second member need not be logged in.
 - `CASE-003`: `list_cases` returns only the user's own cases; an administrator gets number and status only; `app.db` contains no reference, title or process number.
 
 ### Ingest and evidence

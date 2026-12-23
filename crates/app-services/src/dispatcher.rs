@@ -117,17 +117,19 @@ impl Drop for Dispatcher {
 mod tests {
     use std::{fs, path::Path};
 
+    use domain_cases::CaseStatus;
     use domain_identity::Role;
     use ts_rs::{Config, TS};
 
     use crate::{
         broker::BrokerState,
         command::{
-            AppStatus, BootstrapInput, CommandError, CommandErrorCode, CreateUserInput,
-            DisableUserInput, KeyStatus, KeyVerification, LoginInput, ReauthenticateInput,
-            RecoveryKeyCreated, RecoveryKeyStatus, SessionStatus, SetPasswordInput,
-            SetUserRoleInput, StorageState, TestRecoveryKeyInput, UserCreated, UserSummary,
-            VerifyUserKeyInput,
+            AppStatus, BootstrapInput, BreakKind, CaseCreated, CaseHeader, CaseInput, CaseMember,
+            CaseSummary, CaseView, CommandError, CommandErrorCode, CreateCaseInput,
+            CreateUserInput, CustodyBreak, CustodyEntry, CustodyView, DisableUserInput, KeyStatus,
+            KeyVerification, LoginInput, ReauthenticateInput, RecoveryKeyCreated,
+            RecoveryKeyStatus, SessionStatus, SetPasswordInput, SetUserRoleInput, StorageState,
+            TestRecoveryKeyInput, UserCreated, UserSummary, VerifyUserKeyInput,
         },
     };
 
@@ -145,8 +147,9 @@ mod tests {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/src/generated.ts");
         let config = Config::default();
-        // `Role` é do domínio, que não conhece o TypeScript.
+        // `Role` e `CaseStatus` são do domínio, que não conhece o TypeScript.
         let roles = Role::ALL.map(|role| serde_json::to_string(&role).unwrap());
+        let statuses = CaseStatus::ALL.map(|status| serde_json::to_string(&status).unwrap());
         let types = [
             format!("type Role = {};", roles.join(" | ")),
             BrokerState::decl(&config),
@@ -170,6 +173,18 @@ mod tests {
             RecoveryKeyStatus::decl(&config),
             RecoveryKeyCreated::decl(&config),
             TestRecoveryKeyInput::decl(&config),
+            format!("type CaseStatus = {};", statuses.join(" | ")),
+            CaseHeader::decl(&config),
+            CaseSummary::decl(&config),
+            CreateCaseInput::decl(&config),
+            CaseCreated::decl(&config),
+            CaseInput::decl(&config),
+            CaseMember::decl(&config),
+            CaseView::decl(&config),
+            CustodyEntry::decl(&config),
+            BreakKind::decl(&config),
+            CustodyBreak::decl(&config),
+            CustodyView::decl(&config),
         ];
         let mut generated = "// Gerado a partir de crates/app-services. Não editar.\n".to_owned();
         for declaration in types {

@@ -2,17 +2,21 @@
 
 use std::{fs, io, path::Path};
 
-use domain_custody::{Break, Chain, GENESIS, Link, canonical};
+use domain_custody::{Break, Chain, Link, canonical};
 use domain_identity::{DisplayName, Role, Throttle, Username};
-use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params};
 use serde_json::{Value, json};
 
-use crate::connection::{self, StorageError};
+use crate::{
+    connection::{self, StorageError},
+    ledger,
+};
 
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/app/001.sql"),
     include_str!("../migrations/app/002.sql"),
     include_str!("../migrations/app/003.sql"),
+    include_str!("../migrations/app/004.sql"),
 ];
 
 const FILE: &str = "app.db";
@@ -105,6 +109,55 @@ pub struct RecoveryRecord {
     pub created_by: String,
     pub created_at: String,
     pub tested_at: Option<String>,
+}
+
+/// Quem recebe uma cópia da chave de um caso.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recipient {
+    User,
+    Recovery,
+}
+
+impl Recipient {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "USER",
+            Self::Recovery => "RECOVERY",
+        }
+    }
+}
+
+/// Cópia cifrada da chave de um caso novo, opaca para a aplicação.
+#[derive(Debug)]
+pub struct NewCaseCopy {
+    pub recipient: Recipient,
+    pub recipient_id: String,
+    pub recipient_key_version: u32,
+    pub wrapped_key: String,
+}
+
+#[derive(Debug)]
+pub struct NewCase<'a> {
+    pub id: &'a str,
+    pub number: &'a str,
+    pub key_version: u32,
+    pub copies: &'a [NewCaseCopy],
+}
+
+/// O que a `app.db` sabe de um caso.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseEntry {
+    pub id: String,
+    pub number: String,
+    pub status: String,
+}
+
+/// Um caso e a cópia com que um membro o abre.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaseCopy {
+    pub case: CaseEntry,
+    pub key_version: u32,
+    pub wrapped_key: String,
 }
 
 /// Evento de auditoria, ainda sem lugar na cadeia.
@@ -414,16 +467,101 @@ impl AppDb {
             .optional()?)
     }
 
-    /// Chave pública para que se cifra a chave de cada caso novo. `None` enquanto não houver uma
+    /// Chave para que se cifra a chave de cada caso novo. `None` enquanto não houver uma
     /// chave de recuperação testada, e sem ela não se cria nenhum caso (KEY-004).
     ///
     /// # Errors
     /// Se a leitura falhar.
-    pub fn case_recovery_key(&self) -> Result<Option<String>, StorageError> {
-        Ok(self
-            .recovery_key()?
-            .filter(|key| key.tested_at.is_some())
-            .map(|key| key.public_key))
+    pub fn case_recovery_key(&self) -> Result<Option<RecoveryRecord>, StorageError> {
+        Ok(self.recovery_key()?.filter(|key| key.tested_at.is_some()))
+    }
+
+    /// Número a seguir ao do último caso cujo número começa por `prefix`.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn next_case(&self, prefix: &str) -> Result<u32, StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT COALESCE(MAX(CAST(substr(case_number, length(?1) + 1) AS INTEGER)), 0) + 1
+             FROM case_directory WHERE substr(case_number, 1, length(?1)) = ?1",
+            [prefix],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Regista um caso novo, já com a sua `case.db`, e as cópias da chave.
+    ///
+    /// # Errors
+    /// Se o número já existir ou se a escrita falhar.
+    pub fn create_case(
+        &mut self,
+        case: &NewCase<'_>,
+        event: &AuditEvent,
+    ) -> Result<(), StorageError> {
+        self.write(|transaction| {
+            transaction.execute(
+                "INSERT INTO case_directory (id, case_number, status, created_at)
+                 VALUES (?1, ?2, 'OPEN', ?3)",
+                [case.id, case.number, &event.occurred_at],
+            )?;
+            for copy in case.copies {
+                transaction.execute(
+                    "INSERT INTO wrapped_case_key (case_id, recipient_id, recipient_kind,
+                       recipient_key_version, key_version, wrapped_key, granted_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        case.id,
+                        copy.recipient_id,
+                        copy.recipient.as_str(),
+                        copy.recipient_key_version,
+                        case.key_version,
+                        copy.wrapped_key,
+                        event.occurred_at,
+                    ],
+                )?;
+            }
+            append(transaction, event)
+        })
+    }
+
+    /// Todos os casos, por número: só o que se pode mostrar a quem não é membro.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn cases(&self) -> Result<Vec<CaseEntry>, StorageError> {
+        let mut query = self.connection.prepare(
+            "SELECT id, case_number, status FROM case_directory ORDER BY created_at DESC, id DESC",
+        )?;
+        let cases = query.query_map([], read_case)?.collect::<Result<_, _>>()?;
+        Ok(cases)
+    }
+
+    /// Casos para que esta versão da chave de um utilizador tem uma cópia por revogar.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn case_copies(
+        &self,
+        user_id: &str,
+        key_version: u32,
+    ) -> Result<Vec<CaseCopy>, StorageError> {
+        let mut query = self.connection.prepare(
+            "SELECT id, case_number, status, key_version, wrapped_key
+             FROM case_directory JOIN wrapped_case_key ON case_id = id
+             WHERE recipient_id = ?1 AND recipient_key_version = ?2 AND recipient_kind = 'USER'
+               AND revoked_at IS NULL
+             ORDER BY created_at DESC, id DESC",
+        )?;
+        let copies = query
+            .query_map(params![user_id, key_version], |row| {
+                Ok(CaseCopy {
+                    case: read_case(row)?,
+                    key_version: row.get(3)?,
+                    wrapped_key: row.get(4)?,
+                })
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(copies)
     }
 
     /// Guarda uma chave de recuperação nova, por testar, em vez de outra que nunca foi testada.
@@ -637,13 +775,7 @@ impl AppDb {
         &mut self,
         work: impl FnOnce(&Transaction<'_>) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        // `Immediate`: o que se lê para decidir não muda até ao commit.
-        let transaction = self
-            .connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let result = work(&transaction)?;
-        transaction.commit()?;
-        Ok(result)
+        ledger::write(&mut self.connection, work)
     }
 }
 
@@ -738,6 +870,14 @@ fn read_user(row: &Row<'_>) -> rusqlite::Result<UserRecord> {
     })
 }
 
+fn read_case(row: &Row<'_>) -> rusqlite::Result<CaseEntry> {
+    Ok(CaseEntry {
+        id: row.get(0)?,
+        number: row.get(1)?,
+        status: row.get(2)?,
+    })
+}
+
 const TARGET_USER: &str = "USER";
 
 /// Tudo o que o hash de um evento cobre, além do número e do evento anterior.
@@ -765,15 +905,7 @@ fn append_all(transaction: &Transaction<'_>, events: &[AuditEvent]) -> Result<()
 }
 
 fn append(transaction: &Transaction<'_>, event: &AuditEvent) -> Result<(), StorageError> {
-    let last = transaction
-        .query_row(
-            "SELECT seq, event_hash FROM audit_event ORDER BY seq DESC LIMIT 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    let (last_seq, prev_hash): (i64, String) = last.unwrap_or((0, GENESIS.to_owned()));
-    let seq = last_seq + 1;
+    let (seq, prev_hash) = ledger::next(transaction, "audit_event")?;
 
     let target_id = event.target_user.as_deref();
     let target_type = target_id.map(|_| TARGET_USER);
@@ -814,18 +946,13 @@ fn read_link(row: &Row<'_>) -> rusqlite::Result<Link> {
     let target_id: Option<String> = row.get(4)?;
     let payload: String = row.get(5)?;
     let occurred_at: String = row.get(6)?;
-    // Um texto que já não seja a forma canónica foi alterado: fica como texto, e o hash falha.
-    let payload = serde_json::from_str(&payload)
-        .ok()
-        .filter(|value| canonical(value).as_ref() == Ok(&payload))
-        .unwrap_or(Value::String(payload));
     Ok(Link {
         seq: row.get(0)?,
         payload: content(
             actor_id.as_deref(),
             &action,
             (target_type.as_deref(), target_id.as_deref()),
-            &payload,
+            &ledger::read_payload(payload),
             &occurred_at,
         ),
         prev_hash: row.get(7)?,
@@ -835,7 +962,7 @@ fn read_link(row: &Row<'_>) -> rusqlite::Result<Link> {
 
 #[cfg(test)]
 mod tests {
-    use domain_custody::BreakKind;
+    use domain_custody::{BreakKind, GENESIS};
 
     use super::*;
 
@@ -1164,7 +1291,8 @@ mod tests {
         let refused = Err(StorageError::Conflict);
         assert_eq!(db.mark_recovery_key_tested("a", &done), refused);
         db.mark_recovery_key_tested("b", &done).unwrap();
-        assert_eq!(db.case_recovery_key(), Ok(Some("pb".to_owned())));
+        let tested = db.case_recovery_key().unwrap().unwrap();
+        assert_eq!(tested.public_key, "pb");
         assert_eq!(db.mark_recovery_key_tested("b", &done), refused);
         assert_eq!(db.create_recovery_key("c", "pc", USER, &done), refused);
         for change in [
@@ -1174,7 +1302,69 @@ mod tests {
         ] {
             assert!(db.connection.execute_batch(change).is_err(), "{change}");
         }
-        assert_eq!(db.case_recovery_key(), Ok(Some("pb".to_owned())));
+        assert_eq!(db.case_recovery_key(), Ok(Some(tested)));
+    }
+
+    fn create_case(db: &mut AppDb, id: &str, number: &str) -> Result<(), StorageError> {
+        let copy = |recipient, id: &str| NewCaseCopy {
+            recipient,
+            recipient_id: id.to_owned(),
+            recipient_key_version: 1,
+            wrapped_key: format!("para {id}"),
+        };
+        let case = NewCase {
+            id,
+            number,
+            key_version: 1,
+            copies: &[
+                copy(Recipient::User, USER),
+                copy(Recipient::Recovery, "papel"),
+            ],
+        };
+        db.create_case(&case, &event("CASE_CREATED"))
+    }
+
+    #[test]
+    fn a_case_is_listed_only_to_who_has_a_usable_copy() {
+        let (_folder, mut db) = database();
+        create_case(&mut db, "c1", "FS-2026-0001").unwrap();
+        let listed = CaseEntry {
+            id: "c1".to_owned(),
+            number: "FS-2026-0001".to_owned(),
+            status: "OPEN".to_owned(),
+        };
+        assert_eq!(db.cases(), Ok(vec![listed.clone()]));
+        let copy = CaseCopy {
+            case: listed,
+            key_version: 1,
+            wrapped_key: format!("para {USER}"),
+        };
+        assert_eq!(db.case_copies(USER, 1), Ok(vec![copy]));
+        // Outra pessoa, uma chave nova da mesma pessoa, e a chave de recuperação.
+        for (id, version) in [(OTHER, 1), (USER, 2), ("papel", 1)] {
+            assert_eq!(db.case_copies(id, version), Ok(vec![]), "{id}");
+        }
+        db.connection
+            .execute_batch("UPDATE wrapped_case_key SET revoked_at = 't'")
+            .unwrap();
+        assert_eq!(db.case_copies(USER, 1), Ok(vec![]));
+    }
+
+    #[test]
+    fn case_numbers_follow_the_last_one_of_the_year() {
+        let (_folder, mut db) = database();
+        assert_eq!(db.next_case("FS-2026-"), Ok(1));
+        for (id, number) in [
+            ("a", "FS-2026-9999"),
+            ("b", "FS-2026-10000"),
+            ("c", "FS-2027-0003"),
+        ] {
+            create_case(&mut db, id, number).unwrap();
+        }
+        assert_eq!(db.next_case("FS-2026-"), Ok(10001));
+        assert_eq!(db.next_case("FS-2027-"), Ok(4));
+        assert!(create_case(&mut db, "d", "FS-2027-0003").is_err());
+        assert_eq!(db.cases().unwrap().len(), 3);
     }
 
     /// Um estado sem o seu evento, ou o contrário, faria a auditoria mentir.
@@ -1199,9 +1389,11 @@ mod tests {
                 db.account_by_id(THIRD),
                 throttle,
                 recovery,
+                db.cases().unwrap(),
             )
         };
-        let changes: [(&str, Change); 10] = [
+        let changes: [(&str, Change); 11] = [
+            ("create_case", |db| create_case(db, "c", "FS-2026-0001")),
             ("create_recovery_key", |db| {
                 db.create_recovery_key("b", "pb", USER, &event("X"))
             }),

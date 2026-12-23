@@ -18,6 +18,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "get_recovery_key",
         "create_recovery_key",
         "test_recovery_key",
+        "list_cases",
+        "create_case",
+        "get_case",
+        "list_custody",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())

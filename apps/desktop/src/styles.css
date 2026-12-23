@@ -92,3 +92,25 @@ footer {
 summary {
   white-space: nowrap;
 }
+
+dl {
+  display: grid;
+  gap: 0.5rem;
+  margin: 0;
+  text-align: start;
+}
+
+dl > div {
+  display: grid;
+  grid-template-columns: 10rem 1fr;
+  gap: 0.5rem;
+}
+
+dt {
+  font-weight: 600;
+}
+
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

@@ -65,6 +65,15 @@ impl Chain {
         }
     }
 
+    /// Custódia de um caso, na sua `case.db`.
+    #[must_use]
+    pub fn custody(case_id: &str) -> Self {
+        Self {
+            domain: "forensight/custody/v1",
+            scope: case_id.to_owned(),
+        }
+    }
+
     /// Hash do evento `seq`: `SHA-256(domínio || "\0" || JCS([scope, seq, payload, prevHash]))`.
     ///
     /// # Errors
@@ -153,6 +162,11 @@ mod tests {
         assert_eq!(
             hash.unwrap(),
             "sha256:832bb06f3934243ddd7a15192bbefee67192798551ee5493d995219ed15810ee"
+        );
+        let hash = Chain::custody("caso").hash(1, &json!({"b": 1, "a": "é"}), GENESIS);
+        assert_eq!(
+            hash.unwrap(),
+            "sha256:8a6c09f28f07d35044ce78ac35e5c25c093dbe19b24851009de33f891abff8b9"
         );
     }
 

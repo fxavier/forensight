@@ -118,7 +118,7 @@ erDiagram
   }
   CASE_MEMBER {
     string user_id PK
-    string permission
+    datetime added_at
   }
   DEVICE {
     string id PK
@@ -304,6 +304,8 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 
 | Field | Values |
 |---|---|
+| `CASE_DIRECTORY.status`, `CASE_INFO.status` | `OPEN`, `CLOSED`, `ARCHIVED` |
+| `WRAPPED_CASE_KEY.recipient_kind` | `USER`, `RECOVERY` |
 | `INGEST_SESSION.source_type` | `IMPORT`, `ACQUISITION` |
 | `PLAN_CLEARANCE.kind` | `APPROVED` (acquisition), `CONFIRMED` (import) |
 | `PLAN_ITEM.outcome` | `ACQUIRED`, `PARTIAL`, `NOT_AVAILABLE`, `PERMISSION_DENIED`, `FAILED`, `CANCELLED`, `NOT_ATTEMPTED` |
@@ -321,7 +323,10 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - `CUSTODY_EVENT` and `AUDIT_EVENT`: `seq` starts at 1 without gaps; triggers reject `UPDATE`, `DELETE` and inserts that break `seq` or `prev_hash`. Triggers prevent mistakes; proof comes from the chain plus an external checkpoint.
 - `event_hash = SHA-256("forensight/custody/v1\0" || JCS([caseId, seq, payload, prevHash]))`, with JCS as in [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785).
 - `AUDIT_EVENT` uses the same construction with its own domain: `SHA-256("forensight/audit/v1\0" || JCS(["app.db", seq, content, prevHash]))`, where `content` holds every other column. The first `prev_hash` is `sha256:` followed by 64 zeros.
-- Keys in `USER_KEY` are stored as the lowercase hexadecimal text of the broker contract. Login failures are counted in `LOGIN_THROTTLE(user_id, failures, last_failure_at)`.
+- A custody `payload` is `{id, action, actorId, actorName, occurredAt, detail}`. `CUSTODY_EVENT.id` is read from it, so the hash covers it. `CASE_CREATED` records the members, the version and code of each key, and who generated the recovery key.
+- `CASE_MEMBER` lists who belongs to the case; access comes from the copy in `WRAPPED_CASE_KEY`. What a member may do depends only on their role (`07-SECURITY.md`, section 3), so there is no permission per member.
+- A new case is written to its `case.db` first and to `app.db` last. An interruption in between leaves a folder whose key nobody holds and no case in the list; it is never deleted automatically.
+- Keys in `USER_KEY` and `WRAPPED_CASE_KEY` are stored as the lowercase hexadecimal text of the broker contract. Login failures are counted in `LOGIN_THROTTLE(user_id, failures, last_failure_at)`.
 - `app.db` is in the local, non-roaming data folder of the OS account. One app instance at a time uses that folder.
 - `purpose` and `authorization_reference` are optional free text. They are recorded and reported, never interpreted.
 - `PLAN_ITEM.outcome` is `NOT_ATTEMPTED` from creation until execution reaches the item.
