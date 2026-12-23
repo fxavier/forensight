@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { CredentialsForm, OneTimeSecret, TextField } from "./form";
 import type { RecoveryKeyStatus } from "./generated";
@@ -30,9 +30,17 @@ export function RecoveryPanel({
   const [key, setKey] = useState<Key>(undefined);
   const [error, setError] = useState<string | null>(null);
   const [code, setCode] = useState<string | null>(null);
+  /** O código acabou de sair do ecrã: o passo seguinte é escrevê-lo. */
+  const [stored, setStored] = useState(false);
+  const status = useRef<HTMLParagraphElement>(null);
 
   const load = useCallback(
-    () => run("get_recovery_key", undefined, setKey).then(setError),
+    () =>
+      run("get_recovery_key", undefined, setKey).then((failure) => {
+        setError(failure);
+        // Sem saber o estado, não se oferece gerar outra: anulava a que já estivesse em papel.
+        if (failure !== null) setKey(undefined);
+      }),
     [run],
   );
   useEffect(() => {
@@ -69,7 +77,22 @@ export function RecoveryPanel({
   return (
     <section className="panel">
       <h3>{text.title}</h3>
-      {error === null ? <p>{describe(key)}</p> : <p role="alert">{error}</p>}
+      <p role="status" tabIndex={-1} ref={status}>
+        {error === null && describe(key)}
+      </p>
+      {error !== null && (
+        <>
+          <p role="alert">{error}</p>
+          <button
+            type="button"
+            onClick={() => {
+              void load();
+            }}
+          >
+            {messages.users.refresh}
+          </button>
+        </>
+      )}
       {isManager && pending && !keyVerified && <p>{text.needsVerifiedKey}</p>}
       {/* O teste só aparece depois de o código sair do ecrã: tem de vir da cópia guardada. */}
       {code !== null && (
@@ -80,6 +103,7 @@ export function RecoveryPanel({
           done={text.stored}
           onDone={() => {
             setCode(null);
+            setStored(true);
           }}
         />
       )}
@@ -96,11 +120,19 @@ export function RecoveryPanel({
                   const failure = await run("test_recovery_key", {
                     code: values.get("code") ?? "",
                   });
-                  if (failure === null) await load();
+                  if (failure === null) {
+                    await load();
+                    status.current?.focus();
+                  }
                   return failure;
                 }}
               >
-                <TextField name="code" label={text.code} hint={text.testHint} />
+                <TextField
+                  name="code"
+                  label={text.code}
+                  hint={text.testHint}
+                  autoFocus={stored}
+                />
               </CredentialsForm>
               <details>
                 <summary>{text.lost}</summary>

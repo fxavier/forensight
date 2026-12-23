@@ -71,6 +71,10 @@ mod tests {
         assert_eq!(one.code.len(), 39);
         assert_eq!(one.code.split('-').count(), 8);
 
+        // As duas metades variam: são mesmo 128 bits.
+        assert_ne!(one.code[..19], other.code[..19]);
+        assert_ne!(one.code[20..], other.code[20..]);
+
         let opened = open_recovery_key(&one.code, &one.public_key).unwrap();
         assert_eq!(opened.public_key(), one.public_key);
         let refused = |code: &str| open_recovery_key(code, &one.public_key).unwrap_err();

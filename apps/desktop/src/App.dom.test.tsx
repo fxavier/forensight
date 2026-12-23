@@ -24,6 +24,7 @@ let users: UserSummary[] = [];
 let verified = true;
 let offline = false;
 let recovery: RecoveryKeyStatus | null = null;
+let unreadable = false;
 let root: Root;
 
 const status = (): AppStatus => ({
@@ -58,6 +59,7 @@ beforeEach(async () => {
   verified = true;
   offline = false;
   recovery = null;
+  unreadable = false;
   users = [
     {
       id: "2",
@@ -78,7 +80,11 @@ beforeEach(async () => {
         : Promise.resolve(status());
     }
     if (command === "list_users") return Promise.resolve(users);
-    if (command === "get_recovery_key") return Promise.resolve(recovery);
+    if (command === "get_recovery_key") {
+      return unreadable
+        ? Promise.reject(new Error("unreadable"))
+        : Promise.resolve(recovery);
+    }
     if (command === "create_recovery_key") {
       recovery = {
         createdBy: "Ana (ana)",
@@ -209,13 +215,31 @@ it("tests the stored copy of the recovery key, never the one on screen", async (
   expect(document.body.textContent).not.toContain("0123-4567");
   const field = document.querySelector<HTMLInputElement>("[name=code]");
   if (!field) throw new Error("no field");
+  expect(document.activeElement).toBe(field);
   field.value = "0123 4567";
   await press("Testar a cópia guardada");
   expect(invoke).toHaveBeenCalledWith("test_recovery_key", {
     input: { code: "0123 4567" },
   });
-  expect(document.body.textContent).toContain("Testada em");
+  expect(document.activeElement?.getAttribute("role")).toBe("status");
+  expect(document.activeElement?.textContent).toContain("Testada em");
   expect(document.body.textContent).not.toContain("Gerar chave");
+});
+
+it("never offers another recovery key without knowing the current one", async () => {
+  role = "LAB_MANAGER";
+  await wait(2000);
+  unreadable = true;
+  await press("Gerar chave de recuperação");
+  await press("Já o escrevi em papel");
+  expect(document.body.textContent).not.toContain("Gerar chave");
+
+  unreadable = false;
+  await press("Atualizar");
+  expect(document.querySelector("[name=code]")).not.toBeNull();
+  // Quem perdeu o código tem de poder gerar outra.
+  await press("Gerar chave de recuperação");
+  expect(calls("create_recovery_key")).toBe(2);
 });
 
 it("does not offer the recovery key to an unverified manager", async () => {

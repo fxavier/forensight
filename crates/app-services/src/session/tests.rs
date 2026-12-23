@@ -1595,7 +1595,8 @@ fn the_recovery_key_counts_only_after_its_stored_copy_is_tested() {
     assert_eq!(app.code(test_recovery("outro")), wrong);
     assert_eq!(app.code(test_recovery("")), wrong);
     assert!(!app.cases_allowed());
-    assert_eq!(app.actions().last().unwrap(), "RECOVERY_KEY_TEST_FAILED");
+    let (action, failed) = app.audit().pop().unwrap();
+    assert_eq!(action, "RECOVERY_KEY_TEST_FAILED");
 
     // Depois de reiniciar: só a cópia guardada pode responder.
     let app = app.restart();
@@ -1620,6 +1621,8 @@ fn the_recovery_key_counts_only_after_its_stored_copy_is_tested() {
         let (_, content) = found.next().unwrap();
         assert_eq!(content["actorId"], rui);
         assert!(content["payload"]["recoveryKeyId"].is_string());
+        let id = &content["payload"]["recoveryKeyId"];
+        assert_eq!(id, &failed["payload"]["recoveryKeyId"]);
         assert!(found.next().is_none());
     }
 }
@@ -1632,6 +1635,59 @@ fn a_recovery_key_that_was_never_tested_can_be_replaced() {
     let wrong = Some(CommandErrorCode::RecoveryCodeWrong);
     assert_eq!(app.code(test_recovery(&lost)), wrong);
     app.core.dispatch(test_recovery(&code)).unwrap();
+    let audit = app.audit().into_iter();
+    let created: Vec<_> = audit
+        .filter(|(action, _)| action == "RECOVERY_KEY_CREATED")
+        .map(|(_, content)| content["payload"].clone())
+        .collect();
+    assert_eq!(created[0]["replaces"], Value::Null);
+    assert_eq!(created[1]["replaces"], created[0]["recoveryKeyId"]);
+    let keys: Vec<_> = lock(&app.broker)
+        .recovery
+        .iter()
+        .map(|(key, _)| json!(key))
+        .collect();
+    assert_eq!(
+        [&created[0]["publicKey"], &created[1]["publicKey"]],
+        [&keys[0], &keys[1]]
+    );
+}
+
+/// Com duas pessoas verificadas, `ana` não chega à chave de recuperação por outra conta sua.
+#[test]
+fn an_administrator_cannot_become_a_verified_manager_alone() {
+    let app = App::with_manager();
+    app.enter("ana", PASSWORD);
+    app.core.dispatch(verify("rui", PASSWORD)).unwrap();
+    let ana = app.id_of("ana");
+    let temporary = app.create("fantoche", Role::Admin);
+    app.enter("fantoche", &temporary);
+    app.core.dispatch(set_password(PASSWORD)).unwrap();
+    app.core.dispatch(set_role(&ana, Role::LabManager)).unwrap();
+    let (_, content) = app.audit().pop().unwrap();
+    assert_eq!(content["payload"]["keyVerificationRemoved"], true);
+
+    app.enter("ana", PASSWORD);
+    assert!(!app.session().key.unwrap().verified);
+    let unverified = Some(CommandErrorCode::KeyNotVerified);
+    assert_eq!(app.code(Command::CreateRecoveryKey), unverified);
+    let refused = Some(CommandErrorCode::VerifierNotAllowed);
+    assert_eq!(app.code(verify("fantoche", PASSWORD)), refused);
+    // Outra pessoa verificada pode voltar a verificá-la.
+    app.core.dispatch(verify("rui", PASSWORD)).unwrap();
+
+    // Mudar entre outros perfis não mexe na verificação.
+    app.enter("fantoche", PASSWORD);
+    app.core
+        .dispatch(set_role(&app.id_of("rui"), Role::Operator))
+        .unwrap();
+    let (_, content) = app.audit().pop().unwrap();
+    assert_eq!(
+        content["payload"],
+        json!({"from": "LAB_MANAGER", "to": "OPERATOR"})
+    );
+    app.enter("rui", PASSWORD);
+    assert!(app.session().key.unwrap().verified);
 }
 
 /// Quem encontrasse uma sessão aberta ficaria com uma chave que abre todos os casos.

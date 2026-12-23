@@ -226,6 +226,13 @@ fn repeated_requests_with_secrets_are_executed_again() {
         .ask_as(&id, "recovery.create_key", json!({}))
         .unwrap();
     assert_ne!(one["code"], other["code"]);
+    // Se o primeiro teste ficasse em memória, repetir o pedido com outro código violava o protocolo.
+    let id = String::from(Id::random());
+    for code in [&one["code"], &other["code"]] {
+        let request = json!({"publicKey": "00".repeat(32), "code": code});
+        let answer = broker.ask_as(&id, "recovery.check_key", request);
+        assert_eq!(answer, failure("NotAuthenticated"));
+    }
 
     // A falha também não fica guardada.
     fs::remove_file(folder.0.join("unavailable")).unwrap();

@@ -16,7 +16,8 @@ use domain_identity::{
 use protocol::{Id, Secret};
 use serde_json::{Value, json};
 use storage_sqlite::{
-    Account, AppDb, AuditEvent, Credential, NewAccount, NewUser, StorageError, TemporaryPassword,
+    Account, AppDb, AuditEvent, Credential, NewAccount, NewUser, StorageError, StoredPublicKey,
+    TemporaryPassword,
 };
 use uuid::Uuid;
 
@@ -656,11 +657,16 @@ impl Core {
         let db = self.db(&mut work.db)?;
         let users = db.users()?;
         let user = users.iter().find(|user| user.id == input.user_id);
-        let from = user.ok_or(CommandErrorCode::AccountChanged)?.role;
+        let user = user.ok_or(CommandErrorCode::AccountChanged)?;
+        let from = user.role;
         if from == input.role {
             return Ok(());
         }
-        let detail = json!({"from": from.as_str(), "to": input.role.as_str()});
+        let mut detail = json!({"from": from.as_str(), "to": input.role.as_str()});
+        let verified = |key: &StoredPublicKey| key.verification.is_some();
+        if from == Role::Admin && user.key.as_ref().is_some_and(verified) {
+            detail["keyVerificationRemoved"] = json!(true);
+        }
         let target = Some(input.user_id.as_str());
         let event = self.event(Some(&admin), action::USER_ROLE_CHANGED, target, detail)?;
         Ok(db.set_role(&input.user_id, input.role, &event)?)
@@ -758,12 +764,16 @@ impl Core {
         let user = self.verified_user()?;
         self.require_recent_authentication()?;
         let db = self.db(&mut work.db)?;
-        if db.case_recovery_key()?.is_some() {
+        let previous = db.recovery_key()?;
+        if previous.as_ref().is_some_and(|key| key.tested_at.is_some()) {
             return Err(CommandErrorCode::RecoveryKeyChanged.into());
         }
         let key = keys::create_recovery(&*self.broker)?;
         let id = Uuid::now_v7().to_string();
-        let detail = json!({"recoveryKeyId": id, "publicKey": key.public_key});
+        let mut detail = json!({"recoveryKeyId": id, "publicKey": key.public_key});
+        if let Some(previous) = previous {
+            detail["replaces"] = json!(previous.id);
+        }
         let event = self.event(Some(&user), action::RECOVERY_KEY_CREATED, None, detail)?;
         db.create_recovery_key(&id, &key.public_key, &user, &event)?;
         Ok(RecoveryKeyCreated { code: key.code })

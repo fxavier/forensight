@@ -33,7 +33,7 @@ Wine results do not count as Windows certification. Windows 10 is supported only
 - `KEY-001`: a non-member cannot decrypt a case, even with full disk access.
 - `KEY-002`: full recovery on a new machine using only backup and offline key. In 0.1, before case backup exists, a manual copy of the data folder stands in for the backup.
 - `KEY-003`: an administrator cannot open case content.
-- `KEY-004`: no case can be created before the recovery key is tested; only a lab manager with a verified key can create it, never an administrator.
+- `KEY-004`: no case can be created before the recovery key is tested; only a lab manager with a verified key can create it, never an administrator; whoever stops being an administrator needs a new verification first.
 - `KEY-005`: a reset account opens no case until a member restores it; any member can restore, only a lab manager can add; restoring a removed member is refused, as is any grant while the user still has a temporary password.
 - `KEY-006`: an unverified key receives no case, at creation, add or restore; whoever created or reset the account, or the account that did, and so on up the chain, cannot verify its key; an unverified person can verify only when no enabled, verified person could (ADR-023).
 - `KEY-007`: a temporary password works once, expires after 24 hours and allows only setting a new one; no key pair exists before that; a reset ends open sessions and revokes the previous key version.

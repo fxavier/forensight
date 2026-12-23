@@ -468,6 +468,9 @@ impl AppDb {
 
     /// Muda o perfil de uma conta ativa.
     ///
+    /// Quem deixa de ser administrador fica com a chave por verificar. Senão, um administrador
+    /// promovia-se através de outra conta sua e gerava a chave de recuperação (KEY-004).
+    ///
     /// # Errors
     /// [`StorageError::Conflict`] se a conta não existir ou estiver desativada; ou se a escrita
     /// falhar.
@@ -478,6 +481,12 @@ impl AppDb {
         event: &AuditEvent,
     ) -> Result<(), StorageError> {
         self.write(|transaction| {
+            transaction.execute(
+                "UPDATE user_key SET verified_by = NULL, verified_at = NULL
+                 WHERE user_id = ?1 AND revoked_at IS NULL AND ?2 <> 'ADMIN'
+                   AND EXISTS (SELECT 1 FROM user WHERE id = ?1 AND role = 'ADMIN')",
+                [user_id, role.as_str()],
+            )?;
             one(transaction.execute(
                 "UPDATE user SET role = ?2 WHERE id = ?1 AND enabled = 1",
                 [user_id, role.as_str()],
@@ -1167,12 +1176,14 @@ mod tests {
         assert_eq!(db.case_recovery_key(), Ok(Some("pb".to_owned())));
         assert_eq!(db.mark_recovery_key_tested("b", &done), refused);
         assert_eq!(db.create_recovery_key("c", "pc", USER, &done), refused);
-        assert!(
-            db.connection
-                .execute_batch("DELETE FROM recovery_recipient")
-                .is_err()
-        );
-        assert_eq!(db.recovery_key().unwrap().unwrap().id, "b");
+        for change in [
+            "DELETE FROM recovery_recipient",
+            "UPDATE recovery_recipient SET public_key = 'pc'",
+            "UPDATE recovery_recipient SET tested_at = NULL",
+        ] {
+            assert!(db.connection.execute_batch(change).is_err(), "{change}");
+        }
+        assert_eq!(db.case_recovery_key(), Ok(Some("pb".to_owned())));
     }
 
     /// Um estado sem o seu evento, ou o contrário, faria a auditoria mentir.

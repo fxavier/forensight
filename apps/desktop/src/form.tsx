@@ -92,7 +92,7 @@ export function CredentialsForm(props: {
 }
 
 /** Referência estável: só foca quando o elemento aparece. */
-const focus = (element: HTMLElement | null) => {
+export const focus = (element: HTMLElement | null) => {
   element?.focus();
 };
 
