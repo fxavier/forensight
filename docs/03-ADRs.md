@@ -236,3 +236,26 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 - `app.db` continua a revelar que um caso existe, quem são os membros e o histórico de chaves de cada um.
 - Se todos os membros de um caso perderem o acesso, resta a chave offline.
 - Não protege contra um administrador que altere o programa ou instale malware.
+
+## ADR-022 — Leitura dos ficheiros de uma importação
+
+**Status:** Proposed
+
+**Contexto.** Os contratos iniciam a importação no broker (`ingest.start`), mas a arquitetura só prevê um worker para aquisição. Os ficheiros importados são sempre hostis (`02-C4.md`). Se o broker os abrisse, o processo que guarda as chaves passaria a percorrer pastas e a abrir ficheiros escolhidos por terceiros. O grant exige também um `providerId`, que não estava definido para importações.
+
+**Decisão.**
+- Um worker de aquisição, sem chaves e com um processo por sessão, abre e lê os ficheiros de origem. A importação é mais um provider desse worker.
+- O worker recebe do broker o grant e o plano. O plano contém os caminhos absolutos que o operador escolheu no diálogo nativo da aplicação. A interface só conhece uma referência opaca.
+- O worker envia ao broker os bytes de cada ficheiro e o resultado de cada item, pelos frames já definidos. O broker calcula o hash, cifra e sela.
+- O worker rejeita links simbólicos e tudo o que não seja ficheiro ou pasta normal, e regista o motivo.
+- O `providerId` das importações é `import.local`, reservado. O `deviceRef` fica ausente. O schema do grant não muda.
+
+**Alternativas.**
+- O broker lê os ficheiros: menos um processo, mas expõe as chaves a dados hostis e a sistemas de ficheiros externos.
+- A aplicação lê e envia os bytes ao broker: mantém as chaves isoladas, mas a evidência passaria pelo processo da webview e pelo canal NDJSON, limitado a 1 MiB por linha e proibido de transportar evidência.
+- `providerId` opcional no grant: evita um valor reservado, mas cria dois casos a validar.
+
+**Consequências.**
+- O modo `acquire` e a sua supervisão são feitos na DF-007, e não só na DF-010, incluindo Job Objects em Windows. A DF-010 reutiliza-os.
+- A `PROC-003` passa a poder ser provada com um worker verdadeiro na fatia 0.1.
+- O worker corre com a conta do operador: lê o que ele pode ler. A separação protege as chaves; não limita o acesso aos ficheiros.
