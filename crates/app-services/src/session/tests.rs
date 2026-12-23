@@ -1,20 +1,21 @@
 use std::{sync::mpsc, thread};
 
 use protocol::{
-    CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN, CheckPasswordRequest, CheckRecoveryKeyRequest,
-    CreateCaseKeyRequest, CreateCaseKeyResponse, CreateKeyRequest, CreateRecoveryKeyResponse,
-    ErrorCode, GrantCaseRequest, GrantCaseResponse, IssuePasswordRequest, IssuePasswordResponse,
-    OpenCaseRequest, OpenCaseResponse, Payload, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY,
-    STORAGE_UNLOCK, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
-    USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK,
-    VaultUnlockRequest, from_payload, to_payload,
+    CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN, CaseKeyRecipient, CheckPasswordRequest,
+    CheckRecoveryKeyRequest, CreateCaseKeyRequest, CreateCaseKeyResponse, CreateKeyRequest,
+    CreateRecoveryKeyResponse, ErrorCode, GrantCaseRequest, GrantCaseResponse,
+    IssuePasswordRequest, IssuePasswordResponse, OpenCaseRequest, OpenCaseResponse, Payload,
+    RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, STORAGE_UNLOCK, StorageUnlockRequest,
+    StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey,
+    VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
 };
 use tempfile::TempDir;
 use time::OffsetDateTime;
 
 use super::*;
 use crate::command::{
-    CaseCreated, CaseInput, CreateCaseInput, ReopenCaseInput, SetCaseMemberInput,
+    CaseCreated, CaseInput, CreateCaseInput, ReopenCaseInput, RestoreCaseMemberInput,
+    SetCaseMemberInput,
 };
 
 mod cases;
@@ -54,6 +55,15 @@ struct FakeBroker {
     during: Option<Hook>,
     requests: Vec<String>,
     replaced: u32,
+}
+
+impl FakeBroker {
+    /// Se é mesmo a chave pública desta versão desta pessoa.
+    fn has_key(&self, recipient: &CaseKeyRecipient) -> bool {
+        let mut own = self.users.iter().filter(|(_, id, _)| *id == recipient.id);
+        own.nth(recipient.key_version as usize - 1)
+            .is_some_and(|(key, ..)| *key == recipient.public_key)
+    }
 }
 
 type Shared = Arc<Mutex<FakeBroker>>;
@@ -155,15 +165,12 @@ impl Channel for Mutex<FakeBroker> {
                 let mut wrapped_keys = Vec::new();
                 for recipient in request.recipients {
                     // A cópia é para a chave pública da pessoa, e não só para o seu nome.
-                    let known = fake
-                        .users
-                        .iter()
-                        .any(|(key, id, _)| *key == recipient.public_key && *id == recipient.id);
+                    let known = fake.has_key(&recipient);
                     let recovery = fake
                         .recovery
                         .iter()
                         .any(|(key, _)| *key == recipient.public_key);
-                    assert!((known || recovery) && recipient.key_version == 1);
+                    assert!(known || recovery && recipient.key_version == 1);
                     let wrapped = String::from(Id::random());
                     fake.cases.push(FakeCopy {
                         wrapped: wrapped.clone(),
@@ -205,11 +212,7 @@ impl Channel for Mutex<FakeBroker> {
                     return refused(ErrorCode::NotAuthenticated);
                 };
                 let recipient = request.recipient;
-                let known = fake
-                    .users
-                    .iter()
-                    .any(|(key, id, _)| *key == recipient.public_key && *id == recipient.id);
-                assert!(known && recipient.key_version == 1);
+                assert!(fake.has_key(&recipient));
                 let own = fake.cases.iter().find(|copy| {
                     copy.wrapped == request.wrapped_key
                         && copy.case_id == request.case_id
@@ -373,7 +376,7 @@ impl App {
     /// Cria uma conta, como administrador, e devolve a palavra-passe temporária.
     fn create(&self, username: &str, role: Role) -> String {
         match self.core.dispatch(create_user(username, role)).unwrap() {
-            Reply::UserCreated(created) => created.temporary_password.expose().to_owned(),
+            Reply::PasswordIssued(created) => created.temporary_password.expose().to_owned(),
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -473,7 +476,13 @@ fn set_role(user_id: &str, role: Role) -> Command {
 }
 
 fn disable(user_id: &str) -> Command {
-    Command::DisableUser(DisableUserInput {
+    Command::DisableUser(UserInput {
+        user_id: user_id.to_owned(),
+    })
+}
+
+fn reset(user_id: &str) -> Command {
+    Command::ResetUser(UserInput {
         user_id: user_id.to_owned(),
     })
 }
@@ -506,6 +515,13 @@ fn set_member(case_id: &str, user_id: &str, member: bool) -> Command {
         case_id: case_id.to_owned(),
         user_id: user_id.to_owned(),
         member,
+    })
+}
+
+fn restore(case_id: &str, user_id: &str) -> Command {
+    Command::RestoreCaseMember(RestoreCaseMemberInput {
+        case_id: case_id.to_owned(),
+        user_id: user_id.to_owned(),
     })
 }
 
@@ -547,7 +563,9 @@ fn every_command() -> Vec<Command> {
         Command::SetCaseMember(_) => Some(Command::CloseCase(case("x"))),
         Command::CloseCase(_) => Some(reopen("x", "x")),
         Command::ReopenCase(_) => Some(Command::ArchiveCase(case("x"))),
-        Command::ArchiveCase(_) => None,
+        Command::ArchiveCase(_) => Some(reset("x")),
+        Command::ResetUser(_) => Some(restore("x", "x")),
+        Command::RestoreCaseMember(_) => None,
     };
     let mut commands = vec![Command::GetAppStatus];
     while let Some(next) = after(commands.last().unwrap()) {
@@ -587,7 +605,7 @@ fn each_state_only_runs_its_commands() {
     // Pela ordem: get_app_status, bootstrap, login, logout, lock, reauthenticate, set_password,
     // list_users, create_user, set_user_role, disable_user, verify_user_key, get_recovery_key,
     // create_recovery_key, test_recovery_key, list_cases, create_case, get_case, list_custody,
-    // set_case_member, close_case, reopen_case, archive_case.
+    // set_case_member, close_case, reopen_case, archive_case, reset_user, restore_case_member.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
     assert_eq!(
@@ -615,6 +633,8 @@ fn each_state_only_runs_its_commands() {
             no,
             no,
             no,
+            no,
+            no,
             no
         ]
     );
@@ -623,7 +643,7 @@ fn each_state_only_runs_its_commands() {
         run(locked),
         [
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no
+            no, no, no, no, no
         ]
     );
     let no = Some(SessionActive);
@@ -634,7 +654,7 @@ fn each_state_only_runs_its_commands() {
         run(App::logged_in),
         [
             None, no, no, None, None, None, no, None, None, missing, missing, unknown, None, never,
-            never, None, never, never, never, never, never, never, never
+            never, None, never, never, never, never, never, never, never, missing, never
         ]
     );
     let own = Some(VerifierNotAllowed);
@@ -643,7 +663,7 @@ fn each_state_only_runs_its_commands() {
         run(examiner),
         [
             None, no, no, None, None, None, no, None, never, never, never, own, None, never, never,
-            None, never, absent, absent, never, never, never, never
+            None, never, absent, absent, never, never, never, never, never, absent
         ]
     );
     let manager = || {
@@ -656,7 +676,7 @@ fn each_state_only_runs_its_commands() {
         run(manager)[8..],
         [
             never, never, never, own, None, unverified, unverified, None, unverified, absent,
-            absent, absent, absent, absent, absent
+            absent, absent, absent, absent, absent, never, absent
         ]
     );
     let no = Some(PasswordRequired);
@@ -664,7 +684,7 @@ fn each_state_only_runs_its_commands() {
         run(temporary),
         [
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no
+            no, no, no, no, no
         ]
     );
 }

@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/app/002.sql"),
     include_str!("../migrations/app/003.sql"),
     include_str!("../migrations/app/004.sql"),
+    include_str!("../migrations/app/005.sql"),
 ];
 
 const FILE: &str = "app.db";
@@ -428,11 +429,9 @@ impl AppDb {
             one(transaction.execute(
                 // `UNION` e não `UNION ALL`: repor contas pode fechar a cadeia num ciclo.
                 "WITH RECURSIVE issuer (id) AS (
-                   SELECT credentials_issued_by FROM user
-                     WHERE id = ?1 AND credentials_issued_by IS NOT NULL
+                   SELECT issuer_id FROM account_issuer WHERE user_id = ?1
                    UNION
-                   SELECT user.credentials_issued_by FROM user JOIN issuer ON user.id = issuer.id
-                     WHERE user.credentials_issued_by IS NOT NULL)
+                   SELECT issuer_id FROM account_issuer JOIN issuer ON user_id = issuer.id)
                  UPDATE user_key SET verified_by = ?3, verified_at = ?4
                  WHERE user_id = ?1 AND version = ?2 AND user_id <> ?3
                    AND revoked_at IS NULL AND verified_by IS NULL
@@ -570,17 +569,19 @@ impl AppDb {
         })
     }
 
-    /// Utilizadores com uma cópia por revogar da chave de um caso.
+    /// Utilizadores com uma cópia por revogar da chave de um caso, e a versão da chave de cada um
+    /// para que foi cifrada. Só serve a quem ainda usa essa versão.
     ///
     /// # Errors
     /// Se a leitura falhar.
-    pub fn case_users(&self, case_id: &str) -> Result<Vec<String>, StorageError> {
-        self.texts(
-            "SELECT DISTINCT recipient_id FROM wrapped_case_key
+    pub fn case_users(&self, case_id: &str) -> Result<Vec<(String, u32)>, StorageError> {
+        let mut query = self.connection.prepare(
+            "SELECT DISTINCT recipient_id, recipient_key_version FROM wrapped_case_key
              WHERE case_id = ?1 AND recipient_kind = 'USER' AND revoked_at IS NULL
              ORDER BY recipient_id",
-            case_id,
-        )
+        )?;
+        let users = query.query_map([case_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(users.collect::<Result<_, _>>()?)
     }
 
     /// Números dos casos de um utilizador, por ordem.
@@ -596,7 +597,8 @@ impl AppDb {
         )
     }
 
-    /// Números dos casos de um utilizador que não têm outro responsável com a conta ativa.
+    /// Números dos casos de um utilizador que não têm outro responsável capaz de os abrir: com a
+    /// conta ativa e uma cópia para a chave que usa agora.
     ///
     /// # Errors
     /// Se a leitura falhar.
@@ -608,6 +610,8 @@ impl AppDb {
                AND own.revoked_at IS NULL
                AND NOT EXISTS (SELECT 1 FROM wrapped_case_key AS other
                  JOIN user ON user.id = other.recipient_id
+                 JOIN user_key ON user_key.user_id = user.id AND user_key.revoked_at IS NULL
+                   AND user_key.version = other.recipient_key_version
                  WHERE other.case_id = case_directory.id AND other.revoked_at IS NULL
                    AND user.id <> ?1 AND user.enabled = 1 AND user.role = 'LAB_MANAGER')
              ORDER BY case_number",
@@ -735,6 +739,39 @@ impl AppDb {
                  WHERE id = ?1 AND enabled = 1",
                 [user_id],
             )?)?;
+            append(transaction, event)
+        })
+    }
+
+    /// Repõe uma conta: revoga a chave, se houver, e fica à espera de uma palavra-passe nova.
+    /// Também limpa as falhas, para que a temporária sirva já.
+    ///
+    /// # Errors
+    /// [`StorageError::Conflict`] se a conta não existir ou estiver desativada; ou se a escrita
+    /// falhar.
+    pub fn reset_user(
+        &mut self,
+        user_id: &str,
+        password: &TemporaryPassword<'_>,
+        reset_by: &str,
+        event: &AuditEvent,
+    ) -> Result<(), StorageError> {
+        self.write(|transaction| {
+            one(transaction.execute(
+                "UPDATE user SET temp_password_verifier = ?2, temp_password_expires_at = ?3
+                 WHERE id = ?1 AND enabled = 1",
+                params![user_id, password.verifier, password.expires_at],
+            )?)?;
+            transaction.execute(
+                "UPDATE user_key SET revoked_at = ?2 WHERE user_id = ?1 AND revoked_at IS NULL",
+                [user_id, &event.occurred_at],
+            )?;
+            transaction.execute(
+                "INSERT INTO account_reset (user_id, reset_by) VALUES (?1, ?2)
+                 ON CONFLICT DO NOTHING",
+                [user_id, reset_by],
+            )?;
+            clear_throttle(transaction, user_id)?;
             append(transaction, event)
         })
     }
@@ -1194,6 +1231,50 @@ mod tests {
         }
     }
 
+    fn reset(db: &mut AppDb, id: &str, by: &str) -> Result<(), StorageError> {
+        let password = TemporaryPassword {
+            verifier: "nova",
+            expires_at: 200,
+        };
+        db.reset_user(id, &password, by, &event("USER_RESET"))
+    }
+
+    /// KEY-007.
+    #[test]
+    fn a_reset_revokes_the_key_and_keeps_it() {
+        let (_folder, mut db) = database();
+        create_user(&mut db, OTHER, "rui").unwrap();
+        db.use_temporary_password(OTHER, &[]).unwrap();
+        db.add_key(OTHER, &key(1), &event("PASSWORD_SET")).unwrap();
+        let throttle = Throttle {
+            failures: 9,
+            last_failure_at: 1,
+        };
+        db.set_throttle(OTHER, throttle, &[]).unwrap();
+        // Repetir, antes de a pessoa entrar, só troca a palavra-passe.
+        for _ in 0..2 {
+            reset(&mut db, OTHER, USER).unwrap();
+            let account = db.account_by_id(OTHER).unwrap().unwrap();
+            assert_eq!(account.credential, Credential::Temporary("nova".to_owned()));
+            let pending = vec![(OTHER.to_owned(), 200)];
+            assert_eq!(db.temporary_passwords(), Ok(pending));
+            assert_eq!(db.throttle(OTHER), Ok(Throttle::default()));
+        }
+        let kept = format!(
+            "user_key WHERE user_id = '{OTHER}' AND version = 1 AND public_key = 'cc'
+             AND revoked_at IS NOT NULL"
+        );
+        assert_eq!(count(&db, &kept), 1);
+        assert_eq!(db.next_key_version(OTHER), Ok(2));
+        assert!(db.account_by_id(USER).unwrap().is_some());
+
+        db.disable_user(OTHER, &event("USER_DISABLED")).unwrap();
+        let refused = Err(StorageError::Conflict);
+        assert_eq!(reset(&mut db, OTHER, USER), refused);
+        assert_eq!(reset(&mut db, "x", USER), refused);
+        assert_eq!(db.temporary_passwords(), Ok(vec![]));
+    }
+
     #[test]
     fn a_temporary_password_is_used_once() {
         let (_folder, mut db) = database();
@@ -1335,12 +1416,30 @@ mod tests {
         assert_eq!(db.verify_key("vitima", 1, "rui", &done), refused);
         assert_eq!(db.verify_key("vitima", 1, "ana", &done), refused);
 
-        // Um ciclo, como o que uma reposição pode criar, não prende a consulta.
-        db.connection
-            .execute_batch("UPDATE user SET credentials_issued_by = 'vitima' WHERE id = 'ana'")
-            .unwrap();
-        assert_eq!(db.verify_key("vitima", 1, "ana", &done), refused);
-        db.verify_key("vitima", 1, "eva", &done).unwrap();
+        // Repor contas pode criar um ciclo, que não prende a consulta. E quem repõe junta-se a quem
+        // criou: `ana` e a primeira conta continuam sem poder.
+        reset(&mut db, "ana", "vitima").unwrap();
+        db.add_key("ana", &key(2), &done).unwrap();
+        db.verify_key("ana", 2, "eva", &done).unwrap();
+        reset(&mut db, "vitima", "rui").unwrap();
+        assert_eq!(db.verify_key("vitima", 1, "eva", &done), refused, "revoked");
+        db.add_key("vitima", &key(2), &done).unwrap();
+        for by in ["ana", USER, "rui", "sss"] {
+            assert_eq!(db.verify_key("vitima", 2, by, &done), refused, "{by}");
+        }
+        for by in ["sss", "rui"] {
+            let direct = format!(
+                "UPDATE user_key SET verified_by = '{by}', verified_at = 't'
+                 WHERE user_id = 'vitima' AND version = 2"
+            );
+            assert!(db.connection.execute_batch(&direct).is_err(), "{by}");
+        }
+        assert!(
+            db.connection
+                .execute_batch("DELETE FROM account_reset")
+                .is_err()
+        );
+        db.verify_key("vitima", 2, "eva", &done).unwrap();
     }
 
     /// Quando só quem está na cadeia tem a chave verificada, outra pessoa serve.
@@ -1519,11 +1618,11 @@ mod tests {
             assert_eq!(copies.len(), 1);
             assert_eq!(copies[0].wrapped_key, copy.wrapped_key);
             assert_eq!(db.case_users("c1").unwrap().len(), 2);
-            assert_eq!(db.case_users("c2").unwrap(), [USER]);
+            assert_eq!(db.case_users("c2").unwrap(), [(USER.to_owned(), 1)]);
             assert_eq!(db.cases_of(OTHER).unwrap(), ["FS-2026-0001"]);
             db.change_case("c1", &revoke, &done).unwrap();
             assert_eq!(db.case_copies(OTHER, 1), Ok(vec![]));
-            assert_eq!(db.case_users("c1").unwrap(), [USER]);
+            assert_eq!(db.case_users("c1").unwrap(), [(USER.to_owned(), 1)]);
             assert!(db.cases_of(OTHER).unwrap().is_empty());
         }
         assert_eq!(db.case_copies(USER, 1).unwrap().len(), 2);
@@ -1537,6 +1636,7 @@ mod tests {
         create_case(&mut db, "c1", "FS-2026-0001").unwrap();
         create_case(&mut db, "c2", "FS-2026-0002").unwrap();
         let both = ["FS-2026-0001", "FS-2026-0002"];
+        db.add_key(OTHER, &key(1), &event("X")).unwrap();
         db.set_role(OTHER, Role::LabManager, &event("X")).unwrap();
         assert_eq!(db.cases_without_other_manager(USER).unwrap(), both);
         assert!(db.cases_without_other_manager(OTHER).unwrap().is_empty());
@@ -1552,6 +1652,19 @@ mod tests {
         db.set_role(OTHER, Role::Operator, &event("X")).unwrap();
         assert_eq!(db.cases_without_other_manager(USER).unwrap(), both);
         db.set_role(OTHER, Role::LabManager, &event("X")).unwrap();
+        assert_eq!(db.cases_without_other_manager(USER).unwrap(), both[1..]);
+        // Depois de reposta, só conta quando tiver uma cópia para a chave nova.
+        reset(&mut db, OTHER, USER).unwrap();
+        assert_eq!(db.cases_without_other_manager(USER).unwrap(), both);
+        db.add_key(OTHER, &key(2), &event("X")).unwrap();
+        assert_eq!(db.cases_without_other_manager(USER).unwrap(), both);
+        let restored = NewCaseCopy {
+            recipient_key_version: 2,
+            ..copy_for(OTHER)
+        };
+        db.change_case("c1", &CaseChange::Grant(&restored, 1), &event("X"))
+            .unwrap();
+        assert_eq!(db.cases_without_other_manager(USER).unwrap(), both[1..]);
         db.disable_user(OTHER, &event("X")).unwrap();
         assert_eq!(db.cases_without_other_manager(USER).unwrap(), both);
     }

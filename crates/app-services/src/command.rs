@@ -21,7 +21,8 @@ pub enum Command {
     ListUsers,
     CreateUser(CreateUserInput),
     SetUserRole(SetUserRoleInput),
-    DisableUser(DisableUserInput),
+    DisableUser(UserInput),
+    ResetUser(UserInput),
     VerifyUserKey(VerifyUserKeyInput),
     GetRecoveryKey,
     CreateRecoveryKey,
@@ -31,6 +32,7 @@ pub enum Command {
     GetCase(CaseInput),
     ListCustody(CaseInput),
     SetCaseMember(SetCaseMemberInput),
+    RestoreCaseMember(RestoreCaseMemberInput),
     CloseCase(CaseInput),
     ReopenCase(ReopenCaseInput),
     ArchiveCase(CaseInput),
@@ -96,7 +98,7 @@ pub struct SetUserRoleInput {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS))]
-pub struct DisableUserInput {
+pub struct UserInput {
     pub user_id: String,
 }
 
@@ -152,6 +154,14 @@ pub struct SetCaseMemberInput {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RestoreCaseMemberInput {
+    pub case_id: String,
+    pub user_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ReopenCaseInput {
     pub case_id: String,
     pub reason: String,
@@ -188,9 +198,10 @@ impl Command {
             | Self::VerifyUserKey(_)
             | Self::GetRecoveryKey
             | Self::ListCases => active,
-            Self::CreateUser(_) | Self::SetUserRole(_) | Self::DisableUser(_) => {
-                only(&[Role::Admin])?
-            }
+            Self::CreateUser(_)
+            | Self::SetUserRole(_)
+            | Self::DisableUser(_)
+            | Self::ResetUser(_) => only(&[Role::Admin])?,
             Self::CreateRecoveryKey
             | Self::TestRecoveryKey(_)
             | Self::SetCaseMember(_)
@@ -199,7 +210,7 @@ impl Command {
             | Self::ArchiveCase(_) => only(&[Role::LabManager])?,
             Self::CreateCase(_) => only(&[Role::Operator, Role::LabManager])?,
             // A pertença ao caso é verificada a seguir, pela cópia da chave.
-            Self::GetCase(_) | Self::ListCustody(_) => only(&[
+            Self::GetCase(_) | Self::ListCustody(_) | Self::RestoreCaseMember(_) => only(&[
                 Role::Operator,
                 Role::Examiner,
                 Role::LabManager,
@@ -225,7 +236,7 @@ impl Command {
 pub enum Reply {
     AppStatus(AppStatus),
     Users(Vec<UserSummary>),
-    UserCreated(UserCreated),
+    PasswordIssued(PasswordIssued),
     UserDisabled(UserDisabled),
     RecoveryKey(Option<RecoveryKeyStatus>),
     RecoveryKeyCreated(RecoveryKeyCreated),
@@ -326,7 +337,7 @@ pub struct UserSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
-pub struct UserCreated {
+pub struct PasswordIssued {
     #[cfg_attr(test, ts(type = "string"))]
     pub temporary_password: Secret,
 }
@@ -336,7 +347,7 @@ pub struct UserCreated {
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct UserDisabled {
-    /// Números dos casos que ficaram sem um responsável com a conta ativa.
+    /// Números dos casos que ficaram sem um responsável que os consiga abrir.
     pub cases_without_manager: Vec<String>,
 }
 
@@ -414,6 +425,19 @@ pub struct CaseMember {
     pub name: String,
     #[cfg_attr(test, ts(type = "Role"))]
     pub role: Role,
+    pub access: MemberAccess,
+}
+
+/// Se um membro consegue abrir o caso.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum MemberAccess {
+    Active,
+    /// A conta foi reposta e a chave nova já está verificada: outro membro pode restaurá-lo.
+    Restorable,
+    /// A conta está desativada, ou foi reposta e ainda não tem uma chave verificada.
+    None,
 }
 
 /// A custódia de um caso.
@@ -435,7 +459,7 @@ pub struct CustodyEntry {
     pub action: Option<String>,
     pub actor: Option<String>,
     pub occurred_at: Option<String>,
-    /// A pessoa incluída ou retirada, ou o motivo de reabrir.
+    /// A pessoa incluída, retirada ou restaurada, ou o motivo de reabrir.
     pub detail: Option<String>,
 }
 
@@ -528,7 +552,7 @@ pub enum CommandErrorCode {
     MemberNotEligible,
     /// A chave do novo membro está por verificar.
     MemberNotVerified,
-    /// Nenhum membro ficaria a ser responsável de laboratório com a conta ativa.
+    /// Nenhum responsável de laboratório ficaria a conseguir abrir o caso.
     ManagerRequired,
     /// Um caso não pode ficar só com um membro.
     TwoMembersRequired,
@@ -536,7 +560,7 @@ pub enum CommandErrorCode {
     CaseChanged,
     /// Falta o motivo, ou não serve.
     InvalidReason,
-    /// É o único responsável de laboratório de algum caso.
+    /// É o único responsável de laboratório que consegue abrir algum caso.
     LastManager,
     /// Um administrador não pode ter a chave de nenhum caso.
     MemberOfCases,

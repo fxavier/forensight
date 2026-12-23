@@ -62,11 +62,11 @@ temporaryPasswordExpiresAt: number | null, };
 
 export type CreateUserInput = { username: string, displayName: string, role: Role, };
 
-export type UserCreated = { temporaryPassword: string, };
+export type PasswordIssued = { temporaryPassword: string, };
 
 export type SetUserRoleInput = { userId: string, role: Role, };
 
-export type DisableUserInput = { userId: string, };
+export type UserInput = { userId: string, };
 
 export type VerifyUserKeyInput = { username: string, password: string, };
 
@@ -112,11 +112,13 @@ export type CaseCreated = { id: string, number: string, };
 
 export type CaseInput = { caseId: string, };
 
+export type MemberAccess = "ACTIVE" | "RESTORABLE" | "NONE";
+
 export type CaseMember = { id: string, 
 /**
  * Nome da pessoa e, entre parênteses, o nome de utilizador.
  */
-name: string, role: Role, };
+name: string, role: Role, access: MemberAccess, };
 
 export type CaseView = { id: string, number: string, status: CaseStatus, reference: string, title: string, classification: string, processNumber: string | null, 
 /**
@@ -126,7 +128,7 @@ createdAt: string, members: Array<CaseMember>, };
 
 export type CustodyEntry = { seq: number, action: string | null, actor: string | null, occurredAt: string | null, 
 /**
- * A pessoa incluída ou retirada, ou o motivo de reabrir.
+ * A pessoa incluída, retirada ou restaurada, ou o motivo de reabrir.
  */
 detail: string | null, };
 
@@ -148,8 +150,10 @@ member: boolean, };
 
 export type ReopenCaseInput = { caseId: string, reason: string, };
 
+export type RestoreCaseMemberInput = { caseId: string, userId: string, };
+
 export type UserDisabled = { 
 /**
- * Números dos casos que ficaram sem um responsável com a conta ativa.
+ * Números dos casos que ficaram sem um responsável que os consiga abrir.
  */
 casesWithoutManager: Array<string>, };

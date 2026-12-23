@@ -26,10 +26,10 @@ use crate::{
     clock::{Clock, Moment},
     command::{
         AppStatus, BootstrapInput, Command, CommandError, CommandErrorCode, CreateUserInput,
-        DisableUserInput, KeyStatus, KeyVerification, LoginInput, ReauthenticateInput,
+        KeyStatus, KeyVerification, LoginInput, PasswordIssued, ReauthenticateInput,
         RecoveryKeyCreated, RecoveryKeyStatus, Reply, SessionState, SessionStatus,
-        SetPasswordInput, SetUserRoleInput, StorageState, TestRecoveryKeyInput, UserCreated,
-        UserDisabled, UserSummary, VerifyUserKeyInput,
+        SetPasswordInput, SetUserRoleInput, StorageState, TestRecoveryKeyInput, UserDisabled,
+        UserInput, UserSummary, VerifyUserKeyInput,
     },
     keys,
 };
@@ -58,6 +58,7 @@ mod action {
     pub const USER_CREATED: &str = "USER_CREATED";
     pub const USER_ROLE_CHANGED: &str = "USER_ROLE_CHANGED";
     pub const USER_DISABLED: &str = "USER_DISABLED";
+    pub const USER_RESET: &str = "USER_RESET";
     pub const TEMPORARY_PASSWORD_EXPIRED: &str = "TEMPORARY_PASSWORD_EXPIRED";
     pub const PASSWORD_SET: &str = "PASSWORD_SET";
     pub const KEY_VERIFIED: &str = "KEY_VERIFIED";
@@ -70,6 +71,7 @@ mod action {
     pub const CASE_CREATED: &str = "CASE_CREATED";
     pub const CASE_MEMBER_ADDED: &str = "CASE_MEMBER_ADDED";
     pub const CASE_MEMBER_REMOVED: &str = "CASE_MEMBER_REMOVED";
+    pub const CASE_MEMBER_RESTORED: &str = "CASE_MEMBER_RESTORED";
     pub const CASE_CLOSED: &str = "CASE_CLOSED";
     pub const CASE_REOPENED: &str = "CASE_REOPENED";
     pub const CASE_ARCHIVED: &str = "CASE_ARCHIVED";
@@ -109,6 +111,25 @@ enum Access {
     /// Verificador da palavra-passe temporária, já apagado da base. Serve só para recusar que a
     /// definitiva seja igual.
     Temporary(String),
+}
+
+/// Uma palavra-passe temporária e o fim do seu prazo, nos dois relógios.
+struct Issued {
+    password: Secret,
+    verifier: String,
+    /// Milissegundos desde 1970.
+    expires_at: i64,
+    /// No relógio que não recua.
+    deadline: i64,
+}
+
+impl Issued {
+    fn stored(&self) -> TemporaryPassword<'_> {
+        TemporaryPassword {
+            verifier: &self.verifier,
+            expires_at: self.expires_at,
+        }
+    }
 }
 
 /// O que `get_app_status` mostra. Nunca fica preso durante um pedido ao broker.
@@ -216,11 +237,14 @@ impl Core {
             Command::SetPassword(input) => self.set_password(&mut work, input)?,
             Command::ListUsers => return Ok(Reply::Users(self.users(&mut work)?)),
             Command::CreateUser(input) => {
-                return Ok(Reply::UserCreated(self.create_user(&mut work, &input)?));
+                return Ok(Reply::PasswordIssued(self.create_user(&mut work, &input)?));
             }
             Command::SetUserRole(input) => self.set_user_role(&mut work, &input)?,
             Command::DisableUser(input) => {
                 return Ok(Reply::UserDisabled(self.disable_user(&mut work, &input)?));
+            }
+            Command::ResetUser(input) => {
+                return Ok(Reply::PasswordIssued(self.reset_user(&mut work, &input)?));
             }
             Command::VerifyUserKey(input) => self.verify_user_key(&mut work, input)?,
             Command::GetRecoveryKey => {
@@ -240,6 +264,7 @@ impl Core {
                 return Ok(Reply::Case(self.case(&mut work, &input.case_id)?));
             }
             Command::SetCaseMember(input) => self.set_case_member(&mut work, &input)?,
+            Command::RestoreCaseMember(input) => self.restore_case_member(&mut work, &input)?,
             Command::CloseCase(input) => {
                 self.set_case_status(&mut work, &input.case_id, CaseStatus::Closed, None)?;
             }
@@ -644,16 +669,14 @@ impl Core {
         &self,
         work: &mut Work,
         input: &CreateUserInput,
-    ) -> Result<UserCreated, CommandError> {
+    ) -> Result<PasswordIssued, CommandError> {
         let db = self.db(&mut work.db)?;
         let username = Username::parse(&input.username).ok_or(CommandErrorCode::InvalidUsername)?;
         let display_name =
             DisplayName::parse(&input.display_name).ok_or(CommandErrorCode::InvalidDisplayName)?;
         let admin = self.session()?.user_id;
         let id = Uuid::now_v7().to_string();
-        let issued = keys::issue_temporary(&*self.broker, &id)?;
-        let now = self.clock.now();
-        let lifetime = millis(TEMPORARY_PASSWORD);
+        let issued = self.issue(&id)?;
         let detail = json!({"role": input.role.as_str()});
         let event = self.event(Some(&admin), action::USER_CREATED, Some(&id), detail)?;
         db.create_user(
@@ -662,18 +685,50 @@ impl Core {
                 username: &username,
                 display_name: &display_name,
                 role: input.role,
-                password: TemporaryPassword {
-                    verifier: &issued.verifier,
-                    expires_at: now.unix_ms().saturating_add(lifetime),
-                },
+                password: issued.stored(),
                 issued_by: &admin,
             },
             &event,
         )?;
-        let deadline = millis(now.monotonic).saturating_add(lifetime);
-        work.deadlines.insert(id, deadline);
-        Ok(UserCreated {
+        work.deadlines.insert(id, issued.deadline);
+        Ok(PasswordIssued {
             temporary_password: issued.password,
+        })
+    }
+
+    /// Repõe a conta de quem perdeu a palavra-passe (ADR-021). Não há sessão dessa pessoa para
+    /// acabar: só há uma de cada vez, e é a de quem repõe.
+    fn reset_user(
+        &self,
+        work: &mut Work,
+        input: &UserInput,
+    ) -> Result<PasswordIssued, CommandError> {
+        let id = input.user_id.as_str();
+        let admin = self.other_user(id)?;
+        let db = self.db(&mut work.db)?;
+        let users = db.users()?;
+        let user = users.iter().find(|user| user.id == id && user.enabled);
+        let key = user.ok_or(CommandErrorCode::AccountChanged)?.key.as_ref();
+        let detail = json!({"revokedKeyVersion": key.map(|key| key.version)});
+        let issued = self.issue(id)?;
+        let event = self.event(Some(&admin), action::USER_RESET, Some(id), detail)?;
+        db.reset_user(id, &issued.stored(), &admin, &event)?;
+        work.deadlines.insert(id.to_owned(), issued.deadline);
+        Ok(PasswordIssued {
+            temporary_password: issued.password,
+        })
+    }
+
+    /// Palavra-passe temporária nova, ainda por guardar.
+    fn issue(&self, user_id: &str) -> Result<Issued, CommandError> {
+        let issued = keys::issue_temporary(&*self.broker, user_id)?;
+        let now = self.clock.now();
+        let lifetime = millis(TEMPORARY_PASSWORD);
+        Ok(Issued {
+            password: issued.password,
+            verifier: issued.verifier,
+            expires_at: now.unix_ms().saturating_add(lifetime),
+            deadline: millis(now.monotonic).saturating_add(lifetime),
         })
     }
 
@@ -706,7 +761,8 @@ impl Core {
         if from == Role::Admin && verified {
             return Err(CommandErrorCode::VerifiedAdministrator.into());
         }
-        // AUTH-003: senão, ninguém podia incluir membros nem fechar o caso.
+        // AUTH-003: senão, ninguém podia incluir membros nem fechar o caso. Só conta quem o consegue
+        // abrir: um responsável com a conta reposta depende de outro membro.
         if from == Role::LabManager && !db.cases_without_other_manager(&user.id)?.is_empty() {
             return Err(CommandErrorCode::LastManager.into());
         }
@@ -723,7 +779,7 @@ impl Core {
     fn disable_user(
         &self,
         work: &mut Work,
-        input: &DisableUserInput,
+        input: &UserInput,
     ) -> Result<UserDisabled, CommandError> {
         let admin = self.other_user(&input.user_id)?;
         let db = self.db(&mut work.db)?;

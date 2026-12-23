@@ -73,16 +73,60 @@ function RoleField({ value }: { value?: Role }) {
 /** Os valores vêm das opções de `RoleField`; o comando recusa qualquer outro. */
 const roleOf = (values: Map<string, string>) => values.get("role") as Role;
 
+/** Uma ação que só corre depois de um segundo clique. */
+function Confirmed(props: {
+  title: string;
+  submit: string;
+  hint?: string;
+  onConfirm: () => Promise<string | null>;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  if (!confirming) {
+    return (
+      <button
+        type="button"
+        onClick={() => {
+          setConfirming(true);
+        }}
+      >
+        {props.title}
+      </button>
+    );
+  }
+  return (
+    <CredentialsForm
+      title={props.title}
+      submit={props.submit}
+      onValues={async () => {
+        const failure = await props.onConfirm();
+        if (failure === null) setConfirming(false);
+        return failure;
+      }}
+    >
+      {props.hint && <p>{props.hint}</p>}
+      <button
+        type="button"
+        onClick={() => {
+          setConfirming(false);
+        }}
+      >
+        {messages.users.cancel}
+      </button>
+    </CredentialsForm>
+  );
+}
+
 function ManageUser({
   user,
   run,
   onDisabled,
+  onReset,
 }: {
   user: UserSummary;
   run: Run;
   onDisabled: (casesWithoutManager: string[]) => void;
+  onReset: (temporaryPassword: string) => void;
 }) {
-  const [confirming, setConfirming] = useState(false);
   return (
     <details>
       <summary aria-label={`${messages.users.manage} ${user.displayName}`}>
@@ -100,35 +144,25 @@ function ManageUser({
         <p>{messages.users.changeRoleHint}</p>
         <RoleField value={user.role} />
       </CredentialsForm>
-      {confirming ? (
-        <CredentialsForm
-          title={messages.users.disable}
-          submit={messages.users.confirmDisable}
-          onValues={() =>
-            run("disable_user", { userId: user.id }, (reply) => {
-              onDisabled(reply.casesWithoutManager);
-            })
-          }
-        >
-          <button
-            type="button"
-            onClick={() => {
-              setConfirming(false);
-            }}
-          >
-            {messages.users.cancel}
-          </button>
-        </CredentialsForm>
-      ) : (
-        <button
-          type="button"
-          onClick={() => {
-            setConfirming(true);
-          }}
-        >
-          {messages.users.disable}
-        </button>
-      )}
+      <Confirmed
+        title={messages.users.reset}
+        submit={messages.users.confirmReset}
+        hint={messages.users.resetHint}
+        onConfirm={() =>
+          run("reset_user", { userId: user.id }, (reply) => {
+            onReset(reply.temporaryPassword);
+          })
+        }
+      />
+      <Confirmed
+        title={messages.users.disable}
+        submit={messages.users.confirmDisable}
+        onConfirm={() =>
+          run("disable_user", { userId: user.id }, (reply) => {
+            onDisabled(reply.casesWithoutManager);
+          })
+        }
+      />
     </details>
   );
 }
@@ -207,6 +241,9 @@ export function UsersPanel({
                       user={user}
                       run={change}
                       onDisabled={setOrphans}
+                      onReset={(password) => {
+                        setCreated({ name: user.displayName, password });
+                      }}
                     />
                   )}
                 </td>
@@ -215,6 +252,9 @@ export function UsersPanel({
           ))}
         </tbody>
       </table>
+      {isAdmin &&
+        users.filter((user) => user.enabled && user.role === "ADMIN").length ===
+          1 && <p>{messages.users.oneAdministrator}</p>}
       <button
         type="button"
         onClick={() => {
@@ -225,6 +265,8 @@ export function UsersPanel({
       </button>
       {created && (
         <OneTimeSecret
+          // Outra conta volta a receber o foco.
+          key={created.password}
           title={messages.users.created(created.name)}
           secret={created.password}
           instructions={messages.users.deliver}

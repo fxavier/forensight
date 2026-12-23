@@ -10,17 +10,18 @@ import type {
   CreateCaseInput,
   CreateUserInput,
   CustodyView,
-  DisableUserInput,
+  UserInput,
   LoginInput,
   ReauthenticateInput,
   RecoveryKeyCreated,
   RecoveryKeyStatus,
   ReopenCaseInput,
+  RestoreCaseMemberInput,
   SetCaseMemberInput,
   SetPasswordInput,
   SetUserRoleInput,
   TestRecoveryKeyInput,
-  UserCreated,
+  PasswordIssued,
   UserDisabled,
   UserSummary,
   VerifyUserKeyInput,
@@ -36,9 +37,10 @@ export interface Commands {
   reauthenticate: [ReauthenticateInput, null];
   set_password: [SetPasswordInput, null];
   list_users: [undefined, UserSummary[]];
-  create_user: [CreateUserInput, UserCreated];
+  create_user: [CreateUserInput, PasswordIssued];
   set_user_role: [SetUserRoleInput, null];
-  disable_user: [DisableUserInput, UserDisabled];
+  reset_user: [UserInput, PasswordIssued];
+  disable_user: [UserInput, UserDisabled];
   verify_user_key: [VerifyUserKeyInput, null];
   get_recovery_key: [undefined, RecoveryKeyStatus | null];
   create_recovery_key: [undefined, RecoveryKeyCreated];
@@ -51,6 +53,7 @@ export interface Commands {
   close_case: [CaseInput, null];
   reopen_case: [ReopenCaseInput, null];
   archive_case: [CaseInput, null];
+  restore_case_member: [RestoreCaseMemberInput, null];
 }
 
 /**

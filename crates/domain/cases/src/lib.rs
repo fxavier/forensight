@@ -149,10 +149,10 @@ pub fn check_new_member(person: Candidate<'_>) -> Result<(), MembersError> {
     Ok(())
 }
 
-/// Se um caso pode ficar só com estes membros, dados por perfil e se a conta está ativa.
+/// Se um caso pode ficar só com estes membros, dados por perfil e se o conseguem abrir.
 ///
 /// # Errors
-/// [`MembersError::NoManager`] sem um responsável com a conta ativa; [`MembersError::TooFew`] com
+/// [`MembersError::NoManager`] sem um responsável que o consiga abrir; [`MembersError::TooFew`] com
 /// menos de dois membros.
 pub fn check_remaining(members: &[(Role, bool)]) -> Result<(), MembersError> {
     if !members.contains(&(Role::LabManager, true)) {

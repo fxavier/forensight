@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-restore-case-member"
+description = "Enables the restore_case_member command without any pre-configured scope."
+commands.allow = ["restore_case_member"]
+
+[[permission]]
+identifier = "deny-restore-case-member"
+description = "Denies the restore_case_member command without any pre-configured scope."
+commands.deny = ["restore_case_member"]

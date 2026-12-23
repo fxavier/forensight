@@ -26,6 +26,8 @@
     "allow-set-case-member",
     "allow-close-case",
     "allow-reopen-case",
-    "allow-archive-case"
+    "allow-archive-case",
+    "allow-reset-user",
+    "allow-restore-case-member"
   ]
 }
