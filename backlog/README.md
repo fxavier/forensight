@@ -7,7 +7,6 @@ Prioridade: P0 = bloqueia o MVP (0.1 + 0.2); P1 = primeira release utilizável; 
 
 | Item | Responsável | Bloqueia |
 |---|---|---|
-| Confirmação do ADR-019 | Cliente | Certificação |
 | Lista dos modelos mais apreendidos, SO das workstations e hardware | Cliente | DF-009, metas de desempenho |
 | Responsável pela chave de recuperação e pelos checkpoints | Cliente | Piloto |
 

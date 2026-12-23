@@ -12,7 +12,7 @@
 **Status:** Accepted  
 **Decision:** Windows, macOS and Linux are product targets.  
 **Consequences:** Platform-specific USB, signing, packaging and secure-storage adapters are required. Release support is determined by an explicit OS/version/architecture matrix; “all OS” does not mean every distribution or hardware combination is guaranteed.
-**Amended 2026-12-23:** targets unchanged; certification order proposed in ADR-019.  
+**Amended 2026-12-23:** targets unchanged; certification order in ADR-019.  
 
 ## ADR-003 — Tauri 2 + React + TypeScript
 
@@ -183,11 +183,12 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 
 ## ADR-019 — Plataforma certificada inicial
 
-**Status:** Proposed (2026-12-23). Pendente de confirmação do cliente
+**Status:** Accepted (2026-12-23)
 
 **Contexto.** Certificar três sistemas em paralelo multiplica drivers, assinatura, keystore e laboratório.
 **Proposta.** Certificar apenas Windows 10/11 x64 até à 0.3. macOS e Linux compilam na CI desde o início e são certificados na 0.4.
 **Pressuposto a confirmar.** O cliente usa workstations Windows.
+**Confirmado em 2026-12-23** por Xavier: Windows 10 e 11 de 64 bits, com pelo menos 16 GB de RAM e 1 TB de disco.
 
 ## ADR-020 — O sistema não aplica leis
 
@@ -239,7 +240,7 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 
 ## ADR-022 — Leitura dos ficheiros de uma importação
 
-**Status:** Proposed
+**Status:** Accepted (2026-12-23)
 
 **Contexto.** Os contratos iniciam a importação no broker (`ingest.start`), mas a arquitetura só prevê um worker para aquisição. Os ficheiros importados são sempre hostis (`02-C4.md`). Se o broker os abrisse, o processo que guarda as chaves passaria a percorrer pastas e a abrir ficheiros escolhidos por terceiros. O grant exige também um `providerId`, que não estava definido para importações.
 

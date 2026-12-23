@@ -79,6 +79,7 @@ Created by the app after checking session, permission and plan approval (for an 
 
 - Single use. The broker rejects a repeated `grantId`, an expired grant or a plan whose hash differs.
 - `ingest.start` carries the grant and the canonical plan. There is no separate `scope`: the plan is the only source.
+- An import uses the reserved `providerId` `import.local` and no `deviceRef`. Its plan holds the absolute paths chosen in the native dialog; the UI only ever sees an opaque reference. The acquisition worker opens the files and streams their bytes to the broker (ADR-022).
 
 ## 5. Message envelopes
 
