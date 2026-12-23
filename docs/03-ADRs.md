@@ -87,7 +87,7 @@
 
 ## ADR-013 — Rust em todo o backend local
 
-**Status:** Accepted (2026-12-23). O fecho da arquitetura depende de C10 em Windows real.
+**Status:** Accepted (2026-12-23). Validado pelo spike 001, incluindo Windows Server x64.
 **Decisor:** Xavier Francisco Nhagumbe
 **Substitui:** ADR-004. Altera as referências a Java nos ADR-005 e ADR-012.
 
@@ -113,11 +113,11 @@
 - Contra: dois runtimes, contrato IPC interno versionado, instalador maior, arranque mais lento e benefício reduzido do Spring numa aplicação sem HTTP.
 - Não foi medida: foi rejeitada por decisão, sem spike comparativo.
 
-**Evidência.** Spike 001, `spikes/001-sqlite-wal-hostil/`. Critérios congelados antes do código, SHA-256 `bafad1aab8c92bdb49b1f380f1a0c3d98a7dd8e78c57061c3698d6f5ff75bf07`. Resultado: **aprovado com pendentes**.
+**Evidência.** Spike 001, `spikes/001-sqlite-wal-hostil/`. Critérios congelados antes do código, SHA-256 `bafad1aab8c92bdb49b1f380f1a0c3d98a7dd8e78c57061c3698d6f5ff75bf07`. Resultado: **aprovado**.
 - 79 321 linhas iguais às do SQLite oficial, em 49 bases, com WAL.
 - 2,03 milhões de entradas mutadas sem falhas, com a versão corrigida.
 - 1 GiB lido do vault cifrado, na sandbox, a 60–80 MiB/s com 30 MiB de RAM.
-- Pendente: Windows real. Os testes passam em Wine.
+- Os mesmos testes passam em Linux, macOS (Intel) e Windows Server x64.
 
 O spike valida a viabilidade do Rust no caso mais arriscado. Não demonstra que o Rust é melhor do que o Java para o domínio.
 

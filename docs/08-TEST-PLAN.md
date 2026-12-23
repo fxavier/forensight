@@ -119,7 +119,7 @@ Reference from spike 001: 60–80 MiB/s (warm cache) and 30 MiB of RAM on a synt
 
 | Item | Status |
 |---|---|
-| Spike 001, Linux | 10 of 11 criteria pass |
-| Spike 001, real Windows (C10) | **Pending** |
+| Spike 001 | Approved: all 11 criteria; Linux, macOS (Intel) and Windows Server x64 |
+| Windows 10/11: installer, USB, DPAPI | Not started |
 | Spike 002, ADB over USB | Not started |
 | Everything else in this document | Not implemented |

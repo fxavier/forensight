@@ -1,7 +1,7 @@
 # Spike 001 — resultados
 
 **Data:** 2026-12-23
-**Decisão pela regra congelada:** **aprovado com pendentes.** Nada falhou; a C10 falta em Windows real. A arquitetura não fecha até lá.
+**Decisão pela regra congelada:** **aprovado.** Todos os critérios passam. A C10 foi cumprida em Windows Server, no GitHub Actions.
 **Critérios:** `CRITERIOS.md`, SHA-256 `bafad1aab8c92bdb49b1f380f1a0c3d98a7dd8e78c57061c3698d6f5ff75bf07`, inalterado desde antes do código.
 **Tempo:** o trabalho ficou feito numa sessão, em menos de uma hora, e não em 5 dias. O resto do orçamento deve ir para o que está em "O que isto não prova".
 
@@ -18,7 +18,7 @@
 | C7 | RSS ≤ 256 MiB, guest ≤ 64 MiB | RSS 29 MiB; guest inferior a 2 MiB | Passa |
 | C8 | ≥ 50 MiB/s, ≤ 3× nativo | 60 a 80 MiB/s com cache quente; 1,0 a 1,15× o nativo. Uma leitura a frio deu 23 MiB/s | Passa |
 | C9 | 100% | 730 adulterações detetadas, incluindo todos os bits do cabeçalho; nenhum byte por autenticar é devolvido | Passa |
-| C10 | Windows real | Compila para `x86_64-pc-windows-gnu`; com a versão corrigida, 9 em 9 testes, 49 bases, 100 000 entradas nativas e 10 000 na sandbox passam **em Wine** | **Pendente** |
+| C10 | Windows real | GitHub Actions `windows-latest` (Windows Server x64), execução *Spike 001* n.º 1, commit `dc374dc`, verde em 11m34s: testes, 49 bases, 100 000 entradas nativas e 10 000 na sandbox | Passa |
 | C11 | 0 no parser e no vault | 0, imposto por `forbid(unsafe_code)`; 4 usos no guest, na ligação ao host | Passa |
 
 Ambiente: 2 vCPU Xeon 2,3 GHz, Linux x64, Rust 1.97, Wasmtime 48.0.12, SQLite 3.55.0 como referência. Base de 1018 MiB sintética, com cache de disco quente.
@@ -57,6 +57,6 @@ Mac Intel, Rust 1.97.0, versão corrigida: 9 em 9 testes, 49 bases sem diferenç
 
 ## Próximos passos
 
-1. Correr `.github/workflows/spike-001.yml`, que executa `testar-windows.ps1` em Windows Server. O script ainda não foi executado em Windows. Instalador, USB e DPAPI exigem depois Windows 10/11.
+1. Feito: Windows Server. Instalador, USB e DPAPI têm de ser testados em Windows 10/11 antes da 0.2.
 2. Repetir com bases de telefones de teste, com consentimento, comparadas com uma segunda ferramenta.
 3. Spike 002: ADB por USB sem servidor, em três fabricantes, com critérios escritos antes.

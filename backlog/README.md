@@ -7,7 +7,6 @@ Prioridade: P0 = bloqueia o MVP (0.1 + 0.2); P1 = primeira release utilizável; 
 
 | Item | Responsável | Bloqueia |
 |---|---|---|
-| Spike 001 em Windows real (C10) | Desenvolvimento | Fecho da arquitetura |
 | Confirmação do ADR-019 | Cliente | Certificação |
 | Estimativa registada da 0.1 (condição 2 do ADR-013) | Xavier | DF-001 |
 | Lista dos modelos mais apreendidos, SO das workstations e hardware | Cliente | DF-009, metas de desempenho |
@@ -38,7 +37,7 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 ## DF-000 — Spikes de risco
 
 ### DF-000.1 Parser hostil e vault (spike 001)
-- Estado: aprovado com pendentes. Falta executar em Windows real, por `.github/workflows/spike-001.yml`. O runner é Windows Server: serve para fechar o spike, não para certificar.
+- Estado: **aprovado** em Linux, macOS e Windows Server. Resultados em `spikes/001-sqlite-wal-hostil/RESULTADOS.md`.
 
 ### DF-000.2 ADB por USB sem servidor (spike 002)
 **Aceitação**

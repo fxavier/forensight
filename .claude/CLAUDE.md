@@ -9,7 +9,7 @@ ForenSight is an offline desktop platform for authorised acquisition and forensi
 **Documentation plus a disposable spike (baseline 2.1); there is no application code yet.** The only Cargo workspace is in `spikes/001-sqlite-wal-hostil/`. `docs/05-MONOREPO.md` describes the target layout, not what exists. When DF-001 lands, add the real build, lint and test commands (including a single test) here.
 
 Gates before DF-001 (see `backlog/README.md`):
-- Spike 001 criterion C10 must pass on real Windows; Wine does not count. `.github/workflows/spike-001.yml` runs `testar-windows.ps1` on a GitHub Windows Server runner. That can close the spike but does not certify the product: installer, USB and DPAPI still need Windows 10/11. Current status is in `spikes/001-sqlite-wal-hostil/RESULTADOS.md`.
+- Spike 001 is **approved**, including C10 on a GitHub Windows Server runner (`.github/workflows/spike-001.yml`). That does not certify the product: installer, USB and DPAPI still need Windows 10/11.
 - ADR-014 to ADR-018 are *Accepted* (process split, key recovery, ADB transport, no Android agent in the MVP, time model). ADR-016 is conditional on spike 002.
 - ADR-019 (Windows x64 as the first certified platform) is still *Proposed*, pending client confirmation. Items marked † in `docs/02-C4.md` are the pending ones; do not treat them as settled.
 - The estimate for slice 0.1 must be recorded (ADR-013, condition 2).

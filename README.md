@@ -3,7 +3,7 @@
 Plataforma desktop, offline, de aquisição autorizada e análise forense de dispositivos móveis. Primeiro cliente: polícia, em Moçambique.
 
 **Baseline:** 2.1, 2026-12-23
-**Estado:** documentação alinhada com o ADR-013 (backend em Rust). A arquitetura fecha quando o spike 001 passar em Windows real (critério C10) e o ADR-019 for confirmado com o cliente.
+**Estado:** documentação alinhada com o ADR-013 (backend em Rust). Spike 001 aprovado em Linux, macOS e Windows Server. Em aberto: spike 002 (ADR-016) e confirmação do ADR-019 com o cliente.
 
 ## Decisões de produto
 
@@ -52,10 +52,9 @@ Plataforma desktop, offline, de aquisição autorizada e análise forense de dis
 
 ## Como iniciar o trabalho
 
-1. Correr o spike 001 em Windows real (`.github/workflows/spike-001.yml`) e registar o resultado.
-2. Confirmar o ADR-019 com o cliente: que sistema usam as workstations.
-3. Registar a estimativa da fatia 0.1 (condição 2 do ADR-013).
-4. Implementar o DF-001. Antes de cada épico: plano, ficheiros afetados, riscos e testes.
+1. Confirmar o ADR-019 com o cliente: que sistema usam as workstations.
+2. Registar a estimativa da fatia 0.1 (condição 2 do ADR-013).
+3. Implementar o DF-001. Antes de cada épico: plano, ficheiros afetados, riscos e testes.
 
 ## Aviso de âmbito
 
