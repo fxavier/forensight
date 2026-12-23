@@ -196,11 +196,7 @@ export function UsersPanel({
   /** Depois de uma mudança, a lista é lida de novo. */
   const change: Run = async (command, input, onReply) => {
     const failure = await run(command, input, onReply);
-    if (failure === null) {
-      // Pode ter dado um responsável aos casos que não o tinham.
-      if (command === "set_user_role") setOrphans([]);
-      await load();
-    }
+    if (failure === null) await load();
     return failure;
   };
 
@@ -209,7 +205,18 @@ export function UsersPanel({
       <h3>{messages.users.title}</h3>
       {error !== null && <p role="alert">{error}</p>}
       {orphans.length > 0 && (
-        <p role="alert">{messages.users.withoutManager(orphans)}</p>
+        <div role="alert">
+          <p>{messages.users.withoutManager(orphans)}</p>
+          {/* Só a pessoa sabe se já tratou de cada caso. */}
+          <button
+            type="button"
+            onClick={() => {
+              setOrphans([]);
+            }}
+          >
+            {messages.users.withoutManagerSeen}
+          </button>
+        </div>
       )}
       <table>
         <thead>

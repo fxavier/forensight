@@ -331,6 +331,7 @@ export const messages = {
       "Um administrador com a chave verificada não pode voltar a mudar de perfil.",
     disable: "Desativar",
     confirmDisable: "Confirmar desativação",
+    withoutManagerSeen: "Já anotei estes casos",
     withoutManager: (numbers: string[]) =>
       `A conta foi desativada. Sem responsável de laboratório que os consiga abrir: ${numbers.join(", ")}. Até outro membro de cada um destes casos ter esse perfil, ou um responsável recuperar o acesso, ninguém pode mudar os membros nem o estado.`,
     oneAdministrator:

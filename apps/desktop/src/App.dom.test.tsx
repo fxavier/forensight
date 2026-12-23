@@ -331,13 +331,15 @@ it("says which cases are left without a manager", async () => {
   expect(document.querySelector("[role=alert]")?.textContent).toContain(
     "FS-2026-0001, FS-2026-0007",
   );
-  // Desativar outra conta não apaga o aviso; dar um perfil a alguém sim.
+  // Nem desativar outra conta nem mudar um perfil apaga o aviso.
   withoutManager = [];
   await press("Desativar");
   await press("Confirmar desativação");
   expect(calls("disable_user")).toBe(2);
   expect(document.body.textContent).toContain("FS-2026-0007");
   await press("Mudar perfil");
+  expect(document.body.textContent).toContain("FS-2026-0007");
+  await press("Já anotei estes casos");
   expect(document.body.textContent).not.toContain("FS-2026-0007");
 });
 

@@ -438,6 +438,7 @@ export function CasesPanel({
     if (failure !== null) return failure;
     // O caso já existe: o que falhar a partir daqui não pode parecer uma criação falhada.
     setPreparation(null);
+    setLeft(false);
     // Sem passar por `execute`, que não faria nada se outro botão estivesse a trabalhar.
     setError((await load()) ?? (await open(id)));
     return null;
