@@ -1132,6 +1132,7 @@ dependencies = [
  "hex",
  "keys",
  "platform-keystore",
+ "platform-process",
  "protocol",
  "serde",
  "serde_json",
@@ -2685,6 +2686,13 @@ dependencies = [
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
  "zeroize",
+]
+
+[[package]]
+name = "platform-process"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

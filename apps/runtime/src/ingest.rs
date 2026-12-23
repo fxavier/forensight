@@ -250,6 +250,8 @@ impl Worker {
                 command.creation_flags(CREATE_NO_WINDOW);
             }
             let mut child = command.spawn()?;
+            // Se falhar, larga-se o stdin e o worker acaba sozinho.
+            platform_process::end_with_this_process(&child)?;
             Ok(child
                 .stdin
                 .take()

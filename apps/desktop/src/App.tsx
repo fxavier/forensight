@@ -15,7 +15,15 @@ type StatusState =
   | { kind: "error" };
 
 function Screen({ status, run }: { status: AppStatus; run: Run }) {
-  if (status.session) return <SessionView session={status.session} run={run} />;
+  if (status.session) {
+    return (
+      <SessionView
+        session={status.session}
+        importing={status.importing}
+        run={run}
+      />
+    );
+  }
   switch (status.storage) {
     case "starting":
       return <p role="status">{messages.storageStarting}</p>;

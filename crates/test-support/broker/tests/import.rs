@@ -380,6 +380,13 @@ fn a_dead_broker_leaves_the_import_interrupted() {
             .is_some_and(|file| fs::metadata(file).is_ok_and(|found| found.len() > 1 << 20))
     });
     let pid = lab.app.broker().pid().unwrap().to_string();
+    // Em Windows prova-o o teste de `platform-process`.
+    #[cfg(unix)]
+    let worker = {
+        let mut children = std::process::Command::new("pgrep");
+        let found = children.args(["-P", &pid]).output().unwrap().stdout;
+        String::from_utf8(found).unwrap().trim().to_owned()
+    };
     let killed = if cfg!(windows) {
         std::process::Command::new("taskkill")
             .args(["/F", "/PID", &pid])
@@ -390,6 +397,17 @@ fn a_dead_broker_leaves_the_import_interrupted() {
             .output()
     };
     assert!(killed.unwrap().status.success());
+    #[cfg(unix)]
+    wait_until("orphan worker gone", || {
+        worker.parse::<u32>().unwrap();
+        let mut probe = std::process::Command::new("kill");
+        !probe
+            .args(["-0", &worker])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    });
     lab.wait();
     wait_until("another broker", || {
         lab.app.broker().state() == app_services::BrokerState::Active

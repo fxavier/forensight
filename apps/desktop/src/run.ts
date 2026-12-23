@@ -10,6 +10,11 @@ import type {
   CreateCaseInput,
   CreateUserInput,
   CustodyView,
+  ImportPlanView,
+  ImportSource,
+  ImportView,
+  PrepareImportInput,
+  StartImportInput,
   UserInput,
   LoginInput,
   ReauthenticateInput,
@@ -54,6 +59,11 @@ export interface Commands {
   reopen_case: [ReopenCaseInput, null];
   archive_case: [CaseInput, null];
   restore_case_member: [RestoreCaseMemberInput, null];
+  /** `null` se a pessoa fechar o diálogo sem escolher. */
+  select_import_source: [undefined, ImportSource | null];
+  prepare_import: [PrepareImportInput, ImportPlanView];
+  start_import: [StartImportInput, null];
+  list_evidence: [CaseInput, ImportView[]];
 }
 
 /**

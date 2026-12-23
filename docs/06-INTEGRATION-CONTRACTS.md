@@ -19,7 +19,7 @@
 | Users | `list_users`, `create_user`, `set_user_role`, `disable_user`, `reset_user`, `verify_user_key` |
 | Recovery | `get_recovery_key`, `create_recovery_key`, `test_recovery_key`, `recover_case_access` |
 | Cases | `list_cases`, `create_case`, `get_case`, `close_case`, `reopen_case`, `archive_case`, `set_case_member`, `restore_case_member` |
-| Import | `select_import_source`, `start_import`, `void_import`, `restore_voided_import` |
+| Import | `select_import_source`, `prepare_import`, `start_import`, `void_import`, `restore_voided_import` |
 | Devices | `discover_devices`, `get_device_capabilities` |
 | Acquisition | `create_plan`, `approve_plan`, `start_session`, `cancel_session`, `get_session` |
 | Evidence | `list_evidence`, `get_evidence`, `verify_evidence` |
@@ -28,7 +28,9 @@
 | Export | `preview_export`, `export_package` |
 
 Rules:
-- The UI cannot supply filesystem paths, shell commands or URLs. `select_import_source` and `export_package` open a native dialog in the host and return an opaque reference.
+- The UI cannot supply filesystem paths, shell commands or URLs. `select_import_source` and `export_package` open a native dialog in the host and return an opaque reference. The plan shown for confirmation includes the path, which the host already holds.
+- `prepare_import` returns the plan and its hash. `start_import` confirms that hash: a plan prepared again, by someone else, for another case or already used is `PLAN_CHANGED`.
+- `get_app_status` says whether an import is running. It is the only command that does not count as activity, so the screen can wait for the end without defeating the automatic lock.
 - All commands require a session except `get_app_status`, `bootstrap` and `login`.
 - `approve_plan`, `export_package`, `create_recovery_key` and `recover_case_access` require recent reauthentication.
 - Progress reaches the UI through Tauri events, at most 4 per second per session.
@@ -38,7 +40,7 @@ Rules:
 Transport: child process stdin/stdout, NDJSON, one UTF-8 object per line, at most 1 MiB.
 
 Lifecycle:
-1. The app launches the broker by absolute path, after checking it against the signed component manifest.
+1. The app launches the broker by absolute path, with the data folder as its only argument (`forensight-runtime broker <folder>`), after checking it against the signed component manifest.
 2. The app sends `hello` with its product version and a random nonce; the broker answers with its own and repeats the app's nonce. Any other message before it, or an invalid message at any time, closes the channel.
 3. `vault.unlock` carries the password once. Argon2id runs in the broker, which keeps the user's private key open until `vault.lock`. The answer carries no keys: each case is opened when needed with `case.open`, which returns the key of its `case.db`, never a vault key.
 4. The broker emits `heartbeat` every 5 s. After 3 misses the app treats it as dead. The heartbeat goes one way only: the broker learns of the app's death from EOF.
@@ -56,13 +58,21 @@ Lifecycle:
 | `case.create_key` | Generates a case key and wraps one copy per recipient, members and recovery key, with HPKE. Returns the copies, in the same order, and the key of `case.db`; the case key never leaves the broker |
 | `case.open` | Unwraps the session user's copy and returns the key of `case.db`. `NOT_AUTHENTICATED` without an open session key; `INTEGRITY_CHECK_FAILED` if the copy is for another case, version or person, or was changed |
 | `case.grant` | Unwraps the session user's copy and wraps the case key for one more person. Same errors as `case.open`. Whether that person may receive it is the app's decision. Restoring a colleague uses the same request; revoking a copy needs no broker |
-| `ingest.start`, `ingest.cancel` | Import or acquisition, with a grant |
+| `ingest.start`, `ingest.cancel` | Import or acquisition, with a grant, the canonical plan and the session user's copy of the case key. Answers at once; the rest arrives as events with the same `correlationId`. One at a time |
 | `object.verify`, `object.commit` | Rehash; confirm that `case.db` recorded the seal |
 | `parse.start`, `parse.cancel` | Parser job |
 | `derived.read` | Bounded pages of parser output, for import into `case.db` |
 | `checkpoint.sign` | Signs `{caseId, seq, eventHash}`; refuses a `seq` lower than the last one signed |
 | `package.export` | Builds an export package |
 | `journal.pending` | Startup reconciliation |
+
+| Event | Meaning |
+|---|---|
+| `ingest.object_ready` | An object is in the vault, reread, with its hash confirmed: `{sessionId, planItemId, objectId, sha256, sizeBytes}` |
+| `ingest.item_finished` | An item ended without a sealed object: `{sessionId, planItemId, reasonCode, quarantinedObjectId}` |
+| `ingest.finished` | Nothing more to expect from this session. The app computes its outcome from what it recorded |
+
+The app sends the `ack` of an event after recording its result in `case.db`.
 
 **Backpressure:** each stream has a window of 64 unacknowledged events; the sender blocks when it is full. The receiver answers with `ack`, which confirms every event of that `correlationId` up to `sequence`. Heartbeats need no `ack` and do not count. Progress events may be coalesced, outcomes may not.
 
@@ -84,7 +94,7 @@ Created by the app after checking session, permission and plan approval (for an 
 }
 ```
 
-- Single use. The broker rejects a repeated `grantId`, an expired grant or a plan whose hash differs.
+- Single use. The broker rejects a repeated `grantId`, an expired grant or a plan whose hash differs. It remembers used grants while it runs; after a restart, a grant lasts at most until its expiry, 5 minutes for an import, and the app never sends one twice.
 - `ingest.start` carries the grant and the canonical plan. There is no separate `scope`: the plan is the only source.
 - An import uses the reserved `providerId` `import.local` and no `deviceRef`. Its plan holds the absolute paths chosen in the native dialog; the UI only ever sees an opaque reference. The acquisition worker opens the files and streams their bytes to the broker (ADR-022).
 
@@ -115,7 +125,7 @@ Event:
   "correlationId": "0194f2c0-7a8a-7b00-a000-000000000002",
   "sequence": 12,
   "occurredAt": "2026-12-23T09:30:00Z",
-  "payload": { "planItemId": "0194f2c0-7a8a-7b00-a000-0000000000b1", "outcome": "PERMISSION_DENIED", "reasonCode": "PERMISSION_DENIED" }
+  "payload": { "sessionId": "0194f2c0-7a8a-7b00-a000-000000000003", "planItemId": "0194f2c0-7a8a-7b00-a000-0000000000b1", "reasonCode": "PERMISSION_DENIED", "quarantinedObjectId": null }
 }
 ```
 
@@ -133,12 +143,18 @@ Workers move bytes, so they use length-prefixed binary frames: 1 byte type (1 co
 
 A worker never receives a vault path or key.
 
+For an import the broker sends one `item.read` request per file, with the plan item. The worker answers with data frames and then a response whose `failure` is a reason code or `null`. The worker refuses links and anything that is not a regular file, and a file whose size or modification time is not the confirmed one, before and after reading. The broker refuses more bytes than the plan says.
+
+A worker ends when its stdin closes, even in the middle of a read. On Windows a Job Object also ends it with the broker.
+
 ## 7. Seal sequence
+
+The journal is one append-only file per object, `cases/<caseId>/journal/<objectId>`, not encrypted: it holds identifiers and states, never a name, path or hash.
 
 1. Broker opens a journal entry and writes ciphertext to staging: `STAGING`.
 2. Hash and size computed while writing; compared with the device hash when available: `HASHED`.
 3. Durable flush, atomic move into the case namespace: `MOVED`.
-4. Broker rereads from disk, decrypts, rehashes and emits `ingest.object_ready` with the manifest.
+4. Broker rereads from disk, decrypts, rehashes and emits `ingest.object_ready`. If the check fails the object is `QUARANTINED` and never offered as evidence.
 5. App writes the evidence row as `SEALED` and the custody event in one transaction.
 6. App sends `object.commit`; the broker closes the journal entry.
 

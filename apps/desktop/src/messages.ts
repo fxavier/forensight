@@ -2,6 +2,8 @@ import type {
   BreakKind,
   CaseStatus,
   CommandErrorCode,
+  ImportItemView,
+  ImportStatus,
   Role,
   StorageState,
 } from "./generated";
@@ -84,6 +86,14 @@ const errors: Record<
     "O caso não existe, não é membro dele, ou a sua conta foi reposta e ainda ninguém lhe restaurou o acesso. Atualize a lista e tente de novo.",
   CASE_UNREADABLE:
     "Não foi possível abrir este caso: os ficheiros estão danificados ou foram trocados. Nada foi apagado. Contacte o suporte e não apague a pasta de dados.",
+  SOURCE_NOT_USABLE:
+    "Não é possível importar este ficheiro. Escolha um ficheiro normal, que não seja um atalho nem uma pasta, e confirme que o consegue abrir.",
+  INVALID_IMPORT_DETAILS:
+    "Escreva a descrição da origem, com 500 caracteres no máximo. A finalidade e a referência podem ficar vazias, e têm no máximo 10 000 caracteres.",
+  PLAN_CHANGED:
+    "Este plano já não serve, e nada foi importado. Cancele, escolha o ficheiro outra vez e reveja o plano novo.",
+  IMPORT_RUNNING:
+    "Já há uma importação a correr. Espere que acabe e tente de novo.",
   BROKER_UNAVAILABLE:
     "O serviço de evidência não respondeu. Aguarde uns segundos e tente de novo.",
   KEY_UNAVAILABLE: keyUnavailable,
@@ -144,7 +154,33 @@ const custodyActions = new Map([
   ["CASE_CLOSED", "Caso fechado"],
   ["CASE_REOPENED", "Caso reaberto"],
   ["CASE_ARCHIVED", "Caso arquivado"],
+  ["IMPORT_CONFIRMED", "Importação confirmada por quem a fez"],
+  ["IMPORT_STARTED", "Importação iniciada"],
+  ["EVIDENCE_SEALED", "Evidência selada, SHA-256"],
+  ["IMPORT_ITEM_FAILED", "Ficheiro não importado"],
+  ["IMPORT_FINISHED", "Importação terminada"],
+  ["IMPORT_INTERRUPTED", "Importação interrompida"],
 ]);
+
+/** Porque um ficheiro não foi importado (`ReasonCode`, em `crates/protocol`). */
+const importReasons = new Map([
+  ["SOURCE_NOT_FOUND", "o ficheiro já não existe"],
+  ["SOURCE_NOT_A_FILE", "já não é um ficheiro normal"],
+  ["SOURCE_CHANGED", "o ficheiro mudou depois de escolhido ou durante a leitura"],
+  ["SOURCE_UNREADABLE", "não foi possível ler o ficheiro até ao fim"],
+  ["PERMISSION_DENIED", "sem permissão para ler o ficheiro"],
+  ["STORAGE_FULL", "o disco está cheio"],
+  ["STORAGE_UNAVAILABLE", "não foi possível escrever no disco"],
+  [
+    "INTEGRITY_CHECK_FAILED",
+    "o que ficou gravado não é igual ao que foi lido. A cópia ficou em quarentena",
+  ],
+  ["WORKER_FAILED", "o processo que lê os ficheiros falhou"],
+]);
+
+const number = new Intl.NumberFormat("pt-PT");
+const bytes = (size: number) =>
+  size === 1 ? "1 byte" : `${number.format(size)} bytes`;
 
 /** Texto da interface em português (pt-MZ), num só lugar. */
 export const messages = {
@@ -307,7 +343,48 @@ export const messages = {
     action: (action: string | null, detail: string | null) => {
       if (action === null) return "Ilegível";
       const name = custodyActions.get(action) ?? action;
-      return detail === null ? name : `${name}: ${detail}`;
+      if (detail === null) return name;
+      return `${name}: ${importReasons.get(detail) ?? detail}`;
+    },
+  },
+  evidence: {
+    heading: "Evidência",
+    empty: "Ainda não foi importado nenhum ficheiro.",
+    file: "Ficheiro",
+    size: "Tamanho",
+    who: "Quem",
+    result: "Resultado",
+    bytes,
+    choose: "Importar ficheiro",
+    describe: "Descrever a origem",
+    chosen: (name: string, size: number) => `${name} (${bytes(size)})`,
+    source: "Origem",
+    sourceHint: "De onde vem este ficheiro. Fica na cadeia de custódia.",
+    purpose: "Finalidade",
+    purposeOptional: "Finalidade (opcional)",
+    reference: "Referência da autorização",
+    referenceOptional: "Referência da autorização (opcional)",
+    freeHint:
+      "Texto livre. O programa não verifica a autorização nem a exige.",
+    notGiven: "Não indicada",
+    review: "Rever o plano",
+    plan: "Plano da importação",
+    planHint:
+      "Confirme que é este o ficheiro e que os dados estão certos: depois não se podem corrigir. O ficheiro original só é lido, nunca alterado. Fica registado que foi você quem confirmou, e não que outra pessoa aprovou.",
+    planHash: "Código do plano",
+    confirm: "Confirmar e importar",
+    importing:
+      "Há uma importação a correr. Pode continuar a trabalhar, bloquear a sessão ou sair dela, mas não feche a aplicação.",
+    outcome: (status: ImportStatus, item: ImportItemView) => {
+      if (item.evidence && !item.evidence.quarantined) return "Selada";
+      if (item.reasonCode !== null) {
+        const reason = importReasons.get(item.reasonCode) ?? item.reasonCode;
+        return `Não importado: ${reason}.`;
+      }
+      if (status === "RUNNING") return "A importar…";
+      return status === "INTERRUPTED"
+        ? "Interrompida antes de acabar. Este ficheiro não conta como evidência."
+        : "Não importado.";
     },
   },
   users: {

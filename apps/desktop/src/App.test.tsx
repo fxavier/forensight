@@ -13,6 +13,7 @@ function view(status: Partial<AppStatus>) {
     broker: "active",
     storage: "ready",
     session: null,
+    importing: false,
     ...status,
   };
   return renderToStaticMarkup(
