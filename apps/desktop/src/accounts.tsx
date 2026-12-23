@@ -70,6 +70,11 @@ function RoleField({ value }: { value?: Role }) {
   );
 }
 
+/** Referência estável: só foca quando o elemento aparece. */
+const focus = (element: HTMLElement | null) => {
+  element?.focus();
+};
+
 /** Os valores vêm das opções de `RoleField`; o comando recusa qualquer outro. */
 const roleOf = (values: Map<string, string>) => values.get("role") as Role;
 
@@ -120,7 +125,16 @@ function ManageUser({ user, run }: { user: UserSummary; run: Run }) {
   );
 }
 
-export function UsersPanel({ isAdmin, run }: { isAdmin: boolean; run: Run }) {
+export function UsersPanel({
+  isAdmin,
+  keyVerified,
+  run,
+}: {
+  isAdmin: boolean;
+  /** Se a chave do dono da sessão está verificada. Quando muda, a lista também mudou. */
+  keyVerified: boolean;
+  run: Run;
+}) {
   const [users, setUsers] = useState<UserSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [created, setCreated] = useState<{
@@ -134,7 +148,7 @@ export function UsersPanel({ isAdmin, run }: { isAdmin: boolean; run: Run }) {
   );
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, keyVerified]);
 
   /** Depois de uma mudança, a lista é lida de novo. */
   const change: Run = async (command, input, onReply) => {
@@ -165,6 +179,8 @@ export function UsersPanel({ isAdmin, run }: { isAdmin: boolean; run: Run }) {
               <td>{messages.roles[user.role]}</td>
               <td>
                 {keyText(user, isAdmin)}
+                {user.verification &&
+                  ` ${messages.users.verifiedBy(user.verification.by, user.verification.at)}`}
                 {user.key && (
                   <>
                     <br />
@@ -192,7 +208,9 @@ export function UsersPanel({ isAdmin, run }: { isAdmin: boolean; run: Run }) {
       {created && (
         <div role="status">
           <h4>{messages.users.created(created.name)}</h4>
-          <output>{created.password}</output>
+          <output tabIndex={-1} ref={focus}>
+            {created.password}
+          </output>
           <p>{messages.users.deliver}</p>
           <button
             type="button"

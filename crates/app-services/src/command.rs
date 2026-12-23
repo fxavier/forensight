@@ -209,6 +209,15 @@ pub struct KeyStatus {
     pub verified: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct KeyVerification {
+    /// Nome da pessoa.
+    pub by: String,
+    /// RFC 3339, em UTC.
+    pub at: String,
+}
+
 /// Uma conta na lista. Só o administrador recebe as desativadas e o prazo das temporárias.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -221,6 +230,8 @@ pub struct UserSummary {
     pub role: Role,
     pub enabled: bool,
     pub key: Option<KeyStatus>,
+    /// Quem verificou a chave em uso, para que uma verificação estranha dê nas vistas.
+    pub verification: Option<KeyVerification>,
     /// Milissegundos desde 1970. `None` se não houver palavra-passe temporária por usar.
     #[cfg_attr(test, ts(type = "number | null"))]
     pub temporary_password_expires_at: Option<i64>,
@@ -274,7 +285,8 @@ pub enum CommandErrorCode {
     OwnAccount,
     /// A conta não existe, está desativada ou mudou entretanto.
     AccountChanged,
-    /// Quem verifica é o dono da chave ou quem lhe criou a conta.
+    /// Quem verifica é o dono da chave, quem lhe criou a conta, ou alguém com a própria chave por
+    /// verificar quando já há quem a tenha verificada.
     VerifierNotAllowed,
     KeyAlreadyVerified,
     BrokerUnavailable,

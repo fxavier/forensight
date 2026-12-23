@@ -63,7 +63,7 @@ Lifecycle:
 
 **Backpressure:** each stream has a window of 64 unacknowledged events; the sender blocks when it is full. The receiver answers with `ack`, which confirms every event of that `correlationId` up to `sequence`. Heartbeats need no `ack` and do not count. Progress events may be coalesced, outcomes may not.
 
-**Idempotency:** repeating a `requestId` with the same content returns the original response; with other content it is a protocol violation. The broker remembers the last 256 responses, up to 8 MiB in total. `storage.unlock`, `user.create_key` and `vault.unlock` carry secrets and are never remembered: a repetition is executed again. For the first and the last this gives the same result; `user.create_key` changes no state in the broker, so the app simply keeps the last answer.
+**Idempotency:** repeating a `requestId` with the same content returns the original response; with other content it is a protocol violation. The broker remembers the last 256 responses, up to 8 MiB in total. Requests that carry secrets (`storage.unlock`, every `user.*` and `vault.*` except `vault.lock`) are never remembered: a repetition is executed again. `user.create_key` and `user.issue_password` then give another result, but change no state in the broker, so the app simply keeps the last answer.
 
 ## 4. Execution grant
 

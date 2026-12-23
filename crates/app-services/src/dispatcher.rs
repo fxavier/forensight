@@ -124,9 +124,9 @@ mod tests {
         broker::BrokerState,
         command::{
             AppStatus, BootstrapInput, CommandError, CommandErrorCode, CreateUserInput,
-            DisableUserInput, KeyStatus, LoginInput, ReauthenticateInput, SessionStatus,
-            SetPasswordInput, SetUserRoleInput, StorageState, UserCreated, UserSummary,
-            VerifyUserKeyInput,
+            DisableUserInput, KeyStatus, KeyVerification, LoginInput, ReauthenticateInput,
+            SessionStatus, SetPasswordInput, SetUserRoleInput, StorageState, UserCreated,
+            UserSummary, VerifyUserKeyInput,
         },
     };
 
@@ -151,6 +151,7 @@ mod tests {
             BrokerState::decl(&config),
             StorageState::decl(&config),
             KeyStatus::decl(&config),
+            KeyVerification::decl(&config),
             SessionStatus::decl(&config),
             AppStatus::decl(&config),
             CommandErrorCode::decl(&config),

@@ -149,7 +149,11 @@ export function SessionView({
     return (
       <section>
         <SetPasswordForm name={session.displayName} run={run} />
-        <Actions key="passwordRequired" run={run} lock={false} />
+        <details>
+          <summary>{messages.setPassword.leave}</summary>
+          <p>{messages.setPassword.leaveWarning}</p>
+          <Actions key="passwordRequired" run={run} lock={false} />
+        </details>
       </section>
     );
   }
@@ -160,7 +164,11 @@ export function SessionView({
         {/* As `key` separam os ecrãs: o erro de um não passa para o outro. */}
         <Actions key="active" run={run} lock />
         {session.key && <KeyPanel status={session.key} run={run} />}
-        <UsersPanel isAdmin={session.role === "ADMIN"} run={run} />
+        <UsersPanel
+          isAdmin={session.role === "ADMIN"}
+          keyVerified={session.key?.verified ?? false}
+          run={run}
+        />
       </section>
     );
   }

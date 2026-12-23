@@ -45,7 +45,7 @@ const errors: Record<
   ACCOUNT_CHANGED:
     "Esta conta está desativada ou mudou entretanto. Atualize a lista e tente de novo.",
   VERIFIER_NOT_ALLOWED:
-    "Esta pessoa não pode verificar a chave: é o próprio dono ou quem lhe criou a conta. Peça a uma terceira pessoa.",
+    "Esta pessoa não pode verificar a chave: é o próprio dono, quem lhe criou a conta, ou alguém cuja chave ainda não está verificada. Peça a uma pessoa com a chave verificada.",
   KEY_ALREADY_VERIFIED: "Esta chave já está verificada.",
   BROKER_UNAVAILABLE:
     "O serviço de evidência não respondeu. Aguarde uns segundos e tente de novo.",
@@ -129,6 +129,9 @@ export const messages = {
     intro: (name: string) =>
       `${name}, a palavra-passe temporária já foi usada. Defina agora a sua: se sair antes disso, não volta a conseguir entrar com esta conta e terá de falar com o administrador. A palavra-passe nova não fica guardada e ninguém a pode ler.`,
     submit: "Definir palavra-passe",
+    leave: "Sair sem definir",
+    leaveWarning:
+      "Se sair agora, esta conta fica sem palavra-passe e só o administrador a pode repor.",
   },
   roles,
   key: {
@@ -136,7 +139,7 @@ export const messages = {
     code: "Código",
     verified: "Verificada. Já pode receber casos.",
     unverified:
-      "Por verificar. Até lá, não pode receber casos. Anote o código e confirme-o com outra pessoa, que não pode ser quem lhe criou a conta.",
+      "Por verificar. Até lá, não pode receber casos. Anote o código e confirme-o com outra pessoa, que não pode ser quem lhe criou a conta e deve já ter a própria chave verificada.",
     verify: "Verificar com outra pessoa",
     verifyIntro: (code: string) =>
       `Para quem verifica: confirme que está com o dono desta sessão e que o código dele é ${code}. Depois escreva as suas próprias credenciais. A sessão continua a ser do dono.`,
@@ -150,6 +153,8 @@ export const messages = {
     manage: "Gerir",
     refresh: "Atualizar",
     verified: "Verificada",
+    verifiedBy: (name: string, at: string) =>
+      `por ${name}, em ${dateTime.format(new Date(at))}`,
     unverified: "Por verificar",
     noKey: "Ainda sem chave",
     pending: (expiresAt: number) =>

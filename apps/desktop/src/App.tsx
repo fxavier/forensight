@@ -10,7 +10,8 @@ const POLL_INTERVAL_MS = 2000;
 
 type StatusState =
   | { kind: "loading" }
-  | { kind: "loaded"; status: AppStatus }
+  /** `stale` se a última consulta falhou e isto é o que se sabia antes. */
+  | { kind: "loaded"; status: AppStatus; stale: boolean }
   | { kind: "error" };
 
 function Screen({ status, run }: { status: AppStatus; run: Run }) {
@@ -34,6 +35,7 @@ export function StatusView({ state, run }: { state: StatusState; run: Run }) {
       {state.kind === "loading" && <p role="status">{messages.loading}</p>}
       {state.kind === "loaded" && (
         <>
+          {state.stale && <p role="alert">{messages.statusError}</p>}
           <Screen status={state.status} run={run} />
           <footer>
             <p>{messages.version(state.status.version)}</p>
@@ -53,11 +55,14 @@ export function App() {
     () =>
       invoke<AppStatus>("get_app_status").then(
         (status) => {
-          setState({ kind: "loaded", status });
+          setState({ kind: "loaded", status, stale: false });
         },
         (error: unknown) => {
           console.error("get_app_status", error);
-          setState({ kind: "error" });
+          // O ecrã fica: pode ter o que não volta a aparecer, como uma palavra-passe temporária.
+          setState((last) =>
+            last.kind === "loaded" ? { ...last, stale: true } : { kind: "error" },
+          );
         },
       ),
     [],

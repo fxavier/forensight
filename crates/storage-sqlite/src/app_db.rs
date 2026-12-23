@@ -91,7 +91,8 @@ pub struct UserRecord {
 pub struct StoredPublicKey {
     pub version: u32,
     pub public_key: String,
-    pub verified: bool,
+    /// Nome de quem a verificou, e quando.
+    pub verification: Option<(String, String)>,
 }
 
 /// Evento de auditoria, ainda sem lugar na cadeia.
@@ -234,7 +235,8 @@ impl AppDb {
     ///
     /// # Errors
     /// Se a leitura ou a escrita falhar.
-    // ponytail: o prazo segue o relógio do computador; atrasá-lo com a aplicação fechada prolonga-o.
+    // ponytail: atrasar o relógio com a aplicação fechada prolonga o prazo; só uma fonte de tempo
+    // de confiança o evitava.
     pub fn expire_temporary_passwords(
         &mut self,
         now_ms: i64,
@@ -297,9 +299,14 @@ impl AppDb {
 
     /// Marca a chave em uso de `user_id` como verificada, e limpa as falhas de quem a verificou.
     ///
+    /// Quem verifica tem de ter a própria chave verificada, se houver outra pessoa nessas condições
+    /// que o possa fazer. Sem isto, bastava a um administrador criar uma segunda conta para si. A
+    /// exceção existe porque a primeira verificação não pode vir de ninguém verificado.
+    ///
     /// # Errors
-    /// [`StorageError::Conflict`] se `verifier` for o dono ou quem lhe criou ou repôs a conta, ou
-    /// se a chave já não estiver em uso ou por verificar; ou se a escrita falhar.
+    /// [`StorageError::Conflict`] se `verifier` não puder verificar esta chave, por essa razão ou
+    /// por ser o dono ou quem lhe criou ou repôs a conta, ou se a chave já não estiver em uso ou
+    /// por verificar; ou se a escrita falhar.
     pub fn verify_key(
         &mut self,
         user_id: &str,
@@ -312,7 +319,16 @@ impl AppDb {
                 "UPDATE user_key SET verified_by = ?3, verified_at = ?4
                  WHERE user_id = ?1 AND version = ?2 AND user_id <> ?3
                    AND revoked_at IS NULL AND verified_by IS NULL
-                   AND ?3 IS NOT (SELECT credentials_issued_by FROM user WHERE id = ?1)",
+                   AND ?3 IS NOT (SELECT credentials_issued_by FROM user WHERE id = ?1)
+                   AND (
+                     EXISTS (SELECT 1 FROM user_key AS own
+                       WHERE own.user_id = ?3 AND own.revoked_at IS NULL
+                         AND own.verified_by IS NOT NULL)
+                     OR NOT EXISTS (SELECT 1 FROM user_key AS other
+                       JOIN user ON user.id = other.user_id
+                       WHERE user.enabled = 1 AND other.revoked_at IS NULL
+                         AND other.verified_by IS NOT NULL AND user.id <> ?1
+                         AND user.id IS NOT (SELECT credentials_issued_by FROM user WHERE id = ?1)))",
                 params![user_id, version, verifier, event.occurred_at],
             )?)?;
             clear_throttle(transaction, verifier)?;
@@ -364,11 +380,13 @@ impl AppDb {
     /// Se a leitura falhar.
     pub fn users(&self) -> Result<Vec<UserRecord>, StorageError> {
         let mut query = self.connection.prepare(
-            "SELECT id, username, display_name, role, enabled, temp_password_expires_at,
-                    version, public_key, verified_by IS NOT NULL
+            "SELECT user.id, user.username, user.display_name, user.role, user.enabled,
+                    user.temp_password_expires_at, version, public_key,
+                    verifier.display_name, verified_at
              FROM user LEFT JOIN user_key
                ON user_key.user_id = user.id AND user_key.revoked_at IS NULL
-             ORDER BY display_name, username",
+             LEFT JOIN user AS verifier ON verifier.id = verified_by
+             ORDER BY user.display_name, user.username",
         )?;
         let users = query.query_map([], read_user)?.collect::<Result<_, _>>()?;
         Ok(users)
@@ -575,7 +593,7 @@ fn read_user(row: &Row<'_>) -> rusqlite::Result<UserRecord> {
             Ok(StoredPublicKey {
                 version,
                 public_key: row.get(7)?,
-                verified: row.get(8)?,
+                verification: row.get::<_, Option<_>>(8)?.zip(row.get(9)?),
             })
         })
         .transpose()?;
@@ -869,9 +887,93 @@ mod tests {
         let users = db.users().unwrap();
         let verified = |id: &str| {
             let user = users.iter().find(|user| user.id == id).unwrap();
-            user.key.as_ref().unwrap().verified
+            user.key.as_ref().unwrap().verification.is_some()
         };
         assert!(verified(OTHER) && verified(USER) && !verified(THIRD));
+    }
+
+    /// Uma segunda conta de quem administra não serve, se houver alguém verificado que o possa fazer.
+    #[test]
+    fn an_unverified_person_only_verifies_when_nobody_else_can() {
+        const SPARE: &str = "0194f2c0-7a8a-7b00-a000-000000000004";
+        let (_folder, mut db) = database();
+        for (id, name) in [(OTHER, "rui"), (THIRD, "eva"), (SPARE, "sss")] {
+            create_user(&mut db, id, name).unwrap();
+            db.use_temporary_password(id, &[]).unwrap();
+            db.add_key(id, &key(1), &event("PASSWORD_SET")).unwrap();
+        }
+        let done = event("KEY_VERIFIED");
+        let refused = Err(StorageError::Conflict);
+        // Só está verificada quem criou as contas, que não as pode verificar: não há mais ninguém.
+        db.verify_key(USER, 1, THIRD, &done).unwrap();
+        db.verify_key(OTHER, 1, THIRD, &done).unwrap();
+        // `rui` já pode verificar `eva`, e por isso `sss` não.
+        assert_eq!(db.verify_key(THIRD, 1, SPARE, &done), refused);
+        db.verify_key(THIRD, 1, OTHER, &done).unwrap();
+        // Uma conta desativada não conta como alguém que o possa fazer.
+        for id in [OTHER, THIRD] {
+            db.connection
+                .execute("UPDATE user SET enabled = 0 WHERE id = ?1", [id])
+                .unwrap();
+        }
+        create_user(&mut db, "x", "ivo").unwrap();
+        db.add_key("x", &key(1), &event("PASSWORD_SET")).unwrap();
+        db.verify_key("x", 1, SPARE, &done).unwrap();
+    }
+
+    /// Um estado sem o seu evento, ou o contrário, faria a auditoria mentir.
+    #[test]
+    fn no_change_is_kept_without_its_event() {
+        type Change = fn(&mut AppDb) -> Result<(), StorageError>;
+        let prepare = || {
+            let (folder, mut db) = database();
+            for (id, name) in [(OTHER, "rui"), (THIRD, "eva")] {
+                create_user(&mut db, id, name).unwrap();
+            }
+            db.use_temporary_password(OTHER, &[]).unwrap();
+            (folder, db)
+        };
+        let state = |db: &AppDb| {
+            let throttle = db.throttle(THIRD).unwrap();
+            (db.users().unwrap(), db.account_by_id(THIRD), throttle)
+        };
+        let changes: [(&str, Change); 8] = [
+            ("create_user", |db| create_user(db, "x", "ivo")),
+            ("use_temporary_password", |db| {
+                db.use_temporary_password(THIRD, &[event("X")])
+            }),
+            ("expire_temporary_passwords", |db| {
+                db.expire_temporary_passwords(100, |_| event("X"))
+            }),
+            ("add_key", |db| db.add_key(OTHER, &key(1), &event("X"))),
+            ("verify_key", |db| {
+                db.verify_key(USER, 1, OTHER, &event("X"))
+            }),
+            ("set_role", |db| {
+                db.set_role(THIRD, Role::Admin, &event("X"))
+            }),
+            ("disable_user", |db| db.disable_user(THIRD, &event("X"))),
+            ("set_throttle", |db| {
+                let failed = Throttle::default().after_failure(1);
+                db.set_throttle(THIRD, failed, &[event("X")])
+            }),
+        ];
+        for (name, change) in changes {
+            let (_folder, mut db) = prepare();
+            db.connection
+                .execute_batch(
+                    "CREATE TRIGGER fail BEFORE INSERT ON audit_event
+                     BEGIN SELECT RAISE(ABORT, 'x'); END;",
+                )
+                .unwrap();
+            let before = state(&db);
+            assert!(change(&mut db).is_err(), "{name}");
+            assert_eq!(state(&db), before, "{name}");
+            // Com a auditoria a funcionar, a mesma mudança tem efeito.
+            db.connection.execute_batch("DROP TRIGGER fail").unwrap();
+            change(&mut db).unwrap();
+            assert_ne!(state(&db), before, "{name}");
+        }
     }
 
     #[test]

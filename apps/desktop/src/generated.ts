@@ -12,6 +12,16 @@ export type KeyStatus = {
  */
 code: string, verified: boolean, };
 
+export type KeyVerification = { 
+/**
+ * Nome da pessoa.
+ */
+by: string, 
+/**
+ * RFC 3339, em UTC.
+ */
+at: string, };
+
 export type SessionStatus = { displayName: string, role: Role, locked: boolean, 
 /**
  * Entrou com uma palavra-passe temporária: só pode definir a sua ou sair.
@@ -41,6 +51,10 @@ export type ReauthenticateInput = { password: string, };
 export type SetPasswordInput = { password: string, };
 
 export type UserSummary = { id: string, username: string, displayName: string, role: Role, enabled: boolean, key: KeyStatus | null, 
+/**
+ * Quem verificou a chave em uso, para que uma verificação estranha dê nas vistas.
+ */
+verification: KeyVerification | null, 
 /**
  * Milissegundos desde 1970. `None` se não houver palavra-passe temporária por usar.
  */

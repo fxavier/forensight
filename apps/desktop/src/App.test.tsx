@@ -16,7 +16,7 @@ function view(status: Partial<AppStatus>) {
     ...status,
   };
   return renderToStaticMarkup(
-    <StatusView state={{ kind: "loaded", status: loaded }} run={run} />,
+    <StatusView state={{ kind: "loaded", status: loaded, stale: false }} run={run} />,
   );
 }
 

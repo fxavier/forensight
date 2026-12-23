@@ -15,6 +15,8 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 let locked = false;
 let role: Role = "ADMIN";
 let users: UserSummary[] = [];
+let verified = true;
+let offline = false;
 let root: Root;
 
 const status = (): AppStatus => ({
@@ -26,7 +28,7 @@ const status = (): AppStatus => ({
     role,
     locked,
     passwordRequired: false,
-    key: { code: "1a2b-3c4d-5e6f-7a8b", verified: true },
+    key: { code: "1a2b-3c4d-5e6f-7a8b", verified },
   },
 });
 
@@ -46,6 +48,8 @@ beforeEach(async () => {
   vi.useFakeTimers();
   locked = false;
   role = "ADMIN";
+  verified = true;
+  offline = false;
   users = [
     {
       id: "2",
@@ -54,12 +58,17 @@ beforeEach(async () => {
       role: "OPERATOR",
       enabled: true,
       key: null,
+      verification: null,
       temporaryPasswordExpiresAt: null,
     },
   ];
   invoke.mockReset();
   invoke.mockImplementation((command) => {
-    if (command === "get_app_status") return Promise.resolve(status());
+    if (command === "get_app_status") {
+      return offline
+        ? Promise.reject(new Error("offline"))
+        : Promise.resolve(status());
+    }
     if (command === "list_users") return Promise.resolve(users);
     if (command === "create_user") {
       return Promise.resolve({ temporaryPassword: "aaaa-bbbb" });
@@ -75,6 +84,7 @@ beforeEach(async () => {
     }
     locked = command === "lock";
     if (command === "disable_user") users = [];
+    if (command === "verify_user_key") verified = true;
     return Promise.resolve(null);
   });
   root = createRoot(document.body.appendChild(document.createElement("div")));
@@ -92,6 +102,11 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
+
+const wait = (ms: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
 
 const press = (text: string) =>
   act(async () => {
@@ -120,9 +135,31 @@ it("shows a temporary password once", async () => {
   expect(document.querySelector("output")?.textContent).toBe("aaaa-bbbb");
   expect(document.body.textContent).toContain("temporária de Eva");
   expect(calls("list_users")).toBe(2);
+  expect(document.activeElement?.tagName).toBe("OUTPUT");
+
+  // Uma consulta falhada avisa, mas não apaga o que só aparece uma vez.
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  offline = true;
+  await wait(2000);
+  expect(document.querySelector("[role=alert]")).not.toBeNull();
+  expect(document.querySelector("output")?.textContent).toBe("aaaa-bbbb");
+  offline = false;
+  await wait(2000);
+  expect(document.querySelector("[role=alert]")).toBeNull();
 
   await press("Já a copiei");
   expect(document.body.textContent).not.toContain("aaaa-bbbb");
+});
+
+it("reads the list again once the key is verified", async () => {
+  verified = false;
+  await wait(2000);
+  const before = calls("list_users");
+  await press("Confirmar a chave");
+
+  expect(calls("verify_user_key")).toBe(1);
+  expect(document.body.textContent).toContain("Já pode receber casos");
+  expect(calls("list_users")).toBe(before + 1);
 });
 
 it("asks for confirmation before disabling an account", async () => {

@@ -1235,11 +1235,29 @@ fn a_key_is_verified_by_a_third_person_in_the_session_of_its_owner() {
     let refused = Some(CommandErrorCode::VerifierNotAllowed);
     assert_eq!(app.code(verify("rui", PASSWORD)), refused);
     assert_eq!(app.code(verify("ana", PASSWORD)), refused);
+    let (ana, rui, eva) = (app.id_of("ana"), app.id_of("rui"), app.id_of("eva"));
+    let (action, content) = app.audit().pop().unwrap();
+    assert_eq!(action, "KEY_VERIFICATION_REFUSED");
+    assert_eq!(content["actorId"], json!(ana));
+    assert_eq!(content["targetId"], json!(rui));
+
     let wrong = Some(CommandErrorCode::InvalidCredentials);
-    assert_eq!(app.code(verify("eva", "errada")), wrong);
-    assert_eq!(app.actions().last().unwrap(), "KEY_VERIFICATION_FAILED");
-    assert_eq!(app.code(verify("ninguém", PASSWORD)), wrong);
-    assert_eq!(app.actions().last().unwrap(), "KEY_VERIFICATION_FAILED");
+    for (username, verifier, reason) in [
+        ("eva", json!(eva), Value::Null),
+        ("ninguém", Value::Null, json!("UNKNOWN_ACCOUNT")),
+    ] {
+        let events = app.audit().len();
+        assert_eq!(app.code(verify(username, "errada")), wrong);
+        let mut audit = app.audit();
+        assert_eq!(audit.len(), events + 1);
+        let (action, content) = audit.pop().unwrap();
+        assert_eq!(action, "KEY_VERIFICATION_FAILED");
+        assert_eq!(content["actorId"], Value::Null);
+        assert_eq!(content["targetId"], json!(rui));
+        assert_eq!(content["payload"]["verifier"], verifier);
+        assert_eq!(content["payload"]["reason"], reason);
+        assert_eq!(content["payload"]["keyVersion"], 1);
+    }
     assert!(!app.session().key.unwrap().verified);
 
     app.core.dispatch(verify("eva", PASSWORD)).unwrap();
@@ -1262,11 +1280,86 @@ fn a_key_is_verified_by_a_third_person_in_the_session_of_its_owner() {
         Some(CommandErrorCode::KeyAlreadyVerified)
     );
 
+    let users = app.users();
+    let listed = users.iter().find(|user| user.id == rui).unwrap();
+    assert!(listed.verification.is_some());
+
     app.enter("rui", PASSWORD);
     assert!(app.session().key.unwrap().verified, "kept in the database");
     // A primeira conta não foi criada por ninguém.
     app.enter("ana", PASSWORD);
     app.core.dispatch(verify("rui", PASSWORD)).unwrap();
+}
+
+#[test]
+fn a_successful_verification_clears_the_failures_of_the_verifier() {
+    let app = App::with_users(&[("rui", Role::Operator)]);
+    for _ in 0..4 {
+        app.core.dispatch(verify("rui", "errada")).unwrap_err();
+    }
+    app.core.dispatch(verify("rui", PASSWORD)).unwrap();
+    app.core.dispatch(Command::Logout).unwrap();
+    let wrong = Some(CommandErrorCode::InvalidCredentials);
+    assert_eq!(app.code(login("rui", "errada")), wrong);
+    app.core.dispatch(login("rui", PASSWORD)).unwrap();
+}
+
+/// ADR-021: se outra pessoa usou a temporária primeiro, a tentativa do dono tem de o mostrar.
+#[test]
+fn the_audit_says_why_an_existing_account_could_not_be_used() {
+    let app = App::logged_in();
+    let temporary = app.create("rui", Role::Operator);
+    let rui = app.id_of("rui");
+    app.enter("rui", &temporary);
+    app.core.dispatch(Command::Logout).unwrap();
+    let last = |app: &App| {
+        let (action, content) = app.audit().pop().unwrap();
+        assert_eq!(action, "LOGIN_FAILED");
+        (
+            content["targetId"].clone(),
+            content["payload"]["reason"].clone(),
+        )
+    };
+    app.core.dispatch(login("rui", &temporary)).unwrap_err();
+    assert_eq!(last(&app), (json!(rui), json!("NO_USABLE_PASSWORD")));
+    app.core.dispatch(login("ninguém", "x")).unwrap_err();
+    assert_eq!(last(&app), (Value::Null, json!("UNKNOWN_ACCOUNT")));
+    app.enter("ana", PASSWORD);
+    app.core.dispatch(disable(&rui)).unwrap();
+    app.core.dispatch(Command::Logout).unwrap();
+    app.core.dispatch(login("rui", &temporary)).unwrap_err();
+    assert_eq!(last(&app), (json!(rui), json!("ACCOUNT_DISABLED")));
+}
+
+#[test]
+fn setting_the_clock_back_does_not_extend_a_temporary_password() {
+    let app = App::logged_in();
+    let temporary = app.create("rui", Role::Operator);
+    app.core.dispatch(Command::Logout).unwrap();
+    app.advance(TEMPORARY_PASSWORD);
+    lock(&app.clock.0).wall -= TEMPORARY_PASSWORD;
+    assert_eq!(
+        app.code(login("rui", &temporary)),
+        Some(CommandErrorCode::InvalidCredentials)
+    );
+}
+
+/// Um pânico num comando não pode parar o trabalho periódico.
+#[test]
+fn passwords_still_expire_after_a_panic() {
+    let app = App::logged_in();
+    app.create("rui", Role::Operator);
+    let _ = thread::scope(|scope| {
+        let panics = || {
+            let _work = app.core.work.lock();
+            panic!("on purpose");
+        };
+        scope.spawn(panics).join()
+    });
+    app.advance(TEMPORARY_PASSWORD);
+    app.core.tick();
+    let expired = "TEMPORARY_PASSWORD_EXPIRED".to_owned();
+    assert!(app.actions().contains(&expired));
 }
 
 #[test]

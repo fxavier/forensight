@@ -11,7 +11,7 @@ ALTER TABLE user_key ADD COLUMN verified_by TEXT REFERENCES user (id) CHECK (ver
 ALTER TABLE user_key ADD COLUMN verified_at TEXT
   CHECK ((verified_at IS NULL) = (verified_by IS NULL));
 
--- KEY-006, também para quem escreva sem passar pelo produto.
+-- KEY-006: segunda barreira para a mudança que o produto faz. As outras regras estão na aplicação.
 CREATE TRIGGER user_key_verifier BEFORE UPDATE OF verified_by ON user_key
 WHEN NEW.verified_by IS NOT NULL
   AND NEW.verified_by IS (SELECT credentials_issued_by FROM user WHERE id = NEW.user_id)

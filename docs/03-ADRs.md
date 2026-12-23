@@ -260,3 +260,23 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 - O modo `acquire` e a sua supervisão são feitos na DF-007, e não só na DF-010, incluindo Job Objects em Windows. A DF-010 reutiliza-os.
 - A `PROC-003` passa a poder ser provada com um worker verdadeiro na fatia 0.1.
 - O worker corre com a conta do operador: lê o que ele pode ler. A separação protege as chaves; não limita o acesso aos ficheiros.
+
+## ADR-023 — Quem pode verificar chaves
+
+**Status:** Proposed (2026-12-23)
+
+**Contexto.** O ADR-021 impede quem criou ou repôs uma conta de verificar a sua chave, para que um administrador não possa entrar no lugar de outra pessoa. Mas o sistema só conhece contas, não pessoas: um administrador pode criar uma segunda conta para si e verificar com ela.
+
+**Decisão proposta.**
+- Quem verifica tem de ter a própria chave verificada, exceto se não houver outra conta ativa, com chave verificada, que possa verificar essa chave.
+- A lista de utilizadores mostra a todos quem verificou cada chave e quando.
+- Aceita-se o que resta: antes de haver uma primeira pessoa verificada, um administrador que controle várias contas pode verificar chaves sozinho. Fica na auditoria e à vista na lista.
+
+**Alternativas.**
+- Exigir sempre um verificador verificado: mais simples, mas ninguém poderia verificar a primeira chave.
+- Fixar na instalação duas pessoas de confiança: fecha a falha, mas impede a instalação por uma só pessoa, que o ADR-021 permite.
+- Manter só a regra do ADR-021: a proteção que ele descreve não existiria.
+
+**Consequências.**
+- A ordem importa: nas instalações novas, o responsável de laboratório e outra pessoa devem verificar-se logo um ao outro, e confirmar os nomes na lista.
+- A regra é mais restritiva do que o ADR-021 e não o contradiz. O código já a aplica; se for recusada, retira-se uma condição de `verify_key`.
