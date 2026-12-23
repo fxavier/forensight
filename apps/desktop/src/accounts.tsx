@@ -118,11 +118,13 @@ function Confirmed(props: {
 
 function ManageUser({
   user,
+  canReset,
   run,
   onDisabled,
   onReset,
 }: {
   user: UserSummary;
+  canReset: boolean;
   run: Run;
   onDisabled: (casesWithoutManager: string[]) => void;
   onReset: (temporaryPassword: string) => void;
@@ -144,16 +146,18 @@ function ManageUser({
         <p>{messages.users.changeRoleHint}</p>
         <RoleField value={user.role} />
       </CredentialsForm>
-      <Confirmed
-        title={messages.users.reset}
-        submit={messages.users.confirmReset}
-        hint={messages.users.resetHint}
-        onConfirm={() =>
-          run("reset_user", { userId: user.id }, (reply) => {
-            onReset(reply.temporaryPassword);
-          })
-        }
-      />
+      {canReset && (
+        <Confirmed
+          title={messages.users.reset}
+          submit={messages.users.confirmReset}
+          hint={messages.users.resetHint}
+          onConfirm={() =>
+            run("reset_user", { userId: user.id }, (reply) => {
+              onReset(reply.temporaryPassword);
+            })
+          }
+        />
+      )}
       <Confirmed
         title={messages.users.disable}
         submit={messages.users.confirmDisable}
@@ -250,6 +254,8 @@ export function UsersPanel({
                   {user.enabled && (
                     <ManageUser
                       user={user}
+                      // Outra palavra-passe tomaria o lugar da que ainda está por copiar.
+                      canReset={created === null}
                       run={change}
                       onDisabled={(numbers) => {
                         // Um aviso anterior não se perde por desativar outra conta.
@@ -269,8 +275,9 @@ export function UsersPanel({
         </tbody>
       </table>
       {isAdmin &&
-        users.filter((user) => user.enabled && user.role === "ADMIN").length ===
-          1 && <p>{messages.users.oneAdministrator}</p>}
+        // Sem chave, ainda não entrou ou já não consegue: não pode repor ninguém.
+        users.filter((user) => user.enabled && user.role === "ADMIN" && user.key)
+          .length === 1 && <p>{messages.users.oneAdministrator}</p>}
       <button
         type="button"
         onClick={() => {

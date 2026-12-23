@@ -655,6 +655,10 @@ it("resets an account only after saying what is lost", async () => {
   expect(document.querySelector("output")?.textContent).toBe("aaaa-bbbb");
   expect(document.body.textContent).toContain("temporária de Rui");
   expect(calls("list_users")).toBe(2);
+  // Enquanto esta não for copiada, outra não a pode substituir.
+  expect(document.body.textContent).not.toContain("Repor palavra-passe");
+  await press("Já a copiei");
+  expect(document.body.textContent).toContain("Repor palavra-passe");
 });
 
 it("lets any member restore a colleague whose account was reset", async () => {
@@ -691,9 +695,15 @@ it("asks for a second administrator while there is only one", async () => {
   expect(document.body.textContent).toContain(warning);
   // Uma conta desativada não o pode repor.
   const other = person("2", "noa", "ADMIN", true);
-  users = [...users, { ...other, enabled: false }];
-  await press("Atualizar");
-  expect(document.body.textContent).toContain(warning);
+  // Nem uma que ainda não tem chave.
+  for (const unable of [
+    { ...other, enabled: false },
+    { ...other, key: null, verification: null },
+  ]) {
+    users = [person("1", "ana", "ADMIN", true), unable];
+    await press("Atualizar");
+    expect(document.body.textContent).toContain(warning);
+  }
   users = [person("1", "ana", "ADMIN", true), other];
   await press("Atualizar");
   expect(document.body.textContent).not.toContain(warning);

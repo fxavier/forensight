@@ -24,3 +24,8 @@ CREATE TRIGGER account_reset_stays BEFORE DELETE ON account_reset
 BEGIN
   SELECT RAISE(ABORT, 'who reset an account is never forgotten');
 END;
+
+CREATE TRIGGER account_reset_unchanged BEFORE UPDATE ON account_reset
+BEGIN
+  SELECT RAISE(ABORT, 'who reset an account is never forgotten');
+END;

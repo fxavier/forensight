@@ -428,7 +428,8 @@ impl Core {
         // Quem foi retirado não se restaura.
         let person = find(&input.user_id).filter(|user| case.members.contains(&user.id));
         let person = person.ok_or(CommandErrorCode::CaseChanged)?;
-        if !person.enabled {
+        // Um membro não passa a administrador, mas aqui não se confia nisso (KEY-003).
+        if !person.enabled || person.role == Role::Admin {
             return Err(CommandErrorCode::MemberNotEligible.into());
         }
         if access(person, &db.case_users(&input.case_id)?) == MemberAccess::Active {
