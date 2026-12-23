@@ -9,7 +9,7 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
-use protocol::{Id, Message, Outcome, read_line};
+use protocol::{Id, Message, Outcome, Sha256, read_line};
 use serde_json::{Value, json};
 
 const ANA: &str = "0194f2c0-7a8a-7b00-a000-000000000001";
@@ -50,6 +50,7 @@ impl Broker {
     fn start(folder: &Folder) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_test-broker"))
             .arg("broker")
+            .arg(&folder.0)
             .env("FORENSIGHT_TEST_KEYSTORE", &folder.0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -253,5 +254,61 @@ fn an_interrupted_installation_is_completed() {
     fs::remove_file(folder.0.join("user-kek-salt")).unwrap();
     assert_eq!(broker.storage(true), failure("KeyUnavailable"));
     assert!(!folder.0.join("user-kek-salt").exists());
+    broker.close();
+}
+
+/// Uma autorização serve uma vez, até à sua hora, e só para o plano que a pessoa confirmou.
+#[test]
+fn an_expired_repeated_or_altered_grant_is_refused() {
+    const CASE: &str = "0194f2c0-7a8a-7b00-a000-000000000002";
+    const OTHER: &str = "0194f2c0-7a8a-7b00-a000-000000000003";
+    let folder = Folder::new();
+    let mut broker = Broker::start(&folder);
+    broker.storage(true).unwrap();
+    let key = broker.ask("user.create_key", create_key(PASSWORD)).unwrap();
+    let recipient = json!({"id": ANA, "keyVersion": 1, "publicKey": key["publicKey"]});
+    let case = json!({"caseId": CASE, "recipients": [recipient]});
+    let case = broker.ask("case.create_key", case).unwrap();
+
+    let source = folder.0.join("nada");
+    let plan = json!({"planVersion": "1.0", "caseId": CASE, "sessionId": ANA,
+        "providerId": "import.local", "providerVersion": "0.1.0", "sourceDescription": "x",
+        "purpose": null, "authorizationReference": null,
+        "items": [{"planItemId": ANA, "path": source, "sizeBytes": 1, "modifiedAtMs": null}]})
+    .to_string();
+    let request = json!({
+        "grant": {"grantId": OTHER, "sessionId": ANA, "caseId": CASE,
+            "planHash": String::from(Sha256::of(plan.as_bytes())), "providerId": "import.local",
+            "expiresAt": "2999-01-01T00:00:00Z"},
+        "plan": plan, "caseKeyVersion": 1, "wrappedKey": case["wrappedKeys"][0]});
+    let with = |pointer: &str, value: Value| {
+        let mut changed = request.clone();
+        let (parent, field) = pointer.rsplit_once('/').unwrap();
+        changed.pointer_mut(parent).unwrap()[field] = value;
+        changed
+    };
+
+    // Sem sessão no cofre ninguém importa, e a autorização não se gasta.
+    let closed = broker.ask("ingest.start", request.clone());
+    assert_eq!(closed, failure("NotAuthenticated"));
+    broker.ask("vault.unlock", unlock(PASSWORD, &key)).unwrap();
+    let altered = plan.replace(r#""sizeBytes":1"#, r#""sizeBytes":2"#);
+    assert_ne!(altered, plan);
+    for (changed, code) in [
+        (
+            with("/grant/expiresAt", json!("2020-01-01T00:00:00Z")),
+            "GrantInvalid",
+        ),
+        (with("/plan", json!(altered)), "PlanChanged"),
+        (with("/grant/caseId", json!(OTHER)), "GrantInvalid"),
+        (with("/grant/sessionId", json!(OTHER)), "GrantInvalid"),
+        (with("/grant/deviceRef", json!("x")), "UnsupportedMethod"),
+        (with("/wrappedKey", json!("00")), "IntegrityCheckFailed"),
+    ] {
+        assert_eq!(broker.ask("ingest.start", changed), failure(code));
+    }
+    assert_eq!(broker.ask("ingest.start", request.clone()), Ok(json!({})));
+    let repeated = broker.ask("ingest.start", request);
+    assert_eq!(repeated, failure("GrantConsumed"));
     broker.close();
 }

@@ -15,7 +15,16 @@ use crate::{
     ledger,
 };
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/case/001.sql")];
+mod imports;
+
+pub use imports::{
+    EvidenceRecord, ImportChange, ImportItemRecord, ImportRecord, NewEvidence, NewImport,
+};
+
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/case/001.sql"),
+    include_str!("../migrations/case/002.sql"),
+];
 
 /// Pasta com uma pasta por caso.
 const CASES: &str = "cases";
@@ -330,7 +339,7 @@ mod tests {
     const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
     const CASE: &str = "0194f2c0-7a8a-7b00-a000-00000000000c";
 
-    fn event(id: &str) -> CustodyEvent {
+    pub(super) fn event(id: &str) -> CustodyEvent {
         CustodyEvent {
             id: id.to_owned(),
             actor_id: "ana".to_owned(),
@@ -353,7 +362,7 @@ mod tests {
         CaseDb::create(folder, KEY, &case, event)
     }
 
-    fn database() -> (tempfile::TempDir, CaseDb) {
+    pub(super) fn database() -> (tempfile::TempDir, CaseDb) {
         let folder = tempfile::tempdir().unwrap();
         create(folder.path(), &event("1"), &["ana", "rui"]).unwrap();
         let db = CaseDb::open(folder.path(), CASE, KEY).unwrap();

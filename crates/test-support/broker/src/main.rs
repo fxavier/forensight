@@ -1,6 +1,6 @@
 //! O broker do produto com um keystore falso, em ficheiros. **Só para testes, nunca distribuído.**
 //!
-//! Uso: `test-broker broker`, com a pasta em `FORENSIGHT_TEST_KEYSTORE`; sem ela, a pasta é
+//! Uso: `test-broker broker <pasta de dados>`, com a pasta em `FORENSIGHT_TEST_KEYSTORE`; sem ela, a pasta é
 //! `keystore`, ao lado do executável. Cada segredo é um ficheiro com o seu nome. Enquanto a pasta não existir, ou tiver um ficheiro `unavailable`, o keystore está
 //! indisponível.
 
@@ -9,7 +9,7 @@
 use std::{
     env, fs,
     io::{self, ErrorKind, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -60,9 +60,14 @@ fn main() -> ExitCode {
         .map(PathBuf::from)
         .or_else(|| Some(env::current_exe().ok()?.with_file_name("keystore")));
     match (arguments.as_slice(), folder) {
-        ([mode], Some(folder)) if mode == "broker" => forensight_runtime::run(FileKeyStore(folder)),
+        ([mode, data], Some(folder)) if mode == "broker" => {
+            forensight_runtime::run(FileKeyStore(folder), Path::new(data))
+        }
+        ([mode], _) if mode == "acquire" => forensight_runtime::acquire(),
         _ => {
-            eprintln!("usage: FORENSIGHT_TEST_KEYSTORE=<folder> test-broker broker");
+            eprintln!(
+                "usage: FORENSIGHT_TEST_KEYSTORE=<folder> test-broker broker <data folder> | acquire"
+            );
             ExitCode::from(2)
         }
     }

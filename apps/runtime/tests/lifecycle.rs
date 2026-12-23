@@ -24,7 +24,12 @@ const ID: &str = "0194f2c0-7a8a-7b00-a000-000000000001";
 const WAIT: Duration = Duration::from_secs(30);
 
 fn start() -> Broker {
-    Broker::start(PathBuf::from(RUNTIME), Timeouts::default()).unwrap()
+    Broker::start(
+        PathBuf::from(RUNTIME),
+        &env::temp_dir(),
+        Timeouts::default(),
+    )
+    .unwrap()
 }
 
 fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
@@ -152,7 +157,7 @@ fn a_broker_that_keeps_dying_is_reported_as_unavailable() {
     } else {
         PathBuf::from("/usr/bin/false")
     };
-    let broker = Broker::start(program, Timeouts::default()).unwrap();
+    let broker = Broker::start(program, &env::temp_dir(), Timeouts::default()).unwrap();
     wait_until("unavailable", || broker.state() == BrokerState::Unavailable);
     let closing = Instant::now();
     drop(broker);
@@ -170,7 +175,7 @@ fn a_frozen_broker_is_replaced() {
         heartbeat: Duration::from_secs(10),
         ..Timeouts::default()
     };
-    let broker = Broker::start(PathBuf::from(RUNTIME), timeouts).unwrap();
+    let broker = Broker::start(PathBuf::from(RUNTIME), &env::temp_dir(), timeouts).unwrap();
     let first = active_pid(&broker);
     // Mais do que o prazo: os sinais de vida mantêm-no.
     thread::sleep(Duration::from_secs(12));
@@ -219,6 +224,7 @@ fn no_process_listens_on_a_tcp_port() {
 fn raw_broker() -> Child {
     Command::new(RUNTIME)
         .arg("broker")
+        .arg(env::temp_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -349,7 +355,13 @@ fn the_broker_sends_numbered_heartbeats() {
 
 #[test]
 fn the_other_modes_still_fail() {
-    for arguments in [&["acquire"][..], &["parse"], &[], &["broker", "extra"]] {
+    for arguments in [
+        &["acquire", "extra"][..],
+        &["parse"],
+        &[],
+        &["broker"],
+        &["broker", "pasta", "extra"],
+    ] {
         let output = run(RUNTIME, arguments);
         assert_eq!(output.status.code(), Some(2), "{arguments:?}");
         assert!(output.stdout.is_empty(), "{arguments:?}");

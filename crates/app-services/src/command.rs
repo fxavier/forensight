@@ -1,5 +1,8 @@
 //! Comandos da interface, o que devolvem e quando podem correr.
 
+use std::path::PathBuf;
+
+use domain_acquisition::SessionStatus as IngestStatus;
 use domain_cases::CaseStatus;
 use domain_identity::Role;
 use protocol::{ErrorCode, Secret};
@@ -36,6 +39,11 @@ pub enum Command {
     CloseCase(CaseInput),
     ReopenCase(ReopenCaseInput),
     ArchiveCase(CaseInput),
+    /// O caminho vem do diálogo nativo, aberto pelo host, e nunca da interface.
+    SelectImportSource(PathBuf),
+    PrepareImport(PrepareImportInput),
+    StartImport(StartImportInput),
+    ListEvidence(CaseInput),
 }
 
 /// Primeira conta, sempre de administrador.
@@ -167,6 +175,29 @@ pub struct ReopenCaseInput {
     pub reason: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PrepareImportInput {
+    pub case_id: String,
+    /// O que `select_import_source` devolveu.
+    pub selection_id: String,
+    pub source_description: String,
+    /// Texto livre, ou vazio.
+    pub purpose: String,
+    /// Texto livre, ou vazio.
+    pub authorization_reference: String,
+}
+
+/// A confirmação: vale só para o plano com este hash.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct StartImportInput {
+    pub case_id: String,
+    pub plan_hash: String,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionState {
     None,
@@ -208,9 +239,15 @@ impl Command {
             | Self::CloseCase(_)
             | Self::ReopenCase(_)
             | Self::ArchiveCase(_) => only(&[Role::LabManager])?,
-            Self::CreateCase(_) => only(&[Role::Operator, Role::LabManager])?,
+            Self::CreateCase(_)
+            | Self::SelectImportSource(_)
+            | Self::PrepareImport(_)
+            | Self::StartImport(_) => only(&[Role::Operator, Role::LabManager])?,
             // A pertença ao caso é verificada a seguir, pela cópia da chave.
-            Self::GetCase(_) | Self::ListCustody(_) | Self::RestoreCaseMember(_) => only(&[
+            Self::GetCase(_)
+            | Self::ListCustody(_)
+            | Self::ListEvidence(_)
+            | Self::RestoreCaseMember(_) => only(&[
                 Role::Operator,
                 Role::Examiner,
                 Role::LabManager,
@@ -244,6 +281,9 @@ pub enum Reply {
     CaseCreated(CaseCreated),
     Case(CaseView),
     Custody(CustodyView),
+    ImportSource(ImportSource),
+    ImportPlan(ImportPlanView),
+    Evidence(Vec<ImportView>),
     /// Feito, sem mais nada a dizer.
     Done,
 }
@@ -256,6 +296,8 @@ pub struct AppStatus {
     pub broker: BrokerState,
     pub storage: StorageState,
     pub session: Option<SessionStatus>,
+    /// Se há uma importação a correr.
+    pub importing: bool,
 }
 
 /// Estado da `app.db`.
@@ -493,6 +535,98 @@ impl From<domain_custody::BreakKind> for BreakKind {
     }
 }
 
+/// O ficheiro escolhido no diálogo. O caminho só aparece no plano, já guardado do lado de cá.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ImportSource {
+    pub selection_id: String,
+    pub name: String,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub size_bytes: u64,
+}
+
+/// O plano, tal como vai ser confirmado.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ImportPlanView {
+    pub plan_hash: String,
+    pub path: String,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub size_bytes: u64,
+    pub source_description: String,
+    pub purpose: Option<String>,
+    pub authorization_reference: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ImportView {
+    pub session_id: String,
+    pub status: ImportStatus,
+    pub source_description: String,
+    pub purpose: Option<String>,
+    pub authorization_reference: Option<String>,
+    /// Quem confirmou o plano e o executou.
+    pub operator: String,
+    /// RFC 3339, em UTC.
+    pub created_at: String,
+    pub finished_at: Option<String>,
+    pub plan_hash: String,
+    pub items: Vec<ImportItemView>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum ImportStatus {
+    Running,
+    Completed,
+    Partial,
+    Failed,
+    /// Parou a meio: falta apurar o que ficou.
+    Interrupted,
+}
+
+impl From<IngestStatus> for ImportStatus {
+    fn from(status: IngestStatus) -> Self {
+        match status {
+            IngestStatus::Ready | IngestStatus::Running => Self::Running,
+            IngestStatus::Completed => Self::Completed,
+            IngestStatus::Partial => Self::Partial,
+            IngestStatus::Failed => Self::Failed,
+            IngestStatus::Interrupted => Self::Interrupted,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ImportItemView {
+    pub path: String,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub size_bytes: u64,
+    /// Um dos valores de `PLAN_ITEM.outcome` (`docs/04-ERD.md`).
+    pub outcome: String,
+    pub reason_code: Option<String>,
+    pub evidence: Option<EvidenceView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct EvidenceView {
+    pub object_id: String,
+    /// Falhou a verificação: não é evidência selada.
+    pub quarantined: bool,
+    pub sha256: Option<String>,
+    /// RFC 3339, em UTC.
+    pub acquired_at: String,
+}
+
 /// Porque um comando falhou. A interface traduz o código; nunca há texto livre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -568,6 +702,14 @@ pub enum CommandErrorCode {
     CaseNotFound,
     /// A base ou a chave do caso está danificada.
     CaseUnreadable,
+    /// O que se escolheu não é um ficheiro normal, ou não se consegue ler.
+    SourceNotUsable,
+    /// Falta a descrição da origem, ou um texto é grande de mais.
+    InvalidImportDetails,
+    /// O plano já não é o que foi mostrado: tem de ser preparado outra vez.
+    PlanChanged,
+    /// Já há uma importação a correr.
+    ImportRunning,
     BrokerUnavailable,
     KeyUnavailable,
     AppInUse,

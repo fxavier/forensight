@@ -4,15 +4,16 @@
 // Sem consola em Windows; em debug fica, para ver os erros.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::{env, io, path::PathBuf};
+use std::{env, io, path::PathBuf, sync::mpsc};
 
 use app_services::{
-    BootstrapInput, Broker, CaseInput, Command, CommandError, CreateCaseInput, CreateUserInput,
-    Dispatcher, LoginInput, ReauthenticateInput, ReopenCaseInput, Reply, RestoreCaseMemberInput,
-    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, TestRecoveryKeyInput, Timeouts,
-    UserInput, VerifyUserKeyInput,
+    BootstrapInput, Broker, CaseInput, Command, CommandError, CommandErrorCode, CreateCaseInput,
+    CreateUserInput, Dispatcher, LoginInput, PrepareImportInput, ReauthenticateInput,
+    ReopenCaseInput, Reply, RestoreCaseMemberInput, SetCaseMemberInput, SetPasswordInput,
+    SetUserRoleInput, StartImportInput, TestRecoveryKeyInput, Timeouts, UserInput,
+    VerifyUserKeyInput,
 };
-use tauri::{Manager, RunEvent, State};
+use tauri::{Manager, RunEvent, State, WebviewWindow};
 
 type Answer = Result<Reply, CommandError>;
 
@@ -143,6 +144,43 @@ fn restore_case_member(dispatcher: State<'_, Dispatcher>, input: RestoreCaseMemb
     dispatcher.dispatch(Command::RestoreCaseMember(input))
 }
 
+/// Abre o diálogo do sistema. `null` se a pessoa desistir. A interface nunca indica o caminho.
+#[tauri::command]
+async fn select_import_source(
+    window: WebviewWindow,
+    dispatcher: State<'_, Dispatcher>,
+) -> Result<Option<Reply>, CommandError> {
+    let (sender, dialog) = mpsc::channel();
+    let parent = window.clone();
+    // Em macOS o diálogo tem de nascer na thread que desenha a janela; a espera faz-se fora dela.
+    let opened = window.run_on_main_thread(move || {
+        let dialog = rfd::AsyncFileDialog::new().set_parent(&parent);
+        let _ = sender.send(dialog.pick_file());
+    });
+    let dialog = opened.ok().and_then(|()| dialog.recv().ok());
+    let Some(file) = dialog.ok_or(CommandErrorCode::InternalError)?.await else {
+        return Ok(None);
+    };
+    let path = file.path().to_owned();
+    let chosen = dispatcher.dispatch(Command::SelectImportSource(path));
+    chosen.map(Some)
+}
+
+#[tauri::command(async)]
+fn prepare_import(dispatcher: State<'_, Dispatcher>, input: PrepareImportInput) -> Answer {
+    dispatcher.dispatch(Command::PrepareImport(input))
+}
+
+#[tauri::command(async)]
+fn start_import(dispatcher: State<'_, Dispatcher>, input: StartImportInput) -> Answer {
+    dispatcher.dispatch(Command::StartImport(input))
+}
+
+#[tauri::command(async)]
+fn list_evidence(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
+    dispatcher.dispatch(Command::ListEvidence(input))
+}
+
 /// O broker está na pasta da aplicação. A DF-001.2 passa a confirmá-lo contra o manifesto assinado.
 fn runtime_path() -> io::Result<PathBuf> {
     let name = format!("forensight-runtime{}", env::consts::EXE_SUFFIX);
@@ -180,12 +218,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             reopen_case,
             archive_case,
             reset_user,
-            restore_case_member
+            restore_case_member,
+            select_import_source,
+            prepare_import,
+            start_import,
+            list_evidence
         ])
         .build(context())?;
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
     let folder = app.path().app_local_data_dir()?;
-    let broker = Broker::start(runtime_path()?, Timeouts::default())?;
+    let broker = Broker::start(runtime_path()?, &folder, Timeouts::default())?;
     app.manage(Dispatcher::new(broker, folder)?);
     app.run(|app, event| {
         // O Tauri termina o processo sem largar o estado: um broker preso ficaria órfão.
@@ -250,7 +292,11 @@ mod tests {
                 "allow-reopen-case",
                 "allow-archive-case",
                 "allow-reset-user",
-                "allow-restore-case-member"
+                "allow-restore-case-member",
+                "allow-select-import-source",
+                "allow-prepare-import",
+                "allow-start-import",
+                "allow-list-evidence"
             ]
         );
         assert_eq!(capability.windows, ["main"]);

@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::{env, process::ExitCode};
+use std::{env, path::Path, process::ExitCode};
 
 use platform_keystore::NativeKeyStore;
 
@@ -12,16 +12,17 @@ const KEYSTORE_SERVICE: &str = "mz.forensight.desktop";
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
     match arguments.as_slice() {
-        [mode] if mode == "broker" => {
-            forensight_runtime::run(NativeKeyStore::new(KEYSTORE_SERVICE))
+        [mode, folder] if mode == "broker" => {
+            forensight_runtime::run(NativeKeyStore::new(KEYSTORE_SERVICE), Path::new(folder))
         }
+        [mode] if mode == "acquire" => forensight_runtime::acquire(),
         // Falha sempre: sucesso sem trabalho feito seria um falso positivo.
-        [mode] if mode == "acquire" || mode == "parse" => {
+        [mode] if mode == "parse" => {
             eprintln!("forensight-runtime: modo ainda não implementado");
             ExitCode::from(2)
         }
         _ => {
-            eprintln!("uso: forensight-runtime broker | acquire | parse");
+            eprintln!("uso: forensight-runtime broker <pasta de dados> | acquire | parse");
             ExitCode::from(2)
         }
     }

@@ -41,11 +41,11 @@ struct Founder<'a> {
 }
 
 /// Um caso aberto por um dos seus membros.
-struct OpenCase {
-    file: CaseDb,
+pub(super) struct OpenCase {
+    pub(super) file: CaseDb,
     info: CaseInfo,
     members: Vec<String>,
-    copy: CaseCopy,
+    pub(super) copy: CaseCopy,
 }
 
 impl Core {
@@ -276,7 +276,11 @@ impl Core {
     }
 
     /// Abre um caso do dono da sessão. Um caso alheio e um que não existe dão a mesma resposta.
-    fn open_case(&self, db: &mut AppDb, case_id: &str) -> Result<OpenCase, CommandError> {
+    pub(super) fn open_case(
+        &self,
+        db: &mut AppDb,
+        case_id: &str,
+    ) -> Result<OpenCase, CommandError> {
         let copies = self.own_copies(db)?;
         let copy = copies.into_iter().find(|copy| copy.case.id == case_id);
         self.open_copy(db, copy.ok_or(CommandErrorCode::CaseNotFound)?)
@@ -571,7 +575,7 @@ fn members_error(error: MembersError) -> CommandErrorCode {
     }
 }
 
-fn change_error(error: StorageError) -> CommandError {
+pub(super) fn change_error(error: StorageError) -> CommandError {
     match error {
         StorageError::Conflict => CommandErrorCode::CaseChanged.into(),
         error => case_error(error),
@@ -623,18 +627,23 @@ fn custody_event(actor: &UserRecord, event: &AuditEvent, detail: Value) -> Custo
     }
 }
 
-/// O que se mostra do conteúdo de um evento: o motivo, ou a pessoa a que diz respeito.
+/// O que se mostra do conteúdo de um evento: o motivo, a pessoa a que diz respeito, a origem de uma
+/// importação ou o hash de um objeto.
 fn subject(detail: &Value) -> Option<String> {
     let text = |name: &str| detail.get(name).and_then(Value::as_str);
     let person = || Some(format!("{} ({})", text("displayName")?, text("username")?));
-    text("reason").map(str::to_owned).or_else(person)
+    ["reason", "sourceDescription", "sha256", "reasonCode"]
+        .into_iter()
+        .find_map(text)
+        .map(str::to_owned)
+        .or_else(person)
 }
 
 fn verified_key(user: &UserRecord) -> Option<&StoredPublicKey> {
     user.key.as_ref().filter(|key| key.verification.is_some())
 }
 
-fn person(user: &UserRecord) -> String {
+pub(super) fn person(user: &UserRecord) -> String {
     format!("{} ({})", user.display_name, user.username)
 }
 

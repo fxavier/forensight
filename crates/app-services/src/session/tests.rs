@@ -2,23 +2,25 @@ use std::{sync::mpsc, thread};
 
 use protocol::{
     CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN, CaseKeyRecipient, CheckPasswordRequest,
-    CheckRecoveryKeyRequest, CreateCaseKeyRequest, CreateCaseKeyResponse, CreateKeyRequest,
-    CreateRecoveryKeyResponse, ErrorCode, GrantCaseRequest, GrantCaseResponse,
-    IssuePasswordRequest, IssuePasswordResponse, OpenCaseRequest, OpenCaseResponse, Payload,
-    RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, STORAGE_UNLOCK, StorageUnlockRequest,
-    StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey,
-    VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
+    CheckRecoveryKeyRequest, CommitObjectRequest, CreateCaseKeyRequest, CreateCaseKeyResponse,
+    CreateKeyRequest, CreateRecoveryKeyResponse, ErrorCode, GrantCaseRequest, GrantCaseResponse,
+    INGEST_START, IssuePasswordRequest, IssuePasswordResponse, OBJECT_COMMIT, OpenCaseRequest,
+    OpenCaseResponse, Payload, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, STORAGE_UNLOCK,
+    StartIngestRequest, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
+    USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK,
+    VaultUnlockRequest, from_payload, to_payload,
 };
 use tempfile::TempDir;
 use time::OffsetDateTime;
 
 use super::*;
 use crate::command::{
-    CaseCreated, CaseInput, CreateCaseInput, ReopenCaseInput, RestoreCaseMemberInput,
-    SetCaseMemberInput,
+    CaseCreated, CaseInput, CreateCaseInput, PrepareImportInput, ReopenCaseInput,
+    RestoreCaseMemberInput, SetCaseMemberInput, StartImportInput,
 };
 
 mod cases;
+mod imports;
 
 const PASSWORD: &str = "uma frase bem comprida";
 const DATABASE_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -49,6 +51,8 @@ struct FakeBroker {
     /// Responde com uma cópia a menos do que as pedidas.
     loses_a_copy: bool,
     vault_open: Option<Id>,
+    ingests: Vec<StartIngestRequest>,
+    committed: Vec<Id>,
     /// Falha de todos os pedidos deste tipo.
     failure: Option<(&'static str, RequestError)>,
     /// Corre durante cada pedido, com o broker ocupado.
@@ -230,6 +234,16 @@ impl Channel for Mutex<FakeBroker> {
                 };
                 fake.cases.push(copy);
                 Ok(to_payload(&GrantCaseResponse { wrapped_key }).unwrap())
+            }
+            INGEST_START => {
+                let request: StartIngestRequest = from_payload(payload).unwrap();
+                fake.ingests.push(request);
+                Ok(Payload::new())
+            }
+            OBJECT_COMMIT => {
+                let request: CommitObjectRequest = from_payload(payload).unwrap();
+                fake.committed.push(request.object_id);
+                Ok(Payload::new())
             }
             VAULT_LOCK => {
                 assert!(payload.is_empty());
@@ -565,7 +579,20 @@ fn every_command() -> Vec<Command> {
         Command::ReopenCase(_) => Some(Command::ArchiveCase(case("x"))),
         Command::ArchiveCase(_) => Some(reset("x")),
         Command::ResetUser(_) => Some(restore("x", "x")),
-        Command::RestoreCaseMember(_) => None,
+        Command::RestoreCaseMember(_) => Some(Command::SelectImportSource("x".into())),
+        Command::SelectImportSource(_) => Some(Command::PrepareImport(PrepareImportInput {
+            case_id: "x".to_owned(),
+            selection_id: "x".to_owned(),
+            source_description: "x".to_owned(),
+            purpose: String::new(),
+            authorization_reference: String::new(),
+        })),
+        Command::PrepareImport(_) => Some(Command::StartImport(StartImportInput {
+            case_id: "x".to_owned(),
+            plan_hash: "x".to_owned(),
+        })),
+        Command::StartImport(_) => Some(Command::ListEvidence(case("x"))),
+        Command::ListEvidence(_) => None,
     };
     let mut commands = vec![Command::GetAppStatus];
     while let Some(next) = after(commands.last().unwrap()) {
@@ -605,7 +632,8 @@ fn each_state_only_runs_its_commands() {
     // Pela ordem: get_app_status, bootstrap, login, logout, lock, reauthenticate, set_password,
     // list_users, create_user, set_user_role, disable_user, verify_user_key, get_recovery_key,
     // create_recovery_key, test_recovery_key, list_cases, create_case, get_case, list_custody,
-    // set_case_member, close_case, reopen_case, archive_case, reset_user, restore_case_member.
+    // set_case_member, close_case, reopen_case, archive_case, reset_user, restore_case_member,
+    // select_import_source, prepare_import, start_import, list_evidence.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
     assert_eq!(
@@ -635,6 +663,10 @@ fn each_state_only_runs_its_commands() {
             no,
             no,
             no,
+            no,
+            no,
+            no,
+            no,
             no
         ]
     );
@@ -643,7 +675,7 @@ fn each_state_only_runs_its_commands() {
         run(locked),
         [
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no
+            no, no, no, no, no, no, no, no, no
         ]
     );
     let no = Some(SessionActive);
@@ -654,7 +686,8 @@ fn each_state_only_runs_its_commands() {
         run(App::logged_in),
         [
             None, no, no, None, None, None, no, None, None, missing, missing, unknown, None, never,
-            never, None, never, never, never, never, never, never, never, missing, never
+            never, None, never, never, never, never, never, never, never, missing, never, never,
+            never, never, never
         ]
     );
     let own = Some(VerifierNotAllowed);
@@ -663,7 +696,8 @@ fn each_state_only_runs_its_commands() {
         run(examiner),
         [
             None, no, no, None, None, None, no, None, never, never, never, own, None, never, never,
-            None, never, absent, absent, never, never, never, never, never, absent
+            None, never, absent, absent, never, never, never, never, never, absent, never, never,
+            never, absent
         ]
     );
     let manager = || {
@@ -675,8 +709,27 @@ fn each_state_only_runs_its_commands() {
     assert_eq!(
         run(manager)[8..],
         [
-            never, never, never, own, None, unverified, unverified, None, unverified, absent,
-            absent, absent, absent, absent, absent, never, absent
+            never,
+            never,
+            never,
+            own,
+            None,
+            unverified,
+            unverified,
+            None,
+            unverified,
+            absent,
+            absent,
+            absent,
+            absent,
+            absent,
+            absent,
+            never,
+            absent,
+            Some(CommandErrorCode::SourceNotUsable),
+            Some(CommandErrorCode::PlanChanged),
+            absent,
+            absent
         ]
     );
     let no = Some(PasswordRequired);
@@ -684,7 +737,7 @@ fn each_state_only_runs_its_commands() {
         run(temporary),
         [
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no
+            no, no, no, no, no, no, no, no, no
         ]
     );
 }

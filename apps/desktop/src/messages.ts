@@ -77,7 +77,7 @@ const errors: Record<
   INVALID_REASON:
     "Escreva o motivo, com 500 caracteres no máximo. Se colou o texto de outro programa, pode ter caracteres invisíveis: escreva-o à mão.",
   LAST_MANAGER:
-    "Nenhum outro responsável de laboratório consegue abrir pelo menos um dos casos desta pessoa. Mude primeiro para esse perfil outro membro do caso. Se esta pessoa ainda abrir o caso, também pode incluir outro responsável.",
+    "Nenhum outro responsável de laboratório consegue abrir pelo menos um dos casos desta pessoa. Mude primeiro para esse perfil outro membro que consiga abrir o caso. Se esta pessoa ainda abrir o caso, também pode incluir outro responsável.",
   MEMBER_OF_CASES:
     "Esta pessoa é membro de casos, e um administrador não os pode abrir. Um responsável tem primeiro de a retirar deles. Em alternativa, crie-lhe outra conta.",
   CASE_NOT_FOUND:
@@ -328,18 +328,18 @@ export const messages = {
     disabled: "Desativada",
     changeRole: "Mudar perfil",
     changeRoleHint:
-      "Um administrador com a chave verificada não pode mudar de perfil, a não ser que outro administrador lhe reponha a conta.",
+      "Um administrador com a chave verificada não pode mudar de perfil, a não ser que outro administrador lhe reponha a conta, e antes de a chave nova ser verificada.",
     disable: "Desativar",
     confirmDisable: "Confirmar desativação",
     withoutManagerSeen: "Já anotei estes casos",
     withoutManager: (numbers: string[]) =>
       `A conta foi desativada. Sem responsável de laboratório que os consiga abrir: ${numbers.join(", ")}. Até outro membro de cada um destes casos ter esse perfil, ou um responsável recuperar o acesso, ninguém pode mudar os membros nem o estado.`,
     oneAdministrator:
-      "Só há um administrador com chave. Se perder a palavra-passe, ninguém lha pode repor: crie outra conta de administrador, para outra pessoa.",
+      "Só há um administrador com chave. Se perder a palavra-passe, ninguém lha pode repor: crie outra conta de administrador, para outra pessoa. Se já a criou, falta essa pessoa entrar e definir a palavra-passe.",
     reset: "Repor palavra-passe",
     confirmReset: "Confirmar reposição",
     resetHint:
-      "Só para quem a perdeu. A palavra-passe atual deixa de servir e a pessoa perde o acesso a todos os seus casos. Para o recuperar, define uma nova, outra pessoa verifica-lhe a chave, e um membro de cada caso restaura-lhe o acesso. Se mais nenhum membro conseguir abrir um caso, ninguém o restaura: não reponha as duas pessoas do mesmo caso ao mesmo tempo.",
+      "Só para quem a perdeu. A palavra-passe atual deixa de servir e a pessoa perde o acesso a todos os seus casos. Para o recuperar, define uma nova, outra pessoa verifica-lhe a chave, e um membro de cada caso restaura-lhe o acesso. Se mais nenhum membro conseguir abrir um caso, ninguém o restaura: não reponha ao mesmo tempo todos os membros que ainda abrem o mesmo caso.",
     cancel: "Cancelar",
     create: "Criar conta",
     created: (name: string) => `Palavra-passe temporária de ${name}`,

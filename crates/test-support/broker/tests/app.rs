@@ -57,7 +57,7 @@ impl Machine {
 
     /// Abre a aplicação e espera pelo estado da base.
     fn open(&self, expected: StorageState) -> Dispatcher {
-        let broker = Broker::start(self.program(), Timeouts::default()).unwrap();
+        let broker = Broker::start(self.program(), &self.data(), Timeouts::default()).unwrap();
         let app = Dispatcher::new(broker, self.data()).unwrap();
         wait_until("storage state", || status(&app).storage == expected);
         app

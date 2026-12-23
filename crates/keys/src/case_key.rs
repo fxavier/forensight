@@ -13,6 +13,7 @@ use crate::{
 
 const WRAP: &str = "forensight/case-key/wrap/v1";
 const DATABASE: &str = "forensight/case-key/database/v1";
+const VAULT: &str = "forensight/case-key/vault/v1";
 
 /// A que se refere uma cópia. Uma cópia não abre com outro caso, outra versão ou outro dono.
 /// Os identificadores são UUID.
@@ -79,12 +80,21 @@ impl CaseKey {
     /// # Errors
     /// Se a biblioteca falhar.
     pub fn database_key(&self, case_id: &str) -> Result<Zeroizing<[u8; 32]>, KeyError> {
+        self.derive(DATABASE, case_id)
+    }
+
+    /// Chave de onde saem as dos objetos do cofre. Nunca sai do broker.
+    ///
+    /// # Errors
+    /// Se a biblioteca falhar.
+    pub fn vault_key(&self, case_id: &str) -> Result<Zeroizing<[u8; 32]>, KeyError> {
+        self.derive(VAULT, case_id)
+    }
+
+    fn derive(&self, label: &str, case_id: &str) -> Result<Zeroizing<[u8; 32]>, KeyError> {
         let mut key = Zeroizing::new([0; 32]);
         Hkdf::<Sha256>::new(None, self.0.as_slice())
-            .expand(
-                format!("{DATABASE}\0{case_id}").as_bytes(),
-                key.as_mut_slice(),
-            )
+            .expand(format!("{label}\0{case_id}").as_bytes(), key.as_mut_slice())
             .map_err(|_| KeyError::Internal)?;
         Ok(key)
     }
@@ -157,9 +167,9 @@ mod tests {
         assert_eq!(format!("{one:?}"), "CaseKey(…)");
     }
 
-    /// Uma base criada hoje tem de abrir em qualquer versão futura.
+    /// Uma base ou um cofre criado hoje tem de abrir em qualquer versão futura.
     #[test]
-    fn the_database_key_is_fixed_and_belongs_to_the_case() {
+    fn the_derived_keys_are_fixed_and_belong_to_the_case() {
         let key = CaseKey(Zeroizing::new([7; 32]));
         let database = key.database_key("caso").unwrap();
         assert_eq!(
@@ -168,5 +178,11 @@ mod tests {
         );
         assert_ne!(database, key.database_key("outro").unwrap());
         assert_ne!(database, key.0);
+        let vault = key.vault_key("caso").unwrap();
+        assert_eq!(
+            hex::encode(vault.as_slice()),
+            "9c36760c8c87e4551fdd72ffd66bfe217f122cd31c0dbaf70f55405bf740c2ac"
+        );
+        assert_ne!(vault, key.vault_key("outro").unwrap());
     }
 }

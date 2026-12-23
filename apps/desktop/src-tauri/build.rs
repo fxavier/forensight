@@ -28,6 +28,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "archive_case",
         "reset_user",
         "restore_case_member",
+        "select_import_source",
+        "prepare_import",
+        "start_import",
+        "list_evidence",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())

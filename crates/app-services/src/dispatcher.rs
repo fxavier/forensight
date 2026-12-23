@@ -54,6 +54,23 @@ impl Dispatcher {
                 .upgrade()
                 .is_some_and(|core| core.broker_lost(detail))
         });
+        // Numa thread própria: registar um resultado espera pelo comando em curso, e esse pode
+        // estar à espera de uma resposta do broker. Acaba quando o broker for largado.
+        let events = broker.events();
+        let (listener, receiver) = (Arc::downgrade(&core), Arc::downgrade(&broker));
+        thread::Builder::new()
+            .name("broker-events".to_owned())
+            .spawn(move || {
+                for (pid, event) in events {
+                    let (Some(core), Some(broker)) = (listener.upgrade(), receiver.upgrade())
+                    else {
+                        return;
+                    };
+                    let (correlation, sequence) = (event.correlation_id, event.sequence);
+                    core.ingest_event(event);
+                    broker.acknowledge(pid, correlation, sequence);
+                }
+            })?;
         let (stop, stopped) = mpsc::channel();
         let timer = {
             let core = Arc::clone(&core);
@@ -126,11 +143,13 @@ mod tests {
         command::{
             AppStatus, BootstrapInput, BreakKind, CaseCreated, CaseHeader, CaseInput, CaseMember,
             CaseSummary, CaseView, CommandError, CommandErrorCode, CreateCaseInput,
-            CreateUserInput, CustodyBreak, CustodyEntry, CustodyView, KeyStatus, KeyVerification,
-            LoginInput, MemberAccess, PasswordIssued, ReauthenticateInput, RecoveryKeyCreated,
-            RecoveryKeyStatus, ReopenCaseInput, RestoreCaseMemberInput, SessionStatus,
-            SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StorageState,
-            TestRecoveryKeyInput, UserDisabled, UserInput, UserSummary, VerifyUserKeyInput,
+            CreateUserInput, CustodyBreak, CustodyEntry, CustodyView, EvidenceView, ImportItemView,
+            ImportPlanView, ImportSource, ImportStatus, ImportView, KeyStatus, KeyVerification,
+            LoginInput, MemberAccess, PasswordIssued, PrepareImportInput, ReauthenticateInput,
+            RecoveryKeyCreated, RecoveryKeyStatus, ReopenCaseInput, RestoreCaseMemberInput,
+            SessionStatus, SetCaseMemberInput, SetPasswordInput, SetUserRoleInput,
+            StartImportInput, StorageState, TestRecoveryKeyInput, UserDisabled, UserInput,
+            UserSummary, VerifyUserKeyInput,
         },
     };
 
@@ -191,6 +210,14 @@ mod tests {
             ReopenCaseInput::decl(&config),
             RestoreCaseMemberInput::decl(&config),
             UserDisabled::decl(&config),
+            ImportSource::decl(&config),
+            PrepareImportInput::decl(&config),
+            ImportPlanView::decl(&config),
+            StartImportInput::decl(&config),
+            ImportStatus::decl(&config),
+            EvidenceView::decl(&config),
+            ImportItemView::decl(&config),
+            ImportView::decl(&config),
         ];
         let mut generated = "// Gerado a partir de crates/app-services. Não editar.\n".to_owned();
         for declaration in types {

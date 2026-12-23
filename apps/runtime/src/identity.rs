@@ -170,6 +170,18 @@ impl<S: KeyStore> Identities<S> {
         })
     }
 
+    /// Chave do cofre de um caso que o utilizador da sessão consegue abrir.
+    pub(crate) fn vault_key(
+        &self,
+        case_id: Id,
+        version: u32,
+        wrapped: &str,
+    ) -> Result<Secret, ErrorCode> {
+        let case_id = String::from(case_id);
+        let key = self.case_key(&case_id, version, wrapped)?;
+        key.vault_key(&case_id).map_err(code)
+    }
+
     /// A chave de um caso, a partir da cópia do utilizador da sessão.
     fn case_key(&self, case_id: &str, version: u32, wrapped: &str) -> Result<CaseKey, ErrorCode> {
         let unlocked = self.unlocked.as_ref().ok_or(ErrorCode::NotAuthenticated)?;
@@ -277,7 +289,7 @@ fn code(error: KeyError) -> ErrorCode {
     }
 }
 
-fn parse<T: serde::de::DeserializeOwned>(payload: Payload) -> Result<T, ErrorCode> {
+pub(crate) fn parse<T: serde::de::DeserializeOwned>(payload: Payload) -> Result<T, ErrorCode> {
     from_payload(payload).map_err(|_: DecodeError| ErrorCode::ProtocolViolation)
 }
 

@@ -9,6 +9,7 @@ use std::{
     io::{self, BufRead, Write},
     mem,
     num::NonZeroU64,
+    path::Path,
     process::ExitCode,
     sync::{Arc, Mutex, PoisonError},
     thread,
@@ -17,12 +18,17 @@ use std::{
 
 use platform_keystore::KeyStore;
 use protocol::{
-    ErrorCode, Event, EventKind, FramingError, HEARTBEAT, HELLO, HelloRequest, HelloResponse, Id,
-    Lookup, Message, MessageType, Outcome, Payload, ProtocolVersion, Request, Response,
-    ResponseCache, Timestamp, carries_secrets, from_payload, read_line, to_payload, write_message,
+    CommitObjectRequest, ErrorCode, Event, EventKind, FramingError, HEARTBEAT, HELLO, HelloRequest,
+    HelloResponse, INGEST_START, Id, Lookup, Message, MessageType, OBJECT_COMMIT, Outcome, Payload,
+    ProtocolVersion, Request, Response, ResponseCache, StartIngestRequest, Timestamp,
+    carries_secrets, from_payload, read_line, to_payload, write_message,
 };
+use vault::Vault;
 
-use crate::identity::Identities;
+use crate::{
+    identity::{Identities, parse},
+    ingest::Ingests,
+};
 
 /// Intervalo entre sinais de vida (`docs/06-INTEGRATION-CONTRACTS.md`, secção 3).
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
@@ -45,15 +51,17 @@ impl<E: Into<Box<dyn Error + Send + Sync>>> From<E> for Fault {
     }
 }
 
-type Output<W> = Arc<Mutex<W>>;
+pub(crate) type Output<W> = Arc<Mutex<W>>;
 
-/// Atende a aplicação pelo stdin e pelo stdout, com as chaves em `store`.
-pub fn run(store: impl KeyStore) -> ExitCode {
+/// Atende a aplicação pelo stdin e pelo stdout, com as chaves em `store` e os casos em `folder`, a
+/// pasta de dados da aplicação.
+pub fn run(store: impl KeyStore, folder: &Path) -> ExitCode {
     match serve(
         io::stdin().lock(),
         io::stdout(),
         HEARTBEAT_INTERVAL,
         Identities::new(store),
+        Vault::new(folder.join("cases")),
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(fault) => {
@@ -72,12 +80,16 @@ fn serve(
     output: impl Write + Send + 'static,
     heartbeat: Duration,
     mut identities: Identities<impl KeyStore>,
+    vault: Vault,
 ) -> Result<(), Fault> {
     let output = Arc::new(Mutex::new(output));
+    let mut ingests = Ingests::new(Arc::clone(&output), vault);
     let mut responses = ResponseCache::new(REMEMBERED_RESPONSES);
 
-    let Some(request) = next_request(&mut input)? else {
-        return Ok(());
+    let request = match next_message(&mut input)? {
+        None => return Ok(()),
+        Some(Message::Request(request)) => request,
+        Some(_) => return Err("first message is not a request".into()),
     };
     let response = greet(&request)?;
     let refused = matches!(response.outcome, Outcome::Error(_));
@@ -88,17 +100,27 @@ fn serve(
     start_heartbeat(Arc::clone(&output), request.correlation_id, heartbeat)?;
     responses.store(&request, response);
 
-    while let Some(mut request) = next_request(&mut input)? {
+    while let Some(message) = next_message(&mut input)? {
+        let mut request = match message {
+            Message::Request(request) => request,
+            Message::Ack(ack) if ingests.acknowledge(&ack) => continue,
+            _ => return Err("unexpected message".into()),
+        };
         let response = match responses.lookup(&request) {
             Lookup::Repeated(response) => response,
             Lookup::Conflict => request.fail(ErrorCode::ProtocolViolation),
             Lookup::New if carries_secrets(request.message_type.as_str()) => {
                 // Uma repetição volta a ser executada: nem o pedido nem a resposta ficam guardados.
                 let payload = mem::take(&mut request.payload);
-                answer(&mut identities, &request, payload)
+                answer(&mut identities, &mut ingests, &request, payload)
             }
             Lookup::New => {
-                let response = answer(&mut identities, &request, request.payload.clone());
+                let response = answer(
+                    &mut identities,
+                    &mut ingests,
+                    &request,
+                    request.payload.clone(),
+                );
                 responses.store(&request, response.clone());
                 response
             }
@@ -110,24 +132,44 @@ fn serve(
 
 fn answer(
     identities: &mut Identities<impl KeyStore>,
+    ingests: &mut Ingests<impl Write + Send + 'static>,
     request: &Request,
     payload: Payload,
 ) -> Response {
-    match identities.answer(request.message_type.as_str(), payload) {
+    let answer = match request.message_type.as_str() {
+        INGEST_START => start_ingest(identities, ingests, request.correlation_id, payload),
+        OBJECT_COMMIT => parse(payload)
+            .and_then(|CommitObjectRequest { case_id, object_id }| {
+                ingests.commit(case_id, object_id)
+            })
+            .map(|()| Payload::new()),
+        other => identities.answer(other, payload),
+    };
+    match answer {
         Ok(payload) => request.respond(Outcome::Payload(payload)),
         Err(code) => request.fail(code),
     }
 }
 
-fn next_request(input: &mut impl BufRead) -> Result<Option<Request>, Fault> {
+fn start_ingest(
+    identities: &Identities<impl KeyStore>,
+    ingests: &mut Ingests<impl Write + Send + 'static>,
+    correlation_id: Id,
+    payload: Payload,
+) -> Result<Payload, ErrorCode> {
+    let request: StartIngestRequest = parse(payload)?;
+    let plan = ingests.check(&request)?;
+    // Só quem abre o caso pode selar nele. A autorização só se gasta depois disso.
+    let key = identities.vault_key(plan.case_id, request.case_key_version, &request.wrapped_key)?;
+    ingests.start(correlation_id, request.grant.grant_id, plan, key)?;
+    Ok(Payload::new())
+}
+
+fn next_message(input: &mut impl BufRead) -> Result<Option<Message>, Fault> {
     let Some(line) = read_line(input)? else {
         return Ok(None);
     };
-    match Message::decode(&line)? {
-        Message::Request(request) => Ok(Some(request)),
-        // Sem eventos enviados que peçam confirmação, um `ack` também é uma violação.
-        _ => Err("unexpected message kind".into()),
-    }
+    Ok(Some(Message::decode(&line)?))
 }
 
 fn greet(request: &Request) -> Result<Response, Fault> {
@@ -146,7 +188,10 @@ fn greet(request: &Request) -> Result<Response, Fault> {
     Ok(request.respond(Outcome::Payload(answer)))
 }
 
-fn send(output: &Output<impl Write>, message: &impl serde::Serialize) -> Result<(), FramingError> {
+pub(crate) fn send(
+    output: &Output<impl Write>,
+    message: &impl serde::Serialize,
+) -> Result<(), FramingError> {
     let mut output = output.lock().unwrap_or_else(PoisonError::into_inner);
     write_message(&mut *output, message)
 }

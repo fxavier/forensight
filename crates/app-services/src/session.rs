@@ -77,9 +77,17 @@ mod action {
     pub const CASE_ARCHIVED: &str = "CASE_ARCHIVED";
     /// Só na auditoria: a `app.db` foi acertada pelo que está no caso, depois de uma interrupção.
     pub const CASE_RECONCILED: &str = "CASE_RECONCILED";
+    /// Os seguintes, só na custódia.
+    pub const IMPORT_CONFIRMED: &str = "IMPORT_CONFIRMED";
+    pub const IMPORT_STARTED: &str = "IMPORT_STARTED";
+    pub const EVIDENCE_SEALED: &str = "EVIDENCE_SEALED";
+    pub const IMPORT_ITEM_FAILED: &str = "IMPORT_ITEM_FAILED";
+    pub const IMPORT_FINISHED: &str = "IMPORT_FINISHED";
+    pub const IMPORT_INTERRUPTED: &str = "IMPORT_INTERRUPTED";
 }
 
 mod cases;
+mod imports;
 
 /// Para que se está a confirmar uma palavra-passe. Decide o que fica na auditoria se falhar.
 #[derive(Clone, Copy)]
@@ -136,6 +144,7 @@ impl Issued {
 struct View {
     storage: StorageState,
     session: Option<Session>,
+    importing: bool,
 }
 
 impl Access {
@@ -175,6 +184,9 @@ struct Work {
     deadlines: HashMap<String, i64>,
     /// Próxima procura de palavras-passe temporárias fora de prazo, no relógio que não recua.
     next_expiry_check: Duration,
+    selection: Option<imports::Selection>,
+    draft: Option<imports::Draft>,
+    running: Option<imports::Running>,
 }
 
 pub(crate) struct Core {
@@ -208,10 +220,14 @@ impl Core {
                 hasher: RandomState::new(),
                 deadlines: HashMap::new(),
                 next_expiry_check: Duration::ZERO,
+                selection: None,
+                draft: None,
+                running: None,
             }),
             view: Mutex::new(View {
                 storage: StorageState::Starting,
                 session: None,
+                importing: false,
             }),
         }
     }
@@ -275,6 +291,17 @@ impl Core {
                 let reason = reason(&input.reason).ok_or(CommandErrorCode::InvalidReason)?;
                 self.set_case_status(&mut work, &input.case_id, CaseStatus::Open, Some(&reason))?;
             }
+            Command::SelectImportSource(path) => {
+                let source = self.select_import_source(&mut work, &path)?;
+                return Ok(Reply::ImportSource(source));
+            }
+            Command::PrepareImport(input) => {
+                return Ok(Reply::ImportPlan(self.prepare_import(&mut work, &input)?));
+            }
+            Command::StartImport(input) => self.start_import(&mut work, &input)?,
+            Command::ListEvidence(input) => {
+                return Ok(Reply::Evidence(self.evidence(&mut work, &input.case_id)?));
+            }
             Command::ListCustody(input) => {
                 return Ok(Reply::Custody(self.custody(&mut work, &input.case_id)?));
             }
@@ -315,6 +342,7 @@ impl Core {
     pub fn broker_lost(&self, detail: &str) -> bool {
         let mut work = lock(&self.work);
         let locked = self.mark_locked();
+        self.interrupt_import(&mut work);
         self.audit_broker_lost(&mut work, locked.as_deref(), detail)
             .is_ok()
     }
@@ -323,6 +351,7 @@ impl Core {
     /// como quando o processo é morto.
     pub fn close(&self) {
         let mut work = lock(&self.work);
+        self.interrupt_import(&mut work);
         if let Err(error) = self.end_session(&mut work, "APP_CLOSED") {
             report("close not audited", &error);
         }
@@ -352,6 +381,7 @@ impl Core {
             version: env!("CARGO_PKG_VERSION"),
             broker: self.broker.state(),
             storage: view.storage,
+            importing: view.importing,
             session: view.session.as_ref().map(|session| SessionStatus {
                 display_name: session.display_name.clone(),
                 role: session.role,

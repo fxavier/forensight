@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "A janela principal só pode ler o estado da aplicação e gerir a sessão, as contas, a chave de recuperação e os casos.",
+  "description": "A janela principal só pode ler o estado da aplicação e gerir a sessão, as contas, a chave de recuperação, os casos e as importações.",
   "windows": ["main"],
   "permissions": [
     "allow-get-app-status",
@@ -28,6 +28,10 @@
     "allow-reopen-case",
     "allow-archive-case",
     "allow-reset-user",
-    "allow-restore-case-member"
+    "allow-restore-case-member",
+    "allow-select-import-source",
+    "allow-prepare-import",
+    "allow-start-import",
+    "allow-list-evidence"
   ]
 }
