@@ -20,7 +20,7 @@
 |---|---|---|---|
 | Windows 10/11 | x64 | Build + full tests | 0.1 |
 | Linux | x86_64 | Build + full tests | 0.4 |
-| macOS | arm64, x64 | Build + tests without USB | 0.4 |
+| macOS | arm64, x64 | Build only, on the main branch or on demand | 0.4 |
 
 Wine results do not count as Windows certification. Windows 10 is supported only while the client keeps it under a security update programme.
 
