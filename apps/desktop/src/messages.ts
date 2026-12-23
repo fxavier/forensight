@@ -45,7 +45,7 @@ const errors: Record<
   ACCOUNT_CHANGED:
     "Esta conta está desativada ou mudou entretanto. Atualize a lista e tente de novo.",
   VERIFIER_NOT_ALLOWED:
-    "Esta pessoa não pode verificar a chave: é o próprio dono, participou na criação da conta, ou ainda não tem a própria chave verificada. Peça a uma pessoa com a chave verificada. Numa instalação nova, em que ninguém a tem, serve qualquer pessoa que não tenha criado esta conta nem a de quem a criou.",
+    "Esta pessoa não pode verificar a chave: é o próprio dono, participou na criação da conta, ou ainda não tem a própria chave verificada. Peça a uma pessoa com a chave verificada. Se ninguém nessas condições a puder verificar, como numa instalação nova, serve qualquer pessoa que não tenha participado na criação da conta.",
   KEY_ALREADY_VERIFIED: "Esta chave já está verificada.",
   BROKER_UNAVAILABLE:
     "O serviço de evidência não respondeu. Aguarde uns segundos e tente de novo.",

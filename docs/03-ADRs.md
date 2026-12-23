@@ -284,7 +284,7 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 
 **Consequências.**
 - A ordem importa: nas instalações novas, o responsável de laboratório e outra pessoa devem verificar-se logo um ao outro, e confirmar os nomes na lista.
-- A primeira conta está na cadeia de todas as outras e por isso não verifica nenhuma.
+- A primeira conta está na cadeia de todas as outras e por isso não verifica nenhuma. Numa equipa pequena, deve ser ela a criar todas as contas: se a segunda pessoa criar a da terceira, só uma quarta a pode verificar.
 - Se a única pessoa verificada que pode verificar uma chave estiver ausente, espera-se por ela ou desativa-se a sua conta, o que hoje não se pode desfazer.
 - A reposição de contas (ADR-021) revoga a chave e muda quem emitiu a conta. Quando for construída, tem de decidir o que isso faz à cadeia e à exceção.
-- A regra é mais restritiva do que o ADR-021 e não o contradiz. O código já a aplica; se for recusada, retira-se uma condição de `verify_key`.
+- A regra é mais restritiva do que o ADR-021 e não o contradiz. O código já a aplica; se for recusada, retiram-se duas condições de `verify_key`: a da cadeia e a do verificador verificado.
