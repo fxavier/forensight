@@ -16,12 +16,24 @@ pub const VAULT_UNLOCK: &str = "vault.unlock";
 /// Descarta as chaves abertas.
 pub const VAULT_LOCK: &str = "vault.lock";
 
+/// Confirma a palavra-passe de um utilizador sem abrir a sua chave nem fechar a que está aberta.
+pub const VAULT_CHECK: &str = "vault.check";
+/// Gera a palavra-passe temporária de uma conta que ainda não tem chave.
+pub const USER_ISSUE_PASSWORD: &str = "user.issue_password";
+/// Confirma uma palavra-passe temporária.
+pub const USER_CHECK_PASSWORD: &str = "user.check_password";
+
 /// Pedidos cuja resposta ou conteúdo tem segredos: nunca entram na `ResponseCache`.
 #[must_use]
 pub fn carries_secrets(message_type: &str) -> bool {
     matches!(
         message_type,
-        STORAGE_UNLOCK | USER_CREATE_KEY | VAULT_UNLOCK
+        STORAGE_UNLOCK
+            | USER_CREATE_KEY
+            | USER_ISSUE_PASSWORD
+            | USER_CHECK_PASSWORD
+            | VAULT_UNLOCK
+            | VAULT_CHECK
     )
 }
 
@@ -91,7 +103,31 @@ pub struct UserKey {
     pub kdf_params: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IssuePasswordRequest {
+    pub user_id: Id,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssuePasswordResponse {
+    pub password: Secret,
+    /// O que a `app.db` guarda até ao primeiro uso. Opaco para a aplicação.
+    pub verifier: String,
+}
+
 /// Uma palavra-passe errada tem a resposta `NOT_AUTHENTICATED`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CheckPasswordRequest {
+    pub user_id: Id,
+    pub password: Secret,
+    pub verifier: String,
+}
+
+/// Conteúdo de `vault.unlock` e de `vault.check`. Uma palavra-passe errada tem a resposta
+/// `NOT_AUTHENTICATED`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct VaultUnlockRequest {

@@ -1,9 +1,10 @@
 use std::{sync::mpsc, thread};
 
 use protocol::{
-    CreateKeyRequest, ErrorCode, Payload, STORAGE_UNLOCK, StorageUnlockRequest,
-    StorageUnlockResponse, USER_CREATE_KEY, UserKey, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest,
-    from_payload, to_payload,
+    CheckPasswordRequest, CreateKeyRequest, ErrorCode, IssuePasswordRequest, IssuePasswordResponse,
+    Payload, STORAGE_UNLOCK, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
+    USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK,
+    VaultUnlockRequest, from_payload, to_payload,
 };
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -23,7 +24,9 @@ struct FakeBroker {
     database_key: Option<String>,
     /// Chave pública, utilizador e palavra-passe de cada par criado.
     users: Vec<(String, Id, Secret)>,
-    vault_open: bool,
+    /// Verificador, utilizador e palavra-passe temporária.
+    temporary: Vec<(String, Id, Secret)>,
+    vault_open: Option<Id>,
     /// Falha de todos os pedidos deste tipo.
     failure: Option<(&'static str, RequestError)>,
     /// Corre durante cada pedido, com o broker ocupado.
@@ -81,18 +84,37 @@ impl Channel for Mutex<FakeBroker> {
                 })
                 .unwrap())
             }
-            VAULT_UNLOCK => {
+            VAULT_UNLOCK | VAULT_CHECK => {
                 let request: VaultUnlockRequest = from_payload(payload).unwrap();
                 let opened = (request.key.public_key, request.user_id, request.password);
                 if !fake.users.contains(&opened) {
                     return refused(ErrorCode::NotAuthenticated);
                 }
-                fake.vault_open = true;
+                if message_type == VAULT_UNLOCK {
+                    fake.vault_open = Some(request.user_id);
+                }
                 Ok(Payload::new())
+            }
+            USER_ISSUE_PASSWORD => {
+                let request: IssuePasswordRequest = from_payload(payload).unwrap();
+                let password = Secret::from(format!("temporária {}", String::from(Id::random())));
+                let verifier = String::from(Id::random());
+                fake.temporary
+                    .push((verifier.clone(), request.user_id, password.clone()));
+                Ok(to_payload(&IssuePasswordResponse { password, verifier }).unwrap())
+            }
+            USER_CHECK_PASSWORD => {
+                let request: CheckPasswordRequest = from_payload(payload).unwrap();
+                let checked = (request.verifier, request.user_id, request.password);
+                if fake.temporary.contains(&checked) {
+                    Ok(Payload::new())
+                } else {
+                    refused(ErrorCode::NotAuthenticated)
+                }
             }
             VAULT_LOCK => {
                 assert!(payload.is_empty());
-                fake.vault_open = false;
+                fake.vault_open = None;
                 Ok(Payload::new())
             }
             other => panic!("unexpected request {other}"),
@@ -102,7 +124,7 @@ impl Channel for Mutex<FakeBroker> {
     fn replace(&self) {
         let mut fake = lock(self);
         fake.replaced += 1;
-        fake.vault_open = false;
+        fake.vault_open = None;
     }
 }
 
@@ -210,7 +232,50 @@ impl App {
     }
 
     fn vault_open(&self) -> bool {
-        lock(&self.broker).vault_open
+        lock(&self.broker).vault_open.is_some()
+    }
+
+    fn session(&self) -> SessionStatus {
+        self.core.status().session.unwrap()
+    }
+
+    fn users(&self) -> Vec<UserSummary> {
+        match self.core.dispatch(Command::ListUsers).unwrap() {
+            Reply::Users(users) => users,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn id_of(&self, username: &str) -> String {
+        let users = self.users().into_iter();
+        let mut found = users.filter(|user| user.username == username);
+        found.next().unwrap().id
+    }
+
+    /// Cria uma conta, como administrador, e devolve a palavra-passe temporária.
+    fn create(&self, username: &str, role: Role) -> String {
+        match self.core.dispatch(create_user(username, role)).unwrap() {
+            Reply::UserCreated(created) => created.temporary_password.expose().to_owned(),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// Cria contas que já definiram a palavra-passe, e volta a entrar com `ana`.
+    fn with_users(users: &[(&str, Role)]) -> Self {
+        let app = Self::logged_in();
+        for (username, role) in users {
+            let temporary = app.create(username, *role);
+            app.enter(username, &temporary);
+            app.core.dispatch(set_password(PASSWORD)).unwrap();
+            app.enter("ana", PASSWORD);
+        }
+        app
+    }
+
+    /// Sai, se houver sessão, e entra com outra conta.
+    fn enter(&self, username: &str, password: &str) {
+        let _ = self.core.dispatch(Command::Logout);
+        self.core.dispatch(login(username, password)).unwrap();
     }
 }
 
@@ -235,6 +300,40 @@ fn reauthenticate(password: &str) -> Command {
     })
 }
 
+fn set_password(password: &str) -> Command {
+    Command::SetPassword(SetPasswordInput {
+        password: password.to_owned().into(),
+    })
+}
+
+fn create_user(username: &str, role: Role) -> Command {
+    Command::CreateUser(CreateUserInput {
+        username: username.to_owned(),
+        display_name: "Rui Tembe".to_owned(),
+        role,
+    })
+}
+
+fn set_role(user_id: &str, role: Role) -> Command {
+    Command::SetUserRole(SetUserRoleInput {
+        user_id: user_id.to_owned(),
+        role,
+    })
+}
+
+fn disable(user_id: &str) -> Command {
+    Command::DisableUser(DisableUserInput {
+        user_id: user_id.to_owned(),
+    })
+}
+
+fn verify(username: &str, password: &str) -> Command {
+    Command::VerifyUserKey(VerifyUserKeyInput {
+        username: username.to_owned(),
+        password: password.to_owned().into(),
+    })
+}
+
 /// Todos os comandos, um a seguir ao outro. Um comando novo não compila sem entrar aqui.
 fn every_command() -> Vec<Command> {
     let after = |command: &Command| match command {
@@ -243,7 +342,13 @@ fn every_command() -> Vec<Command> {
         Command::Login(_) => Some(Command::Logout),
         Command::Logout => Some(Command::Lock),
         Command::Lock => Some(reauthenticate(PASSWORD)),
-        Command::Reauthenticate(_) => None,
+        Command::Reauthenticate(_) => Some(set_password(PASSWORD)),
+        Command::SetPassword(_) => Some(Command::ListUsers),
+        Command::ListUsers => Some(create_user("eva", Role::Operator)),
+        Command::CreateUser(_) => Some(set_role("x", Role::Reviewer)),
+        Command::SetUserRole(_) => Some(disable("x")),
+        Command::DisableUser(_) => Some(verify("rui", PASSWORD)),
+        Command::VerifyUserKey(_) => None,
     };
     let mut commands = vec![Command::GetAppStatus];
     while let Some(next) = after(commands.last().unwrap()) {
@@ -255,7 +360,10 @@ fn every_command() -> Vec<Command> {
 /// AUTH-001, com a sessão ausente, bloqueada e ativa.
 #[test]
 fn each_state_only_runs_its_commands() {
-    use CommandErrorCode::{NotAuthenticated, SessionActive, SessionLocked};
+    use CommandErrorCode::{
+        AccountChanged, Forbidden, InvalidCredentials, NotAuthenticated, PasswordRequired,
+        SessionActive, SessionLocked, VerifierNotAllowed,
+    };
 
     let run = |prepare: fn() -> App| -> Vec<_> {
         let commands = every_command().into_iter();
@@ -266,7 +374,19 @@ fn each_state_only_runs_its_commands() {
         app.core.dispatch(Command::Lock).unwrap();
         app
     };
-    // Pela ordem: get_app_status, bootstrap, login, logout, lock, reauthenticate.
+    let examiner = || {
+        let app = App::with_users(&[("rui", Role::Examiner)]);
+        app.enter("rui", PASSWORD);
+        app
+    };
+    let temporary = || {
+        let app = App::logged_in();
+        let password = app.create("rui", Role::Admin);
+        app.enter("rui", &password);
+        app
+    };
+    // Pela ordem: get_app_status, bootstrap, login, logout, lock, reauthenticate, set_password,
+    // list_users, create_user, set_user_role, disable_user, verify_user_key.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
     assert_eq!(
@@ -277,13 +397,42 @@ fn each_state_only_runs_its_commands() {
             None,
             no,
             no,
+            no,
+            no,
+            no,
+            no,
+            no,
+            no,
             no
         ]
     );
     let no = Some(SessionLocked);
-    assert_eq!(run(locked), [None, no, None, None, no, None]);
+    assert_eq!(
+        run(locked),
+        [None, no, None, None, no, None, no, no, no, no, no, no]
+    );
     let no = Some(SessionActive);
-    assert_eq!(run(App::logged_in), [None, no, no, None, None, None]);
+    let missing = Some(AccountChanged);
+    let unknown = Some(InvalidCredentials);
+    assert_eq!(
+        run(App::logged_in),
+        [
+            None, no, no, None, None, None, no, None, None, missing, missing, unknown
+        ]
+    );
+    let never = Some(Forbidden);
+    let own = Some(VerifierNotAllowed);
+    assert_eq!(
+        run(examiner),
+        [
+            None, no, no, None, None, None, no, None, never, never, never, own
+        ]
+    );
+    let no = Some(PasswordRequired);
+    assert_eq!(
+        run(temporary),
+        [None, no, no, None, no, no, None, no, no, no, no, no]
+    );
 }
 
 #[test]
@@ -905,4 +1054,299 @@ fn nothing_in_the_data_folder_is_in_clear() {
     }
     names.sort();
     assert_eq!(names, ["app.db", "app.db-shm", "app.db-wal", "app.lock"]);
+}
+
+/// KEY-007, do princípio ao fim.
+#[test]
+fn a_new_user_can_only_set_a_password_and_then_gets_a_key() {
+    let app = App::logged_in();
+    let temporary = app.create("rui", Role::Operator);
+    let listed = app.users().into_iter().find(|user| user.username == "rui");
+    let listed = listed.unwrap();
+    assert_eq!((listed.role, listed.key), (Role::Operator, None));
+    assert!(listed.temporary_password_expires_at.is_some());
+    assert_eq!(lock(&app.broker).users.len(), 1, "no key pair yet");
+
+    app.enter("rui", &temporary);
+    let session = app.session();
+    assert!(session.password_required && session.key.is_none());
+    assert!(!app.vault_open());
+    let recent = app.core.require_recent_authentication().unwrap_err();
+    assert_eq!(recent.code, CommandErrorCode::PasswordRequired);
+    assert_eq!(lock(&app.broker).users.len(), 1);
+
+    // Quem criou a conta conhece a temporária: não pode ficar como definitiva.
+    assert_eq!(
+        app.code(set_password(&temporary)),
+        Some(CommandErrorCode::PasswordReused)
+    );
+    assert_eq!(
+        app.code(set_password("curta")),
+        Some(CommandErrorCode::InvalidPassword)
+    );
+    assert_eq!(lock(&app.broker).users.len(), 1);
+
+    app.core.dispatch(set_password(PASSWORD)).unwrap();
+    let session = app.session();
+    assert!(!session.password_required && !session.locked);
+    assert!(!session.key.unwrap().verified);
+    assert!(app.vault_open());
+    app.core.require_recent_authentication().unwrap();
+    app.enter("rui", PASSWORD);
+
+    let audit = app.audit();
+    let actions: Vec<_> = audit.iter().map(|(action, _)| action.as_str()).collect();
+    let expected = [
+        "BOOTSTRAP",
+        "LOGIN_SUCCEEDED",
+        "USER_CREATED",
+        "LOGOUT",
+        "LOGIN_SUCCEEDED",
+        "PASSWORD_SET",
+        "LOGOUT",
+        "LOGIN_SUCCEEDED",
+    ];
+    assert_eq!(actions, expected);
+    assert_eq!(audit[0].1["payload"]["keyVersion"], 1);
+    assert_eq!(audit[2].1["actorId"], audit[0].1["targetId"]);
+    assert_eq!(audit[4].1["payload"]["temporaryPassword"], true);
+    assert_eq!(audit[5].1["payload"]["keyVersion"], 1);
+    assert_eq!(audit[5].1["actorId"], audit[2].1["targetId"]);
+    let text = format!("{audit:?}");
+    assert!(!text.contains(&temporary) && !text.contains(PASSWORD));
+}
+
+#[test]
+fn a_temporary_password_works_once_even_if_nothing_is_set() {
+    let app = App::logged_in();
+    let temporary = app.create("rui", Role::Operator);
+    app.enter("rui", &temporary);
+    let app = app.restart();
+    assert_eq!(
+        app.code(login("rui", &temporary)),
+        Some(CommandErrorCode::InvalidCredentials)
+    );
+    app.enter("ana", PASSWORD);
+    let user = app.users().pop().unwrap();
+    assert_eq!((user.key, user.temporary_password_expires_at), (None, None));
+}
+
+#[test]
+fn a_temporary_password_lasts_24_hours() {
+    let almost = TEMPORARY_PASSWORD.checked_sub(Duration::from_millis(1));
+    for (wait, closed) in [
+        (almost.unwrap(), false),
+        (TEMPORARY_PASSWORD, false),
+        (TEMPORARY_PASSWORD, true),
+    ] {
+        let mut app = App::logged_in();
+        let temporary = app.create("rui", Role::Operator);
+        app.core.dispatch(Command::Logout).unwrap();
+        if closed {
+            app = app.restart();
+        }
+        app.advance(wait);
+        if wait == TEMPORARY_PASSWORD {
+            // Apagada sozinha, sem ninguém tentar entrar.
+            app.core.tick();
+            app.core.tick();
+            let audit = app.audit();
+            let (action, content) = audit.last().unwrap();
+            assert_eq!(action, "TEMPORARY_PASSWORD_EXPIRED");
+            assert_eq!(content["actorId"], Value::Null);
+            assert!(content["targetId"].is_string());
+            assert_ne!(audit[audit.len() - 2].0, "TEMPORARY_PASSWORD_EXPIRED");
+            assert_eq!(
+                app.code(login("rui", &temporary)),
+                Some(CommandErrorCode::InvalidCredentials)
+            );
+        } else {
+            app.core.dispatch(login("rui", &temporary)).unwrap();
+        }
+    }
+    // Entre duas procuras, é a tentativa de entrar que a apaga.
+    let app = App::logged_in();
+    let temporary = app.create("rui", Role::Operator);
+    app.core.dispatch(Command::Logout).unwrap();
+    app.advance(TEMPORARY_PASSWORD);
+    assert_eq!(
+        app.code(login("rui", &temporary)),
+        Some(CommandErrorCode::InvalidCredentials)
+    );
+}
+
+#[test]
+fn guessing_a_temporary_password_is_throttled() {
+    let app = App::logged_in();
+    let temporary = app.create("rui", Role::Operator);
+    app.core.dispatch(Command::Logout).unwrap();
+    for _ in 0..5 {
+        app.core.dispatch(login("rui", "errada")).unwrap_err();
+    }
+    let error = app.core.dispatch(login("rui", &temporary)).unwrap_err();
+    assert_eq!(error.retry_after_seconds, Some(30));
+    app.advance(Duration::from_secs(30));
+    app.core.dispatch(login("rui", &temporary)).unwrap();
+}
+
+/// Sem chave não há como desbloquear: a sessão acaba.
+#[test]
+fn an_idle_session_without_a_password_ends() {
+    let app = App::logged_in();
+    let temporary = app.create("rui", Role::Operator);
+    app.enter("rui", &temporary);
+    // Perder o broker não a afeta: ainda não há chaves.
+    assert!(app.core.broker_lost("x"));
+    assert!(app.session().password_required && !app.session().locked);
+    app.advance(INACTIVITY);
+    app.core.tick();
+    assert_eq!(app.core.status().session, None);
+    let (action, content) = app.audit().pop().unwrap();
+    assert_eq!(action, "LOGOUT");
+    assert_eq!(content["payload"]["reason"], "INACTIVITY");
+    assert_eq!(content["actorId"], Value::Null);
+}
+
+#[test]
+fn a_key_that_does_not_open_after_being_created_leaves_the_session_locked() {
+    let app = App::logged_in();
+    let temporary = app.create("rui", Role::Operator);
+    app.enter("rui", &temporary);
+    lock(&app.broker).failure = Some((VAULT_UNLOCK, RequestError::Unavailable));
+    assert_eq!(
+        app.code(set_password(PASSWORD)),
+        Some(CommandErrorCode::BrokerUnavailable)
+    );
+    assert!(app.session().locked && !app.session().password_required);
+    lock(&app.broker).failure = None;
+    app.core.dispatch(reauthenticate(PASSWORD)).unwrap();
+    assert!(!app.session().locked);
+}
+
+/// KEY-006: nem o dono nem quem criou a conta.
+#[test]
+fn a_key_is_verified_by_a_third_person_in_the_session_of_its_owner() {
+    let app = App::with_users(&[("rui", Role::Operator), ("eva", Role::Examiner)]);
+    app.enter("rui", PASSWORD);
+    let before = app.session().key.unwrap();
+    assert!(!before.verified);
+    let opened = lock(&app.broker).vault_open;
+
+    let refused = Some(CommandErrorCode::VerifierNotAllowed);
+    assert_eq!(app.code(verify("rui", PASSWORD)), refused);
+    assert_eq!(app.code(verify("ana", PASSWORD)), refused);
+    let wrong = Some(CommandErrorCode::InvalidCredentials);
+    assert_eq!(app.code(verify("eva", "errada")), wrong);
+    assert_eq!(app.actions().last().unwrap(), "KEY_VERIFICATION_FAILED");
+    assert_eq!(app.code(verify("ninguém", PASSWORD)), wrong);
+    assert_eq!(app.actions().last().unwrap(), "KEY_VERIFICATION_FAILED");
+    assert!(!app.session().key.unwrap().verified);
+
+    app.core.dispatch(verify("eva", PASSWORD)).unwrap();
+    assert_eq!(app.session().display_name, "Rui Tembe");
+    assert_eq!(
+        lock(&app.broker).vault_open,
+        opened,
+        "still the owner's key"
+    );
+    let after = app.session().key.unwrap();
+    assert!(after.verified && after.code == before.code);
+    let (action, content) = app.audit().pop().unwrap();
+    assert_eq!(action, "KEY_VERIFIED");
+    assert_eq!(content["payload"]["keyVersion"], 1);
+    assert_eq!(content["payload"]["code"], json!(after.code));
+    assert_eq!(content["actorId"], json!(app.id_of("eva")));
+    assert_eq!(content["targetId"], json!(app.id_of("rui")));
+    assert_eq!(
+        app.code(verify("eva", PASSWORD)),
+        Some(CommandErrorCode::KeyAlreadyVerified)
+    );
+
+    app.enter("rui", PASSWORD);
+    assert!(app.session().key.unwrap().verified, "kept in the database");
+    // A primeira conta não foi criada por ninguém.
+    app.enter("ana", PASSWORD);
+    app.core.dispatch(verify("rui", PASSWORD)).unwrap();
+}
+
+#[test]
+fn guessing_the_password_of_a_verifier_is_throttled() {
+    let app = App::with_users(&[("rui", Role::Operator)]);
+    for _ in 0..5 {
+        app.core.dispatch(verify("rui", "errada")).unwrap_err();
+    }
+    let throttled = Some(CommandErrorCode::Throttled);
+    assert_eq!(app.code(verify("rui", PASSWORD)), throttled);
+    app.core.dispatch(Command::Logout).unwrap();
+    assert_eq!(app.code(login("rui", PASSWORD)), throttled);
+}
+
+#[test]
+fn a_temporary_password_does_not_verify_keys() {
+    let app = App::logged_in();
+    let temporary = app.create("rui", Role::Operator);
+    assert_eq!(
+        app.code(verify("rui", &temporary)),
+        Some(CommandErrorCode::InvalidCredentials)
+    );
+    app.enter("rui", &temporary);
+}
+
+#[test]
+fn accounts_are_managed_by_another_administrator() {
+    let app = App::with_users(&[("rui", Role::Operator)]);
+    let (ana, rui) = (app.id_of("ana"), app.id_of("rui"));
+    let own = Some(CommandErrorCode::OwnAccount);
+    assert_eq!(app.code(disable(&ana)), own);
+    assert_eq!(app.code(set_role(&ana, Role::Operator)), own);
+    let taken = Some(CommandErrorCode::UsernameTaken);
+    assert_eq!(app.code(create_user("RUI", Role::Operator)), taken);
+
+    let events = app.audit().len();
+    app.core.dispatch(set_role(&rui, Role::Operator)).unwrap();
+    assert_eq!(app.audit().len(), events, "nothing changed");
+    app.core.dispatch(set_role(&rui, Role::Admin)).unwrap();
+    let (action, content) = app.audit().pop().unwrap();
+    assert_eq!(action, "USER_ROLE_CHANGED");
+    let change = json!({"from": "OPERATOR", "to": "ADMIN"});
+    assert_eq!(content["payload"], change);
+
+    app.enter("rui", PASSWORD);
+    assert_eq!(app.session().role, Role::Admin);
+    app.core.dispatch(disable(&ana)).unwrap();
+    assert_eq!(app.actions().last().unwrap(), "USER_DISABLED");
+    let changed = Some(CommandErrorCode::AccountChanged);
+    assert_eq!(app.code(disable(&ana)), changed);
+    assert_eq!(app.code(set_role(&ana, Role::Operator)), changed);
+    app.core.dispatch(Command::Logout).unwrap();
+    assert_eq!(
+        app.code(login("ana", PASSWORD)),
+        Some(CommandErrorCode::InvalidCredentials)
+    );
+}
+
+#[test]
+fn only_the_administrator_sees_how_accounts_are_managed() {
+    let app = App::with_users(&[("rui", Role::LabManager), ("eva", Role::Operator)]);
+    app.create("ivo", Role::Operator);
+    app.core.dispatch(disable(&app.id_of("eva"))).unwrap();
+    let names = |users: &[UserSummary]| -> Vec<_> {
+        let mut names: Vec<_> = users.iter().map(|user| user.username.clone()).collect();
+        names.sort();
+        names
+    };
+    let users = app.users();
+    assert_eq!(names(&users), ["ana", "eva", "ivo", "rui"]);
+    let pending = |users: &[UserSummary]| {
+        let mut pending = users.iter().map(|user| user.temporary_password_expires_at);
+        pending.any(|expires| expires.is_some())
+    };
+    assert!(pending(&users));
+
+    app.enter("rui", PASSWORD);
+    let users = app.users();
+    assert_eq!(names(&users), ["ana", "ivo", "rui"]);
+    assert!(!pending(&users));
+    let mine = users.iter().find(|user| user.username == "rui").unwrap();
+    assert_eq!(mine.key, app.session().key);
 }

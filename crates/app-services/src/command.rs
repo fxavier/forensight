@@ -1,5 +1,6 @@
 //! Comandos da interface, o que devolvem e quando podem correr.
 
+use domain_identity::Role;
 use protocol::{ErrorCode, Secret};
 use serde::{Deserialize, Serialize};
 use storage_sqlite::StorageError;
@@ -15,6 +16,12 @@ pub enum Command {
     Logout,
     Lock,
     Reauthenticate(ReauthenticateInput),
+    SetPassword(SetPasswordInput),
+    ListUsers,
+    CreateUser(CreateUserInput),
+    SetUserRole(SetUserRoleInput),
+    DisableUser(DisableUserInput),
+    VerifyUserKey(VerifyUserKeyInput),
 }
 
 /// Primeira conta, sempre de administrador.
@@ -46,32 +53,89 @@ pub struct ReauthenticateInput {
     pub password: Secret,
 }
 
+/// Palavra-passe definitiva, de quem entrou com uma temporária.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SetPasswordInput {
+    #[cfg_attr(test, ts(type = "string"))]
+    pub password: Secret,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CreateUserInput {
+    pub username: String,
+    pub display_name: String,
+    #[cfg_attr(test, ts(type = "Role"))]
+    pub role: Role,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SetUserRoleInput {
+    pub user_id: String,
+    #[cfg_attr(test, ts(type = "Role"))]
+    pub role: Role,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DisableUserInput {
+    pub user_id: String,
+}
+
+/// Credenciais de quem verifica. A chave verificada é a do dono da sessão, que está presente.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct VerifyUserKeyInput {
+    pub username: String,
+    #[cfg_attr(test, ts(type = "string"))]
+    pub password: Secret,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SessionState {
     None,
+    /// Entrou com uma palavra-passe temporária e ainda não definiu a sua.
+    PasswordRequired,
     Locked,
-    Active,
+    Active(Role),
 }
 
 impl Command {
-    /// Única decisão sobre o que corre em cada estado da sessão. Sem `_`, para que um comando novo
-    /// não compile sem ser classificado.
+    /// Única decisão sobre o que corre em cada estado da sessão e com que perfil (`docs/07`,
+    /// tabela de permissões). Sem `_`, para que um comando novo não compile sem ser classificado.
     pub(crate) fn check(&self, session: SessionState) -> Result<(), CommandError> {
+        let active = matches!(session, SessionState::Active(_));
         let allowed = match self {
             Self::GetAppStatus => true,
             Self::Bootstrap(_) => session == SessionState::None,
             // Com a sessão bloqueada, outra pessoa pode entrar em vez de quem a tinha.
-            Self::Login(_) => session != SessionState::Active,
-            Self::Logout | Self::Reauthenticate(_) => session != SessionState::None,
-            Self::Lock => session == SessionState::Active,
+            Self::Login(_) => matches!(session, SessionState::None | SessionState::Locked),
+            Self::Logout => session != SessionState::None,
+            Self::Reauthenticate(_) => active || session == SessionState::Locked,
+            Self::SetPassword(_) => session == SessionState::PasswordRequired,
+            Self::Lock | Self::ListUsers | Self::VerifyUserKey(_) => active,
+            Self::CreateUser(_) | Self::SetUserRole(_) | Self::DisableUser(_) => {
+                if active && session != SessionState::Active(Role::Admin) {
+                    return Err(CommandErrorCode::Forbidden.into());
+                }
+                active
+            }
         };
         if allowed {
             return Ok(());
         }
         Err(match session {
             SessionState::None => CommandErrorCode::NotAuthenticated,
+            SessionState::PasswordRequired => CommandErrorCode::PasswordRequired,
             SessionState::Locked => CommandErrorCode::SessionLocked,
-            SessionState::Active => CommandErrorCode::SessionActive,
+            SessionState::Active(_) => CommandErrorCode::SessionActive,
         }
         .into())
     }
@@ -82,6 +146,8 @@ impl Command {
 #[serde(untagged)]
 pub enum Reply {
     AppStatus(AppStatus),
+    Users(Vec<UserSummary>),
+    UserCreated(UserCreated),
     /// Feito, sem mais nada a dizer.
     Done,
 }
@@ -125,7 +191,48 @@ pub enum StorageState {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SessionStatus {
     pub display_name: String,
+    #[cfg_attr(test, ts(type = "Role"))]
+    pub role: Role,
     pub locked: bool,
+    /// Entrou com uma palavra-passe temporária: só pode definir a sua ou sair.
+    pub password_required: bool,
+    /// Chave do dono da sessão. `None` até definir a palavra-passe.
+    pub key: Option<KeyStatus>,
+}
+
+/// O que se mostra da chave de um utilizador.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct KeyStatus {
+    /// Para duas pessoas compararem.
+    pub code: String,
+    pub verified: bool,
+}
+
+/// Uma conta na lista. Só o administrador recebe as desativadas e o prazo das temporárias.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UserSummary {
+    pub id: String,
+    pub username: String,
+    pub display_name: String,
+    #[cfg_attr(test, ts(type = "Role"))]
+    pub role: Role,
+    pub enabled: bool,
+    pub key: Option<KeyStatus>,
+    /// Milissegundos desde 1970. `None` se não houver palavra-passe temporária por usar.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub temporary_password_expires_at: Option<i64>,
+}
+
+/// A única vez que a palavra-passe temporária é mostrada.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UserCreated {
+    #[cfg_attr(test, ts(type = "string"))]
+    pub temporary_password: Secret,
 }
 
 /// Porque um comando falhou. A interface traduz o código; nunca há texto livre.
@@ -149,6 +256,10 @@ pub enum CommandErrorCode {
     /// O comando só corre sem uma sessão ativa.
     SessionActive,
     ReauthenticationRequired,
+    /// Falta definir a palavra-passe definitiva.
+    PasswordRequired,
+    /// O perfil não permite o comando.
+    Forbidden,
     /// Utilizador ou palavra-passe errados, sem dizer qual.
     InvalidCredentials,
     Throttled,
@@ -156,6 +267,16 @@ pub enum CommandErrorCode {
     InvalidUsername,
     InvalidDisplayName,
     InvalidPassword,
+    /// A palavra-passe definitiva é igual à temporária.
+    PasswordReused,
+    UsernameTaken,
+    /// Ninguém muda o perfil nem desativa a sua própria conta.
+    OwnAccount,
+    /// A conta não existe, está desativada ou mudou entretanto.
+    AccountChanged,
+    /// Quem verifica é o dono da chave ou quem lhe criou a conta.
+    VerifierNotAllowed,
+    KeyAlreadyVerified,
     BrokerUnavailable,
     KeyUnavailable,
     AppInUse,
@@ -181,6 +302,8 @@ impl From<StorageError> for CommandError {
             StorageError::Unreadable => CommandErrorCode::DatabaseUnreadable,
             StorageError::NewerSchema => CommandErrorCode::DatabaseNewer,
             StorageError::AlreadyInitialised => CommandErrorCode::AlreadyInitialised,
+            StorageError::UsernameTaken => CommandErrorCode::UsernameTaken,
+            StorageError::Conflict => CommandErrorCode::AccountChanged,
             StorageError::Full => CommandErrorCode::StorageFull,
             StorageError::Failed(_) => CommandErrorCode::StorageUnavailable,
         }

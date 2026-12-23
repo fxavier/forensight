@@ -12,6 +12,8 @@
 )]
 
 mod kdf;
+mod temporary;
 mod user_key;
 
+pub use temporary::{IssuedPassword, check_password, issue_password};
 pub use user_key::{KeyError, Owner, PrivateKey, UserKey, create, unlock};

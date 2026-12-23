@@ -870,6 +870,10 @@ version = "0.1.0"
 [[package]]
 name = "domain-identity"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "sha2",
+]
 
 [[package]]
 name = "domain-processing"

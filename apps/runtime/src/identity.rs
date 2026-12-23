@@ -7,9 +7,10 @@ use std::io::{self, Write};
 use keys::{KeyError, Owner, PrivateKey};
 use platform_keystore::{KeyStore, Secret, Unavailable};
 use protocol::{
-    CreateKeyRequest, DecodeError, ErrorCode, Id, Payload, STORAGE_UNLOCK, StorageUnlockRequest,
-    StorageUnlockResponse, USER_CREATE_KEY, UserKey, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest,
-    from_payload, to_payload,
+    CheckPasswordRequest, CreateKeyRequest, DecodeError, ErrorCode, Id, IssuePasswordRequest,
+    IssuePasswordResponse, Payload, STORAGE_UNLOCK, StorageUnlockRequest, StorageUnlockResponse,
+    USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK,
+    VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
 };
 
 /// Chave da `app.db`.
@@ -49,7 +50,10 @@ impl<S: KeyStore> Identities<S> {
         match message_type {
             STORAGE_UNLOCK => self.unlock_storage(&parse(payload)?),
             USER_CREATE_KEY => self.create_key(&parse(payload)?),
+            USER_ISSUE_PASSWORD => self.issue_password(&parse(payload)?),
+            USER_CHECK_PASSWORD => self.check_password(&parse(payload)?),
             VAULT_UNLOCK => self.unlock(&parse(payload)?),
+            VAULT_CHECK => self.open(&parse(payload)?).map(|_| Payload::new()),
             VAULT_LOCK if payload.is_empty() => {
                 self.unlocked = None;
                 Ok(Payload::new())
@@ -93,8 +97,37 @@ impl<S: KeyStore> Identities<S> {
         })
     }
 
+    fn issue_password(&self, request: &IssuePasswordRequest) -> Result<Payload, ErrorCode> {
+        let user_id = String::from(request.user_id);
+        let issued = keys::issue_password(&user_id, &*self.kek_salt()?).map_err(code)?;
+        reply(&IssuePasswordResponse {
+            password: issued.password.as_str().to_owned().into(),
+            verifier: issued.verifier,
+        })
+    }
+
+    fn check_password(&self, request: &CheckPasswordRequest) -> Result<Payload, ErrorCode> {
+        keys::check_password(
+            &String::from(request.user_id),
+            request.password.expose().as_bytes(),
+            &*self.kek_salt()?,
+            &request.verifier,
+        )
+        .map_err(code)?;
+        Ok(Payload::new())
+    }
+
     /// Só muda o utilizador aberto se tudo correr bem.
     fn unlock(&mut self, request: &VaultUnlockRequest) -> Result<Payload, ErrorCode> {
+        let private_key = self.open(request)?;
+        self.unlocked = Some(Unlocked {
+            user_id: request.user_id,
+            private_key,
+        });
+        Ok(Payload::new())
+    }
+
+    fn open(&self, request: &VaultUnlockRequest) -> Result<PrivateKey, ErrorCode> {
         let user_id = String::from(request.user_id);
         let key = keys::UserKey {
             public_key: from_hex(&request.key.public_key)?
@@ -103,18 +136,13 @@ impl<S: KeyStore> Identities<S> {
             wrapped_private_key: from_hex(&request.key.wrapped_private_key)?,
             kdf_params: request.key.kdf_params.clone(),
         };
-        let private_key = keys::unlock(
+        keys::unlock(
             owner(&user_id, request.key_version),
             request.password.expose().as_bytes(),
             &*self.kek_salt()?,
             &key,
         )
-        .map_err(code)?;
-        self.unlocked = Some(Unlocked {
-            user_id: request.user_id,
-            private_key,
-        });
-        Ok(Payload::new())
+        .map_err(code)
     }
 
     fn kek_salt(&self) -> Result<Secret, ErrorCode> {
@@ -357,6 +385,40 @@ mod tests {
         assert_eq!(ask(&mut broker, VAULT_LOCK, json!({})), Ok(json!({})));
         assert_eq!(unlocked(&broker), None);
         assert_eq!(ask(&mut broker, VAULT_LOCK, json!({})), Ok(json!({})));
+    }
+
+    #[test]
+    fn checking_a_password_never_changes_what_is_open() {
+        let mut broker = installed();
+        let ana = create(&mut broker, ANA, "one");
+        let rui = create(&mut broker, RUI, "two");
+        let mut check = |broker: &mut Broker, password: &str| {
+            let request = json!({"userId": RUI, "keyVersion": 1, "password": password, "key": rui});
+            ask(broker, VAULT_CHECK, request)
+        };
+        assert_eq!(check(&mut broker, "two"), Ok(json!({})));
+        assert_eq!(unlocked(&broker), None);
+        unlock(&mut broker, ANA, "one", &ana).unwrap();
+        let before = unlocked(&broker);
+        assert_eq!(check(&mut broker, "two"), Ok(json!({})));
+        assert_eq!(check(&mut broker, "one"), Err(ErrorCode::NotAuthenticated));
+        assert_eq!(unlocked(&broker), before);
+    }
+
+    #[test]
+    fn a_temporary_password_opens_nothing_and_is_for_one_user() {
+        let mut broker = installed();
+        let issued = ask(&mut broker, USER_ISSUE_PASSWORD, json!({"userId": ANA})).unwrap();
+        let mut check = |user: &str, password: &Value| {
+            let verifier = &issued["verifier"];
+            let request = json!({"userId": user, "password": password, "verifier": verifier});
+            ask(&mut broker, USER_CHECK_PASSWORD, request)
+        };
+        assert_eq!(check(ANA, &issued["password"]), Ok(json!({})));
+        let refused = Err(ErrorCode::NotAuthenticated);
+        assert_eq!(check(RUI, &issued["password"]), refused);
+        assert_eq!(check(ANA, &json!("outra")), refused);
+        assert_eq!(unlocked(&broker), None);
     }
 
     #[test]

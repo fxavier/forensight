@@ -117,13 +117,16 @@ impl Drop for Dispatcher {
 mod tests {
     use std::{fs, path::Path};
 
+    use domain_identity::Role;
     use ts_rs::{Config, TS};
 
     use crate::{
         broker::BrokerState,
         command::{
-            AppStatus, BootstrapInput, CommandError, CommandErrorCode, LoginInput,
-            ReauthenticateInput, SessionStatus, StorageState,
+            AppStatus, BootstrapInput, CommandError, CommandErrorCode, CreateUserInput,
+            DisableUserInput, KeyStatus, LoginInput, ReauthenticateInput, SessionStatus,
+            SetPasswordInput, SetUserRoleInput, StorageState, UserCreated, UserSummary,
+            VerifyUserKeyInput,
         },
     };
 
@@ -141,9 +144,13 @@ mod tests {
         let path =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/desktop/src/generated.ts");
         let config = Config::default();
+        // `Role` é do domínio, que não conhece o TypeScript.
+        let roles = Role::ALL.map(|role| serde_json::to_string(&role).unwrap());
         let types = [
+            format!("type Role = {};", roles.join(" | ")),
             BrokerState::decl(&config),
             StorageState::decl(&config),
+            KeyStatus::decl(&config),
             SessionStatus::decl(&config),
             AppStatus::decl(&config),
             CommandErrorCode::decl(&config),
@@ -151,6 +158,13 @@ mod tests {
             BootstrapInput::decl(&config),
             LoginInput::decl(&config),
             ReauthenticateInput::decl(&config),
+            SetPasswordInput::decl(&config),
+            UserSummary::decl(&config),
+            CreateUserInput::decl(&config),
+            UserCreated::decl(&config),
+            SetUserRoleInput::decl(&config),
+            DisableUserInput::decl(&config),
+            VerifyUserKeyInput::decl(&config),
         ];
         let mut generated = "// Gerado a partir de crates/app-services. Não editar.\n".to_owned();
         for declaration in types {

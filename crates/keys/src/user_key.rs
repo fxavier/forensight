@@ -161,7 +161,7 @@ fn aad(owner: Owner<'_>, public_key: &[u8; 32], kdf_params: &str) -> Vec<u8> {
     .concat()
 }
 
-fn random<const N: usize>() -> Result<[u8; N], KeyError> {
+pub(crate) fn random<const N: usize>() -> Result<[u8; N], KeyError> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).map_err(|_| KeyError::Internal)?;
     Ok(bytes)

@@ -63,11 +63,24 @@ impl KdfParams {
     }
 
     /// # Errors
-    /// Só se os parâmetros forem recusados pelas bibliotecas, o que os limites impedem.
+    /// Os de [`KdfParams::derive`].
     pub(crate) fn derive_kek(
         &self,
         password: &[u8],
         keystore_secret: &[u8; 32],
+    ) -> Result<Zeroizing<[u8; 32]>, KeyError> {
+        self.derive(password, keystore_secret, &[KEK_INFO])
+    }
+
+    /// 32 bytes para um só uso, dito por `info`.
+    ///
+    /// # Errors
+    /// Só se os parâmetros forem recusados pelas bibliotecas, o que os limites impedem.
+    pub(crate) fn derive(
+        &self,
+        password: &[u8],
+        keystore_secret: &[u8; 32],
+        info: &[&[u8]],
     ) -> Result<Zeroizing<[u8; 32]>, KeyError> {
         let params = Params::new(self.memory_kib, self.passes, self.lanes, Some(32))
             .map_err(|_| KeyError::Internal)?;
@@ -83,11 +96,11 @@ impl KdfParams {
             )
             .map_err(|_| KeyError::Internal)?;
 
-        let mut kek = Zeroizing::new([0; 32]);
+        let mut derived = Zeroizing::new([0; 32]);
         Hkdf::<Sha256>::new(Some(keystore_secret), stretched.as_slice())
-            .expand(KEK_INFO, kek.as_mut_slice())
+            .expand_multi_info(info, derived.as_mut_slice())
             .map_err(|_| KeyError::Internal)?;
-        Ok(kek)
+        Ok(derived)
     }
 }
 
