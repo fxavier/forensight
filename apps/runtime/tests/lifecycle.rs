@@ -393,3 +393,41 @@ fn the_shipped_runtime_has_no_test_key_store() {
     assert!(contains("mz.forensight.desktop"), "the check finds nothing");
     assert!(!contains("FORENSIGHT_TEST_KEYSTORE"));
 }
+
+/// Um worker preso a meio de um ficheiro também acaba quando o broker desaparece.
+#[test]
+fn a_busy_worker_ends_when_its_channel_closes() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("grande.bin");
+    fs::write(&path, vec![7; 8 << 20]).unwrap();
+    let metadata = fs::metadata(&path).unwrap();
+    let modified = protocol::unix_ms(metadata.modified().unwrap());
+    let item = json!({"planItemId": ID, "path": path, "sizeBytes": metadata.len(),
+        "modifiedAtMs": modified});
+
+    let mut worker = Command::new(RUNTIME)
+        .arg("acquire")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = worker.stdin.take().unwrap();
+    let bytes = request("item.read", ID, item);
+    protocol::write_frame(&mut input, protocol::FrameKind::Control, bytes.trim_ascii()).unwrap();
+    // Um só bloco: depois ninguém lê, e o worker fica preso a escrever.
+    let mut output = BufReader::new(worker.stdout.take().unwrap());
+    let frame = protocol::read_frame(&mut output).unwrap().unwrap();
+    assert_eq!(frame.kind, protocol::FrameKind::Data);
+    thread::sleep(Duration::from_millis(300));
+    assert!(worker.try_wait().unwrap().is_none());
+
+    drop(input);
+    let deadline = Instant::now() + WAIT;
+    while worker.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            worker.kill().unwrap();
+            panic!("orphan worker");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}

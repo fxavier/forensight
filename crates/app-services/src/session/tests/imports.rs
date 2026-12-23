@@ -341,6 +341,7 @@ fn an_import_that_stops_halfway_is_interrupted_and_stays_so() {
     let app = app.restart();
     app.enter("rui", PASSWORD);
     assert_eq!(app.import_status(&id), ImportStatus::Interrupted);
+    assert_eq!(app.events(&id).last().unwrap().0, "IMPORT_INTERRUPTED");
     // Se for morta, nada fica escrito: mostra-se o mesmo.
     assert_eq!(app.import(&id), None);
     let app = app.restart();
