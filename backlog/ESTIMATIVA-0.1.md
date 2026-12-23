@@ -10,7 +10,7 @@ O tipo é o predominante em cada história. **Domínio** é o código em `crates
 
 | História | Tipo | Dias estimados | Dias reais |
 |---|---|--:|--:|
-| DF-001.1 Workspace e CI | resto | 0,5 | |
+| DF-001.1 Workspace e CI | resto | 0,5 | 0,25 |
 | DF-001.2 Instalador | resto | 0,75 | |
 | DF-002.1 Biblioteca de protocolo | resto | 0,5 | |
 | DF-002.2 Ciclo de vida | resto | 0,5 | |
@@ -25,3 +25,7 @@ O tipo é o predominante em cada história. **Domínio** é o código em `crates
 | DF-008.1 Exportação | domínio | 0,5 | |
 | DF-008.2 `forensight-verify` | resto | 0,75 | |
 | **Total** | 3 domínio + 5 resto | **8** | |
+
+## Notas sobre os dias reais
+
+- **DF-001.1:** 0,25, arredondado para cima ao quarto de dia. No git, vai do congelamento da estimativa (2026-12-23 14:57) ao último commit (15:26); contando a revisão até às 16:29, são cerca de 1h30. Corrigir se a CI ou a revisão exigirem mais trabalho antes do merge.
