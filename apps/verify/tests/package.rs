@@ -368,6 +368,14 @@ fn each_link_from_the_signature_to_the_content_is_checked() {
     // Esconde um detalhe sem dizer o que ficou de fora.
     let files = package(|report, _| report.excluded.clear());
     assert!(matches!(refusal(&files), Refusal::Malformed(CUSTODY)));
+    // Diz que esconde o detalhe, e mostra outra coisa no lugar dele.
+    let files = package(|report, _| {
+        let event = &mut report.custody.events[3];
+        event.payload["detail"] = json!("nada a ver");
+        let hash = Chain::custody(CASE).hash_withheld(4, &event.payload, &event.prev_hash);
+        event.event_hash = hash.unwrap();
+    });
+    assert!(matches!(refusal(&files), Refusal::Malformed(CUSTODY)));
     let files = package(|report, _| report.case.id = text("outro"));
     assert!(matches!(refusal(&files), Refusal::AnotherCase));
 }

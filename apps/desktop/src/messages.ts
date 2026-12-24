@@ -123,7 +123,7 @@ const errors: Record<
   FILE_NOT_SAVED:
     "Não se conseguiu escrever nessa pasta, ou já lá está outro ficheiro com o mesmo nome. Escolha outra.",
   TOO_MANY_OBJECTS:
-    "São mais ficheiros do que cabem de uma vez. Para verificar, faça-o um a um, na lista de evidência; para exportar um pacote, escolha menos importações.",
+    "São mais ficheiros do que cabem de uma vez. Para verificar, faça-o um a um, na lista de evidência; para exportar um pacote, escolha menos importações. Se nem com uma só couber, o caso é grande de mais para um pacote: exporte o relatório.",
   NOTHING_TO_EXPORT:
     "O que escolheu não tem nenhum ficheiro selado. Escolha outras importações, ou exporte só o relatório.",
   EXPORT_CANCELLED: "A exportação foi cancelada, e não ficou nenhum ficheiro.",

@@ -379,8 +379,25 @@ fn a_package_that_did_not_start_is_recorded_as_failed() {
     fs::write(ready.outside.path().join(&name), "outro").unwrap();
     let command = ready.command(true);
     assert_eq!(app.code(command), Some(CommandErrorCode::FileNotSaved));
-    let kept = fs::read_to_string(ready.outside.path().join(name)).unwrap();
-    assert_eq!(kept, "outro");
+    let kept = || fs::read_to_string(ready.outside.path().join(&name)).unwrap();
+    assert_eq!(kept(), "outro");
+    let [(_, detail)] = ready.last();
+    assert_eq!(detail["fileLeft"], false);
+
+    // Sem resposta, não se sabe de quem é o ficheiro: não se apaga, nem se diz que não ficou nada.
+    let name = format!("pacote-FS-2027-0001-{}.zip", ready.seq());
+    fs::write(ready.outside.path().join(&name), "outro").unwrap();
+    lock(&app.broker).failure = Some((PACKAGE_BEGIN, RequestError::TimedOut));
+    let command = ready.command(true);
+    assert_eq!(app.code(command), Some(CommandErrorCode::ExportLeftBehind));
+    lock(&app.broker).failure = None;
+    assert_eq!(
+        fs::read_to_string(ready.outside.path().join(&name)).unwrap(),
+        "outro"
+    );
+    app.enter("rui", PASSWORD);
+    let [(_, detail)] = ready.last();
+    assert_eq!(detail["fileLeft"], true);
 }
 
 #[test]

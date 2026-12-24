@@ -228,6 +228,13 @@ impl Core {
         let package_id = begin.package_id;
         let response: BeginPackageResponse = ask(&*self.broker, PACKAGE_BEGIN, begin)?;
         *created = true;
+        // Se o broker morrer a partir daqui, quem regista a falha sabe o que há para apagar.
+        if let Some(running) = &mut lock(&self.work).running
+            && running.session_id == package_id
+            && let Job::Export(outgoing) = &mut running.job
+        {
+            outgoing.created = Some(PathBuf::from(&begin.path));
+        }
         for (_, content) in files {
             let mut rest = content.as_str();
             while !rest.is_empty() {
@@ -254,8 +261,17 @@ impl Core {
         created: bool,
         path: &Path,
     ) -> Result<Option<Secret>, CommandError> {
+        // Sem resposta ao pedido de o criar, não se sabe se o ficheiro é desta exportação: não se
+        // apaga, mas diz-se.
+        let refused = matches!(sent, Err(RequestError::Refused(_)));
         // O broker já o apagou, a menos que tenha morrido. Devolve se pode ter ficado.
-        let discard = || created && platform_durability::remove(path).is_err();
+        let discard = || {
+            if created {
+                platform_durability::remove(path).is_err()
+            } else {
+                !refused && path.exists()
+            }
+        };
         let own = work.running.as_mut();
         let own = own.filter(|running| running.session_id == package_id);
         let Some(running) = own else {
@@ -296,10 +312,7 @@ impl Core {
             Err((CommandErrorCode::NotAuthenticated.into(), INTERRUPTED))
         };
         match started {
-            Ok(code) => {
-                outgoing.created = Some(path.to_owned());
-                Ok(code)
-            }
+            Ok(code) => Ok(code),
             Err((error, reason)) => {
                 let request = CancelIngestRequest {
                     session_id: package_id,

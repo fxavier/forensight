@@ -322,6 +322,10 @@ fn custody(
         let (last_seq, last_hash) = events
             .last()
             .map_or((0, GENESIS), |last| (last.seq, last.event_hash.as_str()));
+        // Sem o detalhe, no lugar dele só pode estar o seu hash.
+        if event.withheld && !event.payload.get("detail").is_none_or(is_hash) {
+            return Err(Refusal::Malformed(CUSTODY));
+        }
         let hash = if event.withheld {
             chain.hash_withheld(event.seq, &event.payload, &event.prev_hash)
         } else {
@@ -393,6 +397,16 @@ fn compare(given: &Checkpoint, own: &Checkpoint, events: &[ReportEvent]) -> Resu
 
 fn parse<'a, T: Deserialize<'a>>(name: &'static str, text: &'a str) -> Result<T, Refusal> {
     serde_json::from_str(text).map_err(|_| Refusal::Malformed(name))
+}
+
+fn is_hash(value: &Value) -> bool {
+    let digest = value.as_str().and_then(|text| text.strip_prefix("sha256:"));
+    digest.is_some_and(|digest| {
+        digest.len() == 64
+            && digest
+                .bytes()
+                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+    })
 }
 
 fn hex(bytes: &[u8]) -> String {
