@@ -505,5 +505,11 @@ mod tests {
         );
         assert!(app.security.capabilities.is_empty());
         assert!(!app.with_global_tauri);
+
+        // O WebView2 guarda em claro o que se escreve nos formulários, como o código de recuperação.
+        assert!(!app.windows.is_empty());
+        for window in &app.windows {
+            assert!(window.incognito && !window.general_autofill_enabled);
+        }
     }
 }
