@@ -1197,6 +1197,8 @@ pub enum CommandErrorCode {
     CheckpointOfAnotherCase,
     /// Não se conseguiu escrever na pasta escolhida, ou já lá está outro ficheiro com esse nome.
     FileNotSaved,
+    /// O ficheiro exportado ficou escrito, sem registo na custódia, e não se conseguiu apagar.
+    ExportLeftBehind,
     /// O caso tem mais objetos do que cabem numa verificação.
     TooManyObjects,
     BrokerUnavailable,

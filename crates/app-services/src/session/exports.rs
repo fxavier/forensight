@@ -24,7 +24,7 @@ use super::{
     Core, Work, action,
     cases::{OpenCase, change_error, custody_event},
     checkpoints::{holds, save},
-    imports::status,
+    imports::{parse_id, status},
     lock, report,
 };
 use crate::command::{
@@ -57,7 +57,15 @@ const LIMITATIONS: [(&str, &str); 5] = [
 ];
 const EXCLUDED: (&str, &str) = (
     "IMPORTS_EXCLUDED",
-    "Há importações do caso que ficaram de fora deste relatório. Estão declaradas em \"excluded\", e os eventos de custódia delas aparecem sem o detalhe.",
+    "Há importações do caso que ficaram de fora deste relatório. Estão declaradas em \"excluded\", e os eventos de custódia delas aparecem sem o detalhe. As verificações de todo o caso contam também os ficheiros dessas importações; as de um só ficheiro delas não aparecem.",
+);
+const UNRECORDED: (&str, &str) = (
+    "VERIFICATION_NOT_RECORDED",
+    "Houve uma verificação da evidência cujo resultado não se conseguiu registar no caso. Este relatório não diz o que ela encontrou: verifique a evidência de novo.",
+);
+const ALTERED: (&str, &str) = (
+    "CUSTODY_ALTERED",
+    "A cadeia de custódia foi alterada. Como há importações que ficaram de fora, os eventos a partir do ponto indicado em \"broken\" aparecem sem o detalhe: já não se sabe de que importação são.",
 );
 const NOT_ACQUIRED: (&str, &str) = (
     "ITEMS_NOT_ACQUIRED",
@@ -73,6 +81,8 @@ pub(super) struct Selection {
     case: OpenCase,
     events: Vec<Link>,
     broken: Option<BrokenAt>,
+    /// Houve uma verificação que não se conseguiu registar.
+    unrecorded: bool,
     /// Da mais antiga para a mais recente, com o estado e o motivo de ficarem de fora.
     imports: Vec<(ImportRecord, SessionStatus, Option<ExclusionReason>)>,
 }
@@ -140,8 +150,8 @@ impl Core {
             "included": chosen(true),
             "excluded": chosen(false),
         });
-        let content = self.report(&input.case_id, found)?;
-        let content = content.to_json();
+        // O relatório não fica em memória enquanto se escreve.
+        let content = self.report(&input.case_id, found)?.to_json();
         let content = content.map_err(|_| CommandErrorCode::InternalError)?;
         let hash = Sha256::of(content.as_bytes());
         let sha256 = hash.as_str().trim_start_matches("sha256:").to_owned();
@@ -153,12 +163,10 @@ impl Core {
         let path = folder.join(&file);
         let created = save(&path, &content)?;
         let mut work = lock(&self.work);
-        let recorded = self.record_export(&mut work, &user_id, &input.case_id, detail);
-        if recorded.is_err() && created {
-            // Nada sai sem ficar registado. O que já lá estava não se apaga.
-            if std::fs::remove_file(&path).is_err() {
-                report("export not removed", &CommandErrorCode::FileNotSaved.into());
-            }
+        let recorded = self.record_export(&mut work, &user_id, &input.case_id, seq, detail);
+        // Nada sai sem ficar registado. O que já lá estava não se apaga.
+        if recorded.is_err() && created && std::fs::remove_file(&path).is_err() {
+            return Err(CommandErrorCode::ExportLeftBehind.into());
         }
         Ok(Exported {
             file,
@@ -168,11 +176,15 @@ impl Core {
     }
 
     /// Regista o que saiu e assina um checkpoint que o cobre. Devolve se assinou.
-    fn record_export(
+    ///
+    /// Se a custódia passou de `seq`, recusa: podia ter sido anulada uma importação que o ficheiro
+    /// tem.
+    pub(super) fn record_export(
         &self,
         work: &mut Work,
         user_id: &str,
         case_id: &str,
+        seq: i64,
         detail: Value,
     ) -> Result<bool, CommandError> {
         // Enquanto se escrevia, podia ter entrado outra pessoa.
@@ -186,7 +198,9 @@ impl Core {
         let user = user.ok_or(CommandErrorCode::AccountChanged)?;
         let event = self.event(None, action::REPORT_EXPORTED, None, Value::Null)?;
         let event = custody_event(user, &event, detail);
-        let recorded = case.file.change(&CaseFileChange::Exported, &event);
+        let recorded = case
+            .file
+            .change(&CaseFileChange::Exported { through: seq }, &event);
         recorded.map_err(change_error)?;
         let signed = self.sign(&mut case.file, case_id);
         if let Err(error) = &signed {
@@ -201,6 +215,7 @@ impl Core {
         case_id: &str,
         session_ids: &[String],
     ) -> Result<Selection, CommandError> {
+        let unrecorded = work.unrecorded.contains_key(&parse_id(case_id)?);
         let current = work.running.as_ref();
         let current = current.map(|running| String::from(running.session_id));
         let db = self.db(&mut work.db)?;
@@ -231,6 +246,7 @@ impl Core {
             imports: imports.collect::<Result<_, CommandError>>()?,
             case,
             events,
+            unrecorded,
             broken: intact.err().map(|found| BrokenAt {
                 kind: match found.kind {
                     BreakKind::Missing => "MISSING",
@@ -285,9 +301,27 @@ impl Core {
         if !excluded.is_empty() {
             limitations.push(EXCLUDED);
         }
-        let hidden: HashSet<_> = excluded.iter().map(|item| &*item.session_id).collect();
+        let shown = Shown {
+            all: excluded.is_empty(),
+            sessions: included.iter().map(|import| &*import.session_id).collect(),
+            objects: included
+                .iter()
+                .flat_map(|import| &import.items)
+                .filter_map(|item| Some(&*item.object.as_ref()?.object_id))
+                .collect(),
+            before: found.broken.as_ref().map(|broken| broken.seq),
+        };
+        if found.unrecorded {
+            limitations.push(UNRECORDED);
+        }
+        if !shown.all && found.broken.is_some() {
+            limitations.push(ALTERED);
+        }
         let events = found.events.into_iter();
-        let events = events.map(|event| report_event(event, &hidden)).collect();
+        let events = events.map(|event| shown.event(event)).collect();
+        let verifications: Vec<_> = verifications
+            .filter(|item| item.object_id.as_deref().is_none_or(|id| shown.object(id)))
+            .collect();
         let info = found.case.info;
         Ok(Report {
             anchoring,
@@ -320,6 +354,7 @@ impl Core {
                 version: env!("CARGO_PKG_VERSION").to_owned(),
             },
             verifications: verifications
+                .into_iter()
                 .map(|item| ReportVerification {
                     checked: item.checked,
                     failed: item.failed,
@@ -372,30 +407,48 @@ fn report_anchoring(
     })
 }
 
-/// Um evento de uma importação que ficou de fora continua na cadeia, mas não diz o que ela tem.
-fn report_event(event: Link, hidden: &HashSet<&str>) -> ReportEvent {
-    let mut payload = event.payload;
-    let session = payload.pointer("/detail/sessionId").and_then(Value::as_str);
-    let withheld = match (&payload, session) {
-        (Value::Object(_), Some(session)) => hidden.contains(session),
-        (Value::Object(_), None) => false,
-        // Foi alterado: não se sabe de que é.
-        _ => !hidden.is_empty(),
-    };
-    if withheld {
-        match payload.as_object_mut() {
-            Some(payload) => {
-                payload.remove("detail");
-            }
-            None => payload = Value::Null,
-        }
+/// O que se pode ler na custódia de um relatório.
+struct Shown<'a> {
+    /// Nada ficou de fora.
+    all: bool,
+    sessions: HashSet<&'a str>,
+    objects: HashSet<&'a str>,
+    /// Daqui em diante a cadeia foi alterada.
+    before: Option<i64>,
+}
+
+impl Shown<'_> {
+    fn object(&self, object_id: &str) -> bool {
+        self.all || self.objects.contains(object_id)
     }
-    ReportEvent {
-        event_hash: event.event_hash,
-        payload,
-        prev_hash: event.prev_hash,
-        seq: event.seq,
-        withheld,
+
+    /// Um evento de uma importação que ficou de fora continua na cadeia, mas não diz o que ela tem.
+    /// Um incidente só diz o objeto. Num evento alterado, já não se sabe de que importação é.
+    fn event(&self, event: Link) -> ReportEvent {
+        let mut payload = event.payload;
+        let known = |path: &str, shown: &HashSet<&str>| {
+            let id = payload.pointer(path).and_then(Value::as_str);
+            id.is_none_or(|id| shown.contains(id))
+        };
+        let withheld = !self.all
+            && (self.before.is_some_and(|broken| event.seq >= broken)
+                || !known("/detail/sessionId", &self.sessions)
+                || !known("/detail/objectId", &self.objects));
+        if withheld {
+            match payload.as_object_mut() {
+                Some(payload) => {
+                    payload.remove("detail");
+                }
+                None => payload = Value::Null,
+            }
+        }
+        ReportEvent {
+            event_hash: event.event_hash,
+            payload,
+            prev_hash: event.prev_hash,
+            seq: event.seq,
+            withheld,
+        }
     }
 }
 

@@ -1,10 +1,15 @@
 use domain_custody::canonical;
 use package_format::{Exclusion, Report};
 use protocol::{
-    INGEST_FINISHED, INGEST_OBJECT_READY, IngestFinished, ObjectReady, Sha256, Sha256Hex,
+    INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, IngestFinished, ObjectReady,
+    ReasonCode, Sha256, Sha256Hex, VerifyFailure,
 };
 
-use super::*;
+use super::{
+    imports::{item_failed, item_ready, start},
+    verifications::verify,
+    *,
+};
 use crate::command::{
     ExclusionReason, ExportKind, ExportPackageInput, ExportPreview, Exported, PreviewExportInput,
     SignedStanding,
@@ -285,4 +290,190 @@ fn an_import_that_is_running_is_left_out() {
     let seen = app.preview(&id, &[&session]);
     assert!(seen.included.is_empty());
     assert_eq!(seen.excluded[0].exclusion, Some(ExclusionReason::Running));
+}
+
+fn codes(report: &Report) -> Vec<&str> {
+    let limitations = report.limitations.iter();
+    limitations.map(|item| item.code.as_str()).collect()
+}
+
+impl App {
+    /// Uma verificação em que os objetos de `failed` não passam. Devolve quantos se pediram.
+    fn verified(&self, case_id: &str, object_id: Option<Id>, failed: &[Id]) -> usize {
+        assert_eq!(self.code(verify(case_id, object_id)), None);
+        let (verify_id, asked) = self.asked();
+        for object in &asked {
+            let failure = failed.contains(&object.object_id);
+            let failure = failure.then_some(VerifyFailure::Altered);
+            self.seen(verify_id, object.object_id, failure);
+        }
+        self.end(verify_id);
+        asked.len()
+    }
+}
+
+/// REPORT-001: as falhas de integridade constam, mas só as do que se exportou.
+#[test]
+fn a_report_tells_every_failure_of_what_it_includes_and_of_nothing_else() {
+    let (app, id, objects) = App::with_evidence();
+    let session = app.evidence(&id)[0].session_id.clone();
+    let mistaken = app.imported(&id, 9);
+    let items = app.evidence(&id).remove(0).items;
+    let left = items[0].evidence.as_ref().unwrap().object_id.clone();
+    let left = Id::try_from(left).unwrap();
+    assert_eq!(app.verified(&id, None, &[objects[0], left]), 4);
+    app.verified(&id, Some(left), &[left]);
+    app.verified(&id, Some(objects[1]), &[]);
+    assert_eq!(app.code(void(&id, &mistaken, "Engano")), None);
+
+    let outside = tempfile::tempdir().unwrap();
+    let done = app.export(&id, &[&session], outside.path());
+    let (text, report) = read(outside.path(), &done);
+    let items = &report.imports[0].items;
+    let incidents = items.iter().filter_map(|item| {
+        let object = item.object.as_ref()?;
+        let incident = object.incidents.first()?;
+        Some((&*object.object_id, &*incident.reason_code))
+    });
+    let failed = String::from(objects[0]);
+    assert_eq!(incidents.collect::<Vec<_>>(), [(&*failed, "ALTERED")]);
+    let verifications = report.verifications.iter();
+    let verifications: Vec<_> = verifications
+        .map(|item| (item.object_id.clone(), item.total, item.failed))
+        .collect();
+    assert_eq!(
+        verifications,
+        [(None, 4, 2), (Some(String::from(objects[1])), 1, 0)]
+    );
+    // Do que se anulou, nem o identificador do objeto.
+    assert!(!text.contains(&String::from(left)));
+    let withheld = |event: &&package_format::ReportEvent| {
+        event.withheld && event.payload["action"] == "INTEGRITY_INCIDENT"
+    };
+    assert_eq!(report.custody.events.iter().filter(withheld).count(), 2);
+    assert!(!codes(&report).contains(&"VERIFICATION_NOT_RECORDED"));
+
+    // Uma verificação que não se conseguiu registar também se diz.
+    assert_eq!(app.code(verify(&id, None)), None);
+    let (verify_id, _) = app.asked();
+    app.seen(verify_id, Id::random(), Some(VerifyFailure::Altered));
+    app.end(verify_id);
+    let done = app.export(&id, &[&session], outside.path());
+    let (_, report) = read(outside.path(), &done);
+    assert!(codes(&report).contains(&"VERIFICATION_NOT_RECORDED"));
+}
+
+/// Com a cadeia mexida, um evento já não diz de que importação é.
+#[test]
+fn an_altered_custody_shows_nothing_of_what_was_left_out() {
+    let (app, id) = App::with_case();
+    let [kept, voided] = [1, 2].map(|byte| app.imported(&id, byte));
+    assert_eq!(app.code(void(&id, &voided, "Engano")), None);
+    app.tamper(
+        &id,
+        "DROP TRIGGER custody_event_no_update;
+         UPDATE custody_event SET payload_jcs = replace(payload_jcs, 'Id', 'Ix')
+         WHERE seq = (SELECT MAX(seq) FROM custody_event WHERE payload_jcs LIKE '%EVIDENCE_SEALED%');",
+    );
+    let outside = tempfile::tempdir().unwrap();
+    let done = app.export(&id, &[&kept], outside.path());
+    let (text, report) = read(outside.path(), &done);
+    assert!(!text.contains(&"02".repeat(32)));
+    assert!(codes(&report).contains(&"CUSTODY_ALTERED"));
+    let broken = report.custody.broken.unwrap().seq;
+    let after = report.custody.events.iter();
+    let mut after = after.filter(|event| event.seq >= broken);
+    assert!(after.all(|event| event.withheld));
+    // Antes disso, o que se incluiu lê-se.
+    assert!(text.contains(&"01".repeat(32)));
+}
+
+/// REPORT-001: uma importação que parou a meio diz o que falta e porquê.
+#[cfg(unix)]
+#[test]
+fn a_report_says_why_each_file_is_missing() {
+    let (app, id) = App::with_case();
+    let folder = app.folder.path().join("origem");
+    fs::create_dir(&folder).unwrap();
+    for name in ["a", "b", "c"] {
+        fs::write(folder.join(name), name).unwrap();
+    }
+    std::os::unix::fs::symlink(folder.join("b"), folder.join("d")).unwrap();
+    let source = app.select(&folder).unwrap();
+    let plan = app.prepare(&id, &source, "Pasta");
+    assert_eq!(app.code(start(&id, &plan.plan_hash)), None);
+    let sent = app.received().1;
+    app.event(INGEST_OBJECT_READY, &item_ready(&sent, 0));
+    let failed = item_failed(&sent, 1, ReasonCode::SourceChanged);
+    app.event(INGEST_ITEM_FINISHED, &failed);
+    app.core.broker_lost("morto");
+    app.enter("rui", PASSWORD);
+
+    let outside = tempfile::tempdir().unwrap();
+    let session = String::from(sent.session_id);
+    let done = app.export(&id, &[&session], outside.path());
+    let (_, report) = read(outside.path(), &done);
+    let items = report.imports[0].items.iter();
+    let reasons: Vec<_> = items
+        .map(|item| (item.object.is_some(), item.reason_code.as_deref()))
+        .collect();
+    // O último já tinha sido recusado no plano, e o terceiro nem se tentou.
+    let expected = [
+        (true, None),
+        (false, Some("SOURCE_CHANGED")),
+        (false, None),
+        (false, Some("SOURCE_NOT_A_FILE")),
+    ];
+    assert_eq!(reasons, expected);
+    let codes = codes(&report);
+    assert!(codes.contains(&"IMPORT_INTERRUPTED") && codes.contains(&"ITEMS_NOT_ACQUIRED"));
+}
+
+/// Enquanto se escrevia o ficheiro, o caso ou a pessoa podiam ter mudado.
+#[test]
+fn what_changed_while_writing_is_not_recorded_as_exported() {
+    let (app, id) = App::with_case();
+    let session = app.imported(&id, 1);
+    let outside = tempfile::tempdir().unwrap();
+    let seq = app.preview(&id, &[&session]).custody_seq;
+    let user = app.id_of("rui");
+    let record = |user: &str, seq| {
+        let mut work = lock(&app.core.work);
+        let done = app.core.record_export(&mut work, user, &id, seq, json!({}));
+        done.map_err(|error| error.code)
+    };
+    assert_eq!(
+        record("outra pessoa", seq),
+        Err(CommandErrorCode::NotAuthenticated)
+    );
+
+    // Um ficheiro igual que já lá estava não se apaga se não se conseguir registar.
+    let done = app.export(&id, &[&session], outside.path());
+    let file = outside.path().join(&done.file);
+    let next = app.preview(&id, &[&session]).custody_seq;
+    let written = {
+        let mut work = lock(&app.core.work);
+        let chosen = std::slice::from_ref(&session);
+        let found = app.core.select_export(&mut work, &id, chosen).unwrap();
+        app.core.report(&id, found).unwrap().to_json().unwrap()
+    };
+    let already = outside
+        .path()
+        .join(format!("relatorio-FS-2027-0001-{next}.json"));
+    fs::write(&already, written).unwrap();
+    app.tamper(
+        &id,
+        "CREATE TRIGGER fail BEFORE INSERT ON custody_event
+         BEGIN SELECT RAISE(ABORT, 'x'); END;",
+    );
+    assert!(
+        app.code(export(&id, &[&session], next, outside.path()))
+            .is_some()
+    );
+    assert!(already.exists() && file.exists());
+    app.tamper(&id, "DROP TRIGGER fail;");
+
+    assert_eq!(app.code(void(&id, &session, "Engano")), None);
+    assert_eq!(record(&user, next), Err(CommandErrorCode::CaseChanged));
+    assert_eq!(app.events(&id).last().unwrap().0, "IMPORT_VOIDED");
 }
