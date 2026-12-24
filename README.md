@@ -29,6 +29,7 @@ Plataforma desktop, offline, de aquisição autorizada e análise forense de dis
 | `docs/06-INTEGRATION-CONTRACTS.md` | Contratos UI/núcleo e IPC entre processos |
 | `docs/07-SECURITY.md` | Threat model, chaves e custódia |
 | `docs/08-TEST-PLAN.md` | Estratégia e matriz de testes |
+| `docs/10-RELEASE.md` | Como publicar uma versão: chaves, certificado, instalador e provas |
 | `docs/09-ARCHITECTURE-REVIEW.md` | Revisão que originou a baseline 2.0 (registo histórico) |
 | `backlog/README.md` | Épicos, histórias, rastreabilidade e Definition of Done |
 | `contracts/` | JSON Schemas e exemplos validados |
