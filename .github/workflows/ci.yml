@@ -173,9 +173,51 @@ jobs:
           "FORENSIGHT_CERT_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
           "FORENSIGHT_COMPONENT_KEY_FILE=$env:RUNNER_TEMP\ci.key" >> $env:GITHUB_ENV
       - run: node scripts/build-installer.mjs
-      - name: Instalar, adulterar, reparar e desinstalar
+      - run: cp "$RUNNER_TEMP/ci.cer" target/installer/
+        shell: bash
+      # A chave e o certificado morrem com esta máquina: serve só para a prova, e não se distribui.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: instalador-descartavel
+          path: |
+            target/installer/*-setup.exe
+            target/installer/ci.cer
+          retention-days: 1
+          if-no-files-found: error
+
+  # INST-001 noutra máquina, sem WebView2 e com a rede desligada. O Windows 11 do GitHub é ARM e corre
+  # o programa x64 em emulação: não substitui um Windows 10/11 x64.
+  maquina-limpa:
+    needs: instalador
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: instalador-descartavel
+          path: instalador
+      - name: Instalar sem rede, adulterar, reparar e desinstalar
         shell: pwsh
-        run: ./scripts/test-installer.ps1 -Installer (Get-Item target/installer/*-setup.exe).FullName
+        run: |
+          foreach ($store in 'Root', 'TrustedPublisher') {
+            Import-Certificate instalador/ci.cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
+          }
+          $installer = (Get-Item instalador/*-setup.exe).FullName
+          ./scripts/test-installer.ps1 -Installer $installer -Screenshot "$env:RUNNER_TEMP\janela.png" -NoNetwork -NoWebView
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: janela-${{ matrix.os }}
+          path: ${{ runner.temp }}/janela.png
+          retention-days: 7
 
   # Só compila, e só em master ou a pedido: os minutos de macOS são os mais caros.
   macos:

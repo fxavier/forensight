@@ -1,6 +1,7 @@
 # INST-001 num Windows descartável: instala, arranca, adultera, repara e desinstala. Corre na CI; numa
 # máquina com casos, não: arranca o produto, que usa o keystore de quem o corre.
-param([Parameter(Mandatory)][string]$Installer)
+# -NoNetwork desliga as placas de rede durante a prova; -NoWebView tira antes o WebView2 da máquina.
+param([Parameter(Mandatory)][string]$Installer, [string]$Screenshot, [switch]$NoNetwork, [switch]$NoWebView)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
@@ -30,11 +31,39 @@ function Stop-App($app) {
   Wait-Until 'o broker acaba com a aplicação' { -not (Get-Runtime) }
 }
 
+function Get-WebView {
+  $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+  $entry = Get-ItemProperty $key -ErrorAction SilentlyContinue
+  if ($entry -and $entry.PSObject.Properties['pv'] -and $entry.pv -and $entry.pv -ne '0.0.0.0') { $entry.pv }
+}
+function Save-Screen($path) {
+  Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+  $bounds = [Windows.Forms.SystemInformation]::VirtualScreen
+  $image = New-Object Drawing.Bitmap $bounds.Width, $bounds.Height
+  [Drawing.Graphics]::FromImage($image).CopyFromScreen($bounds.Location, [Drawing.Point]::Empty, $bounds.Size)
+  $image.Save($path)
+}
+
+Write-Host "$((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version) $env:PROCESSOR_ARCHITECTURE"
+if ($NoWebView) {
+  $folder = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application"
+  Get-ChildItem $folder -Recurse -Filter setup.exe | ForEach-Object {
+    Start-Process $_.FullName -ArgumentList '--uninstall', '--msedgewebview', '--system-level', '--force-uninstall' -Wait
+  }
+  Assert (-not (Get-WebView)) 'a máquina não tem o WebView2'
+}
+$adapters = @(if ($NoNetwork) { Get-NetAdapter | Where-Object Status -eq 'Up' })
+try {
+if ($NoNetwork) {
+  $adapters | Disable-NetAdapter -Confirm:$false
+  Wait-Until 'a máquina não tem rede' { -not (Get-NetAdapter | Where-Object Status -eq 'Up') }
+}
 Assert ((Get-AuthenticodeSignature $Installer).Status -eq 'Valid') 'o instalador está assinado'
 $open = Join-Path $env:SystemDrive 'fora\ForenSight'
 $setup = Start-Process $Installer -ArgumentList '/S', "/D=$open" -Wait -PassThru
 Assert (($setup.ExitCode -ne 0) -and -not (Test-Path $open) -and -not (Get-Entry)) 'recusa uma pasta fora de Program Files'
 Install
+Assert (Get-WebView) "o WebView2 está instalado: $(Get-WebView)"
 $folder = (Get-Entry).InstallLocation.Trim('"')
 Assert ($folder.StartsWith($env:ProgramFiles)) "instalado em $folder, onde só um administrador escreve"
 $main = Join-Path $folder 'forensight-desktop.exe'
@@ -60,6 +89,9 @@ $app = Start-Process $main -PassThru
 Wait-Until 'o broker arranca' { Get-Runtime }
 $data = Join-Path $env:LOCALAPPDATA 'mz.forensight.desktop'
 Wait-Until 'a base de dados é criada' { Test-Path (Join-Path $data 'app.db') }
+Wait-Until 'a janela abre' { $app.Refresh(); $app.MainWindowHandle -ne 0 }
+Wait-Until 'o WebView2 corre' { Get-Process msedgewebview2 -ErrorAction SilentlyContinue }
+if ($Screenshot) { Start-Sleep -Seconds 5; Save-Screen $Screenshot }
 $ids = @($app.Id) + @(Get-Runtime | ForEach-Object Id)
 Assert (-not (Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.OwningProcess })) 'nem ligações nem portas TCP'
 Stop-App $app
@@ -96,3 +128,6 @@ Start-Process (Join-Path $folder 'uninstall.exe') -ArgumentList '/S', '/DELETEAP
 Wait-Until 'o programa foi desinstalado' { -not (Test-Path $folder) -and -not (Get-Entry) }
 Start-Sleep -Seconds 5
 Assert ((Test-Path $case) -and (Test-Path (Join-Path $data 'app.db'))) 'desinstalar conserva os casos e as contas'
+} finally {
+  $adapters | Enable-NetAdapter -Confirm:$false
+}
