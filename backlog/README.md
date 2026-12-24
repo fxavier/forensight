@@ -62,8 +62,12 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 
 ### DF-001.2 Instalador
 **Aceitação**
-- Instalador Windows assinado, SBOM e manifesto de componentes.
-- Instala e arranca numa máquina limpa sem rede.
+- Instalador Windows assinado, SBOM e manifesto de componentes. Provado na CI com um certificado descartável.
+- Instala e arranca numa máquina limpa sem rede. Provado na CI, em Windows Server x64 e em Windows 11 ARM.
+
+**Passa para a validação final da 0.1 ([#21](https://github.com/fxavier/forensight/issues/21)), decidido por Xavier em 2026-12-24.** A 0.1 não se entrega sem:
+- o instalador assinado com o certificado definitivo e a chave definitiva do manifesto;
+- a prova em Windows 10 e em Windows 11 x64 limpos e sem rede.
 
 ## DF-002 — Protocolo e supervisão
 
