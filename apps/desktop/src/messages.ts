@@ -12,6 +12,7 @@ import type {
   Role,
   StorageState,
   VerificationView,
+  VoidView,
 } from "./generated";
 
 const retry = (seconds: number | null) => {
@@ -190,6 +191,8 @@ const custodyActions = new Map([
   ["IMPORT_FINISHED", "Importação terminada"],
   ["IMPORT_INTERRUPTED", "Importação interrompida"],
   ["IMPORT_RECONCILED", "Apurado o que ficou da importação interrompida"],
+  ["IMPORT_VOIDED", "Importação anulada"],
+  ["IMPORT_RESTORED", "Anulação de uma importação desfeita"],
   ["INTEGRITY_INCIDENT", "Incidente de integridade"],
   ["VERIFICATION_PASSED", "Verificação terminada, sem incidentes"],
   ["VERIFICATION_FAILED", "Verificação terminada, com incidentes"],
@@ -592,6 +595,14 @@ export const messages = {
       `Faltam ${number.format(left)}, que pode ver quando a importação acabar.`,
     title: (source: string, at: string) => `${source}, ${dateTime.format(new Date(at))}`,
     operator: "Importado por",
+    voided: (mark: VoidView) =>
+      `Importação anulada em ${dateTime.format(new Date(mark.at))}, por ${mark.by}. O conteúdo não se abre nem sai em relatórios ou pacotes de evidência. Nada foi apagado. Motivo: ${mark.reason}`,
+    voidImport: "Anular a importação",
+    voidImportHint:
+      "Para uma importação feita por engano. O conteúdo deixa de se poder abrir na aplicação, mas nada é apagado, e pode desfazer a anulação.",
+    restoreImport: "Desfazer a anulação",
+    restoreImportHint:
+      "O conteúdo volta a contar como antes. A anulação e o motivo continuam na cadeia de custódia.",
     outcome: (status: ImportStatus, item: ImportItemView) => {
       if (item.evidence?.incident) return "Selada, com um incidente";
       if (item.evidence && !item.evidence.quarantined) return "Selada";

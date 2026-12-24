@@ -64,6 +64,15 @@ pub enum ImportChange<'a> {
         session_id: &'a str,
         status: &'a str,
     },
+    /// Foi feita por engano: o conteúdo deixa de se poder abrir. O resultado fica como estava.
+    Voided {
+        session_id: &'a str,
+        reason: &'a str,
+    },
+    /// Afinal não foi engano.
+    Restored {
+        session_id: &'a str,
+    },
 }
 
 /// O que o caso sabe de um objeto que ficou por confirmar no cofre.
@@ -105,6 +114,15 @@ pub struct ImportRecord {
     pub counts: ImportCounts,
     /// Os primeiros.
     pub items: Vec<ImportItemRecord>,
+    pub voided: Option<VoidRecord>,
+}
+
+/// Quem anulou uma importação, quando e porquê.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoidRecord {
+    pub voided_by: String,
+    pub voided_at: String,
+    pub reason: String,
 }
 
 /// Itens de uma importação.
@@ -192,6 +210,25 @@ impl CaseDb {
                 "UPDATE ingest_session SET status = ?2, finished_at = ?3
                  WHERE id = ?1 AND status IN ('INTERRUPTED', 'FAILED')",
                 [session_id, status, event.occurred_at.as_str()],
+            )?),
+            ImportChange::Voided { session_id, reason } => one(transaction.execute(
+                "UPDATE ingest_session
+                 SET voided_by = ?2, voided_by_name = ?3, voided_at = ?4, void_reason = ?5
+                 WHERE id = ?1 AND voided_at IS NULL
+                   AND status NOT IN ('READY', 'RUNNING', 'CANCELLING')",
+                params![
+                    session_id,
+                    event.actor_id,
+                    event.actor_name,
+                    event.occurred_at,
+                    reason
+                ],
+            )?),
+            ImportChange::Restored { session_id } => one(transaction.execute(
+                "UPDATE ingest_session SET voided_by = NULL, voided_by_name = NULL,
+                   voided_at = NULL, void_reason = NULL
+                 WHERE id = ?1 AND voided_at IS NOT NULL",
+                [session_id],
             )?),
         })
     }
@@ -349,7 +386,8 @@ impl CaseDb {
     pub fn imports(&self, items: u32) -> Result<Vec<ImportRecord>, StorageError> {
         let mut sessions = self.connection.prepare(
             "SELECT s.id, source_description, purpose, authorization_reference, operator_name,
-                    status, created_at, finished_at, plan.plan_hash, kind
+                    status, created_at, finished_at, plan.plan_hash, kind,
+                    voided_by_name, voided_at, void_reason
              FROM ingest_session AS s
              JOIN plan ON plan.session_id = s.id
              JOIN plan_clearance USING (plan_hash)
@@ -375,6 +413,14 @@ impl CaseDb {
                         total: 0,
                     },
                     items: Vec::new(),
+                    voided: match row.get(10)? {
+                        Some(voided_by) => Some(VoidRecord {
+                            voided_by,
+                            voided_at: row.get(11)?,
+                            reason: row.get(12)?,
+                        }),
+                        None => None,
+                    },
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -780,6 +826,58 @@ pub(super) mod tests {
         db.change_import(&changed, &event("9")).unwrap();
         assert_eq!(record(&db, "i2", "o2"), Ok(ObjectRecord::Settled));
         assert!(db.change_import(&full, &event("9")).is_err());
+    }
+
+    /// IMP-002: anular é uma marca. O resultado, os objetos e a custódia ficam como estavam.
+    #[test]
+    fn a_voided_import_keeps_everything_and_can_be_restored() {
+        let (_folder, mut db) = with_evidence();
+        db.change_import(&PARTIAL, &event("6")).unwrap();
+        let void = |reason| ImportChange::Voided {
+            session_id: "s",
+            reason,
+        };
+        let restore = ImportChange::Restored { session_id: "s" };
+        let before = db.imports(9).unwrap();
+        assert_eq!(before[0].voided, None);
+        assert!(db.change_import(&restore, &event("7")).is_err());
+
+        db.change_import(&void("Pasta errada"), &event("7"))
+            .unwrap();
+        let mut voided = db.imports(9).unwrap();
+        let mark = voided[0].voided.take().unwrap();
+        assert_eq!(
+            (&*mark.voided_by, &*mark.reason),
+            ("Ana Sitoe", "Pasta errada")
+        );
+        assert_eq!(voided, before);
+        // O primeiro motivo não se troca por outro.
+        assert!(db.change_import(&void("Outro"), &event("8")).is_err());
+
+        db.change_import(&restore, &event("8")).unwrap();
+        assert_eq!(db.imports(9).unwrap(), before);
+        let (events, intact) = db.custody().unwrap();
+        assert_eq!((events.len(), intact), (8, Ok(())));
+        // Uma marca a meio não entra.
+        let half = "UPDATE ingest_session SET voided_at = 't'";
+        assert!(db.connection.execute_batch(half).is_err());
+    }
+
+    #[test]
+    fn an_import_is_not_voided_while_it_runs() {
+        let (_folder, mut db) = database();
+        let void = ImportChange::Voided {
+            session_id: "s",
+            reason: "x",
+        };
+        let cancelling = ImportChange::Cancelling { session_id: "s" };
+        assert!(db.change_import(&void, &event("2")).is_err());
+        db.change_import(&import(&items()), &event("2")).unwrap();
+        for (seq, next) in [("3", STARTED), ("4", cancelling), ("5", PARTIAL)] {
+            assert!(db.change_import(&void, &event(seq)).is_err(), "{next:?}");
+            db.change_import(&next, &event(seq)).unwrap();
+        }
+        db.change_import(&void, &event("6")).unwrap();
     }
 
     #[test]

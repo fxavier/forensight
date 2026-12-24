@@ -54,6 +54,8 @@ pub enum Command {
     SaveCheckpoint(CheckpointInput, PathBuf),
     /// O ficheiro vem do diálogo nativo, como em `SaveCheckpoint`.
     VerifyCustody(CaseInput, PathBuf),
+    VoidImport(VoidImportInput),
+    RestoreVoidedImport(ImportInput),
 }
 
 /// Primeira conta, sempre de administrador.
@@ -188,6 +190,23 @@ pub struct VerifyEvidenceInput {
     pub object_id: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ImportInput {
+    pub case_id: String,
+    pub session_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct VoidImportInput {
+    pub case_id: String,
+    pub session_id: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -303,7 +322,9 @@ impl Command {
             | Self::SetCaseMember(_)
             | Self::CloseCase(_)
             | Self::ReopenCase(_)
-            | Self::ArchiveCase(_) => only(&[Role::LabManager])?,
+            | Self::ArchiveCase(_)
+            | Self::VoidImport(_)
+            | Self::RestoreVoidedImport(_) => only(&[Role::LabManager])?,
             Self::CreateCase(_)
             | Self::SelectImportSource(_)
             | Self::PrepareImport(_)
@@ -865,6 +886,18 @@ pub struct ImportView {
     pub failed: u32,
     /// Os primeiros itens: antes de todos, os que não foram adquiridos.
     pub items: Vec<ImportItemView>,
+    /// Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
+    /// aconteceu.
+    pub voided: Option<VoidView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct VoidView {
+    pub by: String,
+    /// RFC 3339, em UTC.
+    pub at: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

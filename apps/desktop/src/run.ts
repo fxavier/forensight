@@ -15,6 +15,7 @@ import type {
   CustodyInput,
   CustodyView,
   ImportItemView,
+  ImportInput,
   ImportItemsInput,
   ImportPlanView,
   ImportSource,
@@ -39,6 +40,7 @@ import type {
   UserSummary,
   VerifyEvidenceInput,
   VerifyUserKeyInput,
+  VoidImportInput,
 } from "./generated";
 import { messages } from "./messages";
 
@@ -83,6 +85,8 @@ export interface Commands {
   save_checkpoint: [CheckpointInput, SavedCheckpoint | null];
   /** `null` se a pessoa fechar o diálogo sem escolher. */
   verify_custody: [CaseInput, CustodyComparison | null];
+  void_import: [VoidImportInput, null];
+  restore_voided_import: [ImportInput, null];
 }
 
 /**

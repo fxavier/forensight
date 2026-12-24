@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use super::{
     Core, Work, action,
-    cases::{change_error, person},
+    cases::{change_error, custody_event, person},
     lock, report,
     scan::Source,
     verifications::{Check, incident_view},
@@ -35,7 +35,7 @@ use crate::{
     command::{
         Activity, ActivityKind, CommandError, CommandErrorCode, EvidenceView, ImportItemView,
         ImportItemsInput, ImportPlanView, ImportSource, ImportView, PrepareImportInput,
-        RejectedItem, StartImportInput,
+        RejectedItem, StartImportInput, VoidView,
     },
     keys::ask,
 };
@@ -813,6 +813,47 @@ impl Core {
         views.collect()
     }
 
+    /// Anula uma importação, com um motivo, ou tira-lhe a marca. Não toca nos objetos, e serve em
+    /// qualquer estado do caso: um engano pode descobrir-se depois de o fechar.
+    pub(super) fn mark_import(
+        &self,
+        work: &mut Work,
+        case_id: &str,
+        session_id: &str,
+        reason: Option<&str>,
+    ) -> Result<(), CommandError> {
+        let user_id = self.session()?.user_id;
+        let db = self.db(&mut work.db)?;
+        let mut case = self.open_case(db, case_id)?;
+        let users = db.users()?;
+        let user = users.iter().find(|user| user.id == user_id);
+        let user = user.ok_or(CommandErrorCode::AccountChanged)?;
+        let imports = case.file.imports(0).map_err(change_error)?;
+        let import = imports
+            .iter()
+            .find(|import| import.session_id == session_id);
+        let import = import.ok_or(CommandErrorCode::CaseChanged)?;
+        let mut detail = json!({
+            "sessionId": session_id,
+            "sourceDescription": import.source_description,
+        });
+        let (action, change) = match reason {
+            Some(reason) => {
+                detail["reason"] = json!(reason);
+                let change = ImportChange::Voided { session_id, reason };
+                (action::IMPORT_VOIDED, change)
+            }
+            None => (
+                action::IMPORT_RESTORED,
+                ImportChange::Restored { session_id },
+            ),
+        };
+        let event = self.event(None, action, None, Value::Null)?;
+        let event = custody_event(user, &event, detail);
+        let changed = case.file.change_import(&change, &event);
+        changed.map_err(change_error)
+    }
+
     /// Mais itens de uma importação, pela ordem em que [`Core::evidence`] deu os primeiros.
     pub(super) fn import_items(
         &self,
@@ -897,6 +938,11 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
         acquired: u32::try_from(acquired).unwrap_or(u32::MAX),
         failed: u32::try_from(failed).unwrap_or(u32::MAX),
         items: import.items.into_iter().map(item_view).collect(),
+        voided: import.voided.map(|mark| VoidView {
+            by: mark.voided_by,
+            at: mark.voided_at,
+            reason: mark.reason,
+        }),
     })
 }
 

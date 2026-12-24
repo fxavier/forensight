@@ -153,7 +153,7 @@ mod tests {
             BootstrapInput, BreakKind, CaseCreated, CaseHeader, CaseInput, CaseMember, CaseSummary,
             CaseView, CheckpointInput, CheckpointView, CommandError, CommandErrorCode,
             ComparisonResult, Coverage, CreateCaseInput, CreateUserInput, CustodyBreak,
-            CustodyComparison, CustodyEntry, CustodyInput, CustodyView, EvidenceView,
+            CustodyComparison, CustodyEntry, CustodyInput, CustodyView, EvidenceView, ImportInput,
             ImportItemView, ImportItemsInput, ImportPlanView, ImportSource, ImportStatus,
             ImportView, IncidentView, KeyStatus, KeyVerification, LoginInput, MemberAccess,
             PasswordIssued, PrepareImportInput, ReauthenticateInput, RecoveryKeyCreated,
@@ -161,7 +161,7 @@ mod tests {
             SavedCheckpoint, SelectSourceInput, SessionStatus, SetCaseMemberInput,
             SetPasswordInput, SetUserRoleInput, SignedStanding, StartImportInput, StorageState,
             TestRecoveryKeyInput, UserDisabled, UserInput, UserSummary, VerificationResult,
-            VerificationView, VerifyEvidenceInput, VerifyUserKeyInput,
+            VerificationView, VerifyEvidenceInput, VerifyUserKeyInput, VoidImportInput, VoidView,
         },
     };
 
@@ -247,7 +247,10 @@ mod tests {
             IncidentView::decl(&config),
             EvidenceView::decl(&config),
             ImportItemView::decl(&config),
+            VoidView::decl(&config),
             ImportView::decl(&config),
+            ImportInput::decl(&config),
+            VoidImportInput::decl(&config),
             ImportItemsInput::decl(&config),
             VerifyEvidenceInput::decl(&config),
         ];

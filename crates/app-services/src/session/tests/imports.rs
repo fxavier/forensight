@@ -173,6 +173,58 @@ fn a_confirmed_plan_becomes_a_grant_and_then_evidence() {
     assert_eq!(events, expected.map(|(name, text)| (name.to_owned(), text)));
 }
 
+/// IMP-002: anular marca a importação e mais nada; só o responsável o faz, e desfaz.
+#[test]
+fn a_mistaken_import_is_voided_and_restored() {
+    let (app, id) = App::with_case();
+    assert_eq!(app.import(&id), None);
+    let (_, plan, _) = app.received();
+    let session = String::from(plan.session_id);
+    let running = Some(CommandErrorCode::CaseChanged);
+    assert_eq!(app.code(void(&id, &session, "Engano")), running);
+    app.event(INGEST_OBJECT_READY, &ready(&plan));
+    app.event(INGEST_FINISHED, &finished(&plan));
+    let before = app.evidence(&id);
+    let events = app.events(&id).len();
+
+    let refused = Some(CommandErrorCode::InvalidReason);
+    assert_eq!(app.code(void(&id, &session, "  ")), refused);
+    let unknown = Some(CommandErrorCode::CaseChanged);
+    assert_eq!(app.code(void(&id, "outra", "Engano")), unknown);
+    assert_eq!(app.code(restore_import(&id, &session)), unknown);
+    assert_eq!(app.events(&id).len(), events);
+
+    // Descoberto depois de fechar o caso.
+    let closed = app.core.dispatch(Command::CloseCase(super::case(&id)));
+    closed.unwrap();
+    assert_eq!(app.code(void(&id, &session, " Pasta errada ")), None);
+    let mut after = app.evidence(&id);
+    let mark = after[0].voided.take().unwrap();
+    assert_eq!(mark.reason, "Pasta errada");
+    assert!(mark.by.contains("(rui)"), "{}", mark.by);
+    assert_eq!(after, before);
+
+    // Quem importou vê a marca, mas não a tira.
+    app.enter("ivo", PASSWORD);
+    let forbidden = Some(CommandErrorCode::Forbidden);
+    assert_eq!(app.code(restore_import(&id, &session)), forbidden);
+    assert_eq!(app.code(void(&id, &session, "x")), forbidden);
+    assert!(app.evidence(&id)[0].voided.is_some());
+
+    app.enter("rui", PASSWORD);
+    assert_eq!(app.code(restore_import(&id, &session)), None);
+    assert_eq!(app.evidence(&id), before);
+    let events = app.events(&id);
+    let expected = [
+        ("IMPORT_VOIDED", "Telemóvel: Pasta errada"),
+        ("IMPORT_RESTORED", "Telemóvel"),
+    ];
+    assert_eq!(
+        events[events.len() - 2..],
+        expected.map(|(name, text)| (name.to_owned(), Some(text.to_owned())))
+    );
+}
+
 /// A confirmação de quem importa nunca é registada como a aprovação de outra pessoa.
 #[test]
 fn a_confirmation_is_never_recorded_as_an_approval() {

@@ -690,6 +690,10 @@ pub(super) fn custody_event(actor: &UserRecord, event: &AuditEvent, detail: Valu
 fn subject(detail: &Value) -> Option<String> {
     let text = |name: &str| detail.get(name).and_then(Value::as_str);
     let person = || Some(format!("{} ({})", text("displayName")?, text("username")?));
+    // Uma importação anulada: qual, e porquê.
+    if let (Some(source), Some(reason)) = (text("sourceDescription"), text("reason")) {
+        return Some(format!("{source}: {reason}"));
+    }
     [
         "reason",
         "sourceDescription",

@@ -637,6 +637,15 @@ export function CasesPanel({
                 onVerify={(objectId) => {
                   void verify(opened.view.id, objectId);
                 }}
+                voiding={
+                  session.role === "LAB_MANAGER"
+                    ? {
+                        caseId: opened.view.id,
+                        run,
+                        onChanged: () => reopen(opened.view.id),
+                      }
+                    : null
+                }
                 onSettled={() => update(opened.view.id)}
                 onMore={(item) => {
                   void execute(() => showItems(opened, item));
