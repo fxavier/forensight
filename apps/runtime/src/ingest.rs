@@ -17,12 +17,13 @@ use std::{
 };
 
 use protocol::{
-    Ack, ErrorCode, Event, EventKind, EventWindow, FrameKind, IMPORT_PROVIDER, INGEST_FINISHED,
-    INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PROGRESS, ITEM_READ, Id, ImportPlan,
-    IngestFinished, IngestProgress, ItemFinished, ItemRead, MAX_PLAN, Message, MessageType,
-    ObjectReady, Outcome, PendingObject, PendingObjects, PlanItem, PlanPartRequest,
-    ProtocolVersion, ReasonCode, Request, ResumeRequest, Sha256, Sha256Hex, StartIngestRequest,
-    Timestamp, from_payload, read_frame, to_payload, write_frame,
+    Ack, ErrorCode, Event, EventKind, EventWindow, ExpectedObject, FrameKind, IMPORT_PROVIDER,
+    INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PROGRESS, ITEM_READ, Id,
+    ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemRead, MAX_PLAN, Message,
+    MessageType, OBJECT_VERIFIED, ObjectReady, ObjectVerified, Outcome, PendingObject,
+    PendingObjects, PlanItem, PlanPartRequest, ProtocolVersion, ReasonCode, Request, ResumeRequest,
+    Sha256, Sha256Hex, StartIngestRequest, Timestamp, VerifyFailure, VerifyRequest, from_payload,
+    read_frame, to_payload, write_frame,
 };
 use serde::Serialize;
 use vault::{Digest, Entry, Pending, State, Vault, VaultError};
@@ -36,6 +37,8 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 const PENDING_PAGE: usize = 1000;
 
 type VaultKey = Zeroizing<[u8; 32]>;
+/// Recebe os bytes já relidos de um objeto; um erro pára a leitura.
+type Read<'a> = dyn FnMut(u64) -> Result<(), VaultError> + 'a;
 
 /// As importações deste processo.
 pub(crate) struct Ingests<W> {
@@ -183,6 +186,34 @@ impl<W: Write + Send + 'static> Ingests<W> {
         let vault = self.vault.clone();
         self.run(correlation_id, request.resume_id, move |events, _| {
             let _ = resume(&request, &vault, &vault_key, events);
+        })
+    }
+
+    /// A lista que veio em partes com este identificador.
+    pub(crate) fn expected(&mut self, verify_id: Id) -> Result<Vec<ExpectedObject>, ErrorCode> {
+        if self.busy.load(Ordering::Acquire) {
+            return Err(ErrorCode::ProtocolViolation);
+        }
+        self.plan
+            .take_if(|(id, _)| *id == verify_id)
+            .and_then(|(_, text)| serde_json::from_str(&text).ok())
+            .ok_or(ErrorCode::ProtocolViolation)
+    }
+
+    /// Relê estes objetos e compara-os com o que se esperava. Não espera pelo fim.
+    pub(crate) fn verify(
+        &mut self,
+        correlation_id: Id,
+        request: &VerifyRequest,
+        expected: Vec<ExpectedObject>,
+        vault_key: VaultKey,
+    ) -> Result<(), ErrorCode> {
+        let vault = self.vault.clone();
+        let (id, case_id) = (request.verify_id, request.case_id);
+        self.run(correlation_id, id, move |events, cancelled| {
+            let read =
+                |object, read: &mut Read<'_>| vault.verify(case_id, object, &vault_key, read);
+            let _ = verify(id, &expected, &read, events, cancelled);
         })
     }
 
@@ -402,6 +433,67 @@ fn resume(
     Some(())
 }
 
+/// Só se diz de um objeto o que se viu: ao parar, aquele em que se ia fica por verificar.
+fn verify(
+    verify_id: Id,
+    expected: &[ExpectedObject],
+    read: &dyn Fn(Id, &mut Read<'_>) -> Result<Digest, VaultError>,
+    events: &Events<impl Write>,
+    cancelled: &AtomicBool,
+) -> Option<()> {
+    let sizes = expected.iter().map(|object| object.size_bytes);
+    let mut meter = Meter {
+        events,
+        progress: IngestProgress {
+            session_id: verify_id,
+            done_bytes: 0,
+            total_bytes: sizes.fold(0, u64::saturating_add),
+        },
+        last: Instant::now(),
+    };
+    let mut before: u64 = 0;
+    for object in expected {
+        if cancelled.load(Ordering::Acquire) {
+            break;
+        }
+        let found = read(object.object_id, &mut |bytes| {
+            if cancelled.load(Ordering::Acquire) {
+                return Err(VaultError::Stopped);
+            }
+            meter.add(bytes);
+            Ok(())
+        });
+        let failure = match found {
+            Ok(digest)
+                if Sha256Hex::from_digest(&digest.sha256) == object.sha256
+                    && digest.size == object.size_bytes =>
+            {
+                None
+            }
+            Ok(_) | Err(VaultError::Integrity) => Some(VerifyFailure::Altered),
+            Err(VaultError::Stopped) => break,
+            Err(VaultError::Io(error)) if error.kind() == ErrorKind::NotFound => {
+                Some(VerifyFailure::Missing)
+            }
+            Err(error) => {
+                report(&error);
+                Some(VerifyFailure::Unreadable)
+            }
+        };
+        before = before.saturating_add(object.size_bytes);
+        meter.set(before);
+        events.emit(
+            OBJECT_VERIFIED,
+            &ObjectVerified {
+                verify_id,
+                object_id: object.object_id,
+                failure,
+            },
+        )?;
+    }
+    Some(())
+}
+
 struct Job<'a, 'b, W> {
     vault: &'a Vault,
     vault_key: &'a VaultKey,
@@ -578,7 +670,7 @@ fn storage(error: VaultError) -> ReasonCode {
         {
             ReasonCode::StorageFull
         }
-        VaultError::Io(_) | VaultError::TooLarge | VaultError::Internal => {
+        VaultError::Io(_) | VaultError::TooLarge | VaultError::Stopped | VaultError::Internal => {
             ReasonCode::StorageUnavailable
         }
     }
@@ -658,6 +750,58 @@ mod tests {
         );
         assert!(written.contains("INVALID_PATH"), "{written}");
         assert!(!folder.path().join("cases").exists());
+    }
+
+    /// Cada motivo é dito como é, um objeto não esconde o seguinte, e o que ficou a meio de uma
+    /// paragem não é dado como verificado.
+    #[test]
+    fn a_verification_only_says_what_it_saw() {
+        let digest = Digest {
+            sha256: [7; 32],
+            size: 5,
+        };
+        let expected = |size_bytes| ExpectedObject {
+            object_id: Id::random(),
+            sha256: Sha256Hex::from_digest(&digest.sha256),
+            size_bytes,
+        };
+        let objects: Vec<_> = [5, 6, 5, 5, 5, 5, 5, 5].map(expected).to_vec();
+        let stop = AtomicBool::new(false);
+        let read = |object, read: &mut Read<'_>| {
+            let index = objects.iter().position(|other| other.object_id == object);
+            match index.unwrap() {
+                2 => Err(VaultError::Integrity),
+                3 => Err(VaultError::Io(ErrorKind::NotFound.into())),
+                4 => Err(VaultError::Io(ErrorKind::PermissionDenied.into())),
+                5 => Ok(Digest {
+                    sha256: [8; 32],
+                    size: 5,
+                }),
+                6 => {
+                    stop.store(true, Ordering::Release);
+                    read(5).map(|()| digest)
+                }
+                _ => read(5).map(|()| digest),
+            }
+        };
+        let events = events();
+        verify(Id::random(), &objects, &read, &events, &stop).unwrap();
+        let written = written(&events);
+        let failures: Vec<_> = written
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+            .filter(|event| event["type"] == OBJECT_VERIFIED)
+            .map(|event| event["payload"]["failure"].as_str().map(str::to_owned))
+            .collect();
+        let expected = [
+            None,
+            Some("ALTERED"),
+            Some("ALTERED"),
+            Some("MISSING"),
+            Some("UNREADABLE"),
+            Some("ALTERED"),
+        ];
+        assert_eq!(failures, expected.map(|text| text.map(str::to_owned)));
     }
 
     #[test]

@@ -149,16 +149,17 @@ mod tests {
     use crate::{
         broker::BrokerState,
         command::{
-            AppStatus, BootstrapInput, BreakKind, CaseCreated, CaseHeader, CaseInput, CaseMember,
-            CaseSummary, CaseView, CommandError, CommandErrorCode, CreateCaseInput,
-            CreateUserInput, CustodyBreak, CustodyEntry, CustodyInput, CustodyView, EvidenceView,
-            ImportItemView, ImportItemsInput, ImportPlanView, ImportSource, ImportStatus,
-            ImportView, KeyStatus, KeyVerification, LoginInput, MemberAccess, PasswordIssued,
-            PrepareImportInput, ReauthenticateInput, RecoveryKeyCreated, RecoveryKeyStatus,
-            RejectedItem, ReopenCaseInput, RestoreCaseMemberInput, SelectSourceInput,
-            SessionStatus, SetCaseMemberInput, SetPasswordInput, SetUserRoleInput,
-            StartImportInput, StorageState, TestRecoveryKeyInput, UserDisabled, UserInput,
-            UserSummary, VerifyUserKeyInput,
+            Activity, ActivityKind, AppStatus, BootstrapInput, BreakKind, CaseCreated, CaseHeader,
+            CaseInput, CaseMember, CaseSummary, CaseView, CommandError, CommandErrorCode,
+            CreateCaseInput, CreateUserInput, CustodyBreak, CustodyEntry, CustodyInput,
+            CustodyView, EvidenceView, ImportItemView, ImportItemsInput, ImportPlanView,
+            ImportSource, ImportStatus, ImportView, IncidentView, KeyStatus, KeyVerification,
+            LoginInput, MemberAccess, PasswordIssued, PrepareImportInput, ReauthenticateInput,
+            RecoveryKeyCreated, RecoveryKeyStatus, RejectedItem, ReopenCaseInput,
+            RestoreCaseMemberInput, SelectSourceInput, SessionStatus, SetCaseMemberInput,
+            SetPasswordInput, SetUserRoleInput, StartImportInput, StorageState,
+            TestRecoveryKeyInput, UserDisabled, UserInput, UserSummary, VerificationResult,
+            VerificationView, VerifyEvidenceInput, VerifyUserKeyInput,
         },
     };
 
@@ -186,6 +187,8 @@ mod tests {
             KeyStatus::decl(&config),
             KeyVerification::decl(&config),
             SessionStatus::decl(&config),
+            ActivityKind::decl(&config),
+            Activity::decl(&config),
             AppStatus::decl(&config),
             CommandErrorCode::decl(&config),
             CommandError::decl(&config),
@@ -210,6 +213,8 @@ mod tests {
             CaseInput::decl(&config),
             MemberAccess::decl(&config),
             CaseMember::decl(&config),
+            VerificationResult::decl(&config),
+            VerificationView::decl(&config),
             CaseView::decl(&config),
             CustodyInput::decl(&config),
             CustodyEntry::decl(&config),
@@ -227,10 +232,12 @@ mod tests {
             ImportPlanView::decl(&config),
             StartImportInput::decl(&config),
             ImportStatus::decl(&config),
+            IncidentView::decl(&config),
             EvidenceView::decl(&config),
             ImportItemView::decl(&config),
             ImportView::decl(&config),
             ImportItemsInput::decl(&config),
+            VerifyEvidenceInput::decl(&config),
         ];
         let mut generated = "// Gerado a partir de crates/app-services. Não editar.\n".to_owned();
         for declaration in types {

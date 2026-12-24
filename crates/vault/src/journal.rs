@@ -191,7 +191,10 @@ impl Vault {
             }
             State::Moved => {}
         }
-        match verify(&paths.object, entry.object_id, vault_key, read) {
+        match verify(&paths.object, entry.object_id, vault_key, &mut |bytes| {
+            read(bytes);
+            Ok(())
+        }) {
             Ok(digest) => {
                 (self.step)("VERIFIED");
                 Ok(Pending::Ready(digest))
@@ -204,16 +207,18 @@ impl Vault {
         }
     }
 
-    /// Relê, decifra e volta a calcular o hash de um objeto selado.
+    /// Relê, decifra e volta a calcular o hash de um objeto selado. `read` recebe os bytes já
+    /// relidos, e pára a leitura se devolver um erro.
     ///
     /// # Errors
-    /// [`VaultError::Integrity`] se tiver sido alterado; [`VaultError::Io`] se não puder ser lido.
+    /// [`VaultError::Integrity`] se tiver sido alterado; [`VaultError::Io`] se não puder ser lido;
+    /// e os de `read`.
     pub fn verify(
         &self,
         case_id: Id,
         object_id: Id,
         vault_key: &[u8; 32],
-        read: &mut dyn FnMut(u64),
+        read: &mut dyn FnMut(u64) -> Result<(), VaultError>,
     ) -> Result<Digest, VaultError> {
         let path = object_path(&self.case(case_id), object_id);
         verify(&path, object_id, vault_key, read)
@@ -353,7 +358,10 @@ impl Staged {
         step("PLACED");
         record(&paths.journal, State::Moved)?;
         step("MOVED");
-        match verify(&paths.object, entry.object_id, vault_key, read) {
+        match verify(&paths.object, entry.object_id, vault_key, &mut |bytes| {
+            read(bytes);
+            Ok(())
+        }) {
             Ok(digest) if digest == written => {
                 step("VERIFIED");
                 Ok(digest)
@@ -382,7 +390,7 @@ fn is_loss(error: &VaultError) -> bool {
     match error {
         VaultError::Integrity => true,
         VaultError::Io(error) => error.kind() == ErrorKind::NotFound,
-        VaultError::TooLarge | VaultError::Internal => false,
+        VaultError::TooLarge | VaultError::Stopped | VaultError::Internal => false,
     }
 }
 
@@ -390,11 +398,10 @@ fn verify(
     path: &Path,
     object_id: Id,
     vault_key: &[u8; 32],
-    read: &mut dyn FnMut(u64),
+    read: &mut dyn FnMut(u64) -> Result<(), VaultError>,
 ) -> Result<Digest, VaultError> {
     read_object(File::open(path)?, vault_key, object_id, |piece| {
-        read(u64::try_from(piece.len()).map_err(|_| VaultError::TooLarge)?);
-        Ok(())
+        read(u64::try_from(piece.len()).map_err(|_| VaultError::TooLarge)?)
     })
 }
 
@@ -533,7 +540,7 @@ mod tests {
         let id = case.entry;
         let verified = case
             .vault
-            .verify(id.case_id, id.object_id, &KEY, &mut |_| {});
+            .verify(id.case_id, id.object_id, &KEY, &mut |_| Ok(()));
         assert_eq!(verified.unwrap(), digest);
     }
 
@@ -636,7 +643,7 @@ mod tests {
         assert_eq!(fs::read(&case.paths.object).unwrap(), before);
         let verified = case
             .vault
-            .verify(id.case_id, id.object_id, &KEY, &mut |_| {});
+            .verify(id.case_id, id.object_id, &KEY, &mut |_| Ok(()));
         assert_eq!(verified.unwrap(), digest);
     }
 

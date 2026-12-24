@@ -3,7 +3,7 @@ import { useState } from "react";
 import { KeyPanel, UsersPanel } from "./accounts";
 import { CasesPanel } from "./cases";
 import { CredentialsForm, TextField, withConfirmation } from "./form";
-import type { SessionStatus } from "./generated";
+import type { Activity, SessionStatus } from "./generated";
 import { messages } from "./messages";
 import { RecoveryPanel } from "./recovery";
 import type { Run } from "./run";
@@ -142,11 +142,11 @@ function Actions({ run, lock }: { run: Run; lock: boolean }) {
 
 export function SessionView({
   session,
-  importing,
+  activity,
   run,
 }: {
   session: SessionStatus;
-  importing: number | null;
+  activity: Activity | null;
   run: Run;
 }) {
   if (session.passwordRequired) {
@@ -168,7 +168,7 @@ export function SessionView({
         {/* As `key` separam os ecrãs: o erro de um não passa para o outro. */}
         <Actions key="active" run={run} lock />
         {session.key && <KeyPanel status={session.key} run={run} />}
-        <CasesPanel session={session} importing={importing} run={run} />
+        <CasesPanel session={session} activity={activity} run={run} />
         <RecoveryPanel
           isManager={session.role === "LAB_MANAGER"}
           keyVerified={session.key?.verified ?? false}

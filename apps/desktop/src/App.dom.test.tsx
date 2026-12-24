@@ -5,13 +5,16 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import type {
+  Activity,
   AppStatus,
   CaseMember,
   CaseSummary,
+  CaseView,
   CommandError,
   CustodyView,
   ImportPlanView,
   ImportView,
+  IncidentView,
   RecoveryKeyStatus,
   Role,
   UserSummary,
@@ -37,7 +40,10 @@ let withoutManager: string[] = [];
 let custody: CustodyView;
 let rejected: ImportPlanView["rejectedItems"] = [];
 let moreItems: ImportView["items"] = [];
-let importing: number | null = null;
+let activity: Activity | null = null;
+let incidents = 0;
+let verifying = false;
+let verifications: CaseView["verifications"] = [];
 let imports: ImportView[] = [];
 let chosen = true;
 let unresolved: number | null = 0;
@@ -47,7 +53,7 @@ const status = (): AppStatus => ({
   version: "9.8.7",
   broker: "active",
   storage: "ready",
-  importing,
+  activity,
   session: {
     displayName: "Ana",
     role,
@@ -111,7 +117,10 @@ beforeEach(async () => {
     { id: "1", name: "Ana (ana)", role: "LAB_MANAGER", access: "ACTIVE" },
   ];
   withoutManager = [];
-  importing = null;
+  activity = null;
+  incidents = 0;
+  verifying = false;
+  verifications = [];
   rejected = [];
   moreItems = [];
   unresolved = 0;
@@ -192,6 +201,9 @@ beforeEach(async () => {
         createdAt: "2026-12-23T09:30:00Z",
         members,
         unresolved,
+        incidents,
+        verifying,
+        verifications,
       });
     }
     if (command === "list_custody") return Promise.resolve(custody);
@@ -217,8 +229,13 @@ beforeEach(async () => {
       });
     }
     if (command === "start_import") {
-      importing = 0;
+      activity = { kind: "IMPORT", percent: 0 };
       imports = [imported("RUNNING")];
+      return Promise.resolve(null);
+    }
+    if (command === "verify_evidence") {
+      activity = { kind: "VERIFICATION", percent: 0 };
+      verifying = true;
       return Promise.resolve(null);
     }
     if (command === "create_user" || command === "reset_user") {
@@ -820,7 +837,7 @@ it("imports a file only after its plan is confirmed", async () => {
 });
 
 it("shows the end of an import by itself, without taking the focus", async () => {
-  importing = 0;
+  activity = { kind: "IMPORT", percent: 0 };
   imports = [imported("RUNNING")];
   await openCase("OPERATOR");
   const before = calls("list_evidence");
@@ -829,7 +846,7 @@ it("shows the end of an import by itself, without taking the focus", async () =>
   expect(calls("list_evidence")).toBe(before);
 
   button("Atualizar casos").focus();
-  importing = null;
+  activity = null;
   imports = [
     imported("COMPLETED", {
       outcome: "ACQUIRED",
@@ -838,6 +855,7 @@ it("shows the end of an import by itself, without taking the focus", async () =>
         quarantined: false,
         sha256: "ab".repeat(32),
         acquiredAt: "2026-12-23T09:55:00Z",
+        incident: null,
       },
     }),
   ];
@@ -855,6 +873,7 @@ it("never calls something sealed when it is not", async () => {
     quarantined: true,
     sha256: null,
     acquiredAt: "2026-12-23T09:55:00Z",
+    incident: null,
   };
   imports = [
     imported("FAILED", {
@@ -906,7 +925,7 @@ it("shows what a folder cannot give before the confirmation", async () => {
 });
 
 it("shows the progress and cancels only the import of the open case", async () => {
-  importing = 41;
+  activity = { kind: "IMPORT", percent: 41 };
   imports = [imported("COMPLETED")];
   await openCase("OPERATOR");
   expect(document.querySelector("progress")?.value).toBe(41);
@@ -922,11 +941,113 @@ it("shows the progress and cancels only the import of the open case", async () =
   });
   expect(document.body.textContent).toContain("A cancelar");
   expect(document.body.textContent).not.toContain("Cancelar a importação");
-  importing = null;
+  activity = null;
   imports = [imported("CANCELLED")];
   await wait(4000);
   expect(document.body.textContent).toContain("Cancelada");
   expect(document.body.textContent).toContain("não se chegou a tentar");
+});
+
+const sealed = (incident: IncidentView | null = null) =>
+  imported("COMPLETED", {
+    outcome: "ACQUIRED",
+    evidence: {
+      objectId: "o1",
+      quarantined: false,
+      sha256: "ab".repeat(32),
+      acquiredAt: "2026-12-23T09:55:00Z",
+      incident,
+    },
+  });
+
+const checked = (
+  changes: Partial<CaseView["verifications"][0]> = {},
+): CaseView["verifications"][0] => ({
+  path: null,
+  result: "COMPLETED",
+  total: 3,
+  checked: 3,
+  failed: 0,
+  quarantined: 0,
+  verifiedBy: "Noa (noa)",
+  startedAt: "2026-12-23T10:00:00Z",
+  finishedAt: "2026-12-23T10:05:00Z",
+  ...changes,
+});
+
+it("verifies the whole case for any member and shows what it found", async () => {
+  await openCase("REVIEWER");
+  const seen = () => document.body.textContent;
+  expect(seen()).toContain("Ainda não foi feita nenhuma verificação");
+  // Sem evidência selada, não há o que verificar.
+  expect(seen()).not.toContain("Verificar todo o caso");
+  imports = [{ ...sealed(), acquired: 1 }];
+  await press("Abrir");
+  await press("Verificar todo o caso");
+  expect(invoke).toHaveBeenCalledWith("verify_evidence", {
+    input: { caseId: "c1", objectId: null },
+  });
+  expect(seen()).toContain("Há uma verificação a correr: 0%");
+  expect(seen()).toContain("não feche a aplicação");
+  expect(seen()).not.toContain("Verificar todo o caso");
+
+  activity = null;
+  verifying = false;
+  incidents = 1;
+  verifications = [checked({ failed: 1, quarantined: 2 })];
+  imports = [
+    {
+      ...sealed({
+        reasonCode: "ALTERED",
+        detectedBy: "Noa (noa)",
+        detectedAt: "2026-12-23T10:03:00Z",
+      }),
+      acquired: 1,
+    },
+  ];
+  await wait(4000);
+  expect(document.querySelector("[role=alert]")?.textContent).toContain(
+    "1 objeto selado não passou",
+  );
+  expect(seen()).toContain("3 objetos de 3; 1 com incidente; 2 em quarentena não");
+  expect(seen()).toContain("Selada, com um incidente");
+  expect(seen()).toContain("já não é o que foi selado");
+});
+
+it("verifies one object, and never shows a stopped check as complete", async () => {
+  imports = [{ ...sealed(), acquired: 1 }];
+  await openCase("EXAMINER");
+  const seen = () => document.body.textContent;
+  await press("Verificar");
+  expect(invoke).toHaveBeenCalledWith("verify_evidence", {
+    input: { caseId: "c1", objectId: "o1" },
+  });
+  expect(document.activeElement?.textContent).toBe("Caso FS-2026-0001");
+  await press("Cancelar a verificação");
+  expect(invoke).toHaveBeenCalledWith("cancel_verification", {
+    input: { caseId: "c1" },
+  });
+  activity = null;
+  verifying = false;
+  verifications = [
+    checked({ result: "CANCELLED", checked: 0 }),
+    checked({ result: "INTERRUPTED", checked: 1, startedAt: "2026-12-23T09:59:00Z" }),
+    checked({ path: "/origem/chat.db", total: 1, checked: 1, startedAt: "2026-12-23T09:58:00Z" }),
+  ];
+  await wait(4000);
+  expect(seen()).toContain("cancelada, só chegou a 0 objetos de 3.");
+  expect(seen()).toContain("interrompida, só chegou a 1 objeto de 3; sem incidentes.");
+  expect(seen()).toContain("1 objeto de 1; sem incidentes.");
+});
+
+it("does not offer to stop the verification of another case", async () => {
+  activity = { kind: "VERIFICATION", percent: 12 };
+  imports = [{ ...sealed(), acquired: 1 }];
+  await openCase("OPERATOR");
+  expect(document.querySelectorAll("progress")).toHaveLength(1);
+  expect(document.body.textContent).toContain("12%");
+  expect(document.body.textContent).not.toContain("Cancelar a verificação");
+  expect(document.body.textContent).not.toContain("Importar ficheiro");
 });
 
 it("shows the end of an import that ended while the case was being opened", async () => {

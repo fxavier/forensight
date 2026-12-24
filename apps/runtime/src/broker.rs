@@ -19,10 +19,10 @@ use platform_keystore::KeyStore;
 use protocol::{
     CancelIngestRequest, CommitObjectRequest, ErrorCode, Event, EventKind, FramingError, HEARTBEAT,
     HELLO, HelloRequest, HelloResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START, Id,
-    JOURNAL_PENDING, JOURNAL_RESUME, Lookup, Message, MessageType, OBJECT_COMMIT, Outcome, Payload,
-    PendingRequest, ProtocolVersion, Request, Response, ResponseCache, ResumeRequest,
-    StartIngestRequest, Timestamp, carries_secrets, from_payload, read_line, to_payload,
-    write_message,
+    JOURNAL_PENDING, JOURNAL_RESUME, Lookup, Message, MessageType, OBJECT_COMMIT, OBJECT_VERIFY,
+    Outcome, Payload, PendingRequest, ProtocolVersion, Request, Response, ResponseCache,
+    ResumeRequest, StartIngestRequest, Timestamp, VerifyRequest, carries_secrets, from_payload,
+    read_line, to_payload, write_message,
 };
 use vault::Vault;
 
@@ -154,6 +154,14 @@ fn answer(
         OBJECT_COMMIT => parse(payload)
             .and_then(|CommitObjectRequest { case_id, object_id }| {
                 ingests.commit(case_id, object_id)
+            })
+            .map(|()| Payload::new()),
+        OBJECT_VERIFY => parse(payload)
+            .and_then(|verify: VerifyRequest| {
+                let expected = ingests.expected(verify.verify_id)?;
+                let version = verify.case_key_version;
+                let key = identities.vault_key(verify.case_id, version, &verify.wrapped_key)?;
+                ingests.verify(request.correlation_id, &verify, expected, key)
             })
             .map(|()| Payload::new()),
         JOURNAL_PENDING => parse(payload)

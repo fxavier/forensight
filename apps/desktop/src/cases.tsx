@@ -6,9 +6,10 @@ import {
   useState,
 } from "react";
 
-import { EvidenceList, ImportSourceForm } from "./evidence";
+import { EvidenceList, ImportSourceForm, VerificationPanel } from "./evidence";
 import { CredentialsForm, TextField, focus } from "./form";
 import type {
+  Activity,
   CaseSummary,
   CaseView,
   CustodyView,
@@ -343,11 +344,11 @@ interface Opened {
 
 export function CasesPanel({
   session,
-  importing,
+  activity,
   run,
 }: {
   session: SessionStatus;
-  importing: number | null;
+  activity: Activity | null;
   run: Run;
 }) {
   const [cases, setCases] = useState<CaseSummary[] | null>(null);
@@ -480,6 +481,18 @@ export function CasesPanel({
     setError(unseen && text.changedButUnseen(unseen));
   };
 
+  /** Sem `execute`, que apagava o erro de `reopen`: nessa altura a verificação já começou. */
+  const verify = async (caseId: string, objectId: string) => {
+    if (busy) return;
+    setLeft(false);
+    setError(null);
+    setBusy(true);
+    const failure = await run("verify_evidence", { caseId, objectId });
+    if (failure === null) await reopen(caseId);
+    else setError(failure);
+    setBusy(false);
+  };
+
   // Lido na altura: a chave de recuperação ou a lista podem ter mudado nos outros painéis.
   const prepare = async () => {
     let next: Preparation = {
@@ -604,10 +617,22 @@ export function CasesPanel({
           }}
           evidence={
             <>
+              <VerificationPanel
+                view={opened.view}
+                sealed={opened.imports.some((item) => item.acquired > 0)}
+                activity={activity}
+                run={run}
+                onStarted={() => reopen(opened.view.id)}
+                onCancelled={() => update(opened.view.id)}
+              />
               <EvidenceList
                 imports={opened.imports}
                 unresolved={opened.view.unresolved}
-                importing={importing}
+                activity={activity}
+                verifying={opened.view.verifying}
+                onVerify={(objectId) => {
+                  void verify(opened.view.id, objectId);
+                }}
                 onSettled={() => update(opened.view.id)}
                 onMore={(item) => {
                   void execute(() => showItems(opened, item));
@@ -622,7 +647,7 @@ export function CasesPanel({
                         item.status === "RUNNING" ||
                         item.status === "CANCELLING",
                     )}
-                    importing={importing}
+                    activity={activity}
                     run={run}
                     onStarted={() => reopen(opened.view.id)}
                     onCancelled={() => update(opened.view.id)}

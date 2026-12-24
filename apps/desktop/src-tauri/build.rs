@@ -34,6 +34,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "cancel_import",
         "list_evidence",
         "list_import_items",
+        "verify_evidence",
+        "cancel_verification",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())

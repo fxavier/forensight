@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-verify-evidence"
+description = "Enables the verify_evidence command without any pre-configured scope."
+commands.allow = ["verify_evidence"]
+
+[[permission]]
+identifier = "deny-verify-evidence"
+description = "Denies the verify_evidence command without any pre-configured scope."
+commands.deny = ["verify_evidence"]

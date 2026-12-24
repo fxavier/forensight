@@ -16,16 +16,21 @@ use crate::{
 };
 
 mod imports;
+mod verifications;
 
 pub use imports::{
     EvidenceRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord, NewEvidence,
     NewImport, ObjectRecord, UnsettledImport,
+};
+pub use verifications::{
+    IncidentRecord, NewVerification, SealedRecord, VerificationChange, VerificationRecord,
 };
 
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/case/001.sql"),
     include_str!("../migrations/case/002.sql"),
     include_str!("../migrations/case/003.sql"),
+    include_str!("../migrations/case/004.sql"),
 ];
 
 /// Pasta com uma pasta por caso.

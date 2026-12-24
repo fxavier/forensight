@@ -18,7 +18,10 @@ use storage_sqlite::{
 };
 use uuid::Uuid;
 
-use super::{Core, Work, action, report};
+use super::{
+    Core, Work, action, report,
+    verifications::{SHOWN, verification_view},
+};
 use crate::{
     broker::RequestError,
     command::{
@@ -208,6 +211,8 @@ impl Core {
     }
 
     pub(super) fn case(&self, work: &mut Work, case_id: &str) -> Result<CaseView, CommandError> {
+        let running = work.running.as_ref();
+        let verifying = running.is_some_and(|running| running.verifies(case_id));
         let db = self.db(&mut work.db)?;
         let case = self.open_case(db, case_id)?;
         let OpenCase {
@@ -221,6 +226,9 @@ impl Core {
         let user_id = self.session()?.user_id;
         let opened_by = users.iter().find(|user| user.id == user_id);
         let opened_by = opened_by.ok_or(CommandErrorCode::AccountChanged)?;
+        // Antes de apurar, que fica com o ficheiro. Uma verificação não muda com isso.
+        let verifications = file.verifications(SHOWN).map_err(case_error)?;
+        let incidents = file.objects_with_incidents().map_err(case_error)?;
         // Falhar aqui não impede de ver o caso, mas diz-se.
         let unresolved = self
             .recover_imports(work, case_id, file, &copy, opened_by)
@@ -249,6 +257,12 @@ impl Core {
             created_at: info.created_at,
             members: members.collect::<Result<_, _>>()?,
             unresolved,
+            incidents,
+            verifying,
+            verifications: verifications
+                .into_iter()
+                .map(verification_view)
+                .collect::<Result<_, _>>()?,
         })
     }
 
@@ -514,7 +528,7 @@ impl Core {
         let importing = work
             .running
             .as_ref()
-            .is_some_and(|running| running.is_for(case_id));
+            .is_some_and(|running| running.seals_in(case_id));
         let db = self.db(&mut work.db)?;
         let case = self.open_case(db, case_id)?;
         // Recusar depois o objeto deixá-lo-ia por registar: espera-se pelo fim.

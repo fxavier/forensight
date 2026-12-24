@@ -19,7 +19,7 @@ function Screen({ status, run }: { status: AppStatus; run: Run }) {
     return (
       <SessionView
         session={status.session}
-        importing={status.importing}
+        activity={status.activity}
         run={run}
       />
     );

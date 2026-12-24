@@ -6,11 +6,11 @@ use protocol::{
     CreateCaseKeyResponse, CreateKeyRequest, CreateRecoveryKeyResponse, ErrorCode,
     GrantCaseRequest, GrantCaseResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START,
     IssuePasswordRequest, IssuePasswordResponse, JOURNAL_PENDING, JOURNAL_RESUME, OBJECT_COMMIT,
-    OpenCaseRequest, OpenCaseResponse, Payload, PendingObject, PendingObjects, PendingRequest,
-    PlanPartRequest, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, ResumeRequest, STORAGE_UNLOCK,
-    StartIngestRequest, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
-    USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK,
-    VaultUnlockRequest, from_payload, to_payload,
+    OBJECT_VERIFY, OpenCaseRequest, OpenCaseResponse, Payload, PendingObject, PendingObjects,
+    PendingRequest, PlanPartRequest, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, ResumeRequest,
+    STORAGE_UNLOCK, StartIngestRequest, StorageUnlockRequest, StorageUnlockResponse,
+    USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK,
+    VAULT_UNLOCK, VaultUnlockRequest, VerifyRequest, from_payload, to_payload,
 };
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -19,10 +19,12 @@ use super::*;
 use crate::command::{
     CaseCreated, CaseInput, CreateCaseInput, CustodyInput, ImportItemsInput, PrepareImportInput,
     ReopenCaseInput, RestoreCaseMemberInput, SetCaseMemberInput, StartImportInput,
+    VerifyEvidenceInput,
 };
 
 mod cases;
 mod imports;
+mod verifications;
 
 const PASSWORD: &str = "uma frase bem comprida";
 const DATABASE_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -61,6 +63,8 @@ struct FakeBroker {
     /// O journal do cofre.
     pending: Vec<PendingObject>,
     resumed: Vec<ResumeRequest>,
+    /// Verificações pedidas, e a lista de cada uma.
+    verifies: Vec<(VerifyRequest, String)>,
     /// Falha de todos os pedidos deste tipo.
     failure: Option<(&'static str, RequestError)>,
     /// Corre durante cada pedido, com o broker ocupado.
@@ -280,6 +284,13 @@ impl Channel for Mutex<FakeBroker> {
                     unreadable: 0,
                 };
                 Ok(to_payload(&pending).unwrap())
+            }
+            OBJECT_VERIFY => {
+                let request: VerifyRequest = from_payload(payload).unwrap();
+                let (id, list) = std::mem::take(&mut fake.plan);
+                assert_eq!(id, Some(request.verify_id));
+                fake.verifies.push((request, list));
+                Ok(Payload::new())
             }
             JOURNAL_RESUME => {
                 fake.resumed.push(from_payload(payload).unwrap());
@@ -645,7 +656,12 @@ fn every_command() -> Vec<Command> {
             offset: 0,
         })),
         Command::ListImportItems(_) => Some(Command::CancelImport(case("x"))),
-        Command::CancelImport(_) => None,
+        Command::CancelImport(_) => Some(Command::VerifyEvidence(VerifyEvidenceInput {
+            case_id: "x".to_owned(),
+            object_id: None,
+        })),
+        Command::VerifyEvidence(_) => Some(Command::CancelVerification(case("x"))),
+        Command::CancelVerification(_) => None,
     };
     let mut commands = vec![Command::GetAppStatus];
     while let Some(next) = after(commands.last().unwrap()) {
@@ -686,7 +702,8 @@ fn each_state_only_runs_its_commands() {
     // list_users, create_user, set_user_role, disable_user, verify_user_key, get_recovery_key,
     // create_recovery_key, test_recovery_key, list_cases, create_case, get_case, list_custody,
     // set_case_member, close_case, reopen_case, archive_case, reset_user, restore_case_member,
-    // select_import_source, prepare_import, start_import, list_evidence, list_import_items, cancel_import.
+    // select_import_source, prepare_import, start_import, list_evidence, list_import_items,
+    // cancel_import, verify_evidence, cancel_verification.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
     assert_eq!(
@@ -722,6 +739,8 @@ fn each_state_only_runs_its_commands() {
             no,
             no,
             no,
+            no,
+            no,
             no
         ]
     );
@@ -730,7 +749,7 @@ fn each_state_only_runs_its_commands() {
         run(locked),
         [
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no
         ]
     );
     let no = Some(SessionActive);
@@ -742,7 +761,7 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, no, None, None, None, no, None, None, missing, missing, unknown, None, never,
             never, None, never, never, never, never, never, never, never, missing, never, never,
-            never, never, never, never, never
+            never, never, never, never, never, never, never
         ]
     );
     let own = Some(VerifierNotAllowed);
@@ -752,7 +771,7 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, no, None, None, None, no, None, never, never, never, own, None, never, never,
             None, never, absent, absent, never, never, never, never, never, absent, never, never,
-            never, absent, absent, never
+            never, absent, absent, never, absent, absent
         ]
     );
     let manager = || {
@@ -786,6 +805,8 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             absent,
+            absent,
+            absent,
             absent
         ]
     );
@@ -794,7 +815,7 @@ fn each_state_only_runs_its_commands() {
         run(temporary),
         [
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no
         ]
     );
 }

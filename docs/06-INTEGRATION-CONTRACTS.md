@@ -22,23 +22,25 @@
 | Import | `select_import_source`, `prepare_import`, `start_import`, `cancel_import`, `void_import`, `restore_voided_import` |
 | Devices | `discover_devices`, `get_device_capabilities` |
 | Acquisition | `create_plan`, `approve_plan`, `start_session`, `cancel_session`, `get_session` |
-| Evidence | `list_evidence`, `list_import_items`, `get_evidence`, `verify_evidence` |
+| Evidence | `list_evidence`, `list_import_items`, `get_evidence`, `verify_evidence`, `cancel_verification` |
 | Custody | `list_custody`, `verify_custody`, `create_checkpoint`, `anchor_checkpoint` |
 | Processing | `start_processing`, `get_job`, `cancel_job`, `search_artifacts`, `get_timeline` |
 | Export | `preview_export`, `export_package` |
 
 Rules:
 - The UI cannot supply filesystem paths, shell commands or URLs. `select_import_source` and `export_package` open a native dialog in the host and return an opaque reference. The plan shown for confirmation includes the path, which the host already holds.
-- `get_case` also settles what an interruption left in the vault (section 7). `unresolved` counts the objects it could not settle, or is `null` if it could not ask, which includes any time another import or reconciliation is running.
+- `get_case` also settles what an interruption left in the vault (section 7). `unresolved` counts the objects it could not settle, or is `null` if it could not ask, which includes any time another import, reconciliation or verification is running. It also gives the last verifications and how many objects ever failed one.
 - `prepare_import` returns the plan and its hash. `start_import` confirms that hash: a plan prepared again, by someone else, for another case or already used is `PLAN_CHANGED`.
 - A case cannot be closed or archived while it receives an import: `IMPORT_RUNNING`.
 - `select_import_source` takes a file or a folder, up to 100 000 items, and does not follow links. What cannot be imported (a link, a special file, a folder that cannot be listed, a name that is not Unicode or that Windows would change) stays in the plan with its reason, in `rejected`: the hash covers it, the operator sees it before confirming, and it makes the session `PARTIAL`. An empty subfolder leaves no trace.
 - `cancel_import` answers once the request is in custody, with who made it. If that cannot be recorded, the import stops anyway and the answer is the error. An import that already ended is not an error.
 - `list_evidence` gives each import with its totals and first items, those not acquired before the others; `list_import_items` gives the rest in pages. That order changes with each result, so the screen only asks for more pages after the import ends. `list_custody` gives pages too, the latest first, and verifies the whole chain each time.
-- `get_app_status` gives the percentage of the running import, or `null`. It is the only command that does not count as activity, so the screen can wait for the end without defeating the automatic lock.
+- `verify_evidence` checks one sealed object, or every one when `objectId` is `null`, in a case in any status. It answers once started. Quarantined objects are left out and counted. It never says it is complete unless it reached every object. `cancel_verification` stops it; any member can.
+- Imports, reconciliations and verifications run one at a time, in any case: `IMPORT_RUNNING`.
+- `get_app_status` gives what is running (`IMPORT`, `RECOVERY` or `VERIFICATION`) and its percentage, or `null`. It is the only command that does not count as activity, so the screen can wait for the end without defeating the automatic lock.
 - All commands require a session except `get_app_status`, `bootstrap` and `login`.
 - `approve_plan`, `export_package`, `create_recovery_key` and `recover_case_access` require recent reauthentication.
-- Progress reaches the UI through `get_app_status`, which the screen polls every 2 seconds: the window has no permission to listen to events. The broker sends it to the app at most 4 times per second. It counts each byte twice, once read from the source and once reread from the vault.
+- Progress reaches the UI through `get_app_status`, which the screen polls every 2 seconds: the window has no permission to listen to events. The broker sends it to the app at most 4 times per second. For an import it counts each byte twice, once read from the source and once reread from the vault.
 
 ## 3. App process ↔ broker
 
@@ -66,7 +68,8 @@ Lifecycle:
 | `ingest.plan_part` | `{sessionId, offset, text}`: a piece of the canonical plan, which may not fit in one message. Offset 0 starts again; a piece out of place discards the others. At most 64 MiB in total |
 | `ingest.cancel` | Stops the session. The item being read is discarded and ends as `CANCELLED`; one already being confirmed is finished; the rest stays `NOT_ATTEMPTED`. Items the plan already rejects are reported first, so they keep their reason. It takes effect when the next block arrives: a source disk that stops answering delays it |
 | `ingest.start` | Import or acquisition, with a grant, for the plan already sent, and the session user's copy of the case key. Answers at once; the rest arrives as events with the same `correlationId`. One at a time |
-| `object.verify`, `object.commit` | Rehash; confirm that `case.db` recorded the seal |
+| `object.commit` | Confirms that `case.db` recorded the seal |
+| `object.verify` | `{verifyId, caseId, caseKeyVersion, wrappedKey}`. Rereads sealed objects and compares each with the hash and size in `case.db`. The list, `[{objectId, sha256, sizeBytes}]`, goes before it with `ingest.plan_part`, with `verifyId` as the session. Answers at once; `ingest.cancel` stops it, even in the middle of an object, and `ingest.finished` carries the `verifyId`. Not while anything else runs |
 | `parse.start`, `parse.cancel` | Parser job |
 | `derived.read` | Bounded pages of parser output, for import into `case.db` |
 | `checkpoint.sign` | Signs `{caseId, seq, eventHash}`; refuses a `seq` lower than the last one signed |
@@ -78,6 +81,7 @@ Lifecycle:
 |---|---|
 | `ingest.object_ready` | An object is in the vault, reread, with its hash confirmed: `{sessionId, planItemId, objectId, sha256, sizeBytes}` |
 | `ingest.item_finished` | An item ended without a sealed object: `{sessionId, planItemId, reasonCode, quarantinedObjectId}` |
+| `object.verified` | One object was reread: `{verifyId, objectId, failure}`. `failure` is `null`, `ALTERED`, `MISSING` or `UNREADABLE` (the disk failed, so it is not known whether it changed). An object left halfway has no event |
 | `ingest.progress` | `{sessionId, doneBytes, totalBytes}`, at most 4 per second |
 | `ingest.finished` | Nothing more to expect from this session. The app computes its outcome from what it recorded |
 
