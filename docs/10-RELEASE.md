@@ -40,6 +40,8 @@ O instalador faz-se numa máquina Windows de quem publica. A CI faz outro, com u
    scripts/test-installer.ps1 -Installer <instalador>
    ```
 
+   Com `-NoNetwork` desliga a rede até a aplicação funcionar, e com `-NoWebView` tira antes o WebView2, o que não se consegue em Windows 11.
+
 5. Prova à mão, em Windows 10 e em Windows 11 limpos e sem rede: instalar, criar a primeira conta, criar um caso, importar um ficheiro, desinstalar, reinstalar e abrir o mesmo caso.
 
 ## O que o instalador faz
