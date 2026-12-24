@@ -23,7 +23,8 @@ function Get-Entry {
 }
 function Install {
   $setup = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
-  Assert ($setup.ExitCode -eq 0) 'o instalador acaba sem erro'
+  if ($setup.ExitCode) { Get-Process forensight* | Out-Host }
+  Assert ($setup.ExitCode -eq 0) "o instalador acaba sem erro ($($setup.ExitCode))"
 }
 function Get-Runtime { Get-Process forensight-runtime -ErrorAction SilentlyContinue }
 function Stop-App($app) {
@@ -129,12 +130,14 @@ Set-Content $case 'evidência'
 Install
 $app = Start-Process $main -PassThru
 Wait-Until 'depois de reinstalar, o broker volta a arrancar' { Get-Runtime }
-# Com o programa aberto, como numa atualização.
-Install
-$app.Refresh()
-Assert ($app.HasExited -and -not (Get-Runtime)) 'instalar por cima fecha a aplicação e o broker'
-$app = Start-Process $main -PassThru
-Wait-Until 'e o broker arranca outra vez' { Get-Runtime }
+# Com o programa aberto, como numa atualização. Várias vezes, porque depende de quem acaba primeiro.
+foreach ($time in 1..3) {
+  Install
+  $app.Refresh()
+  Assert ($app.HasExited -and -not (Get-Runtime)) "instalar por cima fecha a aplicação e o broker ($time)"
+  $app = Start-Process $main -PassThru
+  Wait-Until 'e o broker arranca outra vez' { Get-Runtime }
+}
 Assert (Test-Path $case) 'reinstalar conserva os casos'
 
 # O pior pedido possível: com o programa aberto, e a apagar também os dados.

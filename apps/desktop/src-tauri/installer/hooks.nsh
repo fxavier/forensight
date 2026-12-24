@@ -18,6 +18,18 @@
 ; e em modo silencioso o NSIS saltava-o sem dizer nada.
 !macro FORENSIGHT_CLOSE
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  ; Fechar um processo que já está a acabar dá erro, e a instalação parava: espera-se até 10 s.
+  ${If} ${FileExists} "$INSTDIR\forensight-runtime.exe"
+    ${For} $0 1 40
+      ClearErrors
+      FileOpen $1 "$INSTDIR\forensight-runtime.exe" a
+      ${IfNot} ${Errors}
+        FileClose $1
+        ${ExitFor}
+      ${EndIf}
+      Sleep 250
+    ${Next}
+  ${EndIf}
   !insertmacro CheckIfAppIsRunning "$INSTDIR\forensight-runtime.exe" "${PRODUCTNAME}"
 !macroend
 
