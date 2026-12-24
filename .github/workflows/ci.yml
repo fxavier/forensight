@@ -186,7 +186,7 @@ jobs:
           if-no-files-found: error
 
   # INST-001 noutra máquina, com a rede desligada e, onde se pode tirar, sem WebView2. O Windows 11 do GitHub é ARM e corre
-  # o programa x64 em emulação: não substitui um Windows 10/11 x64.
+  # o programa x64 em emulação: não substitui um Windows 11 x64.
   maquina-limpa:
     needs: instalador
     strategy:

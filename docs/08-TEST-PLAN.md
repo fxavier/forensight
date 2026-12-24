@@ -18,11 +18,11 @@
 
 | OS | Architecture | CI | Certified from |
 |---|---|---|---|
-| Windows 10/11 | x64 | Build + full tests | 0.1 |
+| Windows 11 | x64 | Build + full tests | 0.1 |
 | Linux | x86_64 | Build + full tests | 0.4 |
 | macOS | arm64, x64 | Build only, on the main branch or on demand | 0.4 |
 
-Wine results do not count as Windows certification. Windows 10 is supported only while the client keeps it under a security update programme.
+Wine results do not count as Windows certification. Windows 10 is not supported (ADR-019, as amended).
 
 ## 3. Functional test cases
 
@@ -86,7 +86,7 @@ Wine results do not count as Windows certification. Windows 10 is supported only
 - `OFFLINE-001`: complete workflow with network disabled; no egress and no listening TCP port. In CI, `scripts/test-installer.ps1` starts the product with the network adapters disabled, and `scripts/test-journey.ps1` runs the complete workflow with the network on while Windows audits connections and listening ports: none may be from the app, the broker or WebView2. On 2026-12-24 the complete workflow also passed on Windows 11 x64 with no network adapter.
 - `IPC-001`: malformed, oversized, out-of-order and wrong-version messages are rejected without state change.
 - `BACKUP-001`: case backup restores and verifies on another machine.
-- `INST-001`: install, upgrade, offline update with invalid signature rejected, uninstall preserves cases. `scripts/test-installer.ps1` covers install, reinstall, an altered broker and uninstall in CI, on machines that did not build it, with the network adapters disabled until the app works, then, in one short run without login, with the network on and Windows auditing connections, of which none may be from the app or the broker (those of WebView2 are only listed), and with a throwaway certificate: Windows Server 2025 x64 with WebView2 removed first, and Windows 11 ARM64, which emulates x64 and where installing over the app just after its first run may need a second try, because the emulation service holds the file. It also passed by hand on a clean Windows 11 x64 on 2026-12-24. Missing: Windows 10, which Xavier decided not to test, the final certificate, and an upgrade between two versions.
+- `INST-001`: install, upgrade, offline update with invalid signature rejected, uninstall preserves cases. `scripts/test-installer.ps1` covers install, reinstall, an altered broker and uninstall in CI, on machines that did not build it, with the network adapters disabled until the app works, then, in one short run without login, with the network on and Windows auditing connections, of which none may be from the app or the broker (those of WebView2 are only listed), and with a throwaway certificate: Windows Server 2025 x64 with WebView2 removed first, and Windows 11 ARM64, which emulates x64 and where installing over the app just after its first run may need a second try, because the emulation service holds the file. It also passed by hand on a clean Windows 11 x64 on 2026-12-24. Missing: the final certificate, and an upgrade between two versions.
 - `I18N-001`: no untranslated user-facing text in pt-MZ. `scripts/test-journey.ps1` looks for the internal codes of the contract in every screen of the workflow, which it goes through with the keyboard only. It does not see screens outside the workflow, or text in another language.
 
 ## 4. Device lab
@@ -128,6 +128,6 @@ Reference from spike 001: 60–80 MiB/s (warm cache) and 30 MiB of RAM on a synt
 | Item | Status |
 |---|---|
 | Spike 001 | Approved: all 11 criteria; Linux, macOS (Intel) and Windows Server x64 |
-| Windows 10/11: installer, USB, DPAPI | Installer tested in CI on Windows Server 2025 x64 and Windows 11 ARM64; complete workflow in CI on Windows Server 2025 x64, and by hand on a Windows 11 Pro 24H2 x64 virtual machine, with the real key store. Windows 10 not tested. USB not started |
+| Windows 11: installer, USB, DPAPI | Installer tested in CI on Windows Server 2025 x64 and Windows 11 ARM64; complete workflow in CI on Windows Server 2025 x64, and by hand on a Windows 11 Pro 24H2 x64 virtual machine, with the real key store. USB not started |
 | Spike 002, ADB over USB | Not started |
 | Everything else in this document | Not implemented |
