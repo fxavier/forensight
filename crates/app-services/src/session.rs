@@ -29,7 +29,7 @@ use crate::{
         CreateUserInput, KeyStatus, KeyVerification, LoginInput, PasswordIssued,
         ReauthenticateInput, RecoveryKeyCreated, RecoveryKeyStatus, Reply, SessionState,
         SessionStatus, SetPasswordInput, SetUserRoleInput, StorageState, TestRecoveryKeyInput,
-        UserDisabled, UserInput, UserSummary, VerifyUserKeyInput,
+        UserDisabled, UserInput, UserSummary, VerifyUserKeyInput, VoidImportInput,
     },
     keys,
 };
@@ -93,6 +93,8 @@ mod action {
     pub const VERIFICATION_FAILED: &str = "VERIFICATION_FAILED";
     pub const VERIFICATION_CANCELLED: &str = "VERIFICATION_CANCELLED";
     pub const VERIFICATION_INTERRUPTED: &str = "VERIFICATION_INTERRUPTED";
+    pub const IMPORT_VOIDED: &str = "IMPORT_VOIDED";
+    pub const IMPORT_RESTORED: &str = "IMPORT_RESTORED";
     /// Alguém declarou onde guardou um checkpoint, fora da máquina.
     pub const CHECKPOINT_ANCHORED: &str = "CHECKPOINT_ANCHORED";
 }
@@ -361,6 +363,18 @@ impl Core {
                 let checkpoint = checkpoint.ok_or(CommandErrorCode::InternalError)?;
                 let compared = self.verify_custody(&mut work, &input.case_id, &checkpoint)?;
                 return Ok(Reply::CustodyComparison(compared));
+            }
+            Command::VoidImport(input) => {
+                let reason = reason(&input.reason).ok_or(CommandErrorCode::InvalidReason)?;
+                let VoidImportInput {
+                    case_id,
+                    session_id,
+                    ..
+                } = input;
+                self.mark_import(&mut work, &case_id, &session_id, Some(&reason))?;
+            }
+            Command::RestoreVoidedImport(input) => {
+                self.mark_import(&mut work, &input.case_id, &input.session_id, None)?;
             }
             Command::ListImportItems(input) => {
                 return Ok(Reply::ImportItems(self.import_items(&mut work, &input)?));

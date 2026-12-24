@@ -378,6 +378,12 @@ export type ImportItemView = { path: string, sizeBytes: number,
  */
 outcome: string, reasonCode: string | null, evidence: EvidenceView | null, };
 
+export type VoidView = { by: string, 
+/**
+ * RFC 3339, em UTC.
+ */
+at: string, reason: string, };
+
 export type ImportView = { sessionId: string, status: ImportStatus, sourceDescription: string, purpose: string | null, authorizationReference: string | null, 
 /**
  * Quem confirmou o plano e o executou.
@@ -398,7 +404,16 @@ failed: number,
 /**
  * Os primeiros itens: antes de todos, os que não foram adquiridos.
  */
-items: Array<ImportItemView>, };
+items: Array<ImportItemView>, 
+/**
+ * Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
+ * aconteceu.
+ */
+voided: VoidView | null, };
+
+export type ImportInput = { caseId: string, sessionId: string, };
+
+export type VoidImportInput = { caseId: string, sessionId: string, reason: string, };
 
 export type ImportItemsInput = { caseId: string, sessionId: string, 
 /**

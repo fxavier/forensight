@@ -281,6 +281,49 @@ export function ImportSourceForm(props: {
 const isRunning = ({ status }: ImportView) =>
   status === "RUNNING" || status === "CANCELLING";
 
+/** Anular uma importação feita por engano, ou desfazer a anulação. */
+function VoidForm(props: {
+  caseId: string;
+  item: ImportView;
+  run: Run;
+  onChanged: () => Promise<void>;
+}) {
+  const { caseId, item, run } = props;
+  const { sessionId } = item;
+  const [title, hint] = item.voided
+    ? [text.restoreImport, text.restoreImportHint]
+    : [text.voidImport, text.voidImportHint];
+  return (
+    <details>
+      <summary>{title}</summary>
+      <CredentialsForm
+        title={`${title}: ${item.sourceDescription}`}
+        submit={title}
+        onValues={async (values) => {
+          const failure = await (item.voided
+            ? run("restore_voided_import", { caseId, sessionId })
+            : run("void_import", {
+                caseId,
+                sessionId,
+                reason: values.get("reason") ?? "",
+              }));
+          if (failure === null) await props.onChanged();
+          return failure;
+        }}
+      >
+        <p>{hint}</p>
+        {!item.voided && (
+          <TextField
+            name="reason"
+            label={messages.cases.reason}
+            hint={messages.cases.reasonHint}
+          />
+        )}
+      </CredentialsForm>
+    </details>
+  );
+}
+
 /** As importações do caso, com o resultado de cada ficheiro. */
 export function EvidenceList(props: {
   imports: ImportView[];
@@ -295,6 +338,8 @@ export function EvidenceList(props: {
   onMore: (item: ImportView) => void;
   /** Verificar só este objeto. */
   onVerify: (objectId: string) => void;
+  /** Só para o responsável, que é quem pode anular. */
+  voiding: { caseId: string; run: Run; onChanged: () => Promise<void> } | null;
 }) {
   const { imports, onSettled } = props;
   const active = props.activity !== null;
@@ -322,6 +367,7 @@ export function EvidenceList(props: {
       {imports.map((item) => (
         <section key={item.sessionId}>
           <h6>{text.title(item.sourceDescription, item.createdAt)}</h6>
+          {item.voided && <p className="free">{text.voided(item.voided)}</p>}
           <Facts
             facts={[
               [text.status, text.statusOf(item)],
@@ -387,6 +433,12 @@ export function EvidenceList(props: {
               {text.more(item.total - item.items.length)}
             </button>
           )}
+          {/* Sem nada selado não há o que anular. */}
+          {props.voiding &&
+            !isRunning(item) &&
+            (item.acquired > 0 || item.voided) && (
+              <VoidForm {...props.voiding} item={item} />
+            )}
         </section>
       ))}
     </>

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-restore-voided-import"
+description = "Enables the restore_voided_import command without any pre-configured scope."
+commands.allow = ["restore_voided_import"]
+
+[[permission]]
+identifier = "deny-restore-voided-import"
+description = "Denies the restore_voided_import command without any pre-configured scope."
+commands.deny = ["restore_voided_import"]

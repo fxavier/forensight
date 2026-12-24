@@ -40,6 +40,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "anchor_checkpoint",
         "save_checkpoint",
         "verify_custody",
+        "void_import",
+        "restore_voided_import",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())

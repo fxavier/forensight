@@ -21,7 +21,7 @@ use time::OffsetDateTime;
 use super::*;
 use crate::command::{
     AnchorCheckpointInput, CaseCreated, CaseInput, CheckpointInput, CreateCaseInput, CustodyInput,
-    ImportItemsInput, PrepareImportInput, ReopenCaseInput, RestoreCaseMemberInput,
+    ImportInput, ImportItemsInput, PrepareImportInput, ReopenCaseInput, RestoreCaseMemberInput,
     SetCaseMemberInput, StartImportInput, VerifyEvidenceInput,
 };
 
@@ -632,6 +632,21 @@ fn reopen(case_id: &str, reason: &str) -> Command {
     })
 }
 
+fn void(case_id: &str, session_id: &str, reason: &str) -> Command {
+    Command::VoidImport(VoidImportInput {
+        case_id: case_id.to_owned(),
+        session_id: session_id.to_owned(),
+        reason: reason.to_owned(),
+    })
+}
+
+fn restore_import(case_id: &str, session_id: &str) -> Command {
+    Command::RestoreVoidedImport(ImportInput {
+        case_id: case_id.to_owned(),
+        session_id: session_id.to_owned(),
+    })
+}
+
 fn custody(case_id: &str, before: Option<i64>) -> CustodyInput {
     CustodyInput {
         case_id: case_id.to_owned(),
@@ -710,7 +725,9 @@ fn every_command() -> Vec<Command> {
             "x".into(),
         )),
         Command::SaveCheckpoint(..) => Some(Command::VerifyCustody(case("x"), "x".into())),
-        Command::VerifyCustody(..) => None,
+        Command::VerifyCustody(..) => Some(void("x", "x", "x")),
+        Command::VoidImport(_) => Some(restore_import("x", "x")),
+        Command::RestoreVoidedImport(_) => None,
     };
     let mut commands = vec![Command::GetAppStatus];
     while let Some(next) = after(commands.last().unwrap()) {
@@ -753,7 +770,7 @@ fn each_state_only_runs_its_commands() {
     // set_case_member, close_case, reopen_case, archive_case, reset_user, restore_case_member,
     // select_import_source, prepare_import, start_import, list_evidence, list_import_items,
     // cancel_import, verify_evidence, cancel_verification, create_checkpoint, anchor_checkpoint,
-    // save_checkpoint, verify_custody.
+    // save_checkpoint, verify_custody, void_import, restore_voided_import.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
     assert_eq!(
@@ -795,6 +812,8 @@ fn each_state_only_runs_its_commands() {
             no,
             no,
             no,
+            no,
+            no,
             no
         ]
     );
@@ -803,7 +822,7 @@ fn each_state_only_runs_its_commands() {
         run(locked),
         [
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
         ]
     );
     let no = Some(SessionActive);
@@ -815,7 +834,8 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, no, None, None, None, no, None, None, missing, missing, unknown, None, never,
             never, None, never, never, never, never, never, never, never, missing, never, never,
-            never, never, never, never, never, never, never, never, never, never, never
+            never, never, never, never, never, never, never, never, never, never, never, never,
+            never
         ]
     );
     let own = Some(VerifierNotAllowed);
@@ -859,7 +879,9 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             absent,
-            Some(CommandErrorCode::InvalidCheckpoint)
+            Some(CommandErrorCode::InvalidCheckpoint),
+            never,
+            never
         ]
     );
     let manager = || {
@@ -899,7 +921,9 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             absent,
-            Some(CommandErrorCode::InvalidCheckpoint)
+            Some(CommandErrorCode::InvalidCheckpoint),
+            absent,
+            absent
         ]
     );
     let no = Some(PasswordRequired);
@@ -907,7 +931,7 @@ fn each_state_only_runs_its_commands() {
         run(temporary),
         [
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
         ]
     );
 }

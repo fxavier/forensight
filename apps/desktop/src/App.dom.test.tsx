@@ -93,6 +93,7 @@ const imported = (
       ...item,
     },
   ],
+  voided: null,
 });
 
 function button(text: string) {
@@ -931,6 +932,36 @@ it("never calls something sealed when it is not", async () => {
   expect(text).toContain("Interrompida antes de acabar");
   expect(text).toContain("o ficheiro mudou");
   expect(text).not.toContain("Selada");
+});
+
+it("lets only the manager void an import, with a reason, and undo it", async () => {
+  const done = { ...imported("COMPLETED", { outcome: "ACQUIRED" }), acquired: 1 };
+  const nothing = { ...imported("FAILED"), sessionId: "i2" };
+  imports = [done, nothing];
+  await openCase("OPERATOR");
+  expect(document.body.textContent).not.toContain("Anular a importação");
+
+  await openCase("LAB_MANAGER");
+  // Só a que tem alguma coisa selada.
+  expect(document.body.textContent.match(/Anular a importação:/g)).toHaveLength(1);
+  fill("Anular a importação", "reason", "Pasta errada");
+  const voided = { by: "rui (rui)", at: "2026-12-23T10:00:00Z", reason: "Pasta errada" };
+  imports = [{ ...done, voided }, nothing];
+  await press("Anular a importação");
+  expect(invoke).toHaveBeenCalledWith("void_import", {
+    input: { caseId: "c1", sessionId: "i1", reason: "Pasta errada" },
+  });
+  const text = document.body.textContent;
+  expect(text).toContain("por rui (rui): Pasta errada");
+  // O resultado original continua à vista.
+  expect(text).toContain("Completa");
+
+  imports = [done, nothing];
+  await press("Desfazer a anulação");
+  expect(invoke).toHaveBeenCalledWith("restore_voided_import", {
+    input: { caseId: "c1", sessionId: "i1" },
+  });
+  expect(document.body.textContent).not.toContain("Importação anulada em");
 });
 
 it("lets go of a choice and does nothing when none is made", async () => {
