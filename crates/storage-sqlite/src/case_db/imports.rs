@@ -277,8 +277,9 @@ impl CaseDb {
     }
 
     /// Itens de uma importação: primeiro os que falharam, ou cuja evidência já não passou numa
-    /// verificação, depois os que ficaram por tentar e só então os outros adquiridos, para que um problema nunca fique escondido no meio de milhares. A ordem
-    /// muda enquanto a importação corre: só depois de ela acabar é que as páginas se podem juntar.
+    /// verificação, depois os que ficaram por tentar e só então os outros adquiridos, para que um
+    /// problema nunca fique escondido no meio de milhares. A ordem muda enquanto corre uma importação
+    /// ou uma verificação: só depois de acabarem é que as páginas se podem juntar.
     ///
     /// # Errors
     /// Se a leitura falhar.
@@ -289,20 +290,27 @@ impl CaseDb {
         limit: u32,
     ) -> Result<Vec<ImportItemRecord>, StorageError> {
         let mut items = self.connection.prepare(
-            "SELECT json_extract(descriptor_json, '$.path'),
+            // Primeiro a página, só com o que a ordena: o resto só se lê para esses itens.
+            "WITH page AS (
+               SELECT plan_item.id AS item_id, position,
+                      CASE WHEN EXISTS (SELECT 1 FROM integrity_incident WHERE object_id = e.id)
+                        THEN 0 WHEN outcome = 'ACQUIRED' THEN 2
+                        WHEN outcome = 'NOT_ATTEMPTED' THEN 1 ELSE 0 END AS rank
+               FROM plan_item JOIN plan ON plan.id = plan_id
+               LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id
+               WHERE plan.session_id = ?1
+               ORDER BY rank, position
+               LIMIT ?3 OFFSET ?2)
+             SELECT json_extract(descriptor_json, '$.path'),
                     json_extract(descriptor_json, '$.sizeBytes'),
                     outcome, plan_item.reason_code, e.id, e.state, e.hash_value, e.acquired_at,
                     i.reason_code, detected_by_name, detected_at
-             FROM plan_item JOIN plan ON plan.id = plan_id
+             FROM page JOIN plan_item ON plan_item.id = item_id
              LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id
              LEFT JOIN integrity_incident AS i ON i.id =
                (SELECT id FROM integrity_incident WHERE object_id = e.id
                 ORDER BY detected_at DESC, id DESC LIMIT 1)
-             WHERE plan.session_id = ?1
-             ORDER BY CASE WHEN i.id IS NOT NULL THEN 0 WHEN outcome = 'ACQUIRED' THEN 2
-                        WHEN outcome = 'NOT_ATTEMPTED' THEN 1 ELSE 0 END,
-                      position
-             LIMIT ?3 OFFSET ?2",
+             ORDER BY rank, page.position",
         )?;
         let items = items.query_map(params![session_id, offset, limit], |row| {
             let evidence = match row.get::<_, Option<String>>(4)? {

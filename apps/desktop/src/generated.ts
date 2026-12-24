@@ -42,7 +42,7 @@ export type AppStatus = { version: string, broker: BrokerState, storage: Storage
  */
 activity: Activity | null, };
 
-export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "NOTHING_TO_VERIFY" | "CUSTODY_REGRESSED" | "CHECKPOINTS_DAMAGED" | "INVALID_LOCATION" | "INVALID_CHECKPOINT" | "CHECKPOINT_OF_ANOTHER_CASE" | "CHECKPOINT_NOT_SAVED" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
+export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "NOTHING_TO_VERIFY" | "CUSTODY_REGRESSED" | "CHECKPOINTS_DAMAGED" | "INVALID_LOCATION" | "INVALID_CHECKPOINT" | "CHECKPOINT_OF_ANOTHER_CASE" | "CHECKPOINT_NOT_SAVED" | "TOO_MANY_OBJECTS" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
 
 export type CommandError = { code: CommandErrorCode, 
 /**
@@ -171,6 +171,11 @@ incidents: number,
  */
 verifying: boolean, 
 /**
+ * Objetos que não passaram numa verificação que não se conseguiu registar. `null` se todas o
+ * ficaram.
+ */
+unrecorded: number | null, 
+/**
  * As últimas, da mais recente para a mais antiga.
  */
 verifications: Array<VerificationView>, };
@@ -181,11 +186,25 @@ export type CustodyInput = { caseId: string,
  */
 before: number | null, };
 
+export type Coverage = { checked: number, total: number, 
+/**
+ * Os que ficaram de fora por estarem em quarentena.
+ */
+quarantined: number, };
+
 export type CustodyEntry = { seq: number, action: string | null, actor: string | null, occurredAt: string | null, 
 /**
  * A pessoa incluída, retirada ou restaurada, ou o motivo de reabrir.
  */
-detail: string | null, };
+detail: string | null, 
+/**
+ * O objeto a que diz respeito, se for só um.
+ */
+objectId: string | null, 
+/**
+ * Só no fim de uma verificação.
+ */
+coverage: Coverage | null, };
 
 export type BreakKind = "MISSING" | "INSERTED" | "ALTERED" | "UNLINKED";
 

@@ -474,7 +474,7 @@ impl Core {
                     match running.job {
                         // Agora só sobra o que não se conseguiu ler.
                         Job::Recovery => self.sweep(&mut running).map(|_| ())?,
-                        Job::Verification(_) => self.verification_ended(&mut running)?,
+                        Job::Verification(_) => self.verification_ended(work, &mut running)?,
                         Job::Import { cancelled, .. } => {
                             let counts = running.file.import_counts(&String::from(session_id));
                             // Sem se saber o que ficou, não se diz que acabou.
@@ -571,7 +571,7 @@ impl Core {
                 Job::Import { .. } => self.finish(&mut running, SessionStatus::Interrupted),
                 Job::Recovery => {}
                 Job::Verification(_) => {
-                    if let Err(error) = self.verification_ended(&mut running) {
+                    if let Err(error) = self.verification_ended(work, &mut running) {
                         report("verification end not recorded", &error);
                     }
                 }

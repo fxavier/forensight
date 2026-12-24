@@ -14,7 +14,7 @@ pub use command::{
     Activity, ActivityKind, AnchorCheckpointInput, AnchorView, AnchoringView, AppStatus,
     BootstrapInput, BreakKind, CaseCreated, CaseHeader, CaseInput, CaseMember, CaseSummary,
     CaseView, CheckpointInput, CheckpointView, Command, CommandError, CommandErrorCode,
-    ComparisonResult, CreateCaseInput, CreateUserInput, CustodyBreak, CustodyComparison,
+    ComparisonResult, Coverage, CreateCaseInput, CreateUserInput, CustodyBreak, CustodyComparison,
     CustodyEntry, CustodyInput, CustodyView, EvidenceView, ImportItemView, ImportItemsInput,
     ImportPlanView, ImportSource, ImportStatus, ImportView, IncidentView, KeyStatus,
     KeyVerification, LoginInput, MemberAccess, PasswordIssued, PrepareImportInput,

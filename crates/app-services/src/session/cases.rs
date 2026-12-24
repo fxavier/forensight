@@ -26,8 +26,8 @@ use crate::{
     broker::RequestError,
     command::{
         CaseCreated, CaseHeader, CaseMember, CaseSummary, CaseView, CommandError, CommandErrorCode,
-        CreateCaseInput, CustodyBreak, CustodyEntry, CustodyInput, CustodyView, MemberAccess,
-        RestoreCaseMemberInput, SetCaseMemberInput,
+        Coverage, CreateCaseInput, CustodyBreak, CustodyEntry, CustodyInput, CustodyView,
+        MemberAccess, RestoreCaseMemberInput, SetCaseMemberInput,
     },
     keys,
 };
@@ -213,6 +213,8 @@ impl Core {
     pub(super) fn case(&self, work: &mut Work, case_id: &str) -> Result<CaseView, CommandError> {
         let running = work.running.as_ref();
         let verifying = running.is_some_and(|running| running.verifies(case_id));
+        let unrecorded = Id::try_from(case_id.to_owned()).ok();
+        let unrecorded = unrecorded.and_then(|id| work.unrecorded.get(&id).copied());
         let db = self.db(&mut work.db)?;
         let case = self.open_case(db, case_id)?;
         let OpenCase {
@@ -259,6 +261,7 @@ impl Core {
             unresolved,
             incidents,
             verifying,
+            unrecorded,
             verifications: verifications
                 .into_iter()
                 .map(verification_view)
@@ -294,6 +297,10 @@ impl Core {
                 actor: text("actorName"),
                 occurred_at: text("occurredAt"),
                 detail: subject(&event.payload["detail"]),
+                object_id: event.payload["detail"]["objectId"]
+                    .as_str()
+                    .map(str::to_owned),
+                coverage: coverage(&event.payload["detail"]),
             }
         });
         Ok(CustodyView {
@@ -694,6 +701,16 @@ fn subject(detail: &Value) -> Option<String> {
     .find_map(text)
     .map(str::to_owned)
     .or_else(person)
+}
+
+/// Quanto uma verificação chegou a ver. Só os eventos de uma verificação que acabou o têm.
+fn coverage(detail: &Value) -> Option<Coverage> {
+    let count = |name: &str| u32::try_from(detail.get(name)?.as_u64()?).ok();
+    Some(Coverage {
+        checked: count("checked")?,
+        total: count("total")?,
+        quarantined: count("quarantined")?,
+    })
 }
 
 fn verified_key(user: &UserRecord) -> Option<&StoredPublicKey> {
