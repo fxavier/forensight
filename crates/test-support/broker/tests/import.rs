@@ -712,17 +712,20 @@ fn a_file_that_does_not_fit_leaves_the_earlier_evidence_intact() {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     });
     lab.source("1", b"pequeno");
+    // Um falha a meio, e o outro só no último segmento, já ao fechar.
     lab.source("2", &vec![7; 20 << 20]);
-    let last = lab.source("3", b"outro");
+    lab.source("3", &vec![7; 4 << 20]);
+    let last = lab.source("4", b"outro");
     let plan = lab.plan(last.parent().unwrap());
     lab.start(&plan).unwrap();
     lab.wait();
     let import = lab.evidence().remove(0);
     assert_eq!(import.status, ImportStatus::Partial);
-    assert_eq!((import.acquired, import.failed), (2, 1));
-    let failed = &import.items[0];
-    assert!(failed.path.ends_with('2'));
-    assert_eq!(failed.reason_code.as_deref(), Some("STORAGE_FULL"));
+    assert_eq!((import.acquired, import.failed), (2, 2));
+    for (failed, name) in import.items.iter().zip(['2', '3']) {
+        assert!(failed.path.ends_with(name));
+        assert_eq!(failed.reason_code.as_deref(), Some("STORAGE_FULL"));
+    }
     // O que não coube não fica a ocupar o disco.
     assert_eq!(files(&lab.case_folder().join("objects")).len(), 2);
     for folder in ["staging", "journal"] {
