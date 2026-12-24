@@ -163,6 +163,7 @@ beforeEach(async () => {
         detail: null,
         objectId: null,
         coverage: null,
+        fileLeft: false,
       },
     ],
     broken: null,
@@ -654,7 +655,7 @@ it("shows where the custody of a case was altered", async () => {
     { id: "c1", number: "FS-2026-0001", status: "OPEN", header: null },
   ];
   custody = {
-    events: [{ seq: 1, action: null, actor: null, occurredAt: "ontem", detail: null, objectId: null, coverage: null }],
+    events: [{ seq: 1, action: null, actor: null, occurredAt: "ontem", detail: null, objectId: null, coverage: null, fileLeft: false }],
     broken: { seq: 1, kind: "ALTERED" },
     total: 1,
     earlier: false,
@@ -1485,12 +1486,17 @@ const tick = (label: string) =>
     return Promise.resolve();
   });
 
-const ended = (action: string, detail: string, objectId: string | null = null) => {
+const ended = (
+  action: string,
+  detail: string,
+  objectId: string | null = null,
+  fileLeft = false,
+) => {
   const [created] = custody.events;
   if (!created) throw new Error("no event");
   custody = {
     ...custody,
-    events: [...custody.events, { ...created, seq: 9, action, detail, objectId }],
+    events: [...custody.events, { ...created, seq: 9, action, detail, objectId, fileLeft }],
   };
 };
 
@@ -1499,6 +1505,12 @@ it("shows the code of a package once and says how it ended", async () => {
   await openCase("OPERATOR");
   expect(document.body.textContent).toContain("Ver o que sai");
   expect(document.body.textContent).not.toContain("Incluir os ficheiros");
+  // Não pode cancelar o pacote de outra pessoa, mas continua a poder exportar um relatório.
+  exporting = true;
+  await openCase("OPERATOR");
+  expect(document.body.textContent).toContain("Ver o que sai");
+  expect(document.body.textContent).not.toContain("Cancelar a exportação");
+  exporting = false;
 
   await openCase("EXAMINER");
   await tick("Incluir os ficheiros");
@@ -1585,4 +1597,24 @@ it("says why a package did not leave", async () => {
   expect(alert).toContain("não ficou nenhum ficheiro");
   expect(alert).toContain("no objeto o1");
   expect(document.body.textContent).not.toContain("guardado como");
+});
+
+it.each([
+  ["PACKAGE_EXPORT_FAILED", "apague relatorio.json à mão"],
+  ["PACKAGE_EXPORT_STARTED", "não ficou registado"],
+])("never hides a file that may have stayed: %s", async (action, said) => {
+  imports = [{ ...imported("COMPLETED", { outcome: "ACQUIRED" }), acquired: 1 }];
+  await openCase("LAB_MANAGER");
+  await tick("Incluir os ficheiros");
+  await press("Ver o que sai");
+  fill("Escolher a pasta e exportar", "password", "frase");
+  exporting = true;
+  await press("Escolher a pasta e exportar");
+  exporting = false;
+  ended(action, "NOT_WRITTEN", null, true);
+  await wait(2000);
+  const alerts = [...document.querySelectorAll("[role=alert]")];
+  const alert = alerts.map((item) => item.textContent).join();
+  expect(alert).toContain(said);
+  expect(alert).not.toContain("não ficou nenhum ficheiro");
 });

@@ -119,7 +119,7 @@ const errors: Record<
     "O ficheiro não é um ponto de controlo, ou foi alterado depois de assinado.",
   CHECKPOINT_OF_ANOTHER_CASE: "O ponto de controlo é de outro caso.",
   EXPORT_LEFT_BEHIND:
-    "A exportação não ficou registada no caso, e não se conseguiu apagar o ficheiro já escrito. Apague-o à mão na pasta que escolheu: está em claro e o nome começa por «relatorio-». Depois exporte de novo.",
+    "A exportação falhou, e não se conseguiu apagar o ficheiro já escrito. Apague-o à mão na pasta que escolheu: o nome começa por «relatorio-» ou «pacote-», e pode ter evidência em claro. Depois exporte de novo.",
   FILE_NOT_SAVED:
     "Não se conseguiu escrever nessa pasta, ou já lá está outro ficheiro com o mesmo nome. Escolha outra.",
   TOO_MANY_OBJECTS:
@@ -445,7 +445,7 @@ export const messages = {
     what: "O quê",
     unknown: "Ilegível",
     earlier: "Mostrar eventos anteriores",
-    action: ({ action, detail, objectId, coverage }: CustodyEntry) => {
+    action: ({ action, detail, objectId, coverage, fileLeft }: CustodyEntry) => {
       if (action === null) return "Ilegível";
       const name = custodyActions.get(action) ?? action;
       if (coverage !== null) {
@@ -455,7 +455,7 @@ export const messages = {
       }
       if (detail === null) return name;
       if (action === "PACKAGE_EXPORT_FAILED") {
-        return `${name}: ${packageFailure(detail, objectId)}`;
+        return `${name}: ${packageFailure(detail, objectId)}${fileLeft ? "; pode ter ficado um ficheiro por apagar no destino" : ""}`;
       }
       const object =
         action === "INTEGRITY_INCIDENT" && objectId !== null
@@ -509,8 +509,14 @@ export const messages = {
     codeDone: "Já o escrevi",
     cancel: "Cancelar a exportação",
     cancelHint: "O que já se escreveu no destino é apagado.",
-    failed: (reason: string | null, objectId: string | null) =>
-      `O pacote não saiu, e não ficou nenhum ficheiro: ${packageFailure(reason, objectId)}.`,
+    failed: (file: string, { detail, objectId, fileLeft }: CustodyEntry) => {
+      const left = fileLeft
+        ? `. Pode ter ficado no destino um ficheiro incompleto, com evidência: apague ${file} à mão`
+        : ", e não ficou nenhum ficheiro";
+      return `O pacote não saiu${left}. Motivo: ${packageFailure(detail, objectId)}.`;
+    },
+    unrecorded: (file: string) =>
+      `A exportação acabou, mas o resultado não ficou registado no caso. Não entregue ${file} sem o verificar com o forensight-verify; se ele o recusar, apague-o.`,
     back: "Voltar à escolha",
     done: {
       REPORT: (file: string) =>

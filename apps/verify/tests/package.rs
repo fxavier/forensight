@@ -47,7 +47,7 @@ fn add(events: &mut Vec<ReportEvent>, action: &str, detail: Value, withheld: boo
         .hash(seq, &payload, &prev_hash)
         .unwrap();
     if withheld {
-        payload.as_object_mut().unwrap().remove("detail");
+        payload = domain_custody::withhold(&payload).unwrap();
     }
     events.push(ReportEvent {
         event_hash,
@@ -335,11 +335,11 @@ fn each_link_from_the_signature_to_the_content_is_checked() {
     let custody = String::from_utf8(files[2].1.clone()).unwrap();
     files[2].1 = custody.replace("CASE_CREATED", "CASE_CLOSED").into_bytes();
     assert!(matches!(refusal(&files), Refusal::Custody(1)));
-    // Um evento sem detalhe não se recalcula, mas o relatório também o tem.
+    // Um evento sem detalhe também não muda.
     let withheld = custody.rfind("EVIDENCE_SEALED").unwrap();
     files[2].1 = custody.clone().into_bytes();
     files[2].1[withheld] = b'X';
-    assert!(matches!(refusal(&files), Refusal::ReportCustody));
+    assert!(matches!(refusal(&files), Refusal::Custody(4)));
     // Sem o último evento.
     let end = custody.trim_end().rfind('\n').unwrap();
     files[2].1 = custody.as_bytes()[..=end].to_vec();
@@ -354,6 +354,20 @@ fn each_link_from_the_signature_to_the_content_is_checked() {
         report.imports.clear();
     });
     assert!(matches!(refusal(&files), Refusal::Object(_)));
+    // O relatório diz que um objeto foi selado, e ele não vem.
+    let last = object_name(OBJECTS[1].0).unwrap();
+    let files = package(|_, rest| drop(rest.pop()));
+    assert!(matches!(refusal(&files), Refusal::Object(name) if name == last));
+    let files = package(|_, rest| rest.push(rest[0].clone()));
+    assert!(matches!(refusal(&files), Refusal::Object(_)));
+    let files = package(|report, _| {
+        let sealed = report.imports[0].items[1].object.as_mut().unwrap();
+        sealed.size_bytes = Some(1);
+    });
+    assert!(matches!(refusal(&files), Refusal::Malformed(REPORT)));
+    // Esconde um detalhe sem dizer o que ficou de fora.
+    let files = package(|report, _| report.excluded.clear());
+    assert!(matches!(refusal(&files), Refusal::Malformed(CUSTODY)));
     let files = package(|report, _| report.case.id = text("outro"));
     assert!(matches!(refusal(&files), Refusal::AnotherCase));
 }
@@ -400,6 +414,41 @@ fn a_checkpoint_from_elsewhere_tells_a_forged_history() {
     let later = other(6, CASE, &kept.event_hash);
     let refused = with(&good, &later);
     assert!(matches!(refused, Err(Refusal::LaterCheckpoint)));
+}
+
+/// CUST-002: quem possa assinar com a mesma chave também não junta uma história inventada a um evento
+/// verdadeiro que não mostra o detalhe.
+#[test]
+fn a_withheld_event_does_not_join_another_history() {
+    let good = package(|_, _| {});
+    let custody = String::from_utf8(good[2].1.clone()).unwrap();
+    let genuine: ReportEvent = serde_json::from_str(custody.lines().nth(3).unwrap()).unwrap();
+    assert!(genuine.withheld);
+    let kept = Checkpoint::sign(&SEED, CASE, genuine.seq, &genuine.event_hash);
+    let forged = package(|report, _| {
+        let mut events = Vec::new();
+        add(&mut events, "CASE_CREATED", json!({"a": 2}), false);
+        for (id, content) in OBJECTS {
+            let detail =
+                json!({"objectId": id, "sha256": sha256(content), "sizeBytes": content.len()});
+            add(&mut events, "EVIDENCE_SEALED", detail, false);
+        }
+        events.push(ReportEvent {
+            prev_hash: events[2].event_hash.clone(),
+            ..genuine.clone()
+        });
+        report.custody.events = events;
+    });
+    let options = Options {
+        checkpoint: Some(&kept),
+        ..Options::default()
+    };
+    assert_eq!(
+        verify(&*clear(&good), &options).unwrap().checkpoint,
+        Some((4, true))
+    );
+    let refused = verify(&*clear(&forged), &options);
+    assert!(matches!(refused, Err(Refusal::Custody(4))));
 }
 
 /// Alterações ao acaso, sempre as mesmas: nunca aceita nem rebenta. `FUZZ_PACKAGES` faz mais.

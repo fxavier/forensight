@@ -836,6 +836,11 @@ impl Core {
         reason: Option<&str>,
     ) -> Result<(), CommandError> {
         let user_id = self.session()?.user_id;
+        // O pacote já pode levá-la. Quem anula espera, ou cancela a exportação.
+        let leaving = work.running.as_ref();
+        if reason.is_some() && leaving.is_some_and(|running| running.exports(case_id)) {
+            return Err(CommandErrorCode::ImportRunning.into());
+        }
         let db = self.db(&mut work.db)?;
         let mut case = self.open_case(db, case_id)?;
         let users = db.users()?;

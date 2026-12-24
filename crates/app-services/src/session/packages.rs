@@ -10,8 +10,8 @@ use std::{
 };
 
 use package_format::{
-    CHECKPOINT, CUSTODY, MANIFEST, Manifest, ManifestVersion, PackagedFile, README, README_TEXT,
-    REPORT, Report, ReportEvent, object_name,
+    CHECKPOINT, CUSTODY, MANIFEST, MAX_TEXT, Manifest, ManifestVersion, PackagedFile, README,
+    README_TEXT, REPORT, Report, ReportEvent, object_name,
 };
 use protocol::{
     BeginPackageRequest, BeginPackageResponse, CancelIngestRequest, ErrorCode, ExpectedObject,
@@ -47,6 +47,9 @@ pub(super) struct Outgoing {
     /// Quem o mandou parar, se alguém o fez.
     pub(super) cancelled_by: Option<String>,
 }
+
+/// Folga para o evento da exportação, que só tem identificadores de importações.
+const LAST_EVENT: usize = 1024 * 1024;
 
 /// O que vai no pacote antes dos objetos, pela ordem do formato.
 type Files = [(&'static str, String); 5];
@@ -87,6 +90,10 @@ impl Core {
         }
         let internal = |_| CommandErrorCode::InternalError;
         let report_json = contents.to_json().map_err(internal)?;
+        // A custódia do pacote tem menos do que o relatório, e mais o evento da exportação.
+        if report_json.len() > MAX_TEXT - LAST_EVENT {
+            return Err(CommandErrorCode::TooManyObjects.into());
+        }
         let manifest = manifest(case_id, &report_json, &expected)?;
         let manifest = manifest.to_json().map_err(internal)?;
         let manifest_sha256 = hex(manifest.as_bytes());
@@ -135,7 +142,7 @@ impl Core {
         let (custody, checkpoint) = match signed {
             Ok(signed) => signed,
             Err(error) => {
-                self.package_failed(&mut running, NOT_SIGNED, None);
+                self.package_failed(&mut running, NOT_SIGNED, None, false);
                 return Err(error);
             }
         };
@@ -247,18 +254,17 @@ impl Core {
         created: bool,
         path: &Path,
     ) -> Result<Option<Secret>, CommandError> {
-        let discard = || {
-            // O broker já o apagou, a menos que tenha morrido.
-            if created {
-                let _ = std::fs::remove_file(path);
-            }
-        };
+        // O broker já o apagou, a menos que tenha morrido. Devolve se pode ter ficado.
+        let discard = || created && platform_durability::remove(path).is_err();
         let own = work.running.as_mut();
         let own = own.filter(|running| running.session_id == package_id);
         let Some(running) = own else {
             // O broker morreu, e já ficou registado que não saiu.
-            discard();
-            return Err(CommandErrorCode::BrokerUnavailable.into());
+            return Err(if discard() {
+                CommandErrorCode::ExportLeftBehind.into()
+            } else {
+                CommandErrorCode::BrokerUnavailable.into()
+            });
         };
         let Job::Export(outgoing) = &mut running.job else {
             return Err(CommandErrorCode::InternalError.into());
@@ -299,10 +305,13 @@ impl Core {
                     session_id: package_id,
                 };
                 let _ = ask::<Payload>(&*self.broker, INGEST_CANCEL, &request);
-                discard();
+                let left = discard();
                 lock(&self.view).activity = None;
                 if let Some(mut running) = work.running.take() {
-                    self.package_failed(&mut running, reason, None);
+                    self.package_failed(&mut running, reason, None, left);
+                }
+                if left {
+                    return Err(CommandErrorCode::ExportLeftBehind.into());
                 }
                 Err(error)
             }
@@ -338,18 +347,24 @@ impl Core {
             }
             Some(finished) => {
                 let reason = finished.failure.map_or(INTERRUPTED, PackageFailure::as_str);
-                self.package_failed(running, reason, finished.object_id);
+                self.package_failed(running, reason, finished.object_id, finished.file_left);
             }
             None => {
-                if let Some(path) = &outgoing.created {
-                    let _ = std::fs::remove_file(path);
-                }
-                self.package_failed(running, INTERRUPTED, None);
+                let created = outgoing.created.as_deref();
+                let left = created.is_some_and(|path| platform_durability::remove(path).is_err());
+                self.package_failed(running, INTERRUPTED, None, left);
             }
         }
     }
 
-    fn package_failed(&self, running: &mut Running, reason: &str, object_id: Option<Id>) {
+    /// `left` diz se pode ter ficado no destino um ficheiro por apagar.
+    fn package_failed(
+        &self,
+        running: &mut Running,
+        reason: &str,
+        object_id: Option<Id>,
+        left: bool,
+    ) {
         let Job::Export(outgoing) = &running.job else {
             return;
         };
@@ -358,6 +373,7 @@ impl Core {
             "manifestSha256": outgoing.manifest_sha256,
             "reasonCode": reason,
             "objectId": object_id,
+            "fileLeft": left,
             // Só se parou por causa disso.
             "cancelledBy": outgoing.cancelled_by.as_ref().filter(|_| reason == CANCELLED),
         });

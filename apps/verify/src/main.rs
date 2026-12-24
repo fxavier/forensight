@@ -134,7 +134,7 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
 fn clean(text: &str) -> String {
     let shown = text.chars().map(|letter| {
         let hidden = letter.is_control()
-            || matches!(letter, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+            || matches!(letter, '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
         if hidden { '\u{fffd}' } else { letter }
     });
     shown.collect()

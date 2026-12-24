@@ -90,6 +90,7 @@ impl Ready {
             failure,
             object_id,
             size_bytes: 123,
+            file_left: false,
         };
         self.app.event(PACKAGE_FINISHED, &finished);
         self.app.end(package_id);
@@ -207,6 +208,8 @@ fn a_package_is_recorded_and_signed_before_it_leaves() {
     };
     app.event(INGEST_PROGRESS, &progress);
     assert_eq!(app.core.status().activity, running(25));
+    // O que já pode estar no pacote não se anula enquanto ele sai.
+    assert_eq!(app.code(void(id, &ready.session, "Engano")), busy);
     // Não acrescenta evidência: o caso pode fechar-se.
     assert_eq!(app.code(Command::CloseCase(case(id))), None);
 
@@ -220,6 +223,7 @@ fn a_package_is_recorded_and_signed_before_it_leaves() {
     assert_eq!(last.1.as_deref(), Some(&*expected));
     let signed = app.custody(id).unwrap().anchoring.checkpoints.remove(0);
     assert_eq!(signed.seq, ready.seq());
+    assert_eq!(app.code(void(id, &ready.session, "Engano")), None);
 }
 
 /// Em claro só sai se for pedido, e o que saiu diz-se na custódia.
@@ -390,6 +394,7 @@ fn a_package_that_stops_in_the_middle_is_recorded_as_failed() {
     assert_eq!(action, "PACKAGE_EXPORT_FAILED");
     assert_eq!(detail["reasonCode"], "ALTERED");
     assert_eq!(detail["cancelledBy"], Value::Null);
+    assert_eq!(detail["fileLeft"], false);
     let events = app.events(&ready.id);
     assert_eq!(events.last().unwrap().1.as_deref(), Some("ALTERED"));
 
@@ -427,6 +432,37 @@ fn a_package_that_stops_in_the_middle_is_recorded_as_failed() {
     assert_eq!(detail["reasonCode"], "INTERRUPTED");
 }
 
+/// O destino pode desaparecer, ou não deixar apagar: não se diz que não ficou nada.
+#[test]
+fn a_file_that_may_have_stayed_is_never_denied() {
+    let ready = Ready::new();
+    let app = &ready.app;
+    let left = || {
+        let events = app.custody(&ready.id).unwrap().events;
+        events.last().unwrap().file_left
+    };
+    ready.export(true);
+    let finished = PackageFinished {
+        package_id: ready.package_id(),
+        failure: Some(PackageFailure::NotWritten),
+        object_id: None,
+        size_bytes: 0,
+        file_left: true,
+    };
+    app.event(PACKAGE_FINISHED, &finished);
+    app.end(finished.package_id);
+    assert!(left());
+    fs::remove_dir_all(ready.outside.path()).unwrap();
+
+    // Agora sem o broker, e com a pen já fora do computador.
+    fs::create_dir(ready.outside.path()).unwrap();
+    ready.export(true);
+    fs::remove_dir_all(ready.outside.path()).unwrap();
+    app.core.broker_lost("morto");
+    app.enter("rui", PASSWORD);
+    assert!(left());
+}
+
 /// O que o broker já deu por completo saiu, mesmo que ele morra logo a seguir.
 #[test]
 fn a_finished_package_survives_the_death_of_the_broker() {
@@ -437,6 +473,7 @@ fn a_finished_package_survives_the_death_of_the_broker() {
         failure: None,
         object_id: None,
         size_bytes: 9,
+        file_left: false,
     };
     let other = PackageFinished {
         package_id: Id::random(),

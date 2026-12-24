@@ -15,7 +15,7 @@ pub const PACKAGE_PART: &str = "package.part";
 /// Acrescenta os objetos e acaba o pacote. Responde logo. Pára-se, a qualquer altura, com
 /// [`crate::INGEST_CANCEL`]; acaba com [`PACKAGE_FINISHED`] e `ingest.finished`.
 pub const PACKAGE_WRITE: &str = "package.write";
-/// Evento: o pacote está completo no disco, ou não ficou nada.
+/// Evento: o pacote está completo no disco, ou não ficou nada, a menos que `fileLeft` o diga.
 pub const PACKAGE_FINISHED: &str = "package.finished";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +71,8 @@ pub struct PackageFinished {
     pub object_id: Option<Id>,
     /// Do ficheiro. Zero se falhou.
     pub size_bytes: u64,
+    /// Falhou, e não se conseguiu apagar o que já estava escrito.
+    pub file_left: bool,
 }
 
 /// Porque um pacote não saiu.

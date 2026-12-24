@@ -2,8 +2,9 @@
 
 use std::{
     collections::VecDeque,
-    fs::{self, File},
+    fs::File,
     io::{self, ErrorKind},
+    mem,
     path::PathBuf,
 };
 
@@ -90,7 +91,7 @@ impl Package {
     }
 
     /// Torna o pacote durável e devolve o tamanho do ficheiro.
-    pub(crate) fn finish(mut self) -> io::Result<u64> {
+    pub(crate) fn finish(&mut self) -> io::Result<u64> {
         let done = self
             .writer
             .take()
@@ -107,18 +108,27 @@ impl Package {
         }
         done
     }
+
+    /// Apaga o ficheiro, se não acabou. Devolve se ele pode ter ficado.
+    pub(crate) fn discard(&mut self) -> bool {
+        // No Windows, um ficheiro aberto não se apaga.
+        self.writer = None;
+        let path = mem::take(&mut self.path);
+        if path.as_os_str().is_empty() {
+            return false;
+        }
+        let removed = platform_durability::remove(&path);
+        if let Err(error) = removed {
+            report(&error.into());
+            return true;
+        }
+        false
+    }
 }
 
 impl Drop for Package {
     fn drop(&mut self) {
-        // No Windows, um ficheiro aberto não se apaga.
-        self.writer = None;
-        if self.path.as_os_str().is_empty() {
-            return;
-        }
-        if let Err(error) = fs::remove_file(&self.path) {
-            report(&error.into());
-        }
+        self.discard();
     }
 }
 

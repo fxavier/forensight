@@ -582,33 +582,45 @@ fn verify(
 
 /// Só sai um pacote com todos os objetos, tal como o caso os registou.
 fn fill_package(
-    draft: Draft,
+    mut draft: Draft,
     expected: &[ExpectedObject],
     vault: &Vault,
     events: &Events<impl Write>,
     cancelled: &AtomicBool,
 ) -> PackageFinished {
-    let Draft {
-        id: package_id,
-        case_id,
-        vault_key,
-        mut package,
-    } = draft;
-    let failed = |failure, object_id| PackageFinished {
-        package_id,
-        failure: Some(failure),
-        object_id,
-        size_bytes: 0,
+    let written = write_objects(&mut draft, expected, vault, events, cancelled);
+    let (failure, object_id, size_bytes) = match written {
+        Ok(size_bytes) => (None, None, size_bytes),
+        Err((failure, object_id)) => (Some(failure), object_id, 0),
     };
+    PackageFinished {
+        package_id: draft.id,
+        failure,
+        object_id,
+        size_bytes,
+        // Um pacote acabado já não é seu para apagar.
+        file_left: draft.package.discard(),
+    }
+}
+
+/// Acrescenta os objetos, acaba o pacote e devolve o tamanho dele. Senão, diz porquê e em que objeto.
+fn write_objects(
+    draft: &mut Draft,
+    expected: &[ExpectedObject],
+    vault: &Vault,
+    events: &Events<impl Write>,
+    cancelled: &AtomicBool,
+) -> Result<u64, (PackageFailure, Option<Id>)> {
+    let package = &mut draft.package;
     let not_written = |error: io::Error| {
         report(&error.into());
-        failed(PackageFailure::NotWritten, None)
+        (PackageFailure::NotWritten, None)
     };
     let sizes = expected.iter().map(|object| object.size_bytes);
     let mut meter = Meter {
         events,
         progress: IngestProgress {
-            session_id: package_id,
+            session_id: draft.id,
             done_bytes: 0,
             total_bytes: sizes.fold(0, u64::saturating_add),
         },
@@ -616,14 +628,12 @@ fn fill_package(
     };
     for object in expected {
         if cancelled.load(Ordering::Acquire) {
-            return failed(PackageFailure::Cancelled, None);
+            return Err((PackageFailure::Cancelled, None));
         }
-        if let Err(error) = package.start(object) {
-            return not_written(error);
-        }
+        package.start(object).map_err(not_written)?;
         let mut left = object.size_bytes;
         let mut written = Ok(());
-        let found = vault.read(case_id, object.object_id, &vault_key, |piece| {
+        let found = vault.read(draft.case_id, object.object_id, &draft.vault_key, |piece| {
             if cancelled.load(Ordering::Acquire) {
                 return Err(VaultError::Stopped);
             }
@@ -638,9 +648,7 @@ fn fill_package(
             meter.add(piece.len() as u64);
             Ok(())
         });
-        if let Err(error) = written {
-            return not_written(error);
-        }
+        written.map_err(not_written)?;
         match compare(found, object) {
             Ok(None) => {}
             Ok(Some(failure)) => {
@@ -649,20 +657,12 @@ fn fill_package(
                     VerifyFailure::Missing => PackageFailure::Missing,
                     VerifyFailure::Unreadable => PackageFailure::Unreadable,
                 };
-                return failed(failure, Some(object.object_id));
+                return Err((failure, Some(object.object_id)));
             }
-            Err(Stopped) => return failed(PackageFailure::Cancelled, None),
+            Err(Stopped) => return Err((PackageFailure::Cancelled, None)),
         }
     }
-    match package.finish() {
-        Ok(size_bytes) => PackageFinished {
-            package_id,
-            failure: None,
-            object_id: None,
-            size_bytes,
-        },
-        Err(error) => not_written(error),
-    }
+    package.finish().map_err(not_written)
 }
 
 /// Pediu-se para parar a meio.
@@ -1099,7 +1099,7 @@ mod tests {
                 done.object_id,
                 object.map(|index| sealed.objects[index].object_id)
             );
-            assert_eq!(done.size_bytes, 0);
+            assert_eq!((done.size_bytes, done.file_left), (0, false));
             assert!(!sealed.path().exists(), "{failure:?}");
         };
         refused(&sealed, true, PackageFailure::Cancelled, None);
@@ -1115,6 +1115,29 @@ mod tests {
         sealed.objects = good;
         sealed.objects[1].object_id = Id::random();
         refused(&sealed, false, PackageFailure::Missing, Some(1));
+    }
+
+    /// Quando não se consegue apagar o que já saiu, diz-se.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_could_not_be_deleted_is_reported() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let mut sealed = Sealed::new();
+        sealed.objects[1].object_id = Id::random();
+        let folder = sealed.path().parent().unwrap().to_owned();
+        let allow = |mode| {
+            let mode = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(&folder, mode).unwrap();
+        };
+        let draft = sealed.draft();
+        allow(0o500);
+        let stop = AtomicBool::new(false);
+        let done = fill_package(draft, &sealed.objects, &sealed.vault, &events(), &stop);
+        allow(0o700);
+        // O administrador apaga na mesma.
+        assert_eq!(done.file_left, sealed.path().exists());
+        assert_eq!(done.failure, Some(PackageFailure::Missing));
     }
 
     #[test]

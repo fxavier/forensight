@@ -378,7 +378,7 @@
           "type": "string"
         },
         "payload": {
-          "description": "O conteúdo que o hash cobre. Sem `detail` se `withheld`: aí o hash não se pode recalcular."
+          "description": "O conteúdo que o hash cobre. Se `withheld`, `detail` é só o seu hash: a cadeia confirma-se na mesma."
         },
         "prevHash": {
           "type": "string"

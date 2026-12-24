@@ -934,6 +934,8 @@ pub struct CustodyEntry {
     pub object_id: Option<String>,
     /// Só no fim de uma verificação.
     pub coverage: Option<Coverage>,
+    /// Uma exportação falhou e pode ter ficado um ficheiro no destino.
+    pub file_left: bool,
 }
 
 /// Quanto uma verificação chegou a ver.

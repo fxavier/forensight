@@ -127,6 +127,7 @@ fn both_members_open_a_new_case_and_see_its_custody() {
             detail: None,
             object_id: None,
             coverage: None,
+            file_left: false,
             seq: 1,
             action: Some("CASE_CREATED".to_owned()),
             actor: Some("Rui Tembe (rui)".to_owned()),

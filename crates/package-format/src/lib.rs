@@ -41,6 +41,12 @@ pub const CUSTODY: &str = "custody.jsonl";
 pub const REPORT: &str = "report.json";
 pub const README: &str = "VERIFY.txt";
 
+/// O maior ficheiro de texto de um pacote. O verificador lê-os para a memória, e o produto não faz
+/// um que ele não aceite.
+// ponytail: um pacote hostil deste tamanho ainda pode gastar vários GB ao ser lido. Ler por partes se
+// isso contar.
+pub const MAX_TEXT: usize = 256 * 1024 * 1024;
+
 /// O conteúdo de [`README`].
 pub const README_TEXT: &str = "\
 ForenSight: pacote de evidência

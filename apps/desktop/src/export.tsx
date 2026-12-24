@@ -94,6 +94,12 @@ export function ExportPanel(props: {
         event.action === "PACKAGE_EXPORT_FAILED"),
   );
   const failed = result?.action === "PACKAGE_EXPORT_FAILED";
+  // O começo já se vê, o trabalho acabou, e não consta como.
+  const unrecorded =
+    done?.kind === "EVIDENCE_PACKAGE" &&
+    result === undefined &&
+    !view.exporting &&
+    props.events.some((event) => event.seq > done.seq);
   const ready = done?.kind === "REPORT" || (result !== undefined && !failed);
 
   const send = async (
@@ -153,11 +159,10 @@ export function ExportPanel(props: {
           </p>
         </div>
       )}
-      {failed && (
-        <p role="alert">{text.failed(result.detail, result.objectId)}</p>
-      )}
+      {done && failed && <p role="alert">{text.failed(done.file, result)}</p>}
+      {done && unrecorded && <p role="alert">{text.unrecorded(done.file)}</p>}
       {done && !done.signed && <p role="alert">{text.unsigned}</p>}
-      {view.exporting ? (
+      {view.exporting && props.packages ? (
         <CredentialsForm
           title={text.cancel}
           submit={text.cancel}

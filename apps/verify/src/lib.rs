@@ -24,15 +24,13 @@ use std::{
 
 use domain_custody::{Chain, Checkpoint, GENESIS};
 use package_format::{
-    CHECKPOINT, CUSTODY, MANIFEST, Manifest, Opener, PackagedFile, README, REPORT, ReadError,
-    Report, ReportEvent, ZipReader, is_sealed, object_name,
+    CHECKPOINT, CUSTODY, MANIFEST, MAX_TEXT, Manifest, Opener, PackagedFile, README, REPORT,
+    ReadError, Report, ReportEvent, ZipReader, is_sealed, object_name,
 };
 use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-/// O que se guarda em memória não pode ser do tamanho que o pacote quiser.
-const MAX_TEXT: usize = 1024 * 1024 * 1024;
 /// Um ponto de controlo tem poucas centenas de bytes.
 const MAX_CHECKPOINT: usize = 64 * 1024;
 
@@ -232,13 +230,16 @@ fn check(
     if report.case.id != manifest.case_id {
         return Err(Refusal::AnotherCase);
     }
-    // Os eventos sem detalhe não se conseguem recalcular; assim, o relatório também os cobre.
     let before = events.split_last().map(|(_, before)| before);
     if report.custody.broken.is_some() || before != Some(&*report.custody.events) {
         return Err(Refusal::ReportCustody);
     }
     let withheld = events.iter().filter(|event| event.withheld).count();
-    let known = objects_in(&report, &events);
+    // Só se esconde o detalhe do que se diz que ficou de fora.
+    if withheld > 0 && report.excluded.is_empty() {
+        return Err(Refusal::Malformed(CUSTODY));
+    }
+    let known = objects_in(&report, &events)?;
     let matched = match options.checkpoint {
         Some(given) => Some((given.seq, compare(given, &checkpoint, &events)?)),
         None => None,
@@ -248,11 +249,19 @@ fn check(
 
     file(&mut zip, readme_file, folder)?;
     let mut object_bytes: u64 = 0;
+    // Os mesmos, pela mesma ordem: um que falte também é uma diferença.
+    if objects != known {
+        let differs = objects.iter().zip(&known).find(|(own, said)| own != said);
+        let next = || {
+            known
+                .get(objects.len())
+                .or_else(|| objects.get(known.len()))
+        };
+        let file = differs.map(|(own, _)| own).or_else(next);
+        let name = file.map(|file| file.name.clone());
+        return Err(Refusal::Object(name.unwrap_or_default()));
+    }
     for object in objects {
-        let expected = known.get(&object.name);
-        if expected != Some(&(object.sha256.clone(), object.size_bytes)) {
-            return Err(Refusal::Object(object.name.clone()));
-        }
         file(&mut zip, object, folder)?;
         object_bytes = object_bytes.saturating_add(object.size_bytes);
     }
@@ -313,8 +322,12 @@ fn custody(
         let (last_seq, last_hash) = events
             .last()
             .map_or((0, GENESIS), |last| (last.seq, last.event_hash.as_str()));
-        let hash = chain.hash(event.seq, &event.payload, &event.prev_hash);
-        let intact = event.withheld || hash.as_ref() == Ok(&event.event_hash);
+        let hash = if event.withheld {
+            chain.hash_withheld(event.seq, &event.payload, &event.prev_hash)
+        } else {
+            chain.hash(event.seq, &event.payload, &event.prev_hash)
+        };
+        let intact = hash.as_ref() == Ok(&event.event_hash);
         if event.seq != last_seq + 1 || event.prev_hash != last_hash || !intact {
             return Err(Refusal::Custody(last_seq + 1));
         }
@@ -331,9 +344,9 @@ fn custody(
     Ok(events)
 }
 
-/// Os objetos que o relatório inclui, pelo nome no pacote, com o hash e o tamanho com que a
-/// custódia diz que foram selados.
-fn objects_in(report: &Report, events: &[ReportEvent]) -> HashMap<String, (String, u64)> {
+/// Os ficheiros que o pacote tem de ter: os objetos selados do relatório, com o hash e o tamanho com
+/// que a custódia diz que foram selados.
+fn objects_in(report: &Report, events: &[ReportEvent]) -> Result<Vec<PackagedFile>, Refusal> {
     let sealed: HashMap<&str, (&str, u64)> = events
         .iter()
         .filter(|event| !event.withheld)
@@ -347,14 +360,19 @@ fn objects_in(report: &Report, events: &[ReportEvent]) -> HashMap<String, (Strin
         .collect();
     let items = report.imports.iter().flat_map(|import| &import.items);
     items
-        .filter_map(|item| {
-            let object = item.object.as_ref()?;
-            let said = (object.sha256.as_deref()?, object.size_bytes?);
-            let same = sealed.get(object.object_id.as_str()) == Some(&said);
-            let (sha256, size) = said;
-            same.then_some((object_name(&object.object_id)?, (sha256.to_owned(), size)))
+        .filter_map(|item| item.object.as_ref())
+        .filter(|object| object.state == "SEALED")
+        .map(|object| {
+            let (sha256, size_bytes) = object.sha256.as_deref().zip(object.size_bytes)?;
+            let same = sealed.get(object.object_id.as_str()) == Some(&(sha256, size_bytes));
+            same.then_some(PackagedFile {
+                name: object_name(&object.object_id)?,
+                sha256: sha256.to_owned(),
+                size_bytes,
+            })
         })
-        .collect()
+        .collect::<Option<_>>()
+        .ok_or(Refusal::Malformed(REPORT))
 }
 
 /// Se a custódia contém o ponto de controlo dado, e se foi assinado com a mesma chave.

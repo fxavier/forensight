@@ -315,6 +315,7 @@ impl Core {
                     .as_str()
                     .map(str::to_owned),
                 coverage: coverage(&event.payload["detail"]),
+                file_left: event.payload["detail"]["fileLeft"] == true,
             }
         });
         Ok(CustodyView {

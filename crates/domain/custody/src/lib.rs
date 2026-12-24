@@ -7,5 +7,5 @@ mod chain;
 mod checkpoint;
 
 pub use canonical::{NotCanonical, canonical};
-pub use chain::{Break, BreakKind, Chain, GENESIS, Link};
+pub use chain::{Break, BreakKind, Chain, GENESIS, Link, withhold};
 pub use checkpoint::{Checkpoint, CheckpointVersion, Comparison};

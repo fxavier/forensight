@@ -226,7 +226,7 @@ pub struct BrokenAt {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportEvent {
     pub event_hash: String,
-    /// O conteúdo que o hash cobre. Sem `detail` se `withheld`: aí o hash não se pode recalcular.
+    /// O conteúdo que o hash cobre. Se `withheld`, `detail` é só o seu hash: a cadeia confirma-se na mesma.
     pub payload: Value,
     pub prev_hash: String,
     pub seq: i64,

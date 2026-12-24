@@ -208,7 +208,11 @@ objectId: string | null,
 /**
  * Só no fim de uma verificação.
  */
-coverage: Coverage | null, };
+coverage: Coverage | null, 
+/**
+ * Uma exportação falhou e pode ter ficado um ficheiro no destino.
+ */
+fileLeft: boolean, };
 
 export type BreakKind = "MISSING" | "INSERTED" | "ALTERED" | "UNLINKED";
 

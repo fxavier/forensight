@@ -10,7 +10,7 @@ use std::{
 };
 
 use domain_acquisition::SessionStatus;
-use domain_custody::{BreakKind, Link};
+use domain_custody::{BreakKind, Link, withhold};
 use package_format::{
     BrokenAt, Counts, ExcludedImport, Exclusion, ImportMethod, Incident, Limitation, Report,
     ReportAnchor, ReportAnchoring, ReportCase, ReportCustody, ReportEvent, ReportImport,
@@ -444,12 +444,11 @@ impl Shown<'_> {
                 || !known("/detail/sessionId", &self.sessions)
                 || !known("/detail/objectId", &self.objects));
         if withheld {
-            match payload.as_object_mut() {
-                Some(payload) => {
-                    payload.remove("detail");
-                }
-                None => payload = Value::Null,
-            }
+            // Um evento alterado pode já nem ter a forma de um.
+            payload = match withhold(&payload) {
+                Ok(shown) if shown.is_object() => shown,
+                _ => Value::Null,
+            };
         }
         ReportEvent {
             event_hash: event.event_hash,
