@@ -952,7 +952,8 @@ it("lets only the manager void an import, with a reason, and undo it", async () 
     input: { caseId: "c1", sessionId: "i1", reason: "Pasta errada" },
   });
   const text = document.body.textContent;
-  expect(text).toContain("por rui (rui): Pasta errada");
+  expect(text).toContain("por rui (rui)");
+  expect(text).toContain("Motivo: Pasta errada");
   // O resultado original continua à vista.
   expect(text).toContain("Completa");
 
@@ -962,6 +963,18 @@ it("lets only the manager void an import, with a reason, and undo it", async () 
     input: { caseId: "c1", sessionId: "i1" },
   });
   expect(document.body.textContent).not.toContain("Importação anulada em");
+
+  // O que o backend ainda recusaria não se oferece: a correr, ou interrompida e por conciliar.
+  imports = [{ ...imported("RUNNING"), acquired: 1 }];
+  await openCase("LAB_MANAGER");
+  expect(document.body.textContent).not.toContain("Anular a importação");
+  imports = [{ ...imported("INTERRUPTED"), acquired: 1 }];
+  unresolved = null;
+  await openCase("LAB_MANAGER");
+  expect(document.body.textContent).not.toContain("Anular a importação");
+  unresolved = 0;
+  await openCase("LAB_MANAGER");
+  expect(document.body.textContent).toContain("Anular a importação");
 });
 
 it("lets go of a choice and does nothing when none is made", async () => {

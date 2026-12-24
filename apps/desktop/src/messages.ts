@@ -596,7 +596,7 @@ export const messages = {
     title: (source: string, at: string) => `${source}, ${dateTime.format(new Date(at))}`,
     operator: "Importado por",
     voided: (mark: VoidView) =>
-      `Importação anulada em ${dateTime.format(new Date(mark.at))}, por ${mark.by}: ${mark.reason}. O conteúdo não se abre nem sai em relatórios ou pacotes de evidência. Nada foi apagado.`,
+      `Importação anulada em ${dateTime.format(new Date(mark.at))}, por ${mark.by}. O conteúdo não se abre nem sai em relatórios ou pacotes de evidência. Nada foi apagado. Motivo: ${mark.reason}`,
     voidImport: "Anular a importação",
     voidImportHint:
       "Para uma importação feita por engano. O conteúdo deixa de se poder abrir na aplicação, mas nada é apagado, e pode desfazer a anulação.",
