@@ -243,7 +243,8 @@ mod tests {
         check("runtime", &key, "1.2.3").unwrap();
 
         let other = public_key(&[8; 32]);
-        for key in [&*other, "", "zz", &key[2..]] {
+        let longer = format!("{key}00");
+        for key in [&*other, "", "zz", &key[2..], &longer] {
             assert!(matches!(
                 check("runtime", key, "1.2.3"),
                 Err(Refusal::Manifest)
