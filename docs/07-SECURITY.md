@@ -140,6 +140,7 @@ Neither vault nor disk encryption protects data while a session is unlocked on a
 ## 7. Storage
 
 - Databases, WAL files, FTS indexes, previews, staging and temporary files are encrypted or do not exist. A release gate searches the disk for known plaintext.
+- On Windows the WebView2 profile is private and its form filling is off. A WebView2 older than version 101 ignores the private profile, and the product does not check the version. Without these settings, WebView2 stored the text typed in the forms in clear, the recovery code included.
 - Crash dumps are disabled or restricted, since they may contain keys.
 - Backups contain ciphertext and wrapped keys, and are verified after creation.
 - Warn when the vault location appears to be a synced folder or removable media.
@@ -149,6 +150,7 @@ Neither vault nor disk encryption protects data while a session is unlocked on a
 
 - No outbound calls and no listening ports. The official `adb` server is not used, because it listens on TCP 5037 ([Android documentation](https://developer.android.com/tools/adb)).
 - Updates and parser modules are signed offline packages. In 0.1 an update is the signed installer, run over the old one; Windows shows who signed it, and the product does not check it by itself.
+- WebView2 is started with name resolution blocked, except for `127.0.0.1`, which development uses and the CSP closes, because it contacts Microsoft by itself. A machine policy for WebView2 arguments can still change this.
 - Egress and open-port tests run in CI and in the lab.
 
 ## 9. Secure development lifecycle

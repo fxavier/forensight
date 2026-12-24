@@ -15,7 +15,10 @@
         "label": "main",
         "title": "ForenSight",
         "width": 800,
-        "height": 760
+        "height": 760,
+        "incognito": true,
+        "generalAutofillEnabled": false,
+        "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-background-networking --host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE 127.0.0.1\""
       }
     ],
     "security": {
