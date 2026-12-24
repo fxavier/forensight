@@ -57,6 +57,7 @@ pub enum Command {
     PreviewExport(PreviewExportInput),
     /// A pasta vem do diálogo nativo, como em `SaveCheckpoint`.
     ExportPackage(ExportPackageInput, PathBuf),
+    CancelExport(CaseInput),
     VoidImport(VoidImportInput),
     RestoreVoidedImport(ImportInput),
     ListRecoverableCases,
@@ -218,6 +219,8 @@ pub struct VoidImportInput {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub enum ExportKind {
     Report,
+    /// Também com os ficheiros, a custódia e a sua assinatura.
+    EvidencePackage,
 }
 
 /// O que se escolheu exportar.
@@ -241,6 +244,8 @@ pub struct ExportPackageInput {
     /// O da pré-visualização: se o caso mudou depois dela, tem de se ver outra vez.
     #[cfg_attr(test, ts(type = "number"))]
     pub custody_seq: i64,
+    /// A pessoa confirmou que o pacote sai sem cifra. Um relatório sai sempre em claro.
+    pub clear: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -393,6 +398,19 @@ impl Command {
                 },
                 _,
             ) => only(&[Role::Operator, Role::Examiner, Role::LabManager])?,
+            // Um pacote leva os ficheiros.
+            Self::PreviewExport(PreviewExportInput {
+                kind: ExportKind::EvidencePackage,
+                ..
+            })
+            | Self::ExportPackage(
+                ExportPackageInput {
+                    kind: ExportKind::EvidencePackage,
+                    ..
+                },
+                _,
+            )
+            | Self::CancelExport(_) => only(&[Role::Examiner, Role::LabManager])?,
             // A pertença ao caso é verificada a seguir, pela cópia da chave.
             Self::GetCase(_)
             | Self::ListCustody(_)
@@ -476,6 +494,8 @@ pub enum ActivityKind {
     /// Apurar o que uma importação interrompida deixou.
     Recovery,
     Verification,
+    /// Um pacote a sair.
+    Export,
 }
 
 /// Estado da `app.db`.
@@ -654,12 +674,14 @@ pub struct CaseView {
     pub created_at: String,
     pub members: Vec<CaseMember>,
     /// Objetos no cofre que não se conseguiram apurar depois de uma interrupção. `null` se nem se
-    /// conseguiu ver se os há, ou se há uma importação ou uma verificação a correr.
+    /// conseguiu ver se os há, ou se há outro trabalho a correr.
     pub unresolved: Option<u32>,
     /// Objetos selados que já falharam alguma verificação, mesmo que depois tenham passado.
     pub incidents: u32,
     /// Se há uma verificação deste caso a correr.
     pub verifying: bool,
+    /// Se há um pacote deste caso a sair.
+    pub exporting: bool,
     /// Objetos que não passaram numa verificação que não se conseguiu registar. `null` se todas o
     /// ficaram.
     pub unrecorded: Option<u32>,
@@ -854,15 +876,19 @@ pub enum ExclusionReason {
     Voided,
 }
 
-/// O ficheiro que se escreveu na pasta escolhida.
+/// O relatório que se escreveu na pasta escolhida, ou o pacote que se começou a escrever nela.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Exported {
     pub file: String,
+    /// Do relatório, ou do manifesto do pacote, que cobre tudo o que ele tem.
     pub sha256: String,
     /// Se ficou assinado um checkpoint que cobre a exportação.
     pub signed: bool,
+    /// O que abre um pacote cifrado. É a única vez que é mostrado.
+    #[cfg_attr(test, ts(type = "string | null"))]
+    pub code: Option<Secret>,
 }
 
 /// A custódia comparada com um checkpoint guardado.
@@ -908,6 +934,8 @@ pub struct CustodyEntry {
     pub object_id: Option<String>,
     /// Só no fim de uma verificação.
     pub coverage: Option<Coverage>,
+    /// Uma exportação falhou e pode ter ficado um ficheiro no destino.
+    pub file_left: bool,
 }
 
 /// Quanto uma verificação chegou a ver.
@@ -1201,6 +1229,10 @@ pub enum CommandErrorCode {
     ExportLeftBehind,
     /// O caso tem mais objetos do que cabem numa verificação.
     TooManyObjects,
+    /// As importações escolhidas não têm nenhum ficheiro selado.
+    NothingToExport,
+    /// Alguém cancelou a exportação antes de o pacote começar a ser escrito.
+    ExportCancelled,
     BrokerUnavailable,
     KeyUnavailable,
     AppInUse,

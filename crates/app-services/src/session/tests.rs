@@ -2,18 +2,19 @@ use std::{sync::mpsc, thread};
 
 use domain_custody::Checkpoint;
 use protocol::{
-    CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN, CHECKPOINT_LAST, CHECKPOINT_SIGN, CancelIngestRequest,
-    CaseKeyRecipient, CheckPasswordRequest, CheckRecoveryKeyRequest, CommitObjectRequest,
-    CreateCaseKeyRequest, CreateCaseKeyResponse, CreateKeyRequest, CreateRecoveryKeyResponse,
-    ErrorCode, GrantCaseRequest, GrantCaseResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START,
-    IssuePasswordRequest, IssuePasswordResponse, JOURNAL_PENDING, JOURNAL_RESUME,
-    LastCheckpointRequest, LastCheckpointResponse, OBJECT_COMMIT, OBJECT_VERIFY, OpenCaseRequest,
-    OpenCaseResponse, Payload, PendingObject, PendingObjects, PendingRequest, PlanPartRequest,
+    BeginPackageRequest, BeginPackageResponse, CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN,
+    CHECKPOINT_LAST, CHECKPOINT_SIGN, CancelIngestRequest, CaseKeyRecipient, CheckPasswordRequest,
+    CheckRecoveryKeyRequest, CommitObjectRequest, CreateCaseKeyRequest, CreateCaseKeyResponse,
+    CreateKeyRequest, CreateRecoveryKeyResponse, ErrorCode, GrantCaseRequest, GrantCaseResponse,
+    INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START, IssuePasswordRequest, IssuePasswordResponse,
+    JOURNAL_PENDING, JOURNAL_RESUME, LastCheckpointRequest, LastCheckpointResponse, OBJECT_COMMIT,
+    OBJECT_VERIFY, OpenCaseRequest, OpenCaseResponse, PACKAGE_BEGIN, PACKAGE_PART, PACKAGE_WRITE,
+    PackagePartRequest, Payload, PendingObject, PendingObjects, PendingRequest, PlanPartRequest,
     RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, RECOVERY_OPEN_CASE, RecoverCaseRequest, ResumeRequest,
     STORAGE_UNLOCK, SignCheckpointRequest, SignCheckpointResponse, SignedPosition,
     StartIngestRequest, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
     USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK,
-    VaultUnlockRequest, VerifyRequest, from_payload, to_payload,
+    VaultUnlockRequest, VerifyRequest, WritePackageRequest, from_payload, to_payload,
 };
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -30,6 +31,7 @@ mod cases;
 mod checkpoints;
 mod exports;
 mod imports;
+mod packages;
 mod recovery;
 mod verifications;
 
@@ -74,6 +76,8 @@ struct FakeBroker {
     verifies: Vec<(VerifyRequest, String)>,
     /// O que já assinou, por ordem.
     signed: Vec<SignCheckpointRequest>,
+    /// Pacotes começados: o pedido, o que veio nas partes e a lista dos objetos.
+    packages: Vec<(BeginPackageRequest, String, Option<String>)>,
     /// Falha de todos os pedidos deste tipo.
     failure: Option<(&'static str, RequestError)>,
     /// Corre durante cada pedido, com o broker ocupado.
@@ -361,6 +365,29 @@ impl Channel for Mutex<FakeBroker> {
                 let (id, list) = std::mem::take(&mut fake.plan);
                 assert_eq!(id, Some(request.verify_id));
                 fake.verifies.push((request, list));
+                Ok(Payload::new())
+            }
+            PACKAGE_BEGIN => {
+                let request: BeginPackageRequest = from_payload(payload).unwrap();
+                if fs::File::create_new(&request.path).is_err() {
+                    return refused(ErrorCode::StorageUnavailable);
+                }
+                let code = request.sealed.then(|| Secret::from("CODIGO".to_owned()));
+                fake.packages.push((request, String::new(), None));
+                Ok(to_payload(&BeginPackageResponse { code }).unwrap())
+            }
+            PACKAGE_PART => {
+                let part: PackagePartRequest = from_payload(payload).unwrap();
+                let (request, text, _) = fake.packages.last_mut().unwrap();
+                assert_eq!(request.package_id, part.package_id);
+                *text += &part.text;
+                Ok(Payload::new())
+            }
+            PACKAGE_WRITE => {
+                let request: WritePackageRequest = from_payload(payload).unwrap();
+                let (id, list) = std::mem::take(&mut fake.plan);
+                assert_eq!(id, Some(request.package_id));
+                fake.packages.last_mut().unwrap().2 = Some(list);
                 Ok(Payload::new())
             }
             JOURNAL_RESUME => {
@@ -780,10 +807,12 @@ fn every_command() -> Vec<Command> {
                 kind: ExportKind::Report,
                 session_ids: Vec::new(),
                 custody_seq: 1,
+                clear: false,
             },
             "x".into(),
         )),
-        Command::ExportPackage(..) => None,
+        Command::ExportPackage(..) => Some(Command::CancelExport(case("x"))),
+        Command::CancelExport(_) => None,
     };
     let mut commands = vec![Command::GetAppStatus];
     while let Some(next) = after(commands.last().unwrap()) {
@@ -827,7 +856,7 @@ fn each_state_only_runs_its_commands() {
     // select_import_source, prepare_import, start_import, list_evidence, list_import_items,
     // cancel_import, verify_evidence, cancel_verification, create_checkpoint, anchor_checkpoint,
     // save_checkpoint, verify_custody, void_import, restore_voided_import,
-    // list_recoverable_cases, recover_case_access, preview_export, export_package.
+    // list_recoverable_cases, recover_case_access, preview_export, export_package, cancel_export.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
     assert_eq!(
@@ -836,6 +865,7 @@ fn each_state_only_runs_its_commands() {
             None,
             Some(CommandErrorCode::AlreadyInitialised),
             None,
+            no,
             no,
             no,
             no,
@@ -884,7 +914,7 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no
+            no, no
         ]
     );
     let no = Some(SessionActive);
@@ -897,7 +927,7 @@ fn each_state_only_runs_its_commands() {
             None, no, no, None, None, None, no, None, None, missing, missing, unknown, None, never,
             never, None, never, never, never, never, never, never, never, missing, never, never,
             never, never, never, never, never, never, never, never, never, never, never, never,
-            never, never, never, never, never
+            never, never, never, never, never, never
         ]
     );
     let own = Some(VerifierNotAllowed);
@@ -947,6 +977,7 @@ fn each_state_only_runs_its_commands() {
             never,
             never,
             absent,
+            absent,
             absent
         ]
     );
@@ -993,6 +1024,7 @@ fn each_state_only_runs_its_commands() {
             None,
             unverified,
             absent,
+            absent,
             absent
         ]
     );
@@ -1002,7 +1034,7 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no
+            no, no
         ]
     );
 }

@@ -10,13 +10,12 @@ use std::{
 };
 
 use domain_acquisition::SessionStatus;
-use domain_custody::{BreakKind, Link};
+use domain_custody::{BreakKind, Link, withhold};
 use package_format::{
     BrokenAt, Counts, ExcludedImport, Exclusion, ImportMethod, Incident, Limitation, Report,
     ReportAnchor, ReportAnchoring, ReportCase, ReportCustody, ReportEvent, ReportImport,
     ReportItem, ReportObject, ReportVerification, ReportVersion, ReportVoid, Software,
 };
-use protocol::Sha256;
 use serde_json::{Value, json};
 use storage_sqlite::{CaseDb, CaseFileChange, FullItemRecord, ImportRecord};
 
@@ -25,7 +24,9 @@ use super::{
     cases::{OpenCase, change_error, custody_event},
     checkpoints::{holds, save},
     imports::{parse_id, status},
-    lock, report,
+    lock,
+    packages::hex,
+    report,
 };
 use crate::command::{
     AnchoringView, CommandError, CommandErrorCode, ExclusionReason, ExportImport,
@@ -88,8 +89,16 @@ pub(super) struct Selection {
 }
 
 impl Selection {
-    fn seq(&self) -> i64 {
+    pub(super) fn seq(&self) -> i64 {
         self.events.last().map_or(0, |event| event.seq)
+    }
+
+    pub(super) const fn is_broken(&self) -> bool {
+        self.broken.is_some()
+    }
+
+    pub(super) fn number(&self) -> &str {
+        &self.case.info.number
     }
 }
 
@@ -153,8 +162,7 @@ impl Core {
         // O relatório não fica em memória enquanto se escreve.
         let content = self.report(&input.case_id, found)?.to_json();
         let content = content.map_err(|_| CommandErrorCode::InternalError)?;
-        let hash = Sha256::of(content.as_bytes());
-        let sha256 = hash.as_str().trim_start_matches("sha256:").to_owned();
+        let sha256 = hex(content.as_bytes());
         detail["sha256"] = json!(sha256);
         detail["sizeBytes"] = json!(content.len());
 
@@ -172,6 +180,7 @@ impl Core {
             file,
             sha256,
             signed: recorded?,
+            code: None,
         })
     }
 
@@ -435,12 +444,11 @@ impl Shown<'_> {
                 || !known("/detail/sessionId", &self.sessions)
                 || !known("/detail/objectId", &self.objects));
         if withheld {
-            match payload.as_object_mut() {
-                Some(payload) => {
-                    payload.remove("detail");
-                }
-                None => payload = Value::Null,
-            }
+            // Um evento alterado pode já nem ter a forma de um.
+            payload = match withhold(&payload) {
+                Ok(shown) if shown.is_object() => shown,
+                _ => Value::Null,
+            };
         }
         ReportEvent {
             event_hash: event.event_hash,

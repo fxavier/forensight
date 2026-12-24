@@ -26,7 +26,7 @@ use crate::{
     clock::{Clock, Moment},
     command::{
         Activity, AppStatus, BootstrapInput, Command, CommandError, CommandErrorCode,
-        CreateUserInput, KeyStatus, KeyVerification, LoginInput, PasswordIssued,
+        CreateUserInput, ExportKind, KeyStatus, KeyVerification, LoginInput, PasswordIssued,
         ReauthenticateInput, RecoveryKeyCreated, RecoveryKeyStatus, Reply, SessionState,
         SessionStatus, SetPasswordInput, SetUserRoleInput, StorageState, TestRecoveryKeyInput,
         UserDisabled, UserInput, UserSummary, VerifyUserKeyInput, VoidImportInput,
@@ -101,12 +101,18 @@ mod action {
     /// Alguém declarou onde guardou um checkpoint, fora da máquina.
     pub const CHECKPOINT_ANCHORED: &str = "CHECKPOINT_ANCHORED";
     pub const REPORT_EXPORTED: &str = "REPORT_EXPORTED";
+    /// O hash do manifesto do pacote. A assinatura deste evento vai dentro dele.
+    pub const PACKAGE_EXPORT_STARTED: &str = "PACKAGE_EXPORT_STARTED";
+    pub const PACKAGE_EXPORTED: &str = "PACKAGE_EXPORTED";
+    /// Não ficou nenhum pacote.
+    pub const PACKAGE_EXPORT_FAILED: &str = "PACKAGE_EXPORT_FAILED";
 }
 
 mod cases;
 mod checkpoints;
 mod exports;
 mod imports;
+mod packages;
 mod recovery;
 mod scan;
 mod verifications;
@@ -379,8 +385,13 @@ impl Core {
             }
             Command::ExportPackage(input, folder) => {
                 self.require_recent_authentication()?;
-                return Ok(Reply::Exported(self.export_package(work, &input, &folder)?));
+                let export = match input.kind {
+                    ExportKind::Report => Self::export_package,
+                    ExportKind::EvidencePackage => Self::export_evidence,
+                };
+                return Ok(Reply::Exported(export(self, work, &input, &folder)?));
             }
+            Command::CancelExport(input) => self.cancel_export(&mut work, &input.case_id)?,
             Command::VerifyCustody(input, _) => {
                 let checkpoint = checkpoint.ok_or(CommandErrorCode::InternalError)?;
                 let compared = self.verify_custody(&mut work, &input.case_id, &checkpoint)?;

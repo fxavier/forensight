@@ -29,6 +29,7 @@ fn export(case_id: &str, sessions: &[&str], custody_seq: i64, folder: &Path) -> 
         kind: ExportKind::Report,
         session_ids: sessions.iter().map(|id| (*id).to_owned()).collect(),
         custody_seq,
+        clear: false,
     };
     Command::ExportPackage(input, folder.to_owned())
 }
@@ -51,7 +52,7 @@ impl App {
     }
 
     /// Uma importação de um ficheiro, já acabada. O hash do conteúdo é só de `byte`.
-    fn imported(&self, case_id: &str, byte: u8) -> String {
+    pub(super) fn imported(&self, case_id: &str, byte: u8) -> String {
         assert_eq!(self.import(case_id), None);
         let plan = self.received().1;
         self.event(
@@ -155,9 +156,14 @@ fn a_report_says_what_it_has_and_what_was_left_out() {
     // Confirmar, começar, selar e acabar, duas vezes, e anular.
     assert_eq!(withheld.count(), 9);
     for event in &report.custody.events {
-        let hash =
-            domain_custody::Chain::custody(&id).hash(event.seq, &event.payload, &event.prev_hash);
-        assert_eq!(hash.unwrap() == event.event_hash, !event.withheld);
+        // Também os que não mostram o detalhe se confirmam.
+        let chain = domain_custody::Chain::custody(&id);
+        let hash = if event.withheld {
+            chain.hash_withheld(event.seq, &event.payload, &event.prev_hash)
+        } else {
+            chain.hash(event.seq, &event.payload, &event.prev_hash)
+        };
+        assert_eq!(hash.unwrap(), event.event_hash);
     }
 
     // Só depois de sair é que consta, e o checkpoint já cobre isso.

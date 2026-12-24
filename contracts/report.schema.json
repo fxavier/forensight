@@ -1,0 +1,684 @@
+{
+  "$id": "forensight/report/1.0",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Report",
+  "description": "Um relatório inteiro.",
+  "type": "object",
+  "properties": {
+    "anchoring": {
+      "$ref": "#/$defs/ReportAnchoring"
+    },
+    "case": {
+      "$ref": "#/$defs/ReportCase"
+    },
+    "custody": {
+      "$ref": "#/$defs/ReportCustody"
+    },
+    "excluded": {
+      "description": "Importações do caso que não estão em `imports`, e porquê.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ExcludedImport"
+      }
+    },
+    "imports": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ReportImport"
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Limitation"
+      }
+    },
+    "reportVersion": {
+      "$ref": "#/$defs/ReportVersion"
+    },
+    "software": {
+      "$ref": "#/$defs/Software"
+    },
+    "verifications": {
+      "description": "Verificações da evidência já seladas, de todo o caso.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ReportVerification"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "anchoring",
+    "case",
+    "custody",
+    "excluded",
+    "imports",
+    "limitations",
+    "reportVersion",
+    "software",
+    "verifications"
+  ],
+  "$defs": {
+    "BrokenAt": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "seq"
+      ]
+    },
+    "Counts": {
+      "type": "object",
+      "properties": {
+        "acquired": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "failed": {
+          "description": "Tentados, ou recusados, sem serem adquiridos.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "acquired",
+        "failed",
+        "total"
+      ]
+    },
+    "ExcludedImport": {
+      "description": "Uma importação que ficou de fora. Só se diz qual é, e não o que tem.",
+      "type": "object",
+      "properties": {
+        "createdAt": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/Exclusion"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "sourceDescription": {
+          "type": "string"
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "voided": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportVoid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "createdAt",
+        "reason",
+        "sessionId",
+        "sourceDescription",
+        "total"
+      ]
+    },
+    "Exclusion": {
+      "oneOf": [
+        {
+          "description": "Quem exportou não a escolheu.",
+          "type": "string",
+          "const": "NOT_SELECTED"
+        },
+        {
+          "description": "Ainda estava a decorrer.",
+          "type": "string",
+          "const": "RUNNING"
+        },
+        {
+          "description": "Foi anulada por um responsável: nunca entra.",
+          "type": "string",
+          "const": "VOIDED"
+        }
+      ]
+    },
+    "ImportMethod": {
+      "type": "object",
+      "properties": {
+        "providerId": {
+          "type": "string"
+        },
+        "providerVersion": {
+          "type": "string"
+        },
+        "sourceType": {
+          "description": "`IMPORT` ou `ACQUISITION`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "providerId",
+        "providerVersion",
+        "sourceType"
+      ]
+    },
+    "Incident": {
+      "type": "object",
+      "properties": {
+        "detectedAt": {
+          "type": "string"
+        },
+        "detectedBy": {
+          "type": "string"
+        },
+        "reasonCode": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "detectedAt",
+        "detectedBy",
+        "reasonCode"
+      ]
+    },
+    "Limitation": {
+      "description": "O que o relatório não prova.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "text"
+      ]
+    },
+    "ReportAnchor": {
+      "type": "object",
+      "properties": {
+        "declaredAt": {
+          "type": "string"
+        },
+        "declaredBy": {
+          "type": "string"
+        },
+        "eventHash": {
+          "type": "string"
+        },
+        "location": {
+          "description": "Onde essa pessoa disse que ficou.",
+          "type": "string"
+        },
+        "matchesCustody": {
+          "description": "Se a custódia ainda tem esse evento. Se não, não cobre nada.",
+          "type": "boolean"
+        },
+        "publicKey": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "signature": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "declaredAt",
+        "declaredBy",
+        "eventHash",
+        "location",
+        "matchesCustody",
+        "publicKey",
+        "seq",
+        "signature"
+      ]
+    },
+    "ReportAnchoring": {
+      "type": "object",
+      "properties": {
+        "lastAnchor": {
+          "description": "O último ponto de controlo que alguém declarou ter guardado fora do computador.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportAnchor"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "signed": {
+          "description": "Se a custódia ainda tem o que este computador assinou: `CONSISTENT`, `REGRESSED`,\n`DAMAGED` ou `UNKNOWN`.",
+          "type": "string"
+        },
+        "unanchored": {
+          "description": "Eventos depois dele.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "unanchoredSince": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "signed",
+        "unanchored"
+      ]
+    },
+    "ReportCase": {
+      "type": "object",
+      "properties": {
+        "classification": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "number": {
+          "type": "string"
+        },
+        "processNumber": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reference": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "classification",
+        "createdAt",
+        "id",
+        "number",
+        "reference",
+        "status",
+        "title"
+      ]
+    },
+    "ReportCustody": {
+      "type": "object",
+      "properties": {
+        "broken": {
+          "description": "Onde a cadeia se parte. `null` se confere.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrokenAt"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "events": {
+          "description": "Todos, por ordem.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReportEvent"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "events"
+      ]
+    },
+    "ReportEvent": {
+      "type": "object",
+      "properties": {
+        "eventHash": {
+          "type": "string"
+        },
+        "payload": {
+          "description": "O conteúdo que o hash cobre. Se `withheld`, `detail` é só o seu hash: a cadeia confirma-se na mesma."
+        },
+        "prevHash": {
+          "type": "string"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "withheld": {
+          "description": "O evento é de uma importação que ficou de fora.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "eventHash",
+        "payload",
+        "prevHash",
+        "seq",
+        "withheld"
+      ]
+    },
+    "ReportImport": {
+      "type": "object",
+      "properties": {
+        "authorizationReference": {
+          "description": "Texto livre, nunca validado.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "clearance": {
+          "description": "`CONFIRMED`: por quem importou, e não por outra pessoa.",
+          "type": "string"
+        },
+        "counts": {
+          "$ref": "#/$defs/Counts"
+        },
+        "createdAt": {
+          "type": "string"
+        },
+        "finishedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "items": {
+          "description": "Pela ordem do plano. Nenhum é omitido.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReportItem"
+          }
+        },
+        "method": {
+          "$ref": "#/$defs/ImportMethod"
+        },
+        "operator": {
+          "type": "string"
+        },
+        "planHash": {
+          "type": "string"
+        },
+        "purpose": {
+          "description": "Texto livre, nunca validado.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "sourceDescription": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "clearance",
+        "counts",
+        "createdAt",
+        "items",
+        "method",
+        "operator",
+        "planHash",
+        "sessionId",
+        "sourceDescription",
+        "status"
+      ]
+    },
+    "ReportItem": {
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "description": "O mesmo nos ficheiros que só fazem sentido juntos, como uma base SQLite e o seu `-wal`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "modifiedAtMs": {
+          "description": "Milissegundos desde 1970, como o sistema de ficheiros o dizia ao planear.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "object": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReportObject"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "outcome": {
+          "type": "string"
+        },
+        "path": {
+          "description": "Onde estava no computador que importou.",
+          "type": "string"
+        },
+        "planItemId": {
+          "type": "string"
+        },
+        "reasonCode": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sizeBytes": {
+          "description": "Ao planear.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "outcome",
+        "path",
+        "planItemId",
+        "sizeBytes"
+      ]
+    },
+    "ReportObject": {
+      "description": "O que ficou no cofre.",
+      "type": "object",
+      "properties": {
+        "acquiredAt": {
+          "type": "string"
+        },
+        "hashOrigin": {
+          "description": "`HOST_ONLY`: calculado só por quem importou.",
+          "type": "string"
+        },
+        "incidents": {
+          "description": "Todas as vezes em que não passou numa verificação.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Incident"
+          }
+        },
+        "objectId": {
+          "type": "string"
+        },
+        "sha256": {
+          "description": "`null` só em quarentena: o que se leu não é de confiança.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sizeBytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "description": "`SEALED` ou `QUARANTINED`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "acquiredAt",
+        "hashOrigin",
+        "incidents",
+        "objectId",
+        "state"
+      ]
+    },
+    "ReportVerification": {
+      "type": "object",
+      "properties": {
+        "checked": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "finishedAt": {
+          "type": "string"
+        },
+        "objectId": {
+          "description": "`null` se foi todo o caso.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "quarantined": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "result": {
+          "type": "string"
+        },
+        "startedAt": {
+          "type": "string"
+        },
+        "total": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "verifiedBy": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "checked",
+        "failed",
+        "finishedAt",
+        "quarantined",
+        "result",
+        "startedAt",
+        "total",
+        "verifiedBy"
+      ]
+    },
+    "ReportVersion": {
+      "type": "string",
+      "enum": [
+        "1.0"
+      ]
+    },
+    "ReportVoid": {
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "by",
+        "reason"
+      ]
+    },
+    "Software": {
+      "type": "object",
+      "properties": {
+        "product": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "product",
+        "version"
+      ]
+    }
+  }
+}

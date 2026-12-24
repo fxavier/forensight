@@ -20,6 +20,7 @@ mod framing;
 mod grant;
 mod ingest;
 mod manifest;
+mod package;
 mod session;
 mod values;
 
@@ -52,6 +53,11 @@ pub use ingest::{
 pub use manifest::{
     Acquisition, AcquisitionOutcome, EvidenceManifest, HashAlgorithm, HashOrigin, ManifestVersion,
     ObjectHash, SealedObject, Software, Source,
+};
+pub use package::{
+    BeginPackageRequest, BeginPackageResponse, PACKAGE_BEGIN, PACKAGE_FINISHED, PACKAGE_PART,
+    PACKAGE_WRITE, PackageFailure, PackageFile, PackageFinished, PackagePartRequest,
+    WritePackageRequest,
 };
 pub use session::{
     CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN, CaseKeyRecipient, CheckPasswordRequest,

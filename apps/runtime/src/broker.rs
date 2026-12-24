@@ -17,13 +17,15 @@ use std::{
 
 use platform_keystore::KeyStore;
 use protocol::{
-    CHECKPOINT_LAST, CHECKPOINT_SIGN, CancelIngestRequest, CommitObjectRequest, ErrorCode, Event,
-    EventKind, FramingError, HEARTBEAT, HELLO, HelloRequest, HelloResponse, INGEST_CANCEL,
-    INGEST_PLAN_PART, INGEST_START, Id, JOURNAL_PENDING, JOURNAL_RESUME, LastCheckpointRequest,
-    LastCheckpointResponse, Lookup, Message, MessageType, OBJECT_COMMIT, OBJECT_VERIFY, Outcome,
-    Payload, PendingRequest, ProtocolVersion, Request, Response, ResponseCache, ResumeRequest,
-    SignCheckpointResponse, SignedPosition, StartIngestRequest, Timestamp, VerifyRequest,
-    carries_secrets, from_payload, read_line, to_payload, write_message,
+    BeginPackageRequest, BeginPackageResponse, CHECKPOINT_LAST, CHECKPOINT_SIGN,
+    CancelIngestRequest, CommitObjectRequest, ErrorCode, Event, EventKind, FramingError, HEARTBEAT,
+    HELLO, HelloRequest, HelloResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START, Id,
+    JOURNAL_PENDING, JOURNAL_RESUME, LastCheckpointRequest, LastCheckpointResponse, Lookup,
+    Message, MessageType, OBJECT_COMMIT, OBJECT_VERIFY, Outcome, PACKAGE_BEGIN, PACKAGE_PART,
+    PACKAGE_WRITE, Payload, PendingRequest, ProtocolVersion, Request, Response, ResponseCache,
+    ResumeRequest, SignCheckpointResponse, SignedPosition, StartIngestRequest, Timestamp,
+    VerifyRequest, WritePackageRequest, carries_secrets, from_payload, read_line, to_payload,
+    write_message,
 };
 use vault::Vault;
 
@@ -188,6 +190,25 @@ fn answer(
                 let version = resume.case_key_version;
                 let key = identities.vault_key(resume.case_id, version, &resume.wrapped_key)?;
                 ingests.resume(request.correlation_id, resume, key)
+            })
+            .map(|()| Payload::new()),
+        PACKAGE_BEGIN => parse(payload)
+            .and_then(|begin: BeginPackageRequest| {
+                let version = begin.case_key_version;
+                let key = identities.vault_key(begin.case_id, version, &begin.wrapped_key)?;
+                ingests.begin_package(begin, key)
+            })
+            .and_then(|code| {
+                reply(&BeginPackageResponse {
+                    code: code.map(|code| code.to_string().into()),
+                })
+            }),
+        PACKAGE_PART => parse(payload)
+            .and_then(|part| ingests.add_to_package(&part))
+            .map(|()| Payload::new()),
+        PACKAGE_WRITE => parse(payload)
+            .and_then(|WritePackageRequest { package_id }| {
+                ingests.write_package(request.correlation_id, package_id)
             })
             .map(|()| Payload::new()),
         other => identities.answer(other, payload),

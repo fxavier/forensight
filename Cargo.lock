@@ -1159,6 +1159,8 @@ dependencies = [
  "domain-custody",
  "hex",
  "keys",
+ "package-format",
+ "platform-durability",
  "platform-keystore",
  "platform-process",
  "protocol",
@@ -1172,6 +1174,14 @@ dependencies = [
 [[package]]
 name = "forensight-verify"
 version = "0.1.0"
+dependencies = [
+ "domain-custody",
+ "package-format",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
 
 [[package]]
 name = "form_urlencoded"
@@ -2538,9 +2548,17 @@ dependencies = [
 name = "package-format"
 version = "0.1.0"
 dependencies = [
+ "aead-stream",
+ "aes-gcm",
+ "crc32fast",
  "domain-custody",
+ "getrandom 0.4.4",
+ "hkdf",
+ "schemars 1.2.3",
  "serde",
  "serde_json",
+ "sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -3948,6 +3966,7 @@ version = "0.1.0"
 dependencies = [
  "app-services",
  "forensight-runtime",
+ "forensight-verify",
  "platform-keystore",
  "protocol",
  "serde_json",

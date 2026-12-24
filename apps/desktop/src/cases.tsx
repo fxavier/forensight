@@ -820,8 +820,11 @@ export function CasesPanel({
           exporting={
             session.role !== "REVIEWER" && (
               <ExportPanel
-                caseId={opened.view.id}
+                view={opened.view}
                 imports={opened.imports}
+                events={opened.custody.events}
+                activity={activity}
+                packages={session.role !== "OPERATOR"}
                 run={run}
                 onChanged={() => update(opened.view.id)}
               />

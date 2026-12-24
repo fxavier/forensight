@@ -17,6 +17,7 @@ use app_services::{
     StartImportInput, StorageState, TestRecoveryKeyInput, Timeouts, VerificationResult,
     VerificationView, VerifyEvidenceInput, VerifyUserKeyInput,
 };
+use forensight_verify::{Options, Refusal, verify};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
@@ -1100,6 +1101,7 @@ fn an_old_copy_of_the_case_does_not_pass_for_the_current_one() {
         kind: ExportKind::Report,
         session_ids,
         custody_seq: custody.total.into(),
+        clear: false,
     };
     let exported = Command::ExportPackage(input, outside.clone());
     let Ok(Reply::Exported(exported)) = lab.app.dispatch(exported) else {
@@ -1126,6 +1128,202 @@ fn an_old_copy_of_the_case_does_not_pass_for_the_current_one() {
     assert_eq!(compare(&lab), ComparisonResult::Truncated);
     let sign = Command::CreateCheckpoint(lab.input());
     assert_eq!(lab.run(sign), Err(CommandErrorCode::CustodyRegressed));
+}
+
+impl Lab {
+    /// Começa a exportar tudo para a `pen`, com o `rui`, que é quem pode.
+    fn export(&self, clear: bool) -> (app_services::Exported, PathBuf) {
+        self.enter("rui", &phrase("rui"));
+        let pen = self.folder.join("pen");
+        fs::create_dir_all(&pen).unwrap();
+        let sessions = self.evidence().into_iter();
+        let input = ExportPackageInput {
+            case_id: self.case_id.clone(),
+            kind: ExportKind::EvidencePackage,
+            session_ids: sessions.map(|import| import.session_id).collect(),
+            custody_seq: self.custody().total.into(),
+            clear,
+        };
+        match self
+            .app
+            .dispatch(Command::ExportPackage(input, pen.clone()))
+        {
+            Ok(Reply::Exported(done)) => {
+                let path = pen.join(&done.file);
+                (done, path)
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// Um pacote com um ficheiro grande, já a meio de ser escrito.
+    fn exporting_a_large_file(&self) -> PathBuf {
+        let path = self.folder.join("origem").join("grande");
+        if !path.exists() {
+            fs::File::create(&path).unwrap().set_len(24 << 20).unwrap();
+            self.start(&self.plan(&path)).unwrap();
+            self.wait();
+        }
+        let (_, package) = self.export(true);
+        wait_until("the first bytes", || {
+            fs::metadata(&package).is_ok_and(|found| found.len() > 2 << 20)
+        });
+        package
+    }
+
+    fn last_event(&self) -> (String, Option<String>) {
+        let last = self.custody().events.pop().unwrap();
+        (last.action.unwrap(), last.detail)
+    }
+}
+
+fn contains(content: &[u8], part: &[u8]) -> bool {
+    content.windows(part.len()).any(|window| window == part)
+}
+
+/// EXPORT-001, EXPORT-002 e IMP-002: o que sai é verificável sem o produto, tem exatamente o que se
+/// importou, e nada do que se anulou.
+#[test]
+fn a_package_is_verified_without_the_product() {
+    let lab = Lab::new();
+    let source = lab.folder.join("origem").join("pasta");
+    fs::create_dir(&source).unwrap();
+    // Mais de um segmento, um vazio, e um com conteúdo que se reconhece.
+    let large: Vec<u8> = (0..3_000_000_u32).map(|i| (i % 251) as u8).collect();
+    let originals = [
+        ("grande", &*large),
+        ("nota.txt", b"dentro do pacote"),
+        ("vazio", b""),
+    ];
+    for (name, content) in originals {
+        fs::write(source.join(name), content).unwrap();
+    }
+    lab.start(&lab.plan(&source)).unwrap();
+    lab.wait();
+    lab.start(&lab.plan(&lab.source("engano.txt", MARK)))
+        .unwrap();
+    lab.wait();
+    lab.enter("rui", &phrase("rui"));
+    let mistaken = lab.evidence().remove(0).session_id;
+    lab.run(Command::VoidImport(app_services::VoidImportInput {
+        case_id: lab.case_id.clone(),
+        session_id: mistaken,
+        reason: "Engano".to_owned(),
+    }))
+    .unwrap();
+
+    let (clear, path) = lab.export(true);
+    lab.wait();
+    assert_eq!(lab.last_event().0, "PACKAGE_EXPORTED");
+    assert_eq!(clear.code, None);
+    let content = fs::read(&path).unwrap();
+    assert!(contains(&content, b"dentro do pacote"));
+    assert!(!contains(&content, MARK) && !contains(&content, sha256(MARK).as_bytes()));
+    let extracted = lab.folder.join("extraido");
+    fs::create_dir(&extracted).unwrap();
+    let options = Options {
+        code: None,
+        checkpoint: None,
+        extract_to: Some(&extracted),
+    };
+    let verified = verify(&*content, &options).unwrap();
+    assert_eq!((verified.objects, verified.excluded), (3, 1));
+    assert!(verified.withheld > 0 && !verified.sealed);
+    // É o que quem exportou diz a quem recebe, por outra via.
+    assert_eq!(verified.manifest_sha256, clear.sha256);
+    let mut found: Vec<_> = files(&extracted)
+        .iter()
+        .map(|path| fs::read(path).unwrap())
+        .collect();
+    found.retain(|content| originals.iter().any(|(_, original)| content == original));
+    assert_eq!(found.len(), 3);
+
+    let (sealed, path) = lab.export(false);
+    lab.wait();
+    assert_eq!(lab.last_event().0, "PACKAGE_EXPORTED");
+    let content = fs::read(&path).unwrap();
+    for text in [&b"dentro do pacote"[..], b"manifest.json", b"VERIFY.txt"] {
+        assert!(!contains(&content, text));
+    }
+    let code = sealed.code.unwrap();
+    let with = |code| Options {
+        code,
+        checkpoint: None,
+        extract_to: None,
+    };
+    let again = verify(&*content, &with(Some(code.expose()))).unwrap();
+    assert!(again.sealed && again.objects == 3);
+    assert_eq!(again.public_key, verified.public_key);
+    assert!(matches!(
+        verify(&*content, &with(None)),
+        Err(Refusal::CodeNeeded)
+    ));
+    let wrong = "0000 0000 0000 0000 0000 0000 0000 0000";
+    assert!(verify(&*content, &with(Some(wrong))).is_err());
+    // O código não ficou em lado nenhum.
+    let kept = files(&lab.folder.join("data"));
+    let mut kept = kept.iter().filter_map(|path| fs::read(path).ok());
+    assert!(!kept.any(|content| contains(&content, code.expose().as_bytes())));
+}
+
+/// EXPORT-001: um objeto que já não é o que se selou não sai, e a custódia diz qual foi.
+#[test]
+fn a_package_with_an_altered_object_never_leaves() {
+    let lab = Lab::new();
+    lab.start(&lab.plan(&lab.source("nota.txt", b"conteudo")))
+        .unwrap();
+    lab.wait();
+    let item = lab.evidence().remove(0).items.remove(0);
+    let object = lab.object(&item.evidence.unwrap().object_id);
+    let mut content = fs::read(&object).unwrap();
+    *content.last_mut().unwrap() ^= 1;
+    fs::write(&object, content).unwrap();
+    let (_, path) = lab.export(true);
+    lab.wait();
+    assert!(!path.exists());
+    let failed = (
+        "PACKAGE_EXPORT_FAILED".to_owned(),
+        Some("ALTERED".to_owned()),
+    );
+    assert_eq!(lab.last_event(), failed);
+}
+
+/// Um pacote a meio tem evidência em claro: seja como for que se pare, não fica lá.
+#[test]
+fn a_package_that_stops_leaves_no_file() {
+    let lab = Lab::new();
+    let failed = |reason: &str| ("PACKAGE_EXPORT_FAILED".to_owned(), Some(reason.to_owned()));
+    let package = lab.exporting_a_large_file();
+    lab.run(Command::CancelExport(lab.input())).unwrap();
+    lab.wait();
+    assert!(!package.exists());
+    assert_eq!(lab.last_event(), failed("CANCELLED"));
+
+    let package = lab.exporting_a_large_file();
+    let pid = lab.app.broker().pid().unwrap().to_string();
+    let killed = if cfg!(windows) {
+        std::process::Command::new("taskkill")
+            .args(["/F", "/PID", &pid])
+            .output()
+    } else {
+        std::process::Command::new("kill")
+            .args(["-KILL", &pid])
+            .output()
+    };
+    assert!(killed.unwrap().status.success());
+    lab.wait();
+    wait_until("another broker", || {
+        lab.app.broker().state() == app_services::BrokerState::Active
+    });
+    assert!(!package.exists());
+    lab.enter("rui", &phrase("rui"));
+    assert_eq!(lab.last_event(), failed("INTERRUPTED"));
+
+    // Fechar a aplicação a meio.
+    let package = lab.exporting_a_large_file();
+    let lab = lab.reopened_after(|_| assert!(!package.exists()));
+    lab.enter("rui", &phrase("rui"));
+    assert_eq!(lab.last_event(), failed("INTERRUPTED"));
 }
 
 fn copy_folder(from: &Path, to: &Path) {

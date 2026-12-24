@@ -12,8 +12,9 @@ use protocol::{
     INGEST_CANCEL, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PLAN_PART,
     INGEST_PROGRESS, INGEST_START, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished,
     JOURNAL_PENDING, JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT, OBJECT_VERIFIED, ObjectReady,
-    Payload, PendingObjects, PendingRequest, PlanItem, PlanPartRequest, PlanVersion, ProviderId,
-    ReasonCode, ResumeRequest, Sha256, StartIngestRequest, Timestamp, from_payload,
+    PACKAGE_FINISHED, Payload, PendingObjects, PendingRequest, PlanItem, PlanPartRequest,
+    PlanVersion, ProviderId, ReasonCode, ResumeRequest, Sha256, StartIngestRequest, Timestamp,
+    from_payload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -26,7 +27,9 @@ use uuid::Uuid;
 use super::{
     Core, Work, action,
     cases::{change_error, custody_event, person},
-    lock, report,
+    lock,
+    packages::Outgoing,
+    report,
     scan::Source,
     verifications::{Check, incident_view},
 };
@@ -44,7 +47,7 @@ use crate::{
 const GRANT_LIFETIME: time::Duration = time::Duration::minutes(5);
 
 /// Bytes de plano em cada mensagem. Num JSON dentro de outro, cada carácter ocupa no máximo o dobro.
-const PLAN_PART: usize = 256 * 1024;
+pub(super) const PLAN_PART: usize = 256 * 1024;
 /// Itens de cada vez no ecrã.
 const ITEMS_PAGE: u32 = 50;
 /// Recusas que o plano mostra. Todas ficam nele e, depois, na lista de evidência.
@@ -78,6 +81,7 @@ pub(super) enum Job {
     /// de várias importações.
     Recovery,
     Verification(Check),
+    Export(Outgoing),
 }
 
 /// Um trabalho em curso. Mantém a base do caso aberta: a sessão da pessoa pode bloquear ou
@@ -93,13 +97,13 @@ pub(super) struct Running {
 }
 
 impl Running {
-    fn is_for(&self, case_id: &str) -> bool {
+    pub(super) fn is_for(&self, case_id: &str) -> bool {
         String::from(self.case_id) == case_id
     }
 
     /// Se o caso está a receber evidência.
     pub(super) fn seals_in(&self, case_id: &str) -> bool {
-        self.is_for(case_id) && !matches!(self.job, Job::Verification(_))
+        self.is_for(case_id) && !matches!(self.job, Job::Verification(_) | Job::Export(_))
     }
 
     /// Se é este caso que se está a verificar.
@@ -107,12 +111,17 @@ impl Running {
         self.is_for(case_id) && matches!(self.job, Job::Verification(_))
     }
 
+    /// Se é deste caso o pacote que está a sair.
+    pub(super) fn exports(&self, case_id: &str) -> bool {
+        self.is_for(case_id) && matches!(self.job, Job::Export(_))
+    }
+
     /// Se um resultado desta importação é deste trabalho.
     fn expects(&self, session_id: Id) -> bool {
         match self.job {
             Job::Import { .. } => self.session_id == session_id,
             Job::Recovery => true,
-            Job::Verification(_) => false,
+            Job::Verification(_) | Job::Export(_) => false,
         }
     }
 
@@ -121,6 +130,7 @@ impl Running {
             Job::Import { .. } => ActivityKind::Import,
             Job::Recovery => ActivityKind::Recovery,
             Job::Verification(_) => ActivityKind::Verification,
+            Job::Export(_) => ActivityKind::Export,
         }
     }
 }
@@ -456,6 +466,7 @@ impl Core {
                 }
             }
             OBJECT_VERIFIED => self.object_verified(running, &parse(payload)?)?,
+            PACKAGE_FINISHED => Self::package_finished(running, parse(payload)?),
             INGEST_PROGRESS => {
                 let progress: IngestProgress = parse(payload)?;
                 if progress.session_id == running.session_id {
@@ -475,6 +486,7 @@ impl Core {
                         // Agora só sobra o que não se conseguiu ler.
                         Job::Recovery => self.sweep(&mut running).map(|_| ())?,
                         Job::Verification(_) => self.verification_ended(work, &mut running)?,
+                        Job::Export(_) => self.export_ended(&mut running),
                         Job::Import { cancelled, .. } => {
                             let counts = running.file.import_counts(&String::from(session_id));
                             // Sem se saber o que ficou, não se diz que acabou.
@@ -570,6 +582,7 @@ impl Core {
             match running.job {
                 Job::Import { .. } => self.finish(&mut running, SessionStatus::Interrupted),
                 Job::Recovery => {}
+                Job::Export(_) => self.export_ended(&mut running),
                 Job::Verification(_) => {
                     if let Err(error) = self.verification_ended(work, &mut running) {
                         report("verification end not recorded", &error);
@@ -823,6 +836,11 @@ impl Core {
         reason: Option<&str>,
     ) -> Result<(), CommandError> {
         let user_id = self.session()?.user_id;
+        // O pacote já pode levá-la. Quem anula espera, ou cancela a exportação.
+        let leaving = work.running.as_ref();
+        if reason.is_some() && leaving.is_some_and(|running| running.exports(case_id)) {
+            return Err(CommandErrorCode::ImportRunning.into());
+        }
         let db = self.db(&mut work.db)?;
         let mut case = self.open_case(db, case_id)?;
         let users = db.users()?;

@@ -131,6 +131,27 @@ impl Core {
         work: &mut Work,
         case_id: &str,
     ) -> Result<(), CommandError> {
+        self.stop(work, case_id, |job| match job {
+            Job::Verification(check) => Some(&mut check.cancelled_by),
+            _ => None,
+        })
+    }
+
+    /// Manda parar o pacote que está a sair deste caso. O ficheiro começado apaga-se.
+    pub(super) fn cancel_export(&self, work: &mut Work, case_id: &str) -> Result<(), CommandError> {
+        self.stop(work, case_id, |job| match job {
+            Job::Export(outgoing) => Some(&mut outgoing.cancelled_by),
+            _ => None,
+        })
+    }
+
+    /// `cancelled_by` diz onde se guarda quem parou o trabalho, se é um dos que se quer parar.
+    fn stop(
+        &self,
+        work: &mut Work,
+        case_id: &str,
+        cancelled_by: fn(&mut Job) -> Option<&mut Option<String>>,
+    ) -> Result<(), CommandError> {
         let user_id = self.session()?.user_id;
         let db = self.db(&mut work.db)?;
         // Confirma que é membro.
@@ -139,14 +160,14 @@ impl Core {
         let user = users.iter().find(|user| user.id == user_id);
         let user = user.ok_or(CommandErrorCode::AccountChanged)?;
         let running = work.running.as_mut();
-        let Some(running) = running.filter(|running| running.verifies(case_id)) else {
+        let Some(running) = running.filter(|running| running.is_for(case_id)) else {
             return Ok(());
         };
-        let Job::Verification(check) = &mut running.job else {
+        let Some(cancelled_by) = cancelled_by(&mut running.job) else {
             return Ok(());
         };
         // Fica quem pediu primeiro.
-        check.cancelled_by.get_or_insert_with(|| person(user));
+        cancelled_by.get_or_insert_with(|| person(user));
         let session_id = running.session_id;
         let request = CancelIngestRequest { session_id };
         let _: Payload = ask(&*self.broker, INGEST_CANCEL, &request)?;

@@ -8,6 +8,8 @@ publish.workspace = true
 domain-custody = { path = "../../crates/domain/custody" }
 hex = "0.4.3"
 keys = { path = "../../crates/keys" }
+package-format = { path = "../../crates/package-format" }
+platform-durability = { path = "../../crates/platform/durability" }
 platform-keystore = { path = "../../crates/platform/keystore" }
 platform-process = { path = "../../crates/platform/process" }
 protocol = { path = "../../crates/protocol" }

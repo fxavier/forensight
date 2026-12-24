@@ -150,21 +150,8 @@ impl Core {
         let record = record.map_err(change_error)?;
         let record = record.ok_or(CommandErrorCode::CaseChanged)?;
         let name = format!("checkpoint-{}-{}.json", case.copy.case.number, record.seq);
-        let checkpoint = Checkpoint {
-            checkpoint_version: CheckpointVersion::V1,
-            case_id: input.case_id.clone(),
-            seq: record.seq,
-            event_hash: record.event_hash,
-            public_key: record.public_key,
-            signature: record.signature,
-        };
-        // Um que não confere não prova nada: a base foi mexida.
-        if !checkpoint.is_authentic() {
-            return Err(CommandErrorCode::CaseUnreadable.into());
-        }
-        let content = serde_json::to_string_pretty(&checkpoint);
-        let content = content.map_err(|_| CommandErrorCode::InternalError)?;
-        Ok((name, content + "\n"))
+        let content = authentic(&input.case_id, record)?.to_file();
+        Ok((name, content.map_err(|_| CommandErrorCode::InternalError)?))
     }
 
     /// Compara a custódia com um checkpoint que se tinha guardado.
@@ -236,6 +223,26 @@ impl Core {
             signed,
             checkpoints: checkpoints.into_iter().map(view).collect(),
         })
+    }
+}
+
+/// Um checkpoint que não confere não prova nada: a base foi mexida.
+pub(super) fn authentic(
+    case_id: &str,
+    record: CheckpointRecord,
+) -> Result<Checkpoint, CommandError> {
+    let checkpoint = Checkpoint {
+        checkpoint_version: CheckpointVersion::V1,
+        case_id: case_id.to_owned(),
+        seq: record.seq,
+        event_hash: record.event_hash,
+        public_key: record.public_key,
+        signature: record.signature,
+    };
+    if checkpoint.is_authentic() {
+        Ok(checkpoint)
+    } else {
+        Err(CommandErrorCode::CaseUnreadable.into())
     }
 }
 

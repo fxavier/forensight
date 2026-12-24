@@ -39,6 +39,22 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Apaga um ficheiro que pode já não existir.
+///
+/// # Errors
+/// Se ele pode ter ficado: também quando a pasta desapareceu, como a de uma pen que se tirou.
+pub fn remove(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error)
+            if error.kind() == io::ErrorKind::NotFound
+                && path.parent().is_some_and(Path::is_dir) =>
+        {
+            Ok(())
+        }
+        done => done,
+    }
+}
+
 /// Move um ficheiro dentro do mesmo volume, de forma atómica e durável. Nunca substitui o destino.
 ///
 /// # Errors
@@ -88,6 +104,20 @@ pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_removed_file_is_only_gone_if_its_folder_is_still_there() {
+        let folder = tempfile::tempdir().unwrap();
+        let pen = folder.path().join("pen");
+        fs::create_dir(&pen).unwrap();
+        let file = pen.join("a");
+        fs::write(&file, "x").unwrap();
+        remove(&file).unwrap();
+        assert!(!file.exists());
+        remove(&file).unwrap();
+        fs::remove_dir(&pen).unwrap();
+        assert!(remove(&file).is_err());
+    }
 
     #[test]
     fn a_move_never_replaces_what_is_already_there() {

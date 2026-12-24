@@ -97,6 +97,8 @@ pub enum CaseFileChange<'a> {
     Exported {
         through: i64,
     },
+    /// Só fica o evento: diz como acabou uma exportação já registada.
+    ExportEnded,
 }
 
 pub struct CaseDb {
@@ -288,6 +290,7 @@ impl CaseDb {
                     }
                     1
                 }
+                CaseFileChange::ExportEnded => 1,
                 CaseFileChange::Exported { through } => transaction.query_row(
                     "SELECT MAX(seq) = ?1 FROM custody_event",
                     [through],

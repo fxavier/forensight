@@ -46,6 +46,7 @@
     "allow-list-recoverable-cases",
     "allow-recover-case-access",
     "allow-preview-export",
-    "allow-export-package"
+    "allow-export-package",
+    "allow-cancel-export"
   ]
 }

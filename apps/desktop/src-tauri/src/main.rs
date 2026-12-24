@@ -290,7 +290,7 @@ fn preview_export(dispatcher: State<'_, Dispatcher>, input: PreviewExportInput) 
     dispatcher.dispatch(Command::PreviewExport(input))
 }
 
-/// Escreve o relatório na pasta que a pessoa escolher. `None` se fechar o diálogo sem escolher.
+/// Escreve o relatório, ou começa o pacote, na pasta que a pessoa escolher. `None` se fechar o diálogo sem escolher.
 #[tauri::command]
 async fn export_package(
     window: WebviewWindow,
@@ -301,6 +301,11 @@ async fn export_package(
         Command::ExportPackage(input.clone(), path)
     })
     .await
+}
+
+#[tauri::command(async)]
+fn cancel_export(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
+    dispatcher.dispatch(Command::CancelExport(input))
 }
 
 #[tauri::command(async)]
@@ -363,7 +368,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             list_recoverable_cases,
             recover_case_access,
             preview_export,
-            export_package
+            export_package,
+            cancel_export
         ])
         .build(context())?;
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
@@ -451,7 +457,8 @@ mod tests {
                 "allow-list-recoverable-cases",
                 "allow-recover-case-access",
                 "allow-preview-export",
-                "allow-export-package"
+                "allow-export-package",
+                "allow-cancel-export"
             ]
         );
         assert_eq!(capability.windows, ["main"]);

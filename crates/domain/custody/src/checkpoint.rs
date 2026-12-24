@@ -62,6 +62,14 @@ impl Checkpoint {
         checkpoint
     }
 
+    /// O conteúdo do ficheiro que sai da máquina.
+    ///
+    /// # Errors
+    /// Só se faltar memória: todos os campos têm forma em JSON.
+    pub fn to_file(&self) -> Result<String, serde_json::Error> {
+        Ok(serde_json::to_string_pretty(self)? + "\n")
+    }
+
     /// Se foi mesmo assinado por `public_key` e ninguém o mudou desde então. Não diz de quem é a
     /// chave.
     #[must_use]

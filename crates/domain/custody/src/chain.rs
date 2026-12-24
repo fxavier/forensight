@@ -69,16 +69,30 @@ impl Chain {
     #[must_use]
     pub fn custody(case_id: &str) -> Self {
         Self {
-            domain: "forensight/custody/v1",
+            domain: "forensight/custody/v2",
             scope: case_id.to_owned(),
         }
     }
 
-    /// Hash do evento `seq`: `SHA-256(domínio || "\0" || JCS([scope, seq, payload, prevHash]))`.
+    /// Hash do evento `seq`: o de [`Self::hash_withheld`], com o `payload` sem detalhe.
     ///
     /// # Errors
     /// Se `payload` tiver um número sem forma canónica.
     pub fn hash(&self, seq: i64, payload: &Value, prev_hash: &str) -> Result<String, NotCanonical> {
+        self.hash_withheld(seq, &withhold(payload)?, prev_hash)
+    }
+
+    /// `SHA-256(domínio || "\0" || JCS([scope, seq, payload, prevHash]))`, para um `payload` que já
+    /// só tem o hash do detalhe.
+    ///
+    /// # Errors
+    /// Se `payload` tiver um número sem forma canónica.
+    pub fn hash_withheld(
+        &self,
+        seq: i64,
+        payload: &Value,
+        prev_hash: &str,
+    ) -> Result<String, NotCanonical> {
         // Parte a parte, para não copiar o conteúdo: um caso pode ter centenas de milhares de eventos.
         let content = format!(
             "[{},{},{},{}]",
@@ -90,10 +104,8 @@ impl Chain {
         let digest = Sha256::new()
             .chain_update(self.domain)
             .chain_update([0])
-            .chain_update(content)
-            .finalize();
-        let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-        Ok(format!("sha256:{hex}"))
+            .chain_update(content);
+        Ok(text(digest))
     }
 
     /// Confirma os eventos, dados por ordem de `seq`. Não deteta a falta dos últimos: isso exige
@@ -131,6 +143,32 @@ impl Chain {
         }
         Ok(())
     }
+}
+
+/// O mesmo conteúdo, com o SHA-256 de `detail` no lugar dele. O hash do evento cobre isto: assim,
+/// quem não pode ver o detalhe confirma a cadeia na mesma.
+///
+/// # Errors
+/// Se o detalhe tiver um número sem forma canónica.
+pub fn withhold(payload: &Value) -> Result<Value, NotCanonical> {
+    let Value::Object(fields) = payload else {
+        return Ok(payload.clone());
+    };
+    let shown = fields.iter().map(|(name, value)| {
+        let value = if name == "detail" {
+            Value::from(text(Sha256::new().chain_update(canonical(value)?)))
+        } else {
+            value.clone()
+        };
+        Ok((name.clone(), value))
+    });
+    shown.collect::<Result<_, _>>().map(Value::Object)
+}
+
+fn text(digest: Sha256) -> String {
+    let digest = digest.finalize();
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("sha256:{hex}")
 }
 
 #[cfg(test)]
@@ -175,8 +213,30 @@ mod tests {
         let hash = Chain::custody("caso").hash(1, &json!({"b": 1, "a": "é"}), GENESIS);
         assert_eq!(
             hash.unwrap(),
-            "sha256:8a6c09f28f07d35044ce78ac35e5c25c093dbe19b24851009de33f891abff8b9"
+            "sha256:1e0e694553f04474115087442416f866e4d474ecbe234f705c37b9e06d3124c4"
         );
+    }
+
+    /// Quem não vê o detalhe confirma o mesmo hash, e não consegue mudar o que vê.
+    #[test]
+    fn an_event_is_checked_without_its_detail() {
+        let chain = Chain::custody("caso");
+        let whole = json!({"action": "A", "detail": {"b": 1, "a": "é"}});
+        let hash = chain.hash(2, &whole, GENESIS).unwrap();
+        // Calculado à parte.
+        assert_eq!(
+            hash,
+            "sha256:82257705268bba2537601a62d94831ce2d6e6cd447fda5605bd426f177050e89"
+        );
+        let shown = withhold(&whole).unwrap();
+        assert!(shown["detail"].as_str().unwrap().starts_with("sha256:"));
+        assert_eq!(chain.hash_withheld(2, &shown, GENESIS).unwrap(), hash);
+        // O próprio hash, dado como detalhe, não passa por ele.
+        assert_ne!(chain.hash(2, &shown, GENESIS).unwrap(), hash);
+        let mut other = shown.clone();
+        other["action"] = json!("B");
+        assert_ne!(chain.hash_withheld(2, &other, GENESIS).unwrap(), hash);
+        assert_ne!(chain.hash_withheld(2, &shown, "x").unwrap(), hash);
     }
 
     #[test]
