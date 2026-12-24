@@ -67,7 +67,7 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 
 **Passa para a validação final da 0.1 ([#21](https://github.com/fxavier/forensight/issues/21)), decidido por Xavier em 2026-12-24.** A 0.1 não se entrega sem:
 - o instalador assinado com o certificado definitivo e a chave definitiva do manifesto;
-- a prova em Windows 10 e em Windows 11 x64 limpos e sem rede.
+- a prova em Windows 11 x64 limpo e sem rede. Feita em 2026-12-24, numa máquina virtual. Em Windows 10 não se testa, por decisão de Xavier do mesmo dia.
 
 ## DF-002 — Protocolo e supervisão
 
