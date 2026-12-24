@@ -104,8 +104,9 @@ erDiagram
   EVIDENCE_OBJECT ||--o{ JOB_INPUT : used_by
   PROCESSING_JOB ||--o{ ARTIFACT : creates
   PROCESSING_JOB ||--o{ PARSER_WARNING : reports
-  CUSTODY_EVENT ||--o{ CHECKPOINT : anchored_by
+  CUSTODY_EVENT ||--o| CHECKPOINT : covered_by
   EXPORT ||--|{ EXPORT_ITEM : includes
+  CHECKPOINT ||--o| CHECKPOINT_ANCHOR : declared_in
   CHECKPOINT ||--o{ EXPORT : seals
 
   CASE_INFO {
@@ -276,12 +277,16 @@ erDiagram
     string id PK
     int custody_seq FK
     string event_hash
+    string public_key
     string signature
-    string signer_key_id
-    string external_anchor
-    string anchored_by
-    datetime anchored_at
     datetime created_at
+  }
+  CHECKPOINT_ANCHOR {
+    string checkpoint_id PK,FK
+    string location
+    string anchored_by
+    string anchored_by_name
+    datetime anchored_at
   }
   EXPORT {
     string id PK

@@ -17,17 +17,19 @@ use std::{
 
 use platform_keystore::KeyStore;
 use protocol::{
-    CancelIngestRequest, CommitObjectRequest, ErrorCode, Event, EventKind, FramingError, HEARTBEAT,
-    HELLO, HelloRequest, HelloResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START, Id,
-    JOURNAL_PENDING, JOURNAL_RESUME, Lookup, Message, MessageType, OBJECT_COMMIT, OBJECT_VERIFY,
-    Outcome, Payload, PendingRequest, ProtocolVersion, Request, Response, ResponseCache,
-    ResumeRequest, StartIngestRequest, Timestamp, VerifyRequest, carries_secrets, from_payload,
-    read_line, to_payload, write_message,
+    CHECKPOINT_LAST, CHECKPOINT_SIGN, CancelIngestRequest, CommitObjectRequest, ErrorCode, Event,
+    EventKind, FramingError, HEARTBEAT, HELLO, HelloRequest, HelloResponse, INGEST_CANCEL,
+    INGEST_PLAN_PART, INGEST_START, Id, JOURNAL_PENDING, JOURNAL_RESUME, LastCheckpointRequest,
+    LastCheckpointResponse, Lookup, Message, MessageType, OBJECT_COMMIT, OBJECT_VERIFY, Outcome,
+    Payload, PendingRequest, ProtocolVersion, Request, Response, ResponseCache, ResumeRequest,
+    SignCheckpointResponse, SignedPosition, StartIngestRequest, Timestamp, VerifyRequest,
+    carries_secrets, from_payload, read_line, to_payload, write_message,
 };
 use vault::Vault;
 
 use crate::{
-    identity::{Identities, parse},
+    checkpoint,
+    identity::{Identities, parse, reply},
     ingest::Ingests,
 };
 
@@ -164,9 +166,23 @@ fn answer(
                 ingests.verify(request.correlation_id, &verify, expected, key)
             })
             .map(|()| Payload::new()),
+        // Sem sessão: também se assina o fim de uma importação que acabou com ela bloqueada.
+        CHECKPOINT_SIGN => parse(payload)
+            .and_then(|position| {
+                let key = identities.signing_key()?;
+                checkpoint::sign(ingests.vault(), &key, &position)
+            })
+            .and_then(|signed| {
+                reply(&SignCheckpointResponse {
+                    public_key: signed.public_key,
+                    signature: signed.signature,
+                })
+            }),
+        CHECKPOINT_LAST => parse(payload)
+            .and_then(|LastCheckpointRequest { case_id }| last_position(ingests.vault(), case_id)),
         JOURNAL_PENDING => parse(payload)
             .and_then(|PendingRequest { case_id }| ingests.pending(case_id))
-            .and_then(|pending| to_payload(&pending).map_err(|_| ErrorCode::InternalError)),
+            .and_then(|pending| reply(&pending)),
         JOURNAL_RESUME => parse(payload)
             .and_then(|resume: ResumeRequest| {
                 let version = resume.case_key_version;
@@ -180,6 +196,21 @@ fn answer(
         Ok(payload) => request.respond(Outcome::Payload(payload)),
         Err(code) => request.fail(code),
     }
+}
+
+fn last_position(vault: &Vault, case_id: Id) -> Result<Payload, ErrorCode> {
+    let last = checkpoint::last(vault, case_id)?.map(|last| {
+        let event_hash = last.event_hash.try_into();
+        event_hash
+            .map(|event_hash| SignedPosition {
+                seq: last.seq,
+                event_hash,
+            })
+            .map_err(|_| ErrorCode::IntegrityCheckFailed)
+    });
+    reply(&LastCheckpointResponse {
+        last: last.transpose()?,
+    })
 }
 
 fn start_ingest(

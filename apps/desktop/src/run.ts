@@ -1,14 +1,17 @@
 import { invoke } from "@tauri-apps/api/core";
 
 import type {
+  AnchorCheckpointInput,
   BootstrapInput,
   CaseCreated,
   CaseInput,
   CaseSummary,
   CaseView,
+  CheckpointInput,
   CommandError,
   CreateCaseInput,
   CreateUserInput,
+  CustodyComparison,
   CustodyInput,
   CustodyView,
   ImportItemView,
@@ -25,6 +28,7 @@ import type {
   RecoveryKeyStatus,
   ReopenCaseInput,
   RestoreCaseMemberInput,
+  SavedCheckpoint,
   SelectSourceInput,
   SetCaseMemberInput,
   SetPasswordInput,
@@ -73,6 +77,12 @@ export interface Commands {
   list_import_items: [ImportItemsInput, ImportItemView[]];
   verify_evidence: [VerifyEvidenceInput, null];
   cancel_verification: [CaseInput, null];
+  create_checkpoint: [CaseInput, null];
+  anchor_checkpoint: [AnchorCheckpointInput, null];
+  /** `null` se a pessoa fechar o diálogo sem escolher. */
+  save_checkpoint: [CheckpointInput, SavedCheckpoint | null];
+  /** `null` se a pessoa fechar o diálogo sem escolher. */
+  verify_custody: [CaseInput, CustodyComparison | null];
 }
 
 /**

@@ -81,6 +81,12 @@ pub fn reason(text: &str) -> Option<String> {
     visible_text(text, 500)
 }
 
+/// Onde se guardou um checkpoint: 1 a 500 caracteres visíveis.
+#[must_use]
+pub fn location(text: &str) -> Option<String> {
+    visible_text(text, 500)
+}
+
 /// Número neutro de um caso, como `FS-2026-0042`.
 #[must_use]
 pub fn case_number(year: i32, number: u32) -> String {

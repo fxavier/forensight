@@ -15,9 +15,11 @@ use crate::{
     ledger,
 };
 
+mod checkpoints;
 mod imports;
 mod verifications;
 
+pub use checkpoints::{AnchorRecord, CheckpointRecord, NewCheckpoint};
 pub use imports::{
     EvidenceRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord, NewEvidence,
     NewImport, ObjectRecord, UnsettledImport,
@@ -31,6 +33,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/case/002.sql"),
     include_str!("../migrations/case/003.sql"),
     include_str!("../migrations/case/004.sql"),
+    include_str!("../migrations/case/005.sql"),
 ];
 
 /// Pasta com uma pasta por caso.
@@ -261,7 +264,7 @@ impl CaseDb {
         })
     }
 
-    /// Única escrita no caso: o estado muda na mesma transação que o seu evento.
+    /// Única escrita que muda o caso: o estado muda na mesma transação que o seu evento.
     fn write(
         &mut self,
         event: &CustodyEvent,

@@ -1,28 +1,32 @@
 use std::{sync::mpsc, thread};
 
+use domain_custody::Checkpoint;
 use protocol::{
-    CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN, CancelIngestRequest, CaseKeyRecipient,
-    CheckPasswordRequest, CheckRecoveryKeyRequest, CommitObjectRequest, CreateCaseKeyRequest,
-    CreateCaseKeyResponse, CreateKeyRequest, CreateRecoveryKeyResponse, ErrorCode,
-    GrantCaseRequest, GrantCaseResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START,
-    IssuePasswordRequest, IssuePasswordResponse, JOURNAL_PENDING, JOURNAL_RESUME, OBJECT_COMMIT,
-    OBJECT_VERIFY, OpenCaseRequest, OpenCaseResponse, Payload, PendingObject, PendingObjects,
-    PendingRequest, PlanPartRequest, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, ResumeRequest,
-    STORAGE_UNLOCK, StartIngestRequest, StorageUnlockRequest, StorageUnlockResponse,
-    USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK,
-    VAULT_UNLOCK, VaultUnlockRequest, VerifyRequest, from_payload, to_payload,
+    CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN, CHECKPOINT_LAST, CHECKPOINT_SIGN, CancelIngestRequest,
+    CaseKeyRecipient, CheckPasswordRequest, CheckRecoveryKeyRequest, CommitObjectRequest,
+    CreateCaseKeyRequest, CreateCaseKeyResponse, CreateKeyRequest, CreateRecoveryKeyResponse,
+    ErrorCode, GrantCaseRequest, GrantCaseResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START,
+    IssuePasswordRequest, IssuePasswordResponse, JOURNAL_PENDING, JOURNAL_RESUME,
+    LastCheckpointRequest, LastCheckpointResponse, OBJECT_COMMIT, OBJECT_VERIFY, OpenCaseRequest,
+    OpenCaseResponse, Payload, PendingObject, PendingObjects, PendingRequest, PlanPartRequest,
+    RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, ResumeRequest, STORAGE_UNLOCK, SignCheckpointRequest,
+    SignCheckpointResponse, SignedPosition, StartIngestRequest, StorageUnlockRequest,
+    StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey,
+    VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest, VerifyRequest, from_payload,
+    to_payload,
 };
 use tempfile::TempDir;
 use time::OffsetDateTime;
 
 use super::*;
 use crate::command::{
-    CaseCreated, CaseInput, CreateCaseInput, CustodyInput, ImportItemsInput, PrepareImportInput,
-    ReopenCaseInput, RestoreCaseMemberInput, SetCaseMemberInput, StartImportInput,
-    VerifyEvidenceInput,
+    AnchorCheckpointInput, CaseCreated, CaseInput, CheckpointInput, CreateCaseInput, CustodyInput,
+    ImportItemsInput, PrepareImportInput, ReopenCaseInput, RestoreCaseMemberInput,
+    SetCaseMemberInput, StartImportInput, VerifyEvidenceInput,
 };
 
 mod cases;
+mod checkpoints;
 mod imports;
 mod verifications;
 
@@ -65,6 +69,8 @@ struct FakeBroker {
     resumed: Vec<ResumeRequest>,
     /// Verificações pedidas, e a lista de cada uma.
     verifies: Vec<(VerifyRequest, String)>,
+    /// O que já assinou, por ordem.
+    signed: Vec<SignCheckpointRequest>,
     /// Falha de todos os pedidos deste tipo.
     failure: Option<(&'static str, RequestError)>,
     /// Corre durante cada pedido, com o broker ocupado.
@@ -275,6 +281,35 @@ impl Channel for Mutex<FakeBroker> {
                 fake.pending
                     .retain(|object| object.object_id != request.object_id);
                 Ok(Payload::new())
+            }
+            CHECKPOINT_LAST => {
+                let request: LastCheckpointRequest = from_payload(payload).unwrap();
+                let last = fake
+                    .signed
+                    .iter()
+                    .rfind(|last| last.case_id == request.case_id);
+                let last = last.map(|last| SignedPosition {
+                    seq: last.seq,
+                    event_hash: last.event_hash.clone(),
+                });
+                Ok(to_payload(&LastCheckpointResponse { last }).unwrap())
+            }
+            CHECKPOINT_SIGN => {
+                let request: SignCheckpointRequest = from_payload(payload).unwrap();
+                let mut signed = fake.signed.iter();
+                let last = signed.rfind(|last| last.case_id == request.case_id);
+                if last.is_some_and(|last| last.seq >= request.seq && *last != request) {
+                    return refused(ErrorCode::CheckpointRegression);
+                }
+                let case_id = String::from(request.case_id);
+                let hash = request.event_hash.as_str();
+                let signed = Checkpoint::sign(&[7; 32], &case_id, request.seq, hash);
+                fake.signed.push(request);
+                Ok(to_payload(&SignCheckpointResponse {
+                    public_key: signed.public_key,
+                    signature: signed.signature,
+                })
+                .unwrap())
             }
             JOURNAL_PENDING => {
                 let _: PendingRequest = from_payload(payload).unwrap();
@@ -661,7 +696,21 @@ fn every_command() -> Vec<Command> {
             object_id: None,
         })),
         Command::VerifyEvidence(_) => Some(Command::CancelVerification(case("x"))),
-        Command::CancelVerification(_) => None,
+        Command::CancelVerification(_) => Some(Command::CreateCheckpoint(case("x"))),
+        Command::CreateCheckpoint(_) => Some(Command::AnchorCheckpoint(AnchorCheckpointInput {
+            case_id: "x".to_owned(),
+            checkpoint_id: "x".to_owned(),
+            location: "x".to_owned(),
+        })),
+        Command::AnchorCheckpoint(_) => Some(Command::SaveCheckpoint(
+            CheckpointInput {
+                case_id: "x".to_owned(),
+                checkpoint_id: "x".to_owned(),
+            },
+            "x".into(),
+        )),
+        Command::SaveCheckpoint(..) => Some(Command::VerifyCustody(case("x"), "x".into())),
+        Command::VerifyCustody(..) => None,
     };
     let mut commands = vec![Command::GetAppStatus];
     while let Some(next) = after(commands.last().unwrap()) {
@@ -703,7 +752,8 @@ fn each_state_only_runs_its_commands() {
     // create_recovery_key, test_recovery_key, list_cases, create_case, get_case, list_custody,
     // set_case_member, close_case, reopen_case, archive_case, reset_user, restore_case_member,
     // select_import_source, prepare_import, start_import, list_evidence, list_import_items,
-    // cancel_import, verify_evidence, cancel_verification.
+    // cancel_import, verify_evidence, cancel_verification, create_checkpoint, anchor_checkpoint,
+    // save_checkpoint, verify_custody.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
     assert_eq!(
@@ -741,6 +791,10 @@ fn each_state_only_runs_its_commands() {
             no,
             no,
             no,
+            no,
+            no,
+            no,
+            no,
             no
         ]
     );
@@ -749,7 +803,7 @@ fn each_state_only_runs_its_commands() {
         run(locked),
         [
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
         ]
     );
     let no = Some(SessionActive);
@@ -761,7 +815,7 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, no, None, None, None, no, None, None, missing, missing, unknown, None, never,
             never, None, never, never, never, never, never, never, never, missing, never, never,
-            never, never, never, never, never, never, never
+            never, never, never, never, never, never, never, never, never, never, never
         ]
     );
     let own = Some(VerifierNotAllowed);
@@ -769,9 +823,43 @@ fn each_state_only_runs_its_commands() {
     assert_eq!(
         run(examiner),
         [
-            None, no, no, None, None, None, no, None, never, never, never, own, None, never, never,
-            None, never, absent, absent, never, never, never, never, never, absent, never, never,
-            never, absent, absent, never, absent, absent
+            None,
+            no,
+            no,
+            None,
+            None,
+            None,
+            no,
+            None,
+            never,
+            never,
+            never,
+            own,
+            None,
+            never,
+            never,
+            None,
+            never,
+            absent,
+            absent,
+            never,
+            never,
+            never,
+            never,
+            never,
+            absent,
+            never,
+            never,
+            never,
+            absent,
+            absent,
+            never,
+            absent,
+            absent,
+            absent,
+            absent,
+            absent,
+            Some(CommandErrorCode::InvalidCheckpoint)
         ]
     );
     let manager = || {
@@ -807,7 +895,11 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             absent,
-            absent
+            absent,
+            absent,
+            absent,
+            absent,
+            Some(CommandErrorCode::InvalidCheckpoint)
         ]
     );
     let no = Some(PasswordRequired);
@@ -815,7 +907,7 @@ fn each_state_only_runs_its_commands() {
         run(temporary),
         [
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
         ]
     );
 }

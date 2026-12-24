@@ -2,6 +2,7 @@ import type {
   ActivityKind,
   BreakKind,
   CaseStatus,
+  CheckpointView,
   CommandErrorCode,
   ImportItemView,
   ImportStatus,
@@ -102,6 +103,16 @@ const errors: Record<
     "Já há uma importação ou uma verificação a correr. Espere que acabe e tente de novo.",
   NOTHING_TO_VERIFY:
     "Não há aqui evidência selada para verificar. Volte a abrir o caso e tente de novo.",
+  CUSTODY_REGRESSED:
+    "Não se assinou: a custódia já não tem o último ponto que este computador assinou. Pode ter sido reposta uma cópia antiga do caso. Compare-a com um ponto de controlo guardado fora daqui.",
+  CHECKPOINTS_DAMAGED:
+    "Não se assinou: o registo do que este computador já assinou neste caso está danificado.",
+  INVALID_LOCATION: "Escreva onde o guardou, até 500 caracteres.",
+  INVALID_CHECKPOINT:
+    "O ficheiro não é um ponto de controlo, ou foi alterado depois de assinado.",
+  CHECKPOINT_OF_ANOTHER_CASE: "O ponto de controlo é de outro caso.",
+  CHECKPOINT_NOT_SAVED:
+    "Não se conseguiu escrever nessa pasta, ou já lá está outro ficheiro com o mesmo nome. Escolha outra.",
   BROKER_UNAVAILABLE:
     "O serviço de evidência não respondeu. Aguarde uns segundos e tente de novo.",
   KEY_UNAVAILABLE: keyUnavailable,
@@ -137,6 +148,10 @@ const dateTime = new Intl.DateTimeFormat("pt-PT", {
   dateStyle: "short",
   timeStyle: "short",
 });
+
+/** Um texto que não seja uma data mostra-se como está. */
+const when = (at: string) =>
+  Number.isNaN(Date.parse(at)) ? at : dateTime.format(new Date(at));
 
 const caseStatuses: Record<CaseStatus, string> = {
   OPEN: "Aberto",
@@ -175,6 +190,7 @@ const custodyActions = new Map([
   ["VERIFICATION_FAILED", "Verificação terminada, com incidentes"],
   ["VERIFICATION_CANCELLED", "Verificação cancelada antes do fim"],
   ["VERIFICATION_INTERRUPTED", "Verificação interrompida antes do fim"],
+  ["CHECKPOINT_ANCHORED", "Declarou onde guardou um ponto de controlo"],
 ]);
 
 /** Porque um ficheiro não foi importado (`ReasonCode`, em `crates/protocol`). */
@@ -239,8 +255,7 @@ export const messages = {
       : errors[code],
   working: "Aguarde…",
   /** Num evento alterado, a data pode não ser uma data: mostra-se o que lá está. */
-  dateTime: (at: string) =>
-    Number.isNaN(Date.parse(at)) ? at : dateTime.format(new Date(at)),
+  dateTime: when,
   username: "Nome de utilizador",
   displayName: "Nome da pessoa",
   password: "Palavra-passe",
@@ -371,6 +386,7 @@ export const messages = {
     intact: (events: number) =>
       `${events === 1 ? "1 evento, sem alterações detetadas" : `${String(events)} eventos, sem alterações detetadas`}. Só os eventos são verificados, e não os dados do caso mostrados acima. Isto também não prova que não faltem os últimos: só um ponto de controlo guardado fora deste computador o mostra.`,
     broken,
+    events: "Eventos",
     event: "Evento",
     when: "Data",
     who: "Quem",
@@ -382,6 +398,51 @@ export const messages = {
       const name = custodyActions.get(action) ?? action;
       if (detail === null) return name;
       return `${name}: ${reasons.get(detail) ?? detail}`;
+    },
+  },
+  checkpoints: {
+    heading: "Pontos de controlo",
+    unanchored: (events: number, since: string | null) => {
+      if (events === 0) return "Nenhum evento por ancorar.";
+      const count =
+        events === 1
+          ? "1 evento por ancorar"
+          : `${String(events)} eventos por ancorar`;
+      return `${count}${since === null ? "" : `, desde ${when(since)}`}. Quem controlar este computador pode alterá-los sem deixar rasto, até guardar um ponto de controlo fora dele e o declarar aqui. Essa declaração também é um evento, por isso há sempre pelo menos um.`;
+    },
+    standing: {
+      REGRESSED:
+        "Esta custódia já não tem o último ponto que este computador assinou: perdeu eventos, ou tem outros no lugar deles. Pode ter sido reposta uma cópia antiga do caso. Compare-a com um ponto de controlo guardado fora daqui.",
+      DAMAGED:
+        "O registo do que este computador já assinou neste caso está danificado. Compare a custódia com um ponto de controlo guardado fora daqui.",
+      UNKNOWN:
+        "Não se conseguiu confirmar se a custódia ainda tem o último ponto assinado. Volte a abrir o caso.",
+    },
+    checkpoint: ({ seq, createdAt, anchor }: CheckpointView) =>
+      `Até ao evento ${String(seq)}, assinado em ${when(createdAt)}. ${
+        anchor
+          ? `${anchor.by} declarou, em ${when(anchor.at)}, que o guardou em: ${anchor.location}`
+          : "Ainda não foi declarado fora deste computador."
+      } `,
+    save: "Guardar em ficheiro",
+    saved: (file: string) =>
+      `Guardado como ${file}. Leve-o para fora deste computador, numa pen ou impresso, e só depois declare onde ficou.`,
+    declare: "Já o guardei fora deste computador",
+    declareTitle: (seq: number) =>
+      `Declarar onde ficou o ponto de controlo do evento ${String(seq)}`,
+    declareSubmit: "Declarar",
+    location: "Onde ficou guardado",
+    locationHint:
+      "Por exemplo, o cofre, o processo em papel ou a pen, e com quem. Não se consegue confirmar: fica registado que o declarou.",
+    sign: "Assinar um ponto de controlo agora",
+    compare: "Comparar com um ponto de controlo guardado",
+    compared: {
+      MATCHES: (seq: number, total: number) =>
+        `Confere: a custódia é a mesma até ao evento ${String(seq)}.${total > seq ? " O ponto de controlo não cobre os que vieram depois." : ""}`,
+      TRUNCATED: (seq: number, total: number) =>
+        `Não confere: o ponto de controlo cobre ${String(seq)} eventos e a custódia só tem ${String(total)}. Faltam os últimos.`,
+      DIFFERENT: (seq: number) =>
+        `Não confere: até ao evento ${String(seq)}, a custódia não é a que foi assinada. Foi alterada ou substituída.`,
     },
   },
   evidence: {

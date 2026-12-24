@@ -255,7 +255,7 @@ impl Vault {
         Ok(!staging.try_exists()? && !object_path(&case, object_id).try_exists()?)
     }
 
-    fn case(&self, case_id: Id) -> PathBuf {
+    pub(crate) fn case(&self, case_id: Id) -> PathBuf {
         self.cases.join(String::from(case_id))
     }
 

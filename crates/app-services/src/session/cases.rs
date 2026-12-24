@@ -272,11 +272,9 @@ impl Core {
         input: &CustodyInput,
     ) -> Result<CustodyView, CommandError> {
         let db = self.db(&mut work.db)?;
-        let (events, intact) = self
-            .open_case(db, &input.case_id)?
-            .file
-            .custody()
-            .map_err(case_error)?;
+        let file = self.open_case(db, &input.case_id)?.file;
+        let (events, intact) = file.custody().map_err(case_error)?;
+        let anchoring = self.anchoring(&input.case_id, &file, &events)?;
         // ponytail: lê e verifica a cadeia inteira por página. Só pesa com centenas de milhares de
         // eventos; nessa altura, verificar uma vez e ler as páginas da base.
         let end = input.before.map_or(events.len(), |before| {
@@ -306,6 +304,7 @@ impl Core {
                 seq: found.seq,
                 kind: found.kind.into(),
             }),
+            anchoring,
         })
     }
 
@@ -557,6 +556,9 @@ impl Core {
         file.change(&change, &custody_event(manager, &event, detail))
             .map_err(change_error)?;
         follow(db, case_id, &CaseChange::Status(next.as_str()), &event);
+        if next != CaseStatus::Open {
+            self.sign_after(&mut file, case_id);
+        }
         Ok(())
     }
 
@@ -665,7 +667,7 @@ fn with_key(user: &UserRecord, key: &StoredPublicKey) -> Value {
 }
 
 /// O evento de custódia que acompanha um da auditoria: a mesma ação, à mesma hora.
-fn custody_event(actor: &UserRecord, event: &AuditEvent, detail: Value) -> CustodyEvent {
+pub(super) fn custody_event(actor: &UserRecord, event: &AuditEvent, detail: Value) -> CustodyEvent {
     CustodyEvent {
         id: Uuid::now_v7().to_string(),
         actor_id: actor.id.clone(),
@@ -677,15 +679,21 @@ fn custody_event(actor: &UserRecord, event: &AuditEvent, detail: Value) -> Custo
 }
 
 /// O que se mostra do conteúdo de um evento: o motivo, a pessoa a que diz respeito, a origem de uma
-/// importação ou o hash de um objeto.
+/// importação, o hash de um objeto ou onde se guardou um checkpoint.
 fn subject(detail: &Value) -> Option<String> {
     let text = |name: &str| detail.get(name).and_then(Value::as_str);
     let person = || Some(format!("{} ({})", text("displayName")?, text("username")?));
-    ["reason", "sourceDescription", "sha256", "reasonCode"]
-        .into_iter()
-        .find_map(text)
-        .map(str::to_owned)
-        .or_else(person)
+    [
+        "reason",
+        "sourceDescription",
+        "sha256",
+        "reasonCode",
+        "location",
+    ]
+    .into_iter()
+    .find_map(text)
+    .map(str::to_owned)
+    .or_else(person)
 }
 
 fn verified_key(user: &UserRecord) -> Option<&StoredPublicKey> {

@@ -65,7 +65,7 @@ impl App {
         self.prepare(case_id, &source, "Telemóvel")
     }
 
-    fn import(&self, case_id: &str) -> Option<CommandErrorCode> {
+    pub(super) fn import(&self, case_id: &str) -> Option<CommandErrorCode> {
         self.code(start(case_id, &self.plan(case_id).plan_hash))
     }
 

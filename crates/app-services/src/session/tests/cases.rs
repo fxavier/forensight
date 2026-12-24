@@ -2,8 +2,8 @@ use storage_sqlite::AppDb;
 
 use super::*;
 use crate::command::{
-    BreakKind, CaseHeader, CaseSummary, CaseView, CustodyBreak, CustodyEntry, CustodyView,
-    MemberAccess,
+    AnchoringView, BreakKind, CaseHeader, CaseSummary, CaseView, CustodyBreak, CustodyEntry,
+    CustodyView, MemberAccess, SignedStanding,
 };
 
 const REFERENCE: &str = "Praia da Costa do Sol";
@@ -70,7 +70,7 @@ impl App {
         }
     }
 
-    fn custody(&self, case_id: &str) -> Result<CustodyView, CommandErrorCode> {
+    pub(super) fn custody(&self, case_id: &str) -> Result<CustodyView, CommandErrorCode> {
         let command = Command::ListCustody(super::custody(case_id, None));
         match self.core.dispatch(command) {
             Ok(Reply::Custody(custody)) => Ok(custody),
@@ -135,6 +135,12 @@ fn both_members_open_a_new_case_and_see_its_custody() {
             earlier: false,
             events: vec![entry],
             broken: None,
+            anchoring: AnchoringView {
+                unanchored: 1,
+                since: Some("2027-01-15T08:00:00Z".to_owned()),
+                signed: SignedStanding::Consistent,
+                checkpoints: vec![],
+            },
         };
         assert_eq!(app.custody(&created.id), Ok(custody));
     }

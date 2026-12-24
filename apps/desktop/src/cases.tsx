@@ -7,6 +7,7 @@ import {
 } from "react";
 
 import { EvidenceList, ImportSourceForm, VerificationPanel } from "./evidence";
+import { CheckpointPanel } from "./checkpoints";
 import { CredentialsForm, TextField, focus } from "./form";
 import type {
   Activity,
@@ -249,6 +250,7 @@ function CaseDetails(props: {
   custody: CustodyView;
   onEarlier: () => void;
   evidence: ReactNode;
+  checkpoints: ReactNode;
   /** O que se pode fazer ao caso. */
   children: ReactNode;
   onClose: () => void;
@@ -293,6 +295,8 @@ function CaseDetails(props: {
       ) : (
         <p>{text.intact(custody.total)}</p>
       )}
+      {props.checkpoints}
+      <h5>{text.events}</h5>
       {custody.earlier && (
         <button type="button" onClick={props.onEarlier}>
           {text.earlier}
@@ -654,6 +658,16 @@ export function CasesPanel({
                   />
                 )}
             </>
+          }
+          checkpoints={
+            <CheckpointPanel
+              caseId={opened.view.id}
+              anchoring={opened.custody.anchoring}
+              total={opened.custody.total}
+              canAnchor={session.role !== "REVIEWER"}
+              run={run}
+              onChanged={() => update(opened.view.id)}
+            />
           }
           onClose={() => {
             setOpened(null);

@@ -11,15 +11,17 @@ mod session;
 
 pub use broker::{Broker, BrokerState, Timeouts};
 pub use command::{
-    Activity, ActivityKind, AppStatus, BootstrapInput, BreakKind, CaseCreated, CaseHeader,
-    CaseInput, CaseMember, CaseSummary, CaseView, Command, CommandError, CommandErrorCode,
-    CreateCaseInput, CreateUserInput, CustodyBreak, CustodyEntry, CustodyInput, CustodyView,
-    EvidenceView, ImportItemView, ImportItemsInput, ImportPlanView, ImportSource, ImportStatus,
-    ImportView, IncidentView, KeyStatus, KeyVerification, LoginInput, MemberAccess, PasswordIssued,
-    PrepareImportInput, ReauthenticateInput, RecoveryKeyCreated, RecoveryKeyStatus, RejectedItem,
-    ReopenCaseInput, Reply, RestoreCaseMemberInput, SelectSourceInput, SessionStatus,
-    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput, StorageState,
-    TestRecoveryKeyInput, UserDisabled, UserInput, UserSummary, VerificationResult,
+    Activity, ActivityKind, AnchorCheckpointInput, AnchorView, AnchoringView, AppStatus,
+    BootstrapInput, BreakKind, CaseCreated, CaseHeader, CaseInput, CaseMember, CaseSummary,
+    CaseView, CheckpointInput, CheckpointView, Command, CommandError, CommandErrorCode,
+    ComparisonResult, CreateCaseInput, CreateUserInput, CustodyBreak, CustodyComparison,
+    CustodyEntry, CustodyInput, CustodyView, EvidenceView, ImportItemView, ImportItemsInput,
+    ImportPlanView, ImportSource, ImportStatus, ImportView, IncidentView, KeyStatus,
+    KeyVerification, LoginInput, MemberAccess, PasswordIssued, PrepareImportInput,
+    ReauthenticateInput, RecoveryKeyCreated, RecoveryKeyStatus, RejectedItem, ReopenCaseInput,
+    Reply, RestoreCaseMemberInput, SavedCheckpoint, SelectSourceInput, SessionStatus,
+    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, SignedStanding, StartImportInput,
+    StorageState, TestRecoveryKeyInput, UserDisabled, UserInput, UserSummary, VerificationResult,
     VerificationView, VerifyEvidenceInput, VerifyUserKeyInput,
 };
 pub use dispatcher::Dispatcher;

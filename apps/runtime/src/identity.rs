@@ -20,6 +20,8 @@ use protocol::{
 const DATABASE_KEY: &str = "app-db-key";
 /// Entra na KEK de todas as chaves privadas: sem ele, nenhuma palavra-passe abre nada.
 const KEK_SALT: &str = "user-kek-salt";
+/// Chave Ed25519 com que esta instalação assina checkpoints.
+const SIGNING_KEY: &str = "checkpoint-signing-key";
 
 /// Utilizador com a chave privada aberta.
 #[derive(Debug)]
@@ -198,6 +200,13 @@ impl<S: KeyStore> Identities<S> {
         })
     }
 
+    /// Criada da primeira vez que faz falta. Se se perder, os checkpoints antigos continuam a
+    /// valer: cada um leva a sua chave pública, e o que os prova é a cópia que saiu da máquina.
+    pub(crate) fn signing_key(&self) -> Result<Secret, ErrorCode> {
+        self.read(SIGNING_KEY)?
+            .map_or_else(|| self.create(SIGNING_KEY), Ok)
+    }
+
     fn kek_salt(&self) -> Result<Secret, ErrorCode> {
         self.read(KEK_SALT)?.ok_or(ErrorCode::KeyUnavailable)
     }
@@ -293,7 +302,7 @@ pub(crate) fn parse<T: serde::de::DeserializeOwned>(payload: Payload) -> Result<
     from_payload(payload).map_err(|_: DecodeError| ErrorCode::ProtocolViolation)
 }
 
-fn reply(value: &impl serde::Serialize) -> Result<Payload, ErrorCode> {
+pub(crate) fn reply(value: &impl serde::Serialize) -> Result<Payload, ErrorCode> {
     to_payload(value).map_err(|_| ErrorCode::InternalError)
 }
 

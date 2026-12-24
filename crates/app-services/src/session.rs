@@ -93,9 +93,12 @@ mod action {
     pub const VERIFICATION_FAILED: &str = "VERIFICATION_FAILED";
     pub const VERIFICATION_CANCELLED: &str = "VERIFICATION_CANCELLED";
     pub const VERIFICATION_INTERRUPTED: &str = "VERIFICATION_INTERRUPTED";
+    /// Alguém declarou onde guardou um checkpoint, fora da máquina.
+    pub const CHECKPOINT_ANCHORED: &str = "CHECKPOINT_ANCHORED";
 }
 
 mod cases;
+mod checkpoints;
 mod imports;
 mod scan;
 mod verifications;
@@ -264,6 +267,13 @@ impl Core {
             }
             _ => None,
         };
+        let checkpoint = match &command {
+            Command::VerifyCustody(_, path) => {
+                self.check(&command)?;
+                Some(checkpoints::read(path)?)
+            }
+            _ => None,
+        };
         let mut work = lock(&self.work);
         self.lock_if_idle(&mut work);
         if let Some(session) = &mut lock(&self.view).session {
@@ -331,6 +341,22 @@ impl Core {
             Command::VerifyEvidence(input) => self.verify_evidence(&mut work, &input)?,
             Command::CancelVerification(input) => {
                 self.cancel_verification(&mut work, &input.case_id)?;
+            }
+            Command::CreateCheckpoint(input) => {
+                self.create_checkpoint(&mut work, &input.case_id)?;
+            }
+            Command::AnchorCheckpoint(input) => self.anchor_checkpoint(&mut work, &input)?,
+            Command::SaveCheckpoint(input, folder) => {
+                let (name, content) = self.checkpoint_file(&mut work, &input)?;
+                // Uma pen lenta não pode parar o resto.
+                drop(work);
+                let saved = checkpoints::save(&folder, name, &content)?;
+                return Ok(Reply::SavedCheckpoint(saved));
+            }
+            Command::VerifyCustody(input, _) => {
+                let checkpoint = checkpoint.ok_or(CommandErrorCode::InternalError)?;
+                let compared = self.verify_custody(&mut work, &input.case_id, &checkpoint)?;
+                return Ok(Reply::CustodyComparison(compared));
             }
             Command::ListImportItems(input) => {
                 return Ok(Reply::ImportItems(self.import_items(&mut work, &input)?));
