@@ -47,7 +47,7 @@ O instalador faz-se numa máquina Windows de quem publica. A CI faz outro, com u
 ## O que o instalador faz
 
 - Instala em `Program Files`, onde só um administrador escreve, recusa qualquer outra pasta, e leva o WebView2: não precisa de rede.
-- Instala por cima de uma versão anterior e conserva os dados. Se o programa estiver aberto, pede para o fechar; em modo silencioso, fecha-o. Se acabou de ser aberto, o Windows pode responder com erro e o instalador para sem mudar nada: repete-se.
+- Instala por cima de uma versão anterior e conserva os dados. Se o programa estiver aberto, pede para o fechar; em modo silencioso, fecha-o.
 - Não instala uma versão mais antiga por cima. No ecrã, quem instala ainda pode desinstalar primeiro a mais recente: os dados ficam, mas a versão antiga pode não os abrir.
 - Desinstalar **nunca apaga** os casos nem as contas, que ficam em `%LOCALAPPDATA%\mz.forensight.desktop`, mesmo que se escolha apagar os dados da aplicação. Quem quiser apagá-los fá-lo à mão.
 - Junto ao programa ficam o `forensight-verify.exe`, o manifesto de componentes e os SBOM.

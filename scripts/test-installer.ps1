@@ -23,6 +23,12 @@ function Get-Entry {
 }
 function Install {
   $setup = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
+  if ($setup.ExitCode -eq 2 -and $env:PROCESSOR_ARCHITECTURE -eq 'ARM64') {
+    # Em ARM, o serviço XtaCache traduz o programa x64 na primeira execução e tem-no aberto: o Windows
+    # não o consegue fechar, e o instalador para sem mudar nada. Em x64 esse serviço não existe.
+    Write-Host 'aviso: o XtaCache tinha o programa aberto; repete-se'
+    $setup = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
+  }
   if ($setup.ExitCode) { Get-Process forensight* | Out-Host }
   Assert ($setup.ExitCode -eq 0) "o instalador acaba sem erro ($($setup.ExitCode))"
 }
@@ -46,7 +52,6 @@ function Wait-Open($app) {
   Wait-Until 'a aplicação está aberta' {
     $app.Refresh(); $app.MainWindowHandle -ne 0 -and (Get-Family $app | Where-Object Name -eq 'msedgewebview2.exe')
   }
-  # No primeiro segundo da aplicação, o Windows 11 fecha-a mas responde com erro, e o instalador para.
   Start-Sleep -Seconds 3
 }
 function Assert-NoTcp($app) {
@@ -156,7 +161,7 @@ Set-Content $case 'evidência'
 Install
 $app = Start-Process $main -PassThru
 Wait-Until 'depois de reinstalar, o broker volta a arrancar' { Get-Runtime }
-# Com o programa aberto, como numa atualização. Várias vezes, porque depende de quem acaba primeiro.
+# Com o programa aberto, como numa atualização. Várias vezes, porque os dois processos acabam ao mesmo tempo.
 foreach ($time in 1..3) {
   Wait-Open $app
   Install
@@ -179,9 +184,9 @@ Assert-NoTcp $app
 Test-NetConnection github.com -Port 443 -InformationLevel Quiet | Out-Null
 Start-Sleep -Seconds 20
 $tried = Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 5156, 5157; StartTime = $since } | ForEach-Object {
-  $data = @{}
-  ([xml]$_.ToXml()).Event.EventData.Data | ForEach-Object { $data[$_.Name] = $_.'#text' }
-  [pscustomobject]@{ Program = Split-Path $data.Application -Leaf; To = $data.DestAddress; Port = $data.DestPort }
+  $fields = @{}
+  ([xml]$_.ToXml()).Event.EventData.Data | ForEach-Object { $fields[$_.Name] = $_.'#text' }
+  [pscustomobject]@{ Program = Split-Path $fields.Application -Leaf; To = $fields.DestAddress; Port = $fields.DestPort }
 }
 Assert ($tried | Where-Object Program -eq 'pwsh.exe') 'o Windows regista as ligações'
 Assert (-not ($tried | Where-Object Program -like 'forensight*')) 'a aplicação e o broker não tentam ligar-se a nada'
