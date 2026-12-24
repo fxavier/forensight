@@ -164,7 +164,7 @@ jobs:
         run: |
           $given = @{ Type = 'CodeSigningCert'; Subject = 'CN=ForenSight CI, descartavel'; CertStoreLocation = 'Cert:\CurrentUser\My' }
           $cert = New-SelfSignedCertificate @given
-          Export-Certificate $cert -FilePath "$env:RUNNER_TEMP\ci.cer" | Out-Null
+          Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\ci.cer" | Out-Null
           foreach ($store in 'Root', 'TrustedPublisher') {
             Import-Certificate "$env:RUNNER_TEMP\ci.cer" -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
           }
