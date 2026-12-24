@@ -139,7 +139,7 @@ jobs:
         run: npm run tauri -- build --no-bundle
 
   # INST-001. A chave e o certificado são feitos aqui e deitados fora: isto prova o processo, e o que
-  # sai não se entrega a ninguém. O WebView2 já existe no runner; a máquina limpa fica para a DF-001.2.
+  # sai não se entrega a ninguém.
   instalador:
     runs-on: windows-latest
     timeout-minutes: 60

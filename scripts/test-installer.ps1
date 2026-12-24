@@ -32,6 +32,32 @@ function Stop-App($app) {
   Wait-Until 'o broker acaba com a aplicação' { -not (Get-Runtime) }
 }
 
+# A aplicação, o broker e o WebView2 que ela arrancou.
+function Get-Family($app) {
+  $all = Get-CimInstance Win32_Process
+  $ids = @($app.Id)
+  do {
+    $before = $ids.Count
+    $ids = @($ids) + @($all | Where-Object { $ids -contains $_.ParentProcessId -and $ids -notcontains $_.ProcessId } | ForEach-Object ProcessId)
+  } while ($ids.Count -gt $before)
+  $all | Where-Object { $ids -contains $_.ProcessId }
+}
+function Wait-Open($app) {
+  Wait-Until 'a aplicação está aberta' {
+    $app.Refresh(); $app.MainWindowHandle -ne 0 -and (Get-Family $app | Where-Object Name -eq 'msedgewebview2.exe')
+  }
+  # No primeiro segundo da aplicação, o Windows 11 fecha-a mas responde com erro, e o instalador para.
+  Start-Sleep -Seconds 3
+}
+function Assert-NoTcp($app) {
+  $family = @(Get-Family $app)
+  $open = @(Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $family.ProcessId -contains $_.OwningProcess })
+  $own = @($family | Where-Object Name -like 'forensight*' | ForEach-Object ProcessId)
+  Assert ($own.Count -eq 2) 'a aplicação e o broker estão a correr'
+  $open | Format-Table LocalAddress, LocalPort, RemoteAddress, RemotePort, State, OwningProcess | Out-Host
+  Assert (-not ($open | Where-Object { $own -contains $_.OwningProcess })) 'nem ligações nem portas TCP da aplicação e do broker'
+  Assert (-not ($open | Where-Object State -eq 'Listen')) 'nem portas TCP do WebView2'
+}
 function Get-WebView {
   $key = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
   $entry = Get-ItemProperty $key -ErrorAction SilentlyContinue
@@ -65,9 +91,11 @@ if ($NoWebView) {
 }
 $adapters = @(if ($NoNetwork) { Get-NetAdapter | Where-Object Status -eq 'Up' })
 if ($NoNetwork) {
+  Assert $adapters 'a máquina tinha rede'
   $adapters | Disable-NetAdapter -Confirm:$false
   Wait-Until 'a máquina não tem rede' { -not (Get-NetAdapter | Where-Object Status -eq 'Up') }
 }
+try {
 Assert ((Get-AuthenticodeSignature $Installer).Status -eq 'Valid') 'o instalador está assinado'
 $open = Join-Path $env:SystemDrive 'fora\ForenSight'
 $setup = Start-Process $Installer -ArgumentList '/S', "/D=$open" -Wait -PassThru
@@ -99,13 +127,11 @@ $app = Start-Process $main -PassThru
 Wait-Until 'o broker arranca' { Get-Runtime }
 $data = Join-Path $env:LOCALAPPDATA 'mz.forensight.desktop'
 Wait-Until 'a base de dados é criada' { Test-Path (Join-Path $data 'app.db') }
-Wait-Until 'a janela abre' { $app.Refresh(); $app.MainWindowHandle -ne 0 }
-Wait-Until 'o WebView2 corre' { Get-Process msedgewebview2 -ErrorAction SilentlyContinue }
-if ($Screenshot) { Start-Sleep -Seconds 5; Save-Window $app.MainWindowHandle $Screenshot }
-$ids = @($app.Id) + @(Get-Runtime | ForEach-Object Id)
-Assert (-not (Get-NetTCPConnection -ErrorAction SilentlyContinue | Where-Object { $ids -contains $_.OwningProcess })) 'nem ligações nem portas TCP'
-if ($NoNetwork) {
-  Assert (-not (Get-NetAdapter | Where-Object Status -eq 'Up')) 'até aqui, a máquina não teve rede'
+Wait-Open $app
+if ($Screenshot) { Start-Sleep -Seconds 2; Save-Window $app.MainWindowHandle $Screenshot }
+Assert-NoTcp $app
+if ($NoNetwork) { Assert (-not (Get-NetAdapter | Where-Object Status -eq 'Up')) 'até aqui, a máquina não teve rede' }
+} finally {
   # O GitHub dá a máquina por perdida se ficar muito tempo sem rede.
   $adapters | Enable-NetAdapter -Confirm:$false
 }
@@ -131,10 +157,8 @@ Install
 $app = Start-Process $main -PassThru
 Wait-Until 'depois de reinstalar, o broker volta a arrancar' { Get-Runtime }
 # Com o programa aberto, como numa atualização. Várias vezes, porque depende de quem acaba primeiro.
-# No primeiro segundo da aplicação, o Windows 11 fecha-a mas responde com erro, e o instalador para.
 foreach ($time in 1..3) {
-  Wait-Until 'a aplicação está aberta' { $app.Refresh(); $app.MainWindowHandle -ne 0 }
-  Start-Sleep -Seconds 3
+  Wait-Open $app
   Install
   $app.Refresh()
   Assert ($app.HasExited -and -not (Get-Runtime)) "instalar por cima fecha a aplicação e o broker ($time)"
@@ -142,6 +166,27 @@ foreach ($time in 1..3) {
   Wait-Until 'e o broker arranca outra vez' { Get-Runtime }
 }
 Assert (Test-Path $case) 'reinstalar conserva os casos'
+
+# Agora com rede, para apanhar o que tentasse sair.
+Wait-Until 'a máquina tem rede' { Test-NetConnection github.com -Port 443 -InformationLevel Quiet -WarningAction SilentlyContinue }
+Stop-App $app
+# O Windows regista cada ligação permitida (5156) ou bloqueada (5157), com o programa e o destino.
+auditpol /set '/subcategory:{0CCE9226-69AE-11D9-BED3-505054503030}' /success:enable /failure:enable | Out-Null
+$since = Get-Date
+$app = Start-Process $main -PassThru
+Wait-Open $app
+Assert-NoTcp $app
+Test-NetConnection github.com -Port 443 -InformationLevel Quiet | Out-Null
+Start-Sleep -Seconds 20
+$tried = Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 5156, 5157; StartTime = $since } | ForEach-Object {
+  $data = @{}
+  ([xml]$_.ToXml()).Event.EventData.Data | ForEach-Object { $data[$_.Name] = $_.'#text' }
+  [pscustomobject]@{ Program = Split-Path $data.Application -Leaf; To = $data.DestAddress; Port = $data.DestPort }
+}
+Assert ($tried | Where-Object Program -eq 'pwsh.exe') 'o Windows regista as ligações'
+Assert (-not ($tried | Where-Object Program -like 'forensight*')) 'a aplicação e o broker não tentam ligar-se a nada'
+Write-Host 'Ligações do WebView2, que é do Windows:'
+$tried | Where-Object Program -eq 'msedgewebview2.exe' | Group-Object To, Port | Format-Table Count, Name | Out-Host
 
 # O pior pedido possível: com o programa aberto, e a apagar também os dados.
 Start-Process (Join-Path $folder 'uninstall.exe') -ArgumentList '/S', '/DELETEAPPDATA' -Wait
