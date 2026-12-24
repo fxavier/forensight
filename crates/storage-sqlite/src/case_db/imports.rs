@@ -368,7 +368,10 @@ impl CaseDb {
                LIMIT ?3 OFFSET ?2)
              SELECT json_extract(descriptor_json, '$.path'),
                     json_extract(descriptor_json, '$.sizeBytes'),
-                    outcome, plan_item.reason_code, e.id, e.state, e.hash_value, e.acquired_at,
+                    outcome,
+                    -- Recusado ao planear, e parou-se antes de o dizer.
+                    COALESCE(plan_item.reason_code, json_extract(descriptor_json, '$.rejected')),
+                    e.id, e.state, e.hash_value, e.acquired_at,
                     i.reason_code, detected_by_name, detected_at
              FROM page JOIN plan_item ON plan_item.id = item_id
              LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id
@@ -416,7 +419,8 @@ impl CaseDb {
             "SELECT plan_item.id, json_extract(descriptor_json, '$.path'),
                     json_extract(descriptor_json, '$.sizeBytes'),
                     json_extract(descriptor_json, '$.modifiedAtMs'),
-                    json_extract(descriptor_json, '$.groupId'), outcome, reason_code,
+                    json_extract(descriptor_json, '$.groupId'), outcome,
+                    COALESCE(plan_item.reason_code, json_extract(descriptor_json, '$.rejected')),
                     e.id, state, hash_value, size_bytes, hash_origin, acquired_at
              FROM plan_item JOIN plan ON plan.id = plan_id
              LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id

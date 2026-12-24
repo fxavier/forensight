@@ -92,8 +92,11 @@ pub enum CaseFileChange<'a> {
     RestoreMember(&'a str),
     /// Com a chave de recuperação. Só estes ficam a constar como membros.
     Recover(&'a [&'a str]),
-    /// Só fica o evento: o que saiu não muda o caso.
-    Exported,
+    /// Só fica o evento: o que saiu não muda o caso. Tem de ser o que a custódia dizia até
+    /// `through`.
+    Exported {
+        through: i64,
+    },
 }
 
 pub struct CaseDb {
@@ -285,7 +288,11 @@ impl CaseDb {
                     }
                     1
                 }
-                CaseFileChange::Exported => 1,
+                CaseFileChange::Exported { through } => transaction.query_row(
+                    "SELECT MAX(seq) = ?1 FROM custody_event",
+                    [through],
+                    |row| row.get::<_, bool>(0).map(usize::from),
+                )?,
             };
             if changed == 1 {
                 Ok(())

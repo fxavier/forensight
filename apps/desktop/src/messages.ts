@@ -117,6 +117,8 @@ const errors: Record<
   INVALID_CHECKPOINT:
     "O ficheiro não é um ponto de controlo, ou foi alterado depois de assinado.",
   CHECKPOINT_OF_ANOTHER_CASE: "O ponto de controlo é de outro caso.",
+  EXPORT_LEFT_BEHIND:
+    "A exportação não ficou registada no caso, e não se conseguiu apagar o ficheiro já escrito. Apague-o à mão na pasta que escolheu: está em claro e o nome começa por «relatorio-». Depois exporte de novo.",
   FILE_NOT_SAVED:
     "Não se conseguiu escrever nessa pasta, ou já lá está outro ficheiro com o mesmo nome. Escolha outra.",
   TOO_MANY_OBJECTS:
