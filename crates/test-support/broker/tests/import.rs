@@ -712,9 +712,10 @@ fn a_file_that_does_not_fit_leaves_the_earlier_evidence_intact() {
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
     });
     lab.source("1", b"pequeno");
-    // Um falha a meio, e o outro só no último segmento, já ao fechar.
+    // Um falha a meio. O outro, onde o `sh` conta blocos de 1024 bytes, como no macOS, só falha no
+    // último segmento, já ao fechar.
     lab.source("2", &vec![7; 20 << 20]);
-    lab.source("3", &vec![7; 4 << 20]);
+    lab.source("3", &vec![7; 8 << 20]);
     let last = lab.source("4", b"outro");
     let plan = lab.plan(last.parent().unwrap());
     lab.start(&plan).unwrap();
