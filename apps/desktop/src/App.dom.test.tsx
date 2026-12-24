@@ -38,6 +38,7 @@ let recovery: RecoveryKeyStatus | null = null;
 let unreadable = false;
 let cases: CaseSummary[] = [];
 let recoverable: RecoverableCases["cases"] = [];
+let unreadableCopies = 0;
 let slowList: Promise<unknown> | null = null;
 let members: CaseMember[] = [];
 let withoutManager: string[] = [];
@@ -123,6 +124,7 @@ beforeEach(async () => {
   unreadable = false;
   cases = [];
   recoverable = [];
+  unreadableCopies = 0;
   slowList = null;
   members = [
     { id: "1", name: "Ana (ana)", role: "LAB_MANAGER", access: "ACTIVE" },
@@ -202,7 +204,11 @@ beforeEach(async () => {
       return Promise.resolve(null);
     }
     if (command === "list_recoverable_cases") {
-      return Promise.resolve({ folder: "/dados", cases: recoverable });
+      return Promise.resolve({
+        folder: "/dados",
+        cases: recoverable,
+        unreadable: unreadableCopies,
+      });
     }
     if (command === "list_cases") return slowList ?? Promise.resolve(cases);
     if (command === "create_case") {
@@ -663,8 +669,10 @@ it("lets a manager recover a case with the code and a recent password", async ()
   await openCase("OPERATOR");
   expect(document.body.textContent).not.toContain("para recuperar");
   await openCase("LAB_MANAGER");
+  unreadableCopies = 1;
   await press("Procurar casos para recuperar");
   expect(document.body.textContent).toContain("Não há aqui nenhum caso");
+  expect(document.body.textContent).toContain("Há mais 1 caso");
   expect(document.body.textContent).toContain("em /dados");
   await press("Cancelar");
 
@@ -688,6 +696,23 @@ it("lets a manager recover a case with the code and a recent password", async ()
   });
   expect(document.activeElement?.textContent).toBe("Caso FS-2026-0001");
   expect(document.querySelector("[name=code]")).toBeNull();
+  expect(document.body.textContent).not.toContain("Este caso foi recuperado");
+
+  // Com outro caso daqui com o mesmo número, e o evento na custódia.
+  cases = cases.map((item) => ({ ...item, number: "FS-2026-0001-R2" }));
+  custody = {
+    ...custody,
+    events: custody.events.map((event) => ({
+      ...event,
+      action: "CASE_RECOVERED",
+    })),
+  };
+  await press("Atualizar casos");
+  await press("Abrir");
+  expect(document.activeElement?.textContent).toBe(
+    "Caso FS-2026-0001 (na lista: FS-2026-0001-R2)",
+  );
+  expect(document.body.textContent).toContain("Este caso foi recuperado");
 });
 
 it("shows an administrator only the number and state of each case", async () => {

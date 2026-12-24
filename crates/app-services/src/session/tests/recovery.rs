@@ -17,6 +17,14 @@ impl App {
         }
     }
 
+    /// O que a `app.db` diz do caso, sem o abrir: abri-lo acertava a lista.
+    fn listed_status(&self, case_id: &str) -> String {
+        let work = lock(&self.core.work);
+        let cases = work.db.as_ref().unwrap().cases().unwrap().into_iter();
+        let mut found = cases.filter(|case| case.id == case_id);
+        found.next().unwrap().status
+    }
+
     /// O código que está em papel.
     fn code_on_paper(&self) -> String {
         lock(&self.broker).recovery[0].1.expose().to_owned()
@@ -74,13 +82,22 @@ fn a_case_opens_on_another_machine_with_the_recovery_code() {
         Some(CommandErrorCode::CaseNotFound)
     );
 
+    // O número no ficheiro não está provado: não é ele que vai para a auditoria.
+    let file = new.data().join("cases").join(&id).join("recovery.json");
+    let forged = fs::read_to_string(&file)
+        .unwrap()
+        .replace("FS-2027-0001", "FS-1999-0009");
+    fs::write(&file, forged).unwrap();
+
     let ivo = new.id_of("ivo");
     let wrong = Some(CommandErrorCode::RecoveryCodeWrong);
     for wrong_code in [&*new.code_on_paper(), "", &"x".repeat(5000)] {
         assert_eq!(new.code(recover(&id, wrong_code, &ivo)), wrong);
     }
     assert_eq!(new.recoverable().cases.len(), 1);
-    assert_eq!(new.actions().last().unwrap(), "CASE_RECOVERY_FAILED");
+    let (action, detail) = new.audit().pop().unwrap();
+    assert_eq!(action, "CASE_RECOVERY_FAILED");
+    assert!(!detail.to_string().contains("FS-"), "{detail}");
     let rui = new.id_of("rui");
     let alone = Some(CommandErrorCode::MemberNotEligible);
     assert_eq!(new.code(recover(&id, &code, &rui)), alone);
@@ -94,7 +111,36 @@ fn a_case_opens_on_another_machine_with_the_recovery_code() {
     new.core.dispatch(reauthenticate(PASSWORD)).unwrap();
 
     assert_eq!(new.code(recover(&id, &code, &ivo)), None);
-    assert_eq!(new.actions().last().unwrap(), "CASE_RECOVERED");
+    assert_eq!(new.listed_status(&id), "CLOSED");
+    let (action, payload) = new.audit().pop().unwrap();
+    assert_eq!(action, "CASE_RECOVERED");
+    assert_eq!(payload["payload"]["caseNumber"], "FS-2027-0001-R2");
+    // A cópia de recuperação fica para a chave da outra instalação, que é a que o papel abre.
+    let key_id = |app: &App| {
+        let work = lock(&app.core.work);
+        let key = work.db.as_ref().unwrap().recovery_key().unwrap();
+        key.unwrap().id
+    };
+    let (theirs, ours) = (key_id(&old), key_id(&new));
+    let kept = |key: &str| {
+        let work = lock(&new.core.work);
+        work.db.as_ref().unwrap().recovery_copy(&id, key).unwrap()
+    };
+    assert!(kept(&theirs).is_some() && kept(&ours).is_none());
+    // Os membros que saíram ficam na custódia.
+    let key = lock(&old.broker).cases[0].database_key.clone();
+    let database = storage_sqlite::CaseDb::open(&new.data(), &id, &key).unwrap();
+    let (events, _) = database.custody().unwrap();
+    let mut gone = [old.id_of("ivo"), old.id_of("rui")];
+    gone.sort();
+    let mut unknown: Vec<_> = events[2].payload["detail"]["unknownMembers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap().to_owned())
+        .collect();
+    unknown.sort();
+    assert_eq!(unknown, gone);
     assert!(new.recoverable().cases.is_empty());
     let changed = Some(CommandErrorCode::CaseChanged);
     assert_eq!(new.code(recover(&id, &code, &ivo)), changed);
@@ -152,6 +198,14 @@ fn a_case_that_someone_opens_is_not_recovered() {
     app.core.dispatch(reset(&app.id_of("ivo"))).unwrap();
     app.enter("eva", PASSWORD);
     assert_eq!(app.recoverable().cases.len(), 1);
+    // Aqui vale a cópia da `app.db`: a do ficheiro pode estar mexida ou ter desaparecido.
+    let file = app.data().join("cases").join(&id).join("recovery.json");
+    let good = fs::read_to_string(&file).unwrap();
+    fs::write(&file, good.replace("FS-2027-0001", "FS-1999-0009")).unwrap();
+    assert_eq!(app.recoverable().cases[0].number, "FS-2027-0001");
+    fs::remove_file(&file).unwrap();
+    // O estado na lista volta a ser o do caso.
+    app.sql("UPDATE case_directory SET status = 'ARCHIVED';");
     // A `app.db` falha depois de o caso já ter mudado: ninguém ganhou acesso, e repete-se.
     app.sql(
         "CREATE TRIGGER fail BEFORE INSERT ON wrapped_case_key
@@ -161,6 +215,7 @@ fn a_case_that_someone_opens_is_not_recovered() {
     assert_eq!(app.recoverable().cases.len(), 1);
     app.sql("DROP TRIGGER fail;");
     assert_eq!(app.code(recover(&id, &code, &lia)), None);
+    assert_eq!(app.listed_status(&id), "OPEN");
     let Reply::Case(view) = app
         .core
         .dispatch(Command::GetCase(super::case(&id)))
@@ -204,7 +259,9 @@ fn a_damaged_recovery_copy_is_told_apart_from_a_wrong_code() {
     // O que não se percebe, ou está na pasta de outro caso, não se oferece.
     for content in ["", "{}", &good.replace(&id, &String::from(Id::random()))] {
         fs::write(&file, content).unwrap();
-        assert!(new.recoverable().cases.is_empty(), "{content}");
+        let found = new.recoverable();
+        assert!(found.cases.is_empty(), "{content}");
+        assert_eq!(found.unreadable, 1, "{content}");
     }
     fs::write(&file, good).unwrap();
     assert_eq!(new.code(recover(&id, &code, &ivo)), None);

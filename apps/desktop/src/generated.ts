@@ -347,7 +347,11 @@ export type RecoverableCases = {
 /**
  * Onde se põe a cópia da pasta dos casos de outra máquina. Só para mostrar.
  */
-folder: string, cases: Array<RecoverableCase>, };
+folder: string, cases: Array<RecoverableCase>, 
+/**
+ * Outros que também ninguém abre, mas cuja cópia da chave falta ou não se percebe.
+ */
+unreadable: number, };
 
 export type RecoverCaseInput = { caseId: string, code: string, 
 /**

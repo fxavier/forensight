@@ -70,7 +70,7 @@ const errors: Record<
   RECOVERY_KEY_CHANGED:
     "O estado da chave de recuperação mudou entretanto. Saia e volte a entrar para o ver.",
   RECOVERY_CODE_WRONG:
-    "O código não é o da chave de recuperação. Confirme cada letra e cada algarismo com a cópia guardada.",
+    "O código não é o da chave de recuperação. Confirme cada letra e cada algarismo com a cópia guardada. Se está a recuperar um caso e o código está certo, o ficheiro de recuperação do caso pode ter sido alterado: volte a copiar a pasta do caso.",
   RECOVERY_KEY_MISSING:
     "Ainda não há uma chave de recuperação testada. Sem ela não se podem criar casos.",
   INVALID_CASE_DETAILS:
@@ -392,8 +392,13 @@ export const messages = {
     recoverIntro:
       "Para um caso que já ninguém consegue abrir neste computador. Precisa do código que estava em papel quando o caso foi criado. Os membros que não têm conta aqui deixam de constar.",
     recoverFolder: (folder: string) =>
-      `Se o caso vem de outro computador: feche a aplicação nos dois, copie a pasta do caso, que está dentro de «cases», para dentro de «cases» em ${folder}, e volte a abrir a aplicação. Não copie mais nada, e deixe de usar o caso no outro computador.`,
-    noneRecoverable: "Não há aqui nenhum caso por recuperar.",
+      `Se o caso vem de outro computador: feche a aplicação nos dois, copie a pasta do caso, que está dentro de «cases», para dentro de «cases» em ${folder} (crie «cases» se não existir), e volte a abrir a aplicação. Não copie mais nada, e deixe de usar o caso no outro computador.`,
+    noneRecoverable:
+      "Não há aqui nenhum caso por recuperar. Um caso que alguém deste computador ainda consegue abrir não aparece: essa pessoa é que tem de incluir ou restaurar as outras.",
+    unreadableCopies: (count: number) =>
+      `${count === 1 ? "Há mais 1 caso que ninguém consegue abrir e cuja" : `Há mais ${String(count)} casos que ninguém consegue abrir e cuja`} cópia da chave falta ou está estragada. Volte a copiar a pasta do caso a partir do original.`,
+    recovered:
+      "Este caso foi recuperado. A recuperação não prova que a pasta copiada seja a original: compare a cadeia de custódia com um ponto de controlo guardado fora dos dois computadores.",
     chooseCase: "Escolha o caso",
     caseToRecover: "Caso",
     caseToRecoverHint: "Se houver dois com o mesmo número, tente um de cada vez.",
@@ -403,7 +408,8 @@ export const messages = {
       "Ainda não há ninguém que possa ser o segundo membro: é precisa outra pessoa com a chave verificada, que não seja administrador, e um dos dois tem de ser responsável de laboratório.",
     recovery: (by: string, at: string) =>
       `A chave de recuperação também vai poder abrir este caso. Foi gerada por ${by}, em ${dateTime.format(new Date(at))}.`,
-    title: (number: string) => `Caso ${number}`,
+    title: (number: string, listed: string) =>
+      number === listed ? `Caso ${number}` : `Caso ${number} (na lista: ${listed})`,
     custody: "Cadeia de custódia",
     intact: (events: number) =>
       `${events === 1 ? "1 evento, sem alterações detetadas" : `${String(events)} eventos, sem alterações detetadas`}. Só os eventos são verificados, e não os dados do caso mostrados acima. Isto também não prova que não faltem os últimos: só um ponto de controlo guardado fora deste computador o mostra.`,

@@ -13,7 +13,11 @@ use storage_sqlite::{
 
 use super::{
     Core, Work, action,
-    cases::{access, case_error, change_error, custody_event, founders, recipient, with_key},
+    cases::{
+        RECOVERY_KEY_VERSION, access, case_error, change_error, custody_event, founders, recipient,
+        with_key,
+    },
+    imports::parse_id,
 };
 use crate::{
     command::{
@@ -51,31 +55,58 @@ impl Core {
         let db = self.db(&mut work.db)?;
         let users = db.users()?;
         let mut cases = Vec::new();
-        for copy in self.recovery_copies()? {
-            let id = String::from(copy.case_id);
-            if !openable(db, &users, &id)? {
-                cases.push(RecoverableCase {
+        let mut unreadable = 0;
+        for (id, copy) in self.recovery_copies(db)? {
+            if openable(db, &users, &id)? {
+                continue;
+            }
+            match copy {
+                Some(copy) => cases.push(RecoverableCase {
                     id,
                     number: copy.case_number,
-                });
+                }),
+                None => unreadable += 1,
             }
         }
         cases.sort_by(|one, other| one.number.cmp(&other.number));
         Ok(RecoverableCases {
             folder: self.folder.display().to_string(),
             cases,
+            unreadable,
         })
     }
 
-    fn recovery_copies(&self) -> Result<Vec<RecoveryCopy>, CommandError> {
-        let files = recovery_files(&self.folder)?.into_iter();
-        // Um ficheiro estragado não esconde os outros casos.
-        let copies = files.filter_map(|(folder, content)| {
-            serde_json::from_str::<RecoveryCopy>(&content)
-                .ok()
-                .filter(|copy| String::from(copy.case_id) == folder)
-        });
-        Ok(copies.collect())
+    /// Cada caso da pasta de dados e a sua cópia, ou `None` se não se perceber.
+    ///
+    /// Vale a da `app.db`, se a houver: o ficheiro pode ter sido mexido por quem chega à pasta.
+    fn recovery_copies(
+        &self,
+        db: &AppDb,
+    ) -> Result<Vec<(String, Option<RecoveryCopy>)>, CommandError> {
+        let own = db.case_recovery_key()?;
+        let mut copies = Vec::new();
+        for (id, content) in recovery_files(&self.folder)? {
+            let kept = match &own {
+                Some(key) => db.recovery_copy(&id, &key.id)?.map(|copy| (key, copy)),
+                None => None,
+            };
+            let copy = if let Some((key, copy)) = kept {
+                Some(RecoveryCopy {
+                    recovery_version: RecoveryVersion::V1,
+                    case_id: parse_id(&id)?,
+                    case_number: copy.case.number,
+                    case_key_version: copy.key_version,
+                    recovery_key: recipient(&key.id, RECOVERY_KEY_VERSION, &key.public_key)?,
+                    wrapped_key: copy.wrapped_key,
+                })
+            } else {
+                content
+                    .and_then(|content| serde_json::from_str::<RecoveryCopy>(&content).ok())
+                    .filter(|copy| String::from(copy.case_id) == id)
+            };
+            copies.push((id, copy));
+        }
+        Ok(copies)
     }
 
     /// Devolve o acesso a quem o pede e a um segundo membro, como num caso novo. Os membros que esta
@@ -89,10 +120,10 @@ impl Core {
         self.require_recent_authentication()?;
         let db = self.db(&mut work.db)?;
         let users = db.users()?;
-        let copies = self.recovery_copies()?;
+        let copies = self.recovery_copies(db)?.into_iter();
         let copy = copies
-            .into_iter()
-            .find(|copy| String::from(copy.case_id) == input.case_id);
+            .filter(|(id, _)| *id == input.case_id)
+            .find_map(|(_, copy)| copy);
         let copy = copy.ok_or(CommandErrorCode::CaseNotFound)?;
         // Enquanto alguém o abrir, é essa pessoa que restaura os outros, e não a chave de papel.
         if openable(db, &users, &input.case_id)? {
@@ -100,10 +131,9 @@ impl Core {
         }
         let pair = founders(&users, &manager, &input.second_member_id)?;
         let [manager, second] = &pair;
-        let detail = json!({
+        // Sem abrir o caso, o que vem no ficheiro não está provado: o número só entra depois.
+        let mut detail = json!({
             "caseId": input.case_id,
-            "caseNumber": copy.case_number,
-            "recoveryKeyId": copy.recovery_key.id,
             "members": [manager.user.id, second.user.id],
         });
         let recovered = if may_be_password(input.code.expose()) {
@@ -129,6 +159,9 @@ impl Core {
         let mut members = vec![manager.user.id.as_str(), second.user.id.as_str()];
         members.extend(known.iter().map(String::as_str));
 
+        let number = db.listed_number(&input.case_id, &info.number)?;
+        detail["caseNumber"] = json!(number);
+        detail["recoveryKeyId"] = json!(copy.recovery_key.id);
         let event = self.event(Some(&manager.user.id), action::CASE_RECOVERED, None, detail)?;
         let custody = json!({
             "recoveryKeyId": copy.recovery_key.id,
@@ -162,7 +195,7 @@ impl Core {
         ];
         let case = NewCase {
             id: &input.case_id,
-            number: &info.number,
+            number: &number,
             key_version: copy.case_key_version,
             copies: &copies,
         };

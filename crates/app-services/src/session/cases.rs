@@ -38,7 +38,7 @@ use crate::{
 /// Versão da chave de um caso novo. Só há outra depois de uma rotação.
 const FIRST_KEY: u32 = 1;
 /// A chave de recuperação ainda não tem versões: uma testada não se substitui.
-const RECOVERY_KEY_VERSION: u32 = 1;
+pub(super) const RECOVERY_KEY_VERSION: u32 = 1;
 
 /// Eventos de cada vez no ecrã.
 const CUSTODY_PAGE: usize = 100;
