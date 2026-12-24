@@ -32,6 +32,8 @@
     "allow-select-import-source",
     "allow-prepare-import",
     "allow-start-import",
-    "allow-list-evidence"
+    "allow-cancel-import",
+    "allow-list-evidence",
+    "allow-list-import-items"
   ]
 }

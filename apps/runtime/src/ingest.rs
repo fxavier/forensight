@@ -13,20 +13,24 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
+    time::{Duration, Instant},
 };
 
 use protocol::{
     Ack, ErrorCode, Event, EventKind, EventWindow, FrameKind, IMPORT_PROVIDER, INGEST_FINISHED,
-    INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, ITEM_READ, Id, ImportPlan, IngestFinished,
-    ItemFinished, ItemRead, Message, MessageType, ObjectReady, Outcome, PlanItem, ProtocolVersion,
-    ReasonCode, Request, Sha256, Sha256Hex, StartIngestRequest, Timestamp, from_payload,
-    read_frame, to_payload, write_frame,
+    INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PROGRESS, ITEM_READ, Id, ImportPlan,
+    IngestFinished, IngestProgress, ItemFinished, ItemRead, MAX_PLAN, Message, MessageType,
+    ObjectReady, Outcome, PlanItem, PlanPartRequest, ProtocolVersion, ReasonCode, Request, Sha256,
+    Sha256Hex, StartIngestRequest, Timestamp, from_payload, read_frame, to_payload, write_frame,
 };
 use serde::Serialize;
 use vault::{Digest, Entry, Vault, VaultError};
 use zeroize::Zeroizing;
 
 use crate::broker::{Output, send};
+
+/// Intervalo mínimo entre dois sinais de progresso.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 
 type VaultKey = Zeroizing<[u8; 32]>;
 
@@ -41,6 +45,10 @@ pub(crate) struct Ingests<W> {
     /// Uma janela por importação. São poucas e pequenas: ficam até o processo acabar.
     windows: HashMap<Id, Arc<EventWindow>>,
     busy: Arc<AtomicBool>,
+    /// Um plano a chegar em partes, e a sessão a que pertence.
+    plan: Option<(Id, String)>,
+    /// A última sessão começada, e como a parar.
+    current: Option<(Id, Arc<AtomicBool>)>,
 }
 
 impl<W: Write + Send + 'static> Ingests<W> {
@@ -51,6 +59,35 @@ impl<W: Write + Send + 'static> Ingests<W> {
             used: HashSet::new(),
             windows: HashMap::new(),
             busy: Arc::new(AtomicBool::new(false)),
+            plan: None,
+            current: None,
+        }
+    }
+
+    /// Junta uma parte ao plano. Uma parte fora do sítio deita-o fora.
+    pub(crate) fn add_plan_part(&mut self, part: &PlanPartRequest) -> Result<(), ErrorCode> {
+        let so_far = match self.plan.take() {
+            _ if part.offset == 0 => String::new(),
+            Some((session_id, text))
+                if session_id == part.session_id && text.len() == part.offset =>
+            {
+                text
+            }
+            _ => return Err(ErrorCode::ProtocolViolation),
+        };
+        if so_far.len().saturating_add(part.text.len()) > MAX_PLAN {
+            return Err(ErrorCode::ProtocolViolation);
+        }
+        self.plan = Some((part.session_id, so_far + &part.text));
+        Ok(())
+    }
+
+    /// Pára a importação desta sessão. Se já acabou, não há nada a fazer.
+    pub(crate) fn cancel(&self, session_id: Id) {
+        if let Some((current, cancelled)) = &self.current
+            && *current == session_id
+        {
+            cancelled.store(true, Ordering::Release);
         }
     }
 
@@ -63,11 +100,18 @@ impl<W: Write + Send + 'static> Ingests<W> {
         if grant.expires_at.has_passed() {
             return Err(ErrorCode::GrantInvalid);
         }
-        if Sha256::of(request.plan.as_bytes()) != grant.plan_hash {
+        let Some((_, text)) = self
+            .plan
+            .as_ref()
+            .filter(|(session_id, _)| *session_id == grant.session_id)
+        else {
+            return Err(ErrorCode::PlanChanged);
+        };
+        if Sha256::of(text.as_bytes()) != grant.plan_hash {
             return Err(ErrorCode::PlanChanged);
         }
         let plan: ImportPlan =
-            serde_json::from_str(&request.plan).map_err(|_| ErrorCode::ProtocolViolation)?;
+            serde_json::from_str(text).map_err(|_| ErrorCode::ProtocolViolation)?;
         if grant.case_id != plan.case_id
             || grant.session_id != plan.session_id
             || grant.provider_id != plan.provider_id
@@ -93,6 +137,9 @@ impl<W: Write + Send + 'static> Ingests<W> {
         vault_key: VaultKey,
     ) -> Result<(), ErrorCode> {
         self.used.insert(grant_id);
+        self.plan = None;
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.current = Some((plan.session_id, Arc::clone(&cancelled)));
         let window = Arc::new(EventWindow::default());
         self.windows.insert(correlation_id, Arc::clone(&window));
         let events = Events {
@@ -108,7 +155,7 @@ impl<W: Write + Send + 'static> Ingests<W> {
             .spawn(move || {
                 let session_id = plan.session_id;
                 // `None` se a aplicação já não ouve: o processo está a acabar.
-                let _ = import(&plan, &vault, &vault_key, &events);
+                let _ = import(&plan, &vault, &vault_key, &events, &cancelled);
                 drop(vault_key);
                 // Antes do evento: ao recebê-lo, a aplicação pode começar outra.
                 busy.store(false, Ordering::Release);
@@ -159,21 +206,78 @@ impl<W: Write> Events<W> {
     }
 }
 
+/// Quanto já se fez, dito à aplicação sem a inundar.
+struct Meter<'a, W> {
+    events: &'a Events<W>,
+    progress: IngestProgress,
+    last: Instant,
+}
+
+impl<W: Write> Meter<'_, W> {
+    fn set(&mut self, done_bytes: u64) {
+        self.progress.done_bytes = done_bytes;
+        if self.last.elapsed() >= PROGRESS_INTERVAL && self.events.window.has_room() {
+            self.last = Instant::now();
+            // Se o canal fechou, dá-se por isso no próximo resultado.
+            let _ = self.events.emit(INGEST_PROGRESS, &self.progress);
+        }
+    }
+
+    fn add(&mut self, bytes: u64) {
+        self.set(self.progress.done_bytes.saturating_add(bytes));
+    }
+}
+
+/// O trabalho de um item: lê-lo e confirmá-lo.
+fn work(item: &PlanItem) -> u64 {
+    if item.rejected.is_some() {
+        0
+    } else {
+        item.size_bytes.saturating_mul(2)
+    }
+}
+
 fn import(
     plan: &ImportPlan,
     vault: &Vault,
     vault_key: &VaultKey,
     events: &Events<impl Write>,
+    cancelled: &AtomicBool,
 ) -> Option<()> {
     let mut worker = None;
+    let mut meter = Meter {
+        events,
+        progress: IngestProgress {
+            session_id: plan.session_id,
+            done_bytes: 0,
+            total_bytes: plan.items.iter().map(work).fold(0, u64::saturating_add),
+        },
+        last: Instant::now(),
+    };
+    let mut before: u64 = 0;
     for item in &plan.items {
+        // O que falta fica por tentar, e é assim que a aplicação o tem.
+        if cancelled.load(Ordering::Acquire) {
+            break;
+        }
         let entry = Entry {
             case_id: plan.case_id,
             session_id: plan.session_id,
             plan_item_id: item.plan_item_id,
             object_id: Id::random(),
         };
-        match import_item(item, entry, vault, vault_key, &mut worker) {
+        let mut job = Job {
+            vault,
+            vault_key,
+            cancelled,
+            meter: &mut meter,
+        };
+        let result = item
+            .rejected
+            .map_or_else(|| job.import_item(item, entry, &mut worker), Err);
+        before = before.saturating_add(work(item));
+        meter.set(before);
+        match result {
             Ok(digest) => events.emit(
                 INGEST_OBJECT_READY,
                 &ObjectReady {
@@ -199,31 +303,57 @@ fn import(
     Some(())
 }
 
-fn import_item(
-    item: &PlanItem,
-    entry: Entry,
-    vault: &Vault,
-    vault_key: &VaultKey,
-    slot: &mut Option<Worker>,
-) -> Result<Digest, ReasonCode> {
-    let mut staged = vault.stage(entry, vault_key).map_err(storage)?;
-    // Só volta ao seu lugar se responder como deve: depois de uma falha, os bytes que ainda
-    // viessem pertenceriam a este ficheiro.
-    let received = slot
-        .take()
-        .map_or_else(Worker::start, Ok)
-        .and_then(|mut worker| {
-            let failure = worker.read(item, &mut |bytes| staged.write(bytes))?;
-            *slot = Some(worker);
-            failure.map_or(Ok(()), Err)
-        });
-    if let Err(reason) = received {
-        if let Err(error) = staged.discard() {
-            report(&error);
+struct Job<'a, 'b, W> {
+    vault: &'a Vault,
+    vault_key: &'a VaultKey,
+    cancelled: &'a AtomicBool,
+    meter: &'a mut Meter<'b, W>,
+}
+
+impl<W: Write> Job<'_, '_, W> {
+    fn import_item(
+        &mut self,
+        item: &PlanItem,
+        entry: Entry,
+        slot: &mut Option<Worker>,
+    ) -> Result<Digest, ReasonCode> {
+        let Self {
+            vault,
+            vault_key,
+            cancelled,
+            meter,
+        } = self;
+        let mut staged = vault.stage(entry, vault_key).map_err(storage)?;
+        // Só volta ao seu lugar se responder como deve: depois de uma falha, os bytes que ainda
+        // viessem pertenceriam a este ficheiro.
+        let received = slot
+            .take()
+            .map_or_else(Worker::start, Ok)
+            .and_then(|mut worker| {
+                // ponytail: só se dá por isso ao receber um bloco. Um disco que deixe de responder
+                // prende o cancelamento; matar o worker de outra thread resolveria.
+                let failure = worker.read(item, &mut |bytes| {
+                    if cancelled.load(Ordering::Acquire) {
+                        return Err(ReasonCode::Cancelled);
+                    }
+                    meter.add(bytes.len() as u64);
+                    staged.write(bytes).map_err(storage)
+                })?;
+                *slot = Some(worker);
+                failure.map_or(Ok(()), Err)
+            });
+        if let Err(reason) = received {
+            if let Err(error) = staged.discard() {
+                report(&error);
+            }
+            return Err(reason);
         }
-        return Err(reason);
+        // A partir daqui o ficheiro está completo: acaba-se de o selar, mesmo que alguém cancele.
+        let sealed = staged.seal(vault_key, &mut |bytes| {
+            meter.add(bytes);
+        });
+        sealed.map_err(storage)
     }
-    staged.seal(vault_key, &mut |_| {}).map_err(storage)
 }
 
 /// O processo que lê os ficheiros. Morre ao ser largado, e também se este processo morrer, porque
@@ -270,7 +400,7 @@ impl Worker {
     fn read(
         &mut self,
         item: &PlanItem,
-        sink: &mut dyn FnMut(&[u8]) -> Result<(), VaultError>,
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), ReasonCode>,
     ) -> Result<Option<ReasonCode>, ReasonCode> {
         let failed = ReasonCode::WorkerFailed;
         let request = Request::new(
@@ -289,7 +419,7 @@ fn receive(
     output: &mut impl BufRead,
     request_id: Id,
     size_bytes: u64,
-    sink: &mut dyn FnMut(&[u8]) -> Result<(), VaultError>,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), ReasonCode>,
 ) -> Result<Option<ReasonCode>, ReasonCode> {
     let failed = ReasonCode::WorkerFailed;
     let mut received: u64 = 0;
@@ -301,7 +431,7 @@ fn receive(
             if received > size_bytes {
                 return Err(failed);
             }
-            sink(&frame.payload).map_err(storage)?;
+            sink(&frame.payload)?;
             continue;
         }
         let Ok(Message::Response(response)) = Message::decode(&frame.payload) else {
@@ -410,6 +540,8 @@ mod tests {
             (ReasonCode::SourceChanged, true),
             (ReasonCode::SourceUnreadable, true),
             (ReasonCode::PermissionDenied, true),
+            (ReasonCode::InvalidPath, false),
+            (ReasonCode::Cancelled, false),
             (ReasonCode::StorageFull, false),
             (ReasonCode::StorageUnavailable, false),
             (ReasonCode::IntegrityCheckFailed, false),

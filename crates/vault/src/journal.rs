@@ -195,7 +195,7 @@ impl Vault {
     /// # Errors
     /// Se o disco falhar.
     pub fn commit(&self, case_id: Id, object_id: Id) -> Result<(), VaultError> {
-        remove(&journal_path(&self.case(case_id), object_id))
+        close(&journal_path(&self.case(case_id), object_id))
     }
 
     fn case(&self, case_id: Id) -> PathBuf {
@@ -285,7 +285,8 @@ impl Staged {
     pub fn discard(self) -> Result<(), VaultError> {
         drop(self.writer);
         remove(&self.paths.staging)?;
-        remove(&self.paths.journal)
+        sync_parent(&self.paths.staging)?;
+        close(&self.paths.journal)
     }
 }
 
@@ -310,7 +311,9 @@ fn verify(
     })
 }
 
-/// Acrescenta um passo, já durável quando devolve.
+/// Acrescenta um passo. Já durável quando devolve, exceto [`State::Moved`]: se esse se perder, vale
+/// [`State::Hashed`], e [`Vault::resume`] encontra o objeto no sítio. Com milhares de ficheiros
+/// pequenos, o que demora são estas esperas pelo disco.
 fn record(journal: &Path, state: State) -> Result<(), VaultError> {
     // Sem uma linha cortada antes: juntar-se-ia a esta e as duas ficariam ilegíveis.
     let text = fs::read(journal)?;
@@ -323,7 +326,9 @@ fn record(journal: &Path, state: State) -> Result<(), VaultError> {
         file.write_all(b"\n")?;
     }
     file.write_all(format!("{}\n", state.line()).as_bytes())?;
-    file.sync_all()?;
+    if state != State::Moved {
+        file.sync_all()?;
+    }
     Ok(())
 }
 
@@ -337,11 +342,16 @@ fn read_journal(text: &[u8]) -> Option<(Entry, State)> {
     Some((entry, state.unwrap_or(State::Staging)))
 }
 
-fn remove(path: &Path) -> Result<(), VaultError> {
+/// Apaga um journal. Não espera pelo disco: se ele voltar a aparecer, o objeto já está na `case.db`
+/// e fecha-se outra vez.
+fn close(journal: &Path) -> Result<(), VaultError> {
+    Ok(remove(journal)?)
+}
+
+fn remove(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error.into()),
-        Ok(()) => Ok::<_, io::Error>(sync_parent(path)?).map_err(Into::into),
+        done => done,
     }
 }
 

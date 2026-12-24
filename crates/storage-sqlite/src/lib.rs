@@ -13,7 +13,7 @@ pub use app_db::{
     UserRecord,
 };
 pub use case_db::{
-    CaseDb, CaseFileChange, CaseInfo, CustodyEvent, EvidenceRecord, ImportChange, ImportItemRecord,
-    ImportRecord, NewCaseFile, NewEvidence, NewImport,
+    CaseDb, CaseFileChange, CaseInfo, CustodyEvent, EvidenceRecord, ImportChange, ImportCounts,
+    ImportItemRecord, ImportRecord, NewCaseFile, NewEvidence, NewImport,
 };
 pub use connection::StorageError;

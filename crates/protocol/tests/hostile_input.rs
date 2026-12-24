@@ -272,6 +272,19 @@ fn an_impossible_acknowledgement_is_rejected() {
     assert_eq!(window.acknowledge(number(1)), Err(SequenceError));
 }
 
+/// O que se pode perder nunca enche a janela: ficaria à espera dele o que não se pode.
+#[test]
+fn half_of_the_window_is_kept_for_what_matters() {
+    let window = EventWindow::default();
+    for _ in 0..WINDOW / 2 {
+        assert!(window.has_room());
+        window.reserve();
+    }
+    assert!(!window.has_room());
+    window.acknowledge(number(1)).unwrap();
+    assert!(window.has_room());
+}
+
 #[test]
 fn a_repeated_request_gets_the_original_response() {
     let mut cache = ResponseCache::new(2);

@@ -10,6 +10,7 @@ import type {
   CaseSummary,
   CommandError,
   CustodyView,
+  ImportPlanView,
   ImportView,
   RecoveryKeyStatus,
   Role,
@@ -34,7 +35,9 @@ let slowList: Promise<unknown> | null = null;
 let members: CaseMember[] = [];
 let withoutManager: string[] = [];
 let custody: CustodyView;
-let importing = false;
+let rejected: ImportPlanView["rejectedItems"] = [];
+let moreItems: ImportView["items"] = [];
+let importing: number | null = null;
 let imports: ImportView[] = [];
 let chosen = true;
 let root: Root;
@@ -66,6 +69,9 @@ const imported = (
   createdAt: "2026-12-23T09:50:00Z",
   finishedAt: null,
   planHash: "sha256:abc",
+  total: 1,
+  acquired: 0,
+  failed: 0,
   items: [
     {
       path: "/origem/chat.db",
@@ -104,7 +110,9 @@ beforeEach(async () => {
     { id: "1", name: "Ana (ana)", role: "LAB_MANAGER", access: "ACTIVE" },
   ];
   withoutManager = [];
-  importing = false;
+  importing = null;
+  rejected = [];
+  moreItems = [];
   imports = [];
   chosen = true;
   custody = {
@@ -118,6 +126,8 @@ beforeEach(async () => {
       },
     ],
     broken: null,
+    total: 1,
+    earlier: false,
   };
   users = [
     {
@@ -182,24 +192,29 @@ beforeEach(async () => {
       });
     }
     if (command === "list_custody") return Promise.resolve(custody);
+    if (command === "list_import_items") return Promise.resolve(moreItems);
     if (command === "list_evidence") return Promise.resolve(imports);
     if (command === "select_import_source") {
       return Promise.resolve(
-        chosen ? { selectionId: "s1", name: "chat.db", sizeBytes: 2048 } : null,
+        chosen ? { selectionId: "s1", name: "chat.db", files: 1, sizeBytes: 2048 } : null,
       );
     }
     if (command === "prepare_import") {
       return Promise.resolve({
         planHash: "sha256:abc",
         path: "/origem/chat.db",
+        files: 1,
         sizeBytes: 2048,
+        groups: 0,
+        rejected: rejected.length * 75,
+        rejectedItems: rejected,
         sourceDescription: "Telemóvel",
         purpose: null,
         authorizationReference: "12/B",
       });
     }
     if (command === "start_import") {
-      importing = true;
+      importing = 0;
       imports = [imported("RUNNING")];
       return Promise.resolve(null);
     }
@@ -552,6 +567,8 @@ it("shows where the custody of a case was altered", async () => {
   custody = {
     events: [{ seq: 1, action: null, actor: null, occurredAt: "ontem", detail: null }],
     broken: { seq: 1, kind: "ALTERED" },
+    total: 1,
+    earlier: false,
   };
   await wait(2000);
   await press("Atualizar casos");
@@ -767,13 +784,15 @@ it("imports a file only after its plan is confirmed", async () => {
   await openCase("OPERATOR");
   expect(document.body.textContent).toContain("Ainda não foi importado");
   await press("Importar ficheiro");
-  expect(document.body.textContent).toContain("chat.db (2048 bytes)");
+  expect(document.body.textContent).toContain("chat.db (1 ficheiro, 2048 bytes)");
   fill("Rever o plano", "sourceDescription", "Telemóvel");
   fill("Rever o plano", "authorizationReference", "12/B");
   await press("Rever o plano");
 
   // A interface identifica a escolha e o plano, e nunca indica um caminho.
-  expect(invoke).toHaveBeenCalledWith("select_import_source", undefined);
+  expect(invoke).toHaveBeenCalledWith("select_import_source", {
+    input: { folder: false },
+  });
   expect(invoke).toHaveBeenCalledWith("prepare_import", {
     input: {
       caseId: "c1",
@@ -783,7 +802,7 @@ it("imports a file only after its plan is confirmed", async () => {
       authorizationReference: "12/B",
     },
   });
-  expect(document.activeElement?.textContent).toContain("Confirme que é este");
+  expect(document.activeElement?.textContent).toContain("Confirme que é isto");
   for (const seen of ["/origem/chat.db", "12/B", "Não indicada", "sha256:abc"]) {
     expect(document.body.textContent).toContain(seen);
   }
@@ -792,13 +811,13 @@ it("imports a file only after its plan is confirmed", async () => {
   expect(invoke).toHaveBeenCalledWith("start_import", {
     input: { caseId: "c1", planHash: "sha256:abc" },
   });
-  expect(document.body.textContent).toContain("A importar…");
+  expect(document.body.textContent).toContain("A importar");
   expect(document.body.textContent).toContain("não feche a aplicação");
   expect(document.body.textContent).not.toContain("Confirmar e importar");
 });
 
 it("shows the end of an import by itself, without taking the focus", async () => {
-  importing = true;
+  importing = 0;
   imports = [imported("RUNNING")];
   await openCase("OPERATOR");
   const before = calls("list_evidence");
@@ -807,7 +826,7 @@ it("shows the end of an import by itself, without taking the focus", async () =>
   expect(calls("list_evidence")).toBe(before);
 
   button("Atualizar casos").focus();
-  importing = false;
+  importing = null;
   imports = [
     imported("COMPLETED", {
       outcome: "ACQUIRED",
@@ -863,6 +882,81 @@ it("lets go of a choice and does nothing when none is made", async () => {
   await press("Cancelar");
   expect(document.querySelector("[name=sourceDescription]")).toBeNull();
   expect(calls("prepare_import")).toBe(0);
+});
+
+it("shows what a folder cannot give before the confirmation", async () => {
+  await openCase("OPERATOR");
+  rejected = [
+    { path: "/origem/link", reasonCode: "SOURCE_NOT_A_FILE" },
+    { path: "/origem/fechada/", reasonCode: "PERMISSION_DENIED" },
+  ];
+  await press("Importar pasta");
+  expect(invoke).toHaveBeenCalledWith("select_import_source", {
+    input: { folder: true },
+  });
+  await press("Rever o plano");
+  const alert = document.querySelector("[role=alert]")?.textContent;
+  expect(alert).toContain("150 itens não vão ser importados");
+  expect(alert).toContain("/origem/link: é um atalho");
+  expect(alert).toContain("/origem/fechada/: sem permissão para ler");
+  expect(alert).toContain("E mais 148");
+});
+
+it("shows the progress and cancels only the import of the open case", async () => {
+  importing = 41;
+  imports = [imported("COMPLETED")];
+  await openCase("OPERATOR");
+  expect(document.querySelector("progress")?.value).toBe(41);
+  expect(document.body.textContent).toContain("41%");
+  expect(document.body.textContent).not.toContain("Cancelar a importação");
+
+  imports = [imported("RUNNING")];
+  await press("Abrir");
+  imports = [imported("CANCELLING")];
+  await press("Cancelar a importação");
+  expect(invoke).toHaveBeenCalledWith("cancel_import", {
+    input: { caseId: "c1" },
+  });
+  expect(document.body.textContent).toContain("A cancelar");
+  expect(document.body.textContent).not.toContain("Cancelar a importação");
+  importing = null;
+  imports = [imported("CANCELLED")];
+  await wait(4000);
+  expect(document.body.textContent).toContain("Cancelada");
+  expect(document.body.textContent).toContain("não se chegou a tentar");
+});
+
+it("reads long lists in pages, without losing what is on the screen", async () => {
+  const [file] = imported("PARTIAL").items;
+  if (!file) throw new Error("no file");
+  imports = [{ ...imported("PARTIAL"), total: 3, acquired: 1, failed: 2 }];
+  const [event] = custody.events;
+  if (!event) throw new Error("no event");
+  custody = {
+    events: [{ ...event, seq: 2, action: "CASE_CLOSED" }],
+    broken: null,
+    total: 2,
+    earlier: true,
+  };
+  await openCase("REVIEWER");
+  expect(document.body.textContent).toContain("1 ficheiro selado de 3; 2 com problemas");
+  moreItems = [2, 3].map((name) => ({ ...file, path: `/origem/${String(name)}` }));
+  await press("Mostrar mais (faltam 2)");
+  expect(invoke).toHaveBeenCalledWith("list_import_items", {
+    input: { caseId: "c1", sessionId: "i1", offset: 1 },
+  });
+  custody = { events: [event], broken: null, total: 2, earlier: false };
+  await press("Mostrar eventos anteriores");
+  expect(invoke).toHaveBeenCalledWith("list_custody", {
+    input: { caseId: "c1", before: 2 },
+  });
+  const text = document.body.textContent;
+  for (const seen of ["/origem/chat.db", "/origem/2", "/origem/3", "2 eventos"]) {
+    expect(text).toContain(seen);
+  }
+  expect(text.indexOf("Caso criado")).toBeLessThan(text.indexOf("Caso fechado"));
+  expect(text).not.toContain("Mostrar mais");
+  expect(text).not.toContain("Mostrar eventos anteriores");
 });
 
 it("offers imports only to who can make them, in an open case", async () => {

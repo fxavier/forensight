@@ -33,7 +33,7 @@ pub enum Command {
     ListCases,
     CreateCase(CreateCaseInput),
     GetCase(CaseInput),
-    ListCustody(CaseInput),
+    ListCustody(CustodyInput),
     SetCaseMember(SetCaseMemberInput),
     RestoreCaseMember(RestoreCaseMemberInput),
     CloseCase(CaseInput),
@@ -43,7 +43,9 @@ pub enum Command {
     SelectImportSource(PathBuf),
     PrepareImport(PrepareImportInput),
     StartImport(StartImportInput),
+    CancelImport(CaseInput),
     ListEvidence(CaseInput),
+    ListImportItems(ImportItemsInput),
 }
 
 /// Primeira conta, sempre de administrador.
@@ -152,6 +154,34 @@ pub struct CaseInput {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CustodyInput {
+    pub case_id: String,
+    /// Só os eventos anteriores a este. `null` para os mais recentes.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub before: Option<i64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ImportItemsInput {
+    pub case_id: String,
+    pub session_id: String,
+    /// Quantos já se têm.
+    pub offset: u32,
+}
+
+/// O que o diálogo nativo deixa escolher.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SelectSourceInput {
+    pub folder: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SetCaseMemberInput {
     pub case_id: String,
     pub user_id: String,
@@ -242,11 +272,13 @@ impl Command {
             Self::CreateCase(_)
             | Self::SelectImportSource(_)
             | Self::PrepareImport(_)
-            | Self::StartImport(_) => only(&[Role::Operator, Role::LabManager])?,
+            | Self::StartImport(_)
+            | Self::CancelImport(_) => only(&[Role::Operator, Role::LabManager])?,
             // A pertença ao caso é verificada a seguir, pela cópia da chave.
             Self::GetCase(_)
             | Self::ListCustody(_)
             | Self::ListEvidence(_)
+            | Self::ListImportItems(_)
             | Self::RestoreCaseMember(_) => only(&[
                 Role::Operator,
                 Role::Examiner,
@@ -284,6 +316,7 @@ pub enum Reply {
     ImportSource(ImportSource),
     ImportPlan(ImportPlanView),
     Evidence(Vec<ImportView>),
+    ImportItems(Vec<ImportItemView>),
     /// Feito, sem mais nada a dizer.
     Done,
 }
@@ -296,8 +329,8 @@ pub struct AppStatus {
     pub broker: BrokerState,
     pub storage: StorageState,
     pub session: Option<SessionStatus>,
-    /// Se há uma importação a correr.
-    pub importing: bool,
+    /// Percentagem da importação que está a correr. `null` se não houver nenhuma.
+    pub importing: Option<u8>,
 }
 
 /// Estado da `app.db`.
@@ -486,7 +519,12 @@ pub enum MemberAccess {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CustodyView {
+    /// Uma página, por ordem.
     pub events: Vec<CustodyEntry>,
+    /// Eventos da cadeia inteira, que é toda verificada de cada vez.
+    pub total: u32,
+    /// Se há outros antes destes.
+    pub earlier: bool,
     /// Primeiro ponto em que a cadeia não bate certo. `None` não prova que não faltem os últimos.
     pub broken: Option<CustodyBreak>,
 }
@@ -535,13 +573,15 @@ impl From<domain_custody::BreakKind> for BreakKind {
     }
 }
 
-/// O ficheiro escolhido no diálogo. O caminho só aparece no plano, já guardado do lado de cá.
+/// O ficheiro ou a pasta que se escolheu no diálogo. O caminho só aparece no plano, já guardado do lado de cá.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ImportSource {
     pub selection_id: String,
     pub name: String,
+    /// Ficheiros que se podem importar.
+    pub files: u32,
     #[cfg_attr(test, ts(type = "number"))]
     pub size_bytes: u64,
 }
@@ -553,11 +593,27 @@ pub struct ImportSource {
 pub struct ImportPlanView {
     pub plan_hash: String,
     pub path: String,
+    /// Ficheiros que se vão tentar ler.
+    pub files: u32,
     #[cfg_attr(test, ts(type = "number"))]
     pub size_bytes: u64,
+    /// Bases SQLite com ficheiros auxiliares.
+    pub groups: u32,
+    /// Ficheiros e pastas que já se sabe que não vão ser importados.
+    pub rejected: u32,
+    /// Os primeiros desses. Os outros veem-se na lista de evidência.
+    pub rejected_items: Vec<RejectedItem>,
     pub source_description: String,
     pub purpose: Option<String>,
     pub authorization_reference: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RejectedItem {
+    pub path: String,
+    pub reason_code: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -575,6 +631,12 @@ pub struct ImportView {
     pub created_at: String,
     pub finished_at: Option<String>,
     pub plan_hash: String,
+    /// Itens do plano.
+    pub total: u32,
+    pub acquired: u32,
+    /// Itens que se tentaram, ou recusaram, e não foram adquiridos.
+    pub failed: u32,
+    /// Os primeiros itens: antes de todos, os que não foram adquiridos.
     pub items: Vec<ImportItemView>,
 }
 
@@ -586,6 +648,10 @@ pub enum ImportStatus {
     Completed,
     Partial,
     Failed,
+    /// Alguém a mandou parar, e ainda não parou.
+    Cancelling,
+    /// O que já estava selado fica.
+    Cancelled,
     /// Parou a meio: falta apurar o que ficou.
     Interrupted,
 }
@@ -597,6 +663,8 @@ impl From<IngestStatus> for ImportStatus {
             IngestStatus::Completed => Self::Completed,
             IngestStatus::Partial => Self::Partial,
             IngestStatus::Failed => Self::Failed,
+            IngestStatus::Cancelling => Self::Cancelling,
+            IngestStatus::Cancelled => Self::Cancelled,
             IngestStatus::Interrupted => Self::Interrupted,
         }
     }
@@ -702,8 +770,10 @@ pub enum CommandErrorCode {
     CaseNotFound,
     /// A base ou a chave do caso está danificada.
     CaseUnreadable,
-    /// O que se escolheu não é um ficheiro normal, ou não se consegue ler.
+    /// O que se escolheu não tem nenhum ficheiro que se possa importar.
     SourceNotUsable,
+    /// A pasta tem mais ficheiros do que cabem numa importação.
+    TooManyFiles,
     /// Falta a descrição da origem, ou um texto é grande de mais.
     InvalidImportDetails,
     /// O plano já não é o que foi mostrado: tem de ser preparado outra vez.

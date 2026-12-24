@@ -9,7 +9,10 @@ import type {
   CommandError,
   CreateCaseInput,
   CreateUserInput,
+  CustodyInput,
   CustodyView,
+  ImportItemView,
+  ImportItemsInput,
   ImportPlanView,
   ImportSource,
   ImportView,
@@ -22,6 +25,7 @@ import type {
   RecoveryKeyStatus,
   ReopenCaseInput,
   RestoreCaseMemberInput,
+  SelectSourceInput,
   SetCaseMemberInput,
   SetPasswordInput,
   SetUserRoleInput,
@@ -53,17 +57,19 @@ export interface Commands {
   list_cases: [undefined, CaseSummary[]];
   create_case: [CreateCaseInput, CaseCreated];
   get_case: [CaseInput, CaseView];
-  list_custody: [CaseInput, CustodyView];
+  list_custody: [CustodyInput, CustodyView];
   set_case_member: [SetCaseMemberInput, null];
   close_case: [CaseInput, null];
   reopen_case: [ReopenCaseInput, null];
   archive_case: [CaseInput, null];
   restore_case_member: [RestoreCaseMemberInput, null];
   /** `null` se a pessoa fechar o diálogo sem escolher. */
-  select_import_source: [undefined, ImportSource | null];
+  select_import_source: [SelectSourceInput, ImportSource | null];
   prepare_import: [PrepareImportInput, ImportPlanView];
   start_import: [StartImportInput, null];
+  cancel_import: [CaseInput, null];
   list_evidence: [CaseInput, ImportView[]];
+  list_import_items: [ImportItemsInput, ImportItemView[]];
 }
 
 /**

@@ -55,9 +55,9 @@ Case actions also require case membership. Commands for later releases are added
 | `close_case`, `reopen_case`, `archive_case` | – | – | ✓ | – | – |
 | `set_case_member` | – | – | ✓ | – | – |
 | `restore_case_member` | ✓ | ✓ | ✓ | ✓ | – |
-| `select_import_source`, `prepare_import`, `start_import` | ✓ | – | ✓ | – | – |
+| `select_import_source`, `prepare_import`, `start_import`, `cancel_import` | ✓ | – | ✓ | – | – |
 | `void_import`, `restore_voided_import` | – | – | ✓ | – | – |
-| `get_case`, `list_evidence`, `get_evidence`, `verify_evidence`, `list_custody`, `verify_custody` | ✓ | ✓ | ✓ | ✓ | – |
+| `get_case`, `list_evidence`, `list_import_items`, `get_evidence`, `verify_evidence`, `list_custody`, `verify_custody` | ✓ | ✓ | ✓ | ✓ | – |
 | `create_checkpoint`, `anchor_checkpoint` | ✓ | ✓ | ✓ | – | – |
 | `preview_export`, `export_package` (`REPORT`) | ✓ | ✓ | ✓ | – | – |
 | `preview_export`, `export_package` (`EVIDENCE_PACKAGE`) | – | ✓ | ✓ | – | – |

@@ -4,14 +4,14 @@
 // Sem consola em Windows; em debug fica, para ver os erros.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::{env, io, path::PathBuf, sync::mpsc};
+use std::{env, io, path::PathBuf, pin::Pin, sync::mpsc};
 
 use app_services::{
     BootstrapInput, Broker, CaseInput, Command, CommandError, CommandErrorCode, CreateCaseInput,
-    CreateUserInput, Dispatcher, LoginInput, PrepareImportInput, ReauthenticateInput,
-    ReopenCaseInput, Reply, RestoreCaseMemberInput, SetCaseMemberInput, SetPasswordInput,
-    SetUserRoleInput, StartImportInput, TestRecoveryKeyInput, Timeouts, UserInput,
-    VerifyUserKeyInput,
+    CreateUserInput, CustodyInput, Dispatcher, ImportItemsInput, LoginInput, PrepareImportInput,
+    ReauthenticateInput, ReopenCaseInput, Reply, RestoreCaseMemberInput, SelectSourceInput,
+    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput, TestRecoveryKeyInput,
+    Timeouts, UserInput, VerifyUserKeyInput,
 };
 use tauri::{Manager, RunEvent, State, WebviewWindow};
 
@@ -110,7 +110,7 @@ fn get_case(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
 }
 
 #[tauri::command(async)]
-fn list_custody(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
+fn list_custody(dispatcher: State<'_, Dispatcher>, input: CustodyInput) -> Answer {
     dispatcher.dispatch(Command::ListCustody(input))
 }
 
@@ -149,6 +149,7 @@ fn restore_case_member(dispatcher: State<'_, Dispatcher>, input: RestoreCaseMemb
 async fn select_import_source(
     window: WebviewWindow,
     dispatcher: State<'_, Dispatcher>,
+    input: SelectSourceInput,
 ) -> Result<Option<Reply>, CommandError> {
     dispatcher.check(&Command::SelectImportSource(PathBuf::new()))?;
     let (sender, dialog) = mpsc::channel();
@@ -156,15 +157,28 @@ async fn select_import_source(
     // Em macOS o diálogo tem de nascer na thread que desenha a janela; a espera faz-se fora dela.
     let opened = window.run_on_main_thread(move || {
         let dialog = rfd::AsyncFileDialog::new().set_parent(&parent);
-        let _ = sender.send(dialog.pick_file());
+        let choice: Pin<Box<dyn Future<Output = _> + Send>> = if input.folder {
+            Box::pin(dialog.pick_folder())
+        } else {
+            Box::pin(dialog.pick_file())
+        };
+        let _ = sender.send(choice);
     });
     let dialog = opened.ok().and_then(|()| dialog.recv().ok());
     let Some(file) = dialog.ok_or(CommandErrorCode::InternalError)?.await else {
         return Ok(None);
     };
     let path = file.path().to_owned();
-    let chosen = dispatcher.dispatch(Command::SelectImportSource(path));
-    chosen.map(Some)
+    let app = window.app_handle().clone();
+    // Percorrer uma pasta grande demora: numa thread que pode esperar.
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        app.state::<Dispatcher>()
+            .dispatch(Command::SelectImportSource(path))
+    });
+    chosen
+        .await
+        .map_err(|_| CommandErrorCode::InternalError)?
+        .map(Some)
 }
 
 #[tauri::command(async)]
@@ -175,6 +189,16 @@ fn prepare_import(dispatcher: State<'_, Dispatcher>, input: PrepareImportInput) 
 #[tauri::command(async)]
 fn start_import(dispatcher: State<'_, Dispatcher>, input: StartImportInput) -> Answer {
     dispatcher.dispatch(Command::StartImport(input))
+}
+
+#[tauri::command(async)]
+fn cancel_import(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
+    dispatcher.dispatch(Command::CancelImport(input))
+}
+
+#[tauri::command(async)]
+fn list_import_items(dispatcher: State<'_, Dispatcher>, input: ImportItemsInput) -> Answer {
+    dispatcher.dispatch(Command::ListImportItems(input))
 }
 
 #[tauri::command(async)]
@@ -223,7 +247,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             select_import_source,
             prepare_import,
             start_import,
-            list_evidence
+            cancel_import,
+            list_evidence,
+            list_import_items
         ])
         .build(context())?;
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
@@ -297,7 +323,9 @@ mod tests {
                 "allow-select-import-source",
                 "allow-prepare-import",
                 "allow-start-import",
-                "allow-list-evidence"
+                "allow-cancel-import",
+                "allow-list-evidence",
+                "allow-list-import-items"
             ]
         );
         assert_eq!(capability.windows, ["main"]);

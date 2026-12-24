@@ -80,6 +80,7 @@ mod action {
     /// Os seguintes, só na custódia.
     pub const IMPORT_CONFIRMED: &str = "IMPORT_CONFIRMED";
     pub const IMPORT_STARTED: &str = "IMPORT_STARTED";
+    pub const IMPORT_CANCEL_REQUESTED: &str = "IMPORT_CANCEL_REQUESTED";
     pub const EVIDENCE_SEALED: &str = "EVIDENCE_SEALED";
     pub const IMPORT_ITEM_FAILED: &str = "IMPORT_ITEM_FAILED";
     pub const IMPORT_FINISHED: &str = "IMPORT_FINISHED";
@@ -88,6 +89,7 @@ mod action {
 
 mod cases;
 mod imports;
+mod scan;
 
 /// Para que se está a confirmar uma palavra-passe. Decide o que fica na auditoria se falhar.
 #[derive(Clone, Copy)]
@@ -144,7 +146,8 @@ impl Issued {
 struct View {
     storage: StorageState,
     session: Option<Session>,
-    importing: bool,
+    /// Percentagem.
+    importing: Option<u8>,
 }
 
 impl Access {
@@ -227,7 +230,7 @@ impl Core {
             view: Mutex::new(View {
                 storage: StorageState::Starting,
                 session: None,
-                importing: false,
+                importing: None,
             }),
         }
     }
@@ -242,6 +245,14 @@ impl Core {
         if matches!(command, Command::GetAppStatus) {
             return Ok(Reply::AppStatus(self.status()));
         }
+        // Antes de esperar pela vez: percorrer uma pasta demora, e os outros comandos continuam.
+        let source = match &command {
+            Command::SelectImportSource(path) => {
+                self.check(&command)?;
+                Some(scan::scan(path)?)
+            }
+            _ => None,
+        };
         let mut work = lock(&self.work);
         self.lock_if_idle(&mut work);
         if let Some(session) = &mut lock(&self.view).session {
@@ -296,19 +307,24 @@ impl Core {
                 let reason = reason(&input.reason).ok_or(CommandErrorCode::InvalidReason)?;
                 self.set_case_status(&mut work, &input.case_id, CaseStatus::Open, Some(&reason))?;
             }
-            Command::SelectImportSource(path) => {
-                let source = self.select_import_source(&mut work, &path)?;
+            Command::SelectImportSource(_) => {
+                let source = source.ok_or(CommandErrorCode::InternalError)?;
+                let source = self.select_import_source(&mut work, source)?;
                 return Ok(Reply::ImportSource(source));
             }
             Command::PrepareImport(input) => {
                 return Ok(Reply::ImportPlan(self.prepare_import(&mut work, &input)?));
             }
             Command::StartImport(input) => self.start_import(&mut work, &input)?,
+            Command::CancelImport(input) => self.cancel_import(&mut work, &input.case_id)?,
+            Command::ListImportItems(input) => {
+                return Ok(Reply::ImportItems(self.import_items(&mut work, &input)?));
+            }
             Command::ListEvidence(input) => {
                 return Ok(Reply::Evidence(self.evidence(&mut work, &input.case_id)?));
             }
             Command::ListCustody(input) => {
-                return Ok(Reply::Custody(self.custody(&mut work, &input.case_id)?));
+                return Ok(Reply::Custody(self.custody(&mut work, &input)?));
             }
         }
         Ok(Reply::Done)

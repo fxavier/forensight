@@ -11,7 +11,7 @@ use std::{
 
 use app_services::{
     BootstrapInput, Broker, CaseInput, Command, CommandErrorCode, CreateCaseInput, CreateUserInput,
-    CustodyView, Dispatcher, ImportPlanView, ImportStatus, ImportView, LoginInput,
+    CustodyInput, CustodyView, Dispatcher, ImportPlanView, ImportStatus, ImportView, LoginInput,
     PrepareImportInput, Reply, Role, SetPasswordInput, StartImportInput, StorageState,
     TestRecoveryKeyInput, Timeouts, VerifyUserKeyInput,
 };
@@ -180,7 +180,7 @@ impl Lab {
 
     fn importing(&self) -> bool {
         match self.app.dispatch(Command::GetAppStatus) {
-            Ok(Reply::AppStatus(status)) => status.importing,
+            Ok(Reply::AppStatus(status)) => status.importing.is_some(),
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -198,7 +198,11 @@ impl Lab {
     }
 
     fn custody(&self) -> CustodyView {
-        match self.app.dispatch(Command::ListCustody(self.input())) {
+        let input = CustodyInput {
+            case_id: self.case_id.clone(),
+            before: None,
+        };
+        match self.app.dispatch(Command::ListCustody(input)) {
             Ok(Reply::Custody(custody)) => custody,
             other => panic!("unexpected {other:?}"),
         }
@@ -366,6 +370,75 @@ fn an_import_goes_on_after_the_operator_leaves() {
     assert_eq!(imports[0].operator, "eva (eva)");
 }
 
+/// IMP-001, com processos verdadeiros: cada ficheiro da pasta tem um resultado.
+#[test]
+fn a_folder_with_an_unreadable_file_is_partial_and_nothing_is_omitted() {
+    let lab = Lab::new();
+    for name in ["a.db", "a.db-wal", "vazio", "z"] {
+        lab.source(
+            name,
+            if name == "vazio" {
+                b""
+            } else {
+                name.as_bytes()
+            },
+        );
+    }
+    let changed = lab.source("muda", b"antes");
+    let plan = lab.plan(changed.parent().unwrap());
+    assert_eq!((plan.files, plan.groups, plan.rejected), (5, 1, 0));
+    fs::write(&changed, b"depois da escolha").unwrap();
+    lab.start(&plan).unwrap();
+    lab.wait();
+
+    let import = lab.evidence().remove(0);
+    assert_eq!(import.status, ImportStatus::Partial);
+    assert_eq!((import.total, import.acquired, import.failed), (5, 4, 1));
+    assert_eq!(import.items.len(), 5);
+    let failed = &import.items[0];
+    assert!(failed.path.ends_with("muda"));
+    assert_eq!(failed.reason_code.as_deref(), Some("SOURCE_CHANGED"));
+    assert_eq!(files(&lab.case_folder().join("objects")).len(), 4);
+    assert!(files(&lab.case_folder().join("staging")).is_empty());
+}
+
+/// Cancelar a meio: o que está selado fica, o que se estava a ler não, e o resto nem se tenta.
+#[test]
+fn cancelling_keeps_the_sealed_files_and_discards_the_one_being_read() {
+    let lab = Lab::new();
+    lab.source("1", b"pequeno");
+    lab.source("2", &vec![7; 300 << 20]);
+    let last = lab.source("3", b"nunca");
+    let plan = lab.plan(last.parent().unwrap());
+    lab.start(&plan).unwrap();
+    let staging = lab.case_folder().join("staging");
+    wait_until("the second file", || {
+        files(&staging)
+            .iter()
+            .any(|file| fs::metadata(file).is_ok_and(|found| found.len() > 1 << 20))
+    });
+    lab.run(Command::CancelImport(lab.input())).unwrap();
+    lab.wait();
+
+    let import = lab.evidence().remove(0);
+    assert_eq!(import.status, ImportStatus::Cancelled);
+    let outcomes: Vec<_> = import.items.iter().map(|item| &*item.outcome).collect();
+    assert_eq!(outcomes, ["CANCELLED", "NOT_ATTEMPTED", "ACQUIRED"]);
+    assert_eq!(files(&lab.case_folder().join("objects")).len(), 1);
+    for folder in ["staging", "journal"] {
+        let left = files(&lab.case_folder().join(folder));
+        assert!(left.is_empty(), "{folder}");
+    }
+    let actions = lab.actions();
+    assert_eq!(actions.last().unwrap(), "IMPORT_FINISHED");
+    assert!(actions.contains(&"IMPORT_CANCEL_REQUESTED".to_owned()));
+    // O broker aceita logo outra.
+    let plan = lab.plan(&last);
+    lab.start(&plan).unwrap();
+    lab.wait();
+    assert_eq!(lab.evidence()[0].status, ImportStatus::Completed);
+}
+
 /// O resultado de uma importação cortada nunca é um sucesso falso. Apurá-la é a #14.
 #[test]
 fn a_dead_broker_leaves_the_import_interrupted() {
@@ -421,20 +494,33 @@ fn a_dead_broker_leaves_the_import_interrupted() {
     assert_eq!(files(&lab.case_folder().join("journal")).len(), 1);
 }
 
-/// Medição, e não verificação: `FORENSIGHT_LARGE_FILE` é o caminho de um ficheiro grande.
+/// Medição, e não verificação: `FORENSIGHT_LARGE_FILE` é o caminho de um ficheiro grande ou de uma
+/// pasta.
 #[test]
 #[ignore = "precisa de um ficheiro grande e demora"]
 fn measure_a_large_file() {
     let lab = Lab::new();
     let path = std::env::var_os("FORENSIGHT_LARGE_FILE").unwrap();
+    let started = Instant::now();
     let plan = lab.plan(Path::new(&path));
+    println!(
+        "{} ficheiros planeados em {:?}",
+        plan.files,
+        started.elapsed()
+    );
     let started = Instant::now();
     lab.start(&plan).unwrap();
+    println!("começou em {:?}", started.elapsed());
     while lab.importing() {
         thread::sleep(Duration::from_millis(100));
     }
     println!("{} bytes em {:?}", plan.size_bytes, started.elapsed());
     // Ao fim de dez minutos a sessão bloqueou-se, e a importação continuou.
     lab.enter("eva", &phrase("eva"));
+    let started = Instant::now();
     assert_eq!(lab.evidence()[0].status, ImportStatus::Completed);
+    println!("evidência em {:?}", started.elapsed());
+    let started = Instant::now();
+    assert_eq!(lab.custody().broken, None);
+    println!("custódia em {:?}", started.elapsed());
 }

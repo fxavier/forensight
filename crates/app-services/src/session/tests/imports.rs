@@ -2,13 +2,15 @@ use std::{num::NonZeroU64, path::Path};
 
 use protocol::{
     Event, EventKind, ExecutionGrant, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY,
-    ImportPlan, IngestFinished, ItemFinished, MessageType, ObjectReady, ProtocolVersion,
-    ReasonCode, Sha256, Sha256Hex, Timestamp,
+    INGEST_PROGRESS, ImportPlan, IngestFinished, IngestProgress, ItemFinished, MessageType,
+    ObjectReady, ProtocolVersion, ReasonCode, Sha256, Sha256Hex, Timestamp,
 };
 use serde::Serialize;
 
 use super::*;
-use crate::command::{ImportPlanView, ImportSource, ImportStatus, ImportView};
+use crate::command::{
+    CustodyView, ImportItemView, ImportPlanView, ImportSource, ImportStatus, ImportView,
+};
 
 fn prepare(case_id: &str, selection_id: &str, description: &str) -> Command {
     Command::PrepareImport(PrepareImportInput {
@@ -70,9 +72,9 @@ impl App {
     /// O que o broker recebeu para a última importação.
     fn received(&self) -> (ExecutionGrant, ImportPlan, String) {
         let broker = lock(&self.broker);
-        let request = broker.ingests.last().unwrap();
-        let plan = serde_json::from_str(&request.plan).unwrap();
-        (request.grant.clone(), plan, request.plan.clone())
+        let (request, jcs) = broker.ingests.last().unwrap();
+        let plan = serde_json::from_str(jcs).unwrap();
+        (request.grant.clone(), plan, jcs.clone())
     }
 
     fn event(&self, kind: &str, payload: &impl Serialize) {
@@ -100,17 +102,30 @@ impl App {
     }
 
     fn importing(&self) -> bool {
-        self.core.status().importing
+        self.core.status().importing.is_some()
     }
 }
 
 fn ready(plan: &ImportPlan) -> ObjectReady {
+    item_ready(plan, 0)
+}
+
+fn item_ready(plan: &ImportPlan, item: usize) -> ObjectReady {
     ObjectReady {
         session_id: plan.session_id,
-        plan_item_id: plan.items[0].plan_item_id,
+        plan_item_id: plan.items[item].plan_item_id,
         object_id: Id::random(),
         sha256: Sha256Hex::from_digest(&[7; 32]),
-        size_bytes: plan.items[0].size_bytes,
+        size_bytes: plan.items[item].size_bytes,
+    }
+}
+
+fn item_failed(plan: &ImportPlan, item: usize, reason_code: ReasonCode) -> ItemFinished {
+    ItemFinished {
+        session_id: plan.session_id,
+        plan_item_id: plan.items[item].plan_item_id,
+        reason_code,
+        quarantined_object_id: None,
     }
 }
 
@@ -225,10 +240,12 @@ fn a_plan_is_used_once_and_one_import_runs_at_a_time() {
 }
 
 #[test]
-fn only_a_readable_ordinary_file_can_be_chosen() {
+fn only_a_source_with_ordinary_files_can_be_chosen() {
     let (app, id) = App::with_case();
     let unusable = Err(CommandErrorCode::SourceNotUsable);
-    assert_eq!(app.select(app.folder.path()), unusable);
+    let empty = app.folder.path().join("vazia");
+    fs::create_dir(&empty).unwrap();
+    assert_eq!(app.select(&empty), unusable);
     assert_eq!(app.select(&app.folder.path().join("nada")), unusable);
     assert_eq!(app.select(Path::new("relativo")), unusable);
     #[cfg(unix)]
@@ -396,6 +413,214 @@ fn a_result_that_cannot_be_recorded_is_not_a_success() {
     app.event(INGEST_FINISHED, &finished(&plan));
     assert!(lock(&app.broker).committed.is_empty());
     assert_eq!(app.import_status(&id), ImportStatus::Failed);
+}
+
+impl App {
+    /// Uma pasta com `count` ficheiros, já a ser importada.
+    fn import_folder(&self, case_id: &str, count: usize) -> ImportPlan {
+        let folder = self.folder.path().join("origem");
+        fs::create_dir(&folder).unwrap();
+        for index in 0..count {
+            fs::write(folder.join(format!("{index:04}")), "x").unwrap();
+        }
+        let source = self.select(&folder).unwrap();
+        let plan = self.prepare(case_id, &source, "Pasta");
+        assert_eq!(self.code(start(case_id, &plan.plan_hash)), None);
+        self.received().1
+    }
+
+    fn custody_page(&self, case_id: &str, before: Option<i64>) -> CustodyView {
+        match self
+            .core
+            .dispatch(Command::ListCustody(super::custody(case_id, before)))
+            .unwrap()
+        {
+            Reply::Custody(custody) => custody,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn items(&self, case_id: &str, session_id: &str, offset: u32) -> Vec<ImportItemView> {
+        let command = Command::ListImportItems(ImportItemsInput {
+            case_id: case_id.to_owned(),
+            session_id: session_id.to_owned(),
+            offset,
+        });
+        match self.core.dispatch(command).unwrap() {
+            Reply::ImportItems(items) => items,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+}
+
+/// IMP-001: o que não se pode importar aparece no plano, e a importação acaba parcial.
+#[cfg(unix)]
+#[test]
+fn what_a_folder_cannot_give_is_in_the_plan_and_makes_it_partial() {
+    let (app, id) = App::with_case();
+    let folder = app.folder.path().join("origem");
+    fs::create_dir(&folder).unwrap();
+    for name in ["a.db", "a.db-wal", "b"] {
+        fs::write(folder.join(name), name).unwrap();
+    }
+    std::os::unix::fs::symlink(folder.join("b"), folder.join("link")).unwrap();
+    let source = app.select(&folder).unwrap();
+    assert_eq!((source.name.as_str(), source.files), ("origem", 3));
+    let plan = app.prepare(&id, &source, "Pasta");
+    assert_eq!((plan.files, plan.size_bytes), (3, 13));
+    assert_eq!((plan.groups, plan.rejected), (1, 1));
+    assert!(plan.rejected_items[0].path.ends_with("link"));
+    assert_eq!(plan.rejected_items[0].reason_code, "SOURCE_NOT_A_FILE");
+    assert_eq!(app.code(start(&id, &plan.plan_hash)), None);
+
+    let (_, sent, _) = app.received();
+    assert_eq!(sent.source_path, plan.path);
+    assert_eq!(sent.items[3].rejected, Some(ReasonCode::SourceNotAFile));
+    for item in 0..3 {
+        app.event(INGEST_OBJECT_READY, &item_ready(&sent, item));
+    }
+    let link = item_failed(&sent, 3, ReasonCode::SourceNotAFile);
+    app.event(INGEST_ITEM_FINISHED, &link);
+    app.event(INGEST_FINISHED, &finished(&sent));
+    let import = app.evidence(&id).remove(0);
+    assert_eq!(import.status, ImportStatus::Partial);
+    assert_eq!((import.total, import.acquired, import.failed), (4, 3, 1));
+    // O problema vem primeiro.
+    assert!(import.items[0].path.ends_with("link"));
+}
+
+/// Um plano maior do que uma mensagem, e uma lista maior do que uma página.
+#[test]
+fn a_large_folder_goes_in_parts_and_is_read_in_pages() {
+    let (app, id) = App::with_case();
+    let plan = app.import_folder(&id, 1500);
+    let parts = |fake: &FakeBroker| {
+        let kinds = fake.requests.iter();
+        kinds.filter(|kind| *kind == INGEST_PLAN_PART).count()
+    };
+    assert!(parts(&lock(&app.broker)) > 1);
+    let (grant, _, jcs) = app.received();
+    assert_eq!(Sha256::of(jcs.as_bytes()), grant.plan_hash);
+    let last = item_failed(&plan, 1499, ReasonCode::SourceChanged);
+    app.event(INGEST_ITEM_FINISHED, &last);
+
+    let import = app.evidence(&id).remove(0);
+    assert_eq!((import.total, import.items.len()), (1500, 50));
+    assert!(import.items[0].path.ends_with("1499"));
+    let mut paths: Vec<_> = import.items.into_iter().map(|item| item.path).collect();
+    loop {
+        let offset = u32::try_from(paths.len()).unwrap();
+        let page = app.items(&id, &import.session_id, offset);
+        if page.is_empty() {
+            break;
+        }
+        paths.extend(page.into_iter().map(|item| item.path));
+    }
+    assert_eq!(paths.len(), 1500);
+    paths.sort_unstable();
+    paths.dedup();
+    assert_eq!(paths.len(), 1500, "each item once");
+
+    for item in 0..120 {
+        app.event(INGEST_OBJECT_READY, &item_ready(&plan, item));
+    }
+    // Criação, confirmação, início, uma falha e 120 selagens.
+    let last = app.custody_page(&id, None);
+    assert_eq!(
+        (last.total, last.events.len(), last.earlier),
+        (124, 100, true)
+    );
+    assert_eq!(last.events[99].seq, 124);
+    let first = app.custody_page(&id, Some(last.events[0].seq));
+    assert_eq!((first.events.len(), first.earlier), (24, false));
+    assert_eq!((first.events[0].seq, first.events[23].seq), (1, 24));
+}
+
+#[test]
+fn cancelling_keeps_what_is_sealed_and_says_who_asked() {
+    let (app, id) = App::with_case();
+    let other = app.create_case("ivo").id;
+    let plan = app.import_folder(&id, 3);
+    app.event(INGEST_OBJECT_READY, &ready(&plan));
+    // De outro caso, não pára nada.
+    let cancel = |id: &str| app.code(Command::CancelImport(super::case(id)));
+    assert_eq!(cancel(&other), None);
+    assert!(lock(&app.broker).cancelled.is_empty());
+
+    // Quem pede pode não ser quem começou, e pedir outra vez não regista outra vez.
+    app.enter("ivo", PASSWORD);
+    assert_eq!(cancel(&id), None);
+    assert_eq!(cancel(&id), None);
+    assert_eq!(lock(&app.broker).cancelled, [plan.session_id; 2]);
+    assert_eq!(app.import_status(&id), ImportStatus::Cancelling);
+    assert!(app.importing());
+
+    let second = item_failed(&plan, 1, ReasonCode::Cancelled);
+    app.event(INGEST_ITEM_FINISHED, &second);
+    app.event(INGEST_FINISHED, &finished(&plan));
+    let import = app.evidence(&id).remove(0);
+    assert_eq!(import.status, ImportStatus::Cancelled);
+    let outcomes: Vec<_> = import.items.iter().map(|item| &*item.outcome).collect();
+    assert_eq!(outcomes, ["CANCELLED", "NOT_ATTEMPTED", "ACQUIRED"]);
+    assert_eq!(lock(&app.broker).committed.len(), 1);
+    // Já acabou.
+    assert_eq!(cancel(&id), None);
+
+    let custody = app.custody_page(&id, None).events;
+    let asked: Vec<_> = custody
+        .iter()
+        .filter(|event| event.action.as_deref() == Some("IMPORT_CANCEL_REQUESTED"))
+        .map(|event| event.actor.as_deref().unwrap())
+        .collect();
+    assert!(
+        matches!(asked[..], [actor] if actor.ends_with("(ivo)")),
+        "{asked:?}"
+    );
+}
+
+/// Um cancelamento que chegou tarde não esconde que está tudo selado, e um que não acabou não passa
+/// por acabado.
+#[test]
+fn a_cancellation_never_hides_what_happened() {
+    let (app, id) = App::with_case();
+    assert_eq!(app.import(&id), None);
+    let cancel = Command::CancelImport(super::case(&id));
+    assert_eq!(app.code(cancel), None);
+    let (_, plan, _) = app.received();
+    app.event(INGEST_OBJECT_READY, &ready(&plan));
+    app.event(INGEST_FINISHED, &finished(&plan));
+    assert_eq!(app.import_status(&id), ImportStatus::Completed);
+
+    assert_eq!(app.import(&id), None);
+    let cancel = Command::CancelImport(super::case(&id));
+    assert_eq!(app.code(cancel), None);
+    app.core.broker_lost("morto");
+    app.enter("rui", PASSWORD);
+    assert_eq!(app.import_status(&id), ImportStatus::Interrupted);
+}
+
+#[test]
+fn progress_is_a_percentage_of_the_running_import() {
+    let (app, id) = App::with_case();
+    assert_eq!(app.core.status().importing, None);
+    assert_eq!(app.import(&id), None);
+    let (_, plan, _) = app.received();
+    let progress = |session_id, done_bytes, total_bytes| {
+        let progress = IngestProgress {
+            session_id,
+            done_bytes,
+            total_bytes,
+        };
+        app.event(INGEST_PROGRESS, &progress);
+        app.core.status().importing
+    };
+    assert_eq!(app.core.status().importing, Some(0));
+    assert_eq!(progress(plan.session_id, 1, 3), Some(33));
+    assert_eq!(progress(Id::random(), 1, 1), Some(33));
+    assert_eq!(progress(plan.session_id, u64::MAX, 1), Some(100));
+    assert_eq!(progress(plan.session_id, 0, 0), Some(0));
+    app.event(INGEST_FINISHED, &finished(&plan));
+    assert_eq!(app.core.status().importing, None);
 }
 
 #[test]

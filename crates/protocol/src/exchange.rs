@@ -80,6 +80,12 @@ impl EventWindow {
         NonZeroU64::new(state.sent)
     }
 
+    /// Se há folga para um evento que se pode perder. Os que contam nunca esperam por ele.
+    pub fn has_room(&self) -> bool {
+        let state = self.lock();
+        state.sent - state.acknowledged < WINDOW / 2
+    }
+
     /// Regista a confirmação de todos os eventos até `sequence`.
     ///
     /// # Errors

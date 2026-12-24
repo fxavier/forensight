@@ -12,8 +12,8 @@ use std::{
 
 use app_services::{
     AppStatus, BootstrapInput, Broker, BrokerState, CaseInput, Command, CommandErrorCode,
-    CreateCaseInput, CreateUserInput, Dispatcher, LoginInput, ReauthenticateInput, Reply,
-    RestoreCaseMemberInput, Role, SetCaseMemberInput, SetPasswordInput, StorageState,
+    CreateCaseInput, CreateUserInput, CustodyInput, Dispatcher, LoginInput, ReauthenticateInput,
+    Reply, RestoreCaseMemberInput, Role, SetCaseMemberInput, SetPasswordInput, StorageState,
     TestRecoveryKeyInput, Timeouts, UserInput, VerifyUserKeyInput,
 };
 use protocol::Secret;
@@ -305,7 +305,10 @@ fn a_new_user_sets_a_password_and_a_third_person_verifies_the_key() {
     enter("rui");
     assert_eq!(open(&app).as_deref(), Ok("Referência marcada"));
     let case_id = id.clone();
-    match app.dispatch(Command::ListCustody(CaseInput { case_id })) {
+    match app.dispatch(Command::ListCustody(CustodyInput {
+        case_id,
+        before: None,
+    })) {
         Ok(Reply::Custody(custody)) => {
             assert_eq!((custody.events.len(), custody.broken), (1, None));
         }
