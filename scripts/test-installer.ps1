@@ -95,12 +95,12 @@ if ($NoWebView) {
   Assert (-not (Get-WebView)) 'a máquina não tem o WebView2'
 }
 $adapters = @(if ($NoNetwork) { Get-NetAdapter | Where-Object Status -eq 'Up' })
+try {
 if ($NoNetwork) {
   Assert $adapters 'a máquina tinha rede'
   $adapters | Disable-NetAdapter -Confirm:$false
   Wait-Until 'a máquina não tem rede' { -not (Get-NetAdapter | Where-Object Status -eq 'Up') }
 }
-try {
 Assert ((Get-AuthenticodeSignature $Installer).Status -eq 'Valid') 'o instalador está assinado'
 $open = Join-Path $env:SystemDrive 'fora\ForenSight'
 $setup = Start-Process $Installer -ArgumentList '/S', "/D=$open" -Wait -PassThru
@@ -175,6 +175,8 @@ Assert (Test-Path $case) 'reinstalar conserva os casos'
 # Agora com rede, para apanhar o que tentasse sair.
 Wait-Until 'a máquina tem rede' { Test-NetConnection github.com -Port 443 -InformationLevel Quiet -WarningAction SilentlyContinue }
 Stop-App $app
+# Sem o bloqueio: assim, uma ligação do produto seria do mesmo tipo que a de controlo.
+Get-NetFirewallRule -DisplayName 'forensight *' | Remove-NetFirewallRule
 # O Windows regista cada ligação permitida (5156) ou bloqueada (5157), com o programa e o destino.
 auditpol /set '/subcategory:{0CCE9226-69AE-11D9-BED3-505054503030}' /success:enable /failure:enable | Out-Null
 $since = Get-Date
