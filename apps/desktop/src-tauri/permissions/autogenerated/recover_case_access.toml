@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recover-case-access"
+description = "Enables the recover_case_access command without any pre-configured scope."
+commands.allow = ["recover_case_access"]
+
+[[permission]]
+identifier = "deny-recover-case-access"
+description = "Denies the recover_case_access command without any pre-configured scope."
+commands.deny = ["recover_case_access"]

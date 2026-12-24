@@ -10,9 +10,9 @@ use app_services::{
     AnchorCheckpointInput, BootstrapInput, Broker, CaseInput, CheckpointInput, Command,
     CommandError, CommandErrorCode, CreateCaseInput, CreateUserInput, CustodyInput, Dispatcher,
     ImportInput, ImportItemsInput, LoginInput, PrepareImportInput, ReauthenticateInput,
-    ReopenCaseInput, Reply, RestoreCaseMemberInput, SelectSourceInput, SetCaseMemberInput,
-    SetPasswordInput, SetUserRoleInput, StartImportInput, TestRecoveryKeyInput, Timeouts,
-    UserInput, VerifyEvidenceInput, VerifyUserKeyInput, VoidImportInput,
+    RecoverCaseInput, ReopenCaseInput, Reply, RestoreCaseMemberInput, SelectSourceInput,
+    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput, TestRecoveryKeyInput,
+    Timeouts, UserInput, VerifyEvidenceInput, VerifyUserKeyInput, VoidImportInput,
 };
 use tauri::{Manager, RunEvent, State, WebviewWindow};
 
@@ -219,6 +219,16 @@ fn list_import_items(dispatcher: State<'_, Dispatcher>, input: ImportItemsInput)
 }
 
 #[tauri::command(async)]
+fn list_recoverable_cases(dispatcher: State<'_, Dispatcher>) -> Answer {
+    dispatcher.dispatch(Command::ListRecoverableCases)
+}
+
+#[tauri::command(async)]
+fn recover_case_access(dispatcher: State<'_, Dispatcher>, input: RecoverCaseInput) -> Answer {
+    dispatcher.dispatch(Command::RecoverCaseAccess(input))
+}
+
+#[tauri::command(async)]
 fn void_import(dispatcher: State<'_, Dispatcher>, input: VoidImportInput) -> Answer {
     dispatcher.dispatch(Command::VoidImport(input))
 }
@@ -330,7 +340,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             save_checkpoint,
             verify_custody,
             void_import,
-            restore_voided_import
+            restore_voided_import,
+            list_recoverable_cases,
+            recover_case_access
         ])
         .build(context())?;
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.

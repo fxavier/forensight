@@ -63,7 +63,7 @@ Case actions also require case membership. Commands for later releases are added
 | `preview_export`, `export_package` (`EVIDENCE_PACKAGE`) | – | ✓ | ✓ | – | – |
 | `list_users`, `verify_user_key`, `get_recovery_key` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `create_user`, `reset_user`, `disable_user`, `set_user_role` | – | – | – | – | ✓ |
-| `create_recovery_key`, `test_recovery_key`, `recover_case_access` | – | – | ✓ | – | – |
+| `create_recovery_key`, `test_recovery_key`, `list_recoverable_cases`, `recover_case_access` | – | – | ✓ | – | – |
 
 - `list_users` shows every role the enabled accounts, their role and key code, because members are chosen from it. Only `ADMIN` also sees disabled accounts and pending temporary passwords.
 - `set_user_role` is refused for an `ADMIN` with a verified key, who otherwise could become a lab manager through another account of their own (ADR-023). They need a new account, or a reset by another administrator, after which the new key must be verified again.
@@ -96,6 +96,8 @@ CaseKey ──HKDF──► K_db ──► case.db
 - The OS key store binds keys to the workstation. Its loss is recoverable with the offline key; it is never the only copy.
 - Recovery key: generated and tested by a `LAB_MANAGER` with a verified key, never by the administrator, before the first case can be created. It is stored outside the machine under the client's custody. Who generated it and when is audited and shown when a case is created.
 - The recovery private key is derived with HKDF from a random 128-bit code, the same strength as X25519. The code is shown once, in 8 groups of 4 hexadecimal characters, to be written on paper; the product writes it to no file. The test asks for the code again after it leaves the screen, and neither process keeps it. The product cannot tell whether the person typed it from paper or from another copy they made.
+- The recovery copy of each case key is also kept beside its `case.db`, so the folder of the case and the code are enough on another machine. Recovery needs a `LAB_MANAGER` with a verified key and a recent password, plus a second eligible member; it is refused while any member can still open the case. It is recorded in custody and in the audit, and wrong codes in the audit. The case keeps its first recovery key: its code still opens it, and the one of the new installation does not.
+- Recovery does not disable the copy left on the old machine. If both are used, they become two different cases with the same history; only an external checkpoint shows which one it covers.
 - "Never by the administrator" is about the role, not the person. An administrator with several accounts can still generate the key while the exception of ADR-023 applies, or if a verified person confirms, in good faith, a lab manager account of theirs. A lab manager who holds the code may later become an administrator. Both leave events in the audit, and the screen shows who generated the key.
 - An untested recovery key can be replaced, because its code may be lost. A tested one cannot, in 0.1: replacing it means wrapping every case key again. If a tested code is lost or exposed, existing cases still open for their members, but there is no recovery.
 - Each copy of a case key is wrapped with HPKE in base mode ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180): X25519, HKDF-SHA256, AES-256-GCM). The case, the version of its key, the recipient and the version of theirs are bound to the copy, so it does not open as another. Base mode does not authenticate who made the copy.

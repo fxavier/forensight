@@ -294,6 +294,20 @@ member: boolean, };
 
 export type ReopenCaseInput = { caseId: string, reason: string, };
 
+export type RecoverableCase = { id: string, number: string, };
+
+export type RecoverableCases = { 
+/**
+ * Onde se põe a cópia da pasta dos casos de outra máquina. Só para mostrar.
+ */
+folder: string, cases: Array<RecoverableCase>, };
+
+export type RecoverCaseInput = { caseId: string, code: string, 
+/**
+ * Como num caso novo: quem recupera nunca fica sozinho com ele.
+ */
+secondMemberId: string, };
+
 export type RestoreCaseMemberInput = { caseId: string, userId: string, };
 
 export type UserDisabled = { 

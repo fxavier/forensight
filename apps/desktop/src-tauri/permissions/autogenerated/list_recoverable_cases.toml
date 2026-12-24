@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-recoverable-cases"
+description = "Enables the list_recoverable_cases command without any pre-configured scope."
+commands.allow = ["list_recoverable_cases"]
+
+[[permission]]
+identifier = "deny-list-recoverable-cases"
+description = "Denies the list_recoverable_cases command without any pre-configured scope."
+commands.deny = ["list_recoverable_cases"]

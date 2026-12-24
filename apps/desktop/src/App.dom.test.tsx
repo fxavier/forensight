@@ -16,6 +16,7 @@ import type {
   ImportPlanView,
   ImportView,
   IncidentView,
+  RecoverableCases,
   RecoveryKeyStatus,
   Role,
   UserSummary,
@@ -35,6 +36,7 @@ let offline = false;
 let recovery: RecoveryKeyStatus | null = null;
 let unreadable = false;
 let cases: CaseSummary[] = [];
+let recoverable: RecoverableCases["cases"] = [];
 let slowList: Promise<unknown> | null = null;
 let members: CaseMember[] = [];
 let withoutManager: string[] = [];
@@ -117,6 +119,7 @@ beforeEach(async () => {
   recovery = null;
   unreadable = false;
   cases = [];
+  recoverable = [];
   slowList = null;
   members = [
     { id: "1", name: "Ana (ana)", role: "LAB_MANAGER", access: "ACTIVE" },
@@ -192,6 +195,9 @@ beforeEach(async () => {
     if (command === "test_recovery_key" && recovery) {
       recovery = { ...recovery, testedAt: "2026-12-23T09:40:00Z" };
       return Promise.resolve(null);
+    }
+    if (command === "list_recoverable_cases") {
+      return Promise.resolve({ folder: "/dados", cases: recoverable });
     }
     if (command === "list_cases") return slowList ?? Promise.resolve(cases);
     if (command === "create_case") {
@@ -640,6 +646,37 @@ it("shows where the custody of a case was altered", async () => {
   );
   expect(document.body.textContent).toContain("ontem");
   expect(document.body.textContent).not.toContain("sem alterações detetadas");
+});
+
+it("lets a manager recover a case with the code and a recent password", async () => {
+  await openCase("OPERATOR");
+  expect(document.body.textContent).not.toContain("para recuperar");
+  await openCase("LAB_MANAGER");
+  await press("Procurar casos para recuperar");
+  expect(document.body.textContent).toContain("Não há aqui nenhum caso");
+  expect(document.body.textContent).toContain("em /dados");
+  await press("Cancelar");
+
+  recoverable = [{ id: "c1", number: "FS-2026-0001" }];
+  await press("Procurar casos para recuperar");
+  const submit = "Recuperar caso";
+  await press(submit);
+  expect(formOf(submit).textContent).toContain("Escolha o caso");
+  fill(submit, "caseId", "c1");
+  await press(submit);
+  expect(calls("recover_case_access")).toBe(0);
+  fill(submit, "secondMemberId", "2");
+  fill(submit, "code", "0123 4567");
+  fill(submit, "password", "frase");
+  await press(submit);
+  expect(invoke).toHaveBeenCalledWith("reauthenticate", {
+    input: { password: "frase" },
+  });
+  expect(invoke).toHaveBeenCalledWith("recover_case_access", {
+    input: { caseId: "c1", code: "0123 4567", secondMemberId: "2" },
+  });
+  expect(document.activeElement?.textContent).toBe("Caso FS-2026-0001");
+  expect(document.querySelector("[name=code]")).toBeNull();
 });
 
 it("shows an administrator only the number and state of each case", async () => {

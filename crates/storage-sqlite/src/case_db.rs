@@ -1,7 +1,8 @@
 //! `case.db`: um caso, os seus membros e a cadeia de custódia.
 
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read as _, Write as _},
     path::{Path, PathBuf},
 };
 
@@ -40,6 +41,9 @@ const MIGRATIONS: &[&str] = &[
 /// Pasta com uma pasta por caso.
 const CASES: &str = "cases";
 const FILE: &str = "case.db";
+const RECOVERY_FILE: &str = "recovery.json";
+/// Tem umas centenas de bytes: um ficheiro maior é outra coisa.
+const MAX_RECOVERY_FILE: u64 = 64 * 1024;
 
 /// Evento de custódia, ainda sem lugar na cadeia. O nome vai com ele: tem de se ler sem a `app.db`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,6 +74,9 @@ pub struct NewCaseFile<'a> {
     pub details: &'a CaseDetails,
     /// Utilizadores que são membros desde o início.
     pub members: &'a [&'a str],
+    /// A cópia da chave para a recuperação, opaca. Fica ao lado da base, e não só na `app.db`, que
+    /// não se abre noutra máquina.
+    pub recovery: &'a str,
 }
 
 /// Mudança num caso aberto. Fica na custódia, na mesma transação.
@@ -83,6 +90,8 @@ pub enum CaseFileChange<'a> {
     RemoveMember(&'a str),
     /// Só fica o evento: quem é restaurado já consta como membro, e tem de continuar a constar.
     RestoreMember(&'a str),
+    /// Com a chave de recuperação. Só estes ficam a constar como membros.
+    Recover(&'a [&'a str]),
 }
 
 pub struct CaseDb {
@@ -121,6 +130,12 @@ impl CaseDb {
         case: &NewCaseFile<'_>,
         event: &CustodyEvent,
     ) -> Result<(), StorageError> {
+        fs::File::create_new(home.join(RECOVERY_FILE))
+            .and_then(|mut file| {
+                file.write_all(case.recovery.as_bytes())?;
+                file.sync_all()
+            })
+            .map_err(io_error)?;
         let connection = connection::open(&home.join(FILE), key, true, MIGRATIONS)?;
         let mut db = Self {
             connection,
@@ -256,6 +271,16 @@ impl CaseDb {
                     [user_id],
                     |row| row.get::<_, bool>(0).map(usize::from),
                 )?,
+                CaseFileChange::Recover(members) => {
+                    transaction.execute("DELETE FROM case_member", [])?;
+                    for member in *members {
+                        transaction.execute(
+                            "INSERT OR IGNORE INTO case_member (user_id, added_at) VALUES (?1, ?2)",
+                            [*member, event.occurred_at.as_str()],
+                        )?;
+                    }
+                    1
+                }
             };
             if changed == 1 {
                 Ok(())
@@ -277,6 +302,30 @@ impl CaseDb {
             append(transaction, chain, event)
         })
     }
+}
+
+/// A pasta de cada caso e a sua cópia da chave para a recuperação. Um ficheiro que não se consegue
+/// ler fica de fora.
+///
+/// # Errors
+/// Se não for possível ver a pasta dos casos.
+pub fn recovery_files(folder: &Path) -> Result<Vec<(String, String)>, StorageError> {
+    let entries = match fs::read_dir(folder.join(CASES)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(io_error(error)),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(io_error)?;
+        let mut content = String::new();
+        let read = fs::File::open(entry.path().join(RECOVERY_FILE))
+            .and_then(|file| file.take(MAX_RECOVERY_FILE).read_to_string(&mut content));
+        if let (Ok(_), Ok(name)) = (read, entry.file_name().into_string()) {
+            found.push((name, content));
+        }
+    }
+    Ok(found)
 }
 
 fn home(folder: &Path, case_id: &str) -> PathBuf {
@@ -369,6 +418,7 @@ mod tests {
             number: "FS-2026-0001",
             details: &details,
             members,
+            recovery: "cópia",
         };
         CaseDb::create(folder, KEY, &case, event)
     }
@@ -411,6 +461,28 @@ mod tests {
         assert!(create(folder.path(), &event("2"), &["eva"]).is_err());
         let db = CaseDb::open(folder.path(), CASE, KEY).unwrap();
         assert_eq!(db.members().unwrap(), ["ana", "rui"]);
+    }
+
+    #[test]
+    fn a_recovered_case_has_only_the_members_it_is_given() {
+        let (folder, mut db) = database();
+        let copies = recovery_files(folder.path()).unwrap();
+        assert_eq!(copies, [(CASE.to_owned(), "cópia".to_owned())]);
+        let recover = CaseFileChange::Recover(&["eva", "rui", "rui"]);
+        db.change(&recover, &event("2")).unwrap();
+        let mut members = db.members().unwrap();
+        members.sort();
+        assert_eq!(members, ["eva", "rui"]);
+        // Repete-se sem estragar nada, se a `app.db` não chegar a saber.
+        db.change(&recover, &event("3")).unwrap();
+        let (events, intact) = db.custody().unwrap();
+        assert_eq!((events.len(), intact), (3, Ok(())));
+
+        // Pastas estranhas não impedem de ver as outras.
+        fs::create_dir(folder.path().join(CASES).join("vazia")).unwrap();
+        fs::write(folder.path().join(CASES).join("solto"), "x").unwrap();
+        assert_eq!(recovery_files(folder.path()).unwrap(), copies);
+        assert_eq!(recovery_files(&folder.path().join("nada")), Ok(vec![]));
     }
 
     #[test]

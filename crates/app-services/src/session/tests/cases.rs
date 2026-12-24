@@ -578,7 +578,7 @@ impl App {
     }
 
     /// Muda a `app.db` por fora da aplicação.
-    fn sql(&self, change: &str) {
+    pub(super) fn sql(&self, change: &str) {
         let connection = rusqlite::Connection::open(self.data().join("app.db")).unwrap();
         let change = format!("PRAGMA key = \"x'{DATABASE_KEY}'\"; {change}");
         connection.execute_batch(&change).unwrap();

@@ -58,9 +58,10 @@ pub use session::{
     CheckRecoveryKeyRequest, CreateCaseKeyRequest, CreateCaseKeyResponse, CreateKeyRequest,
     CreateRecoveryKeyResponse, GrantCaseRequest, GrantCaseResponse, IssuePasswordRequest,
     IssuePasswordResponse, OpenCaseRequest, OpenCaseResponse, RECOVERY_CHECK_KEY,
-    RECOVERY_CREATE_KEY, STORAGE_UNLOCK, Secret, StorageUnlockRequest, StorageUnlockResponse,
-    USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK,
-    VAULT_UNLOCK, VaultUnlockRequest, carries_secrets,
+    RECOVERY_CREATE_KEY, RECOVERY_OPEN_CASE, RecoverCaseRequest, STORAGE_UNLOCK, Secret,
+    StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY,
+    USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest,
+    carries_secrets,
 };
 pub use values::{
     DeviceRef, Id, InvalidValue, MessageType, ProtocolVersion, ProviderId, Sha256, Sha256Hex,

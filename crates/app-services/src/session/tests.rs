@@ -9,11 +9,11 @@ use protocol::{
     IssuePasswordRequest, IssuePasswordResponse, JOURNAL_PENDING, JOURNAL_RESUME,
     LastCheckpointRequest, LastCheckpointResponse, OBJECT_COMMIT, OBJECT_VERIFY, OpenCaseRequest,
     OpenCaseResponse, Payload, PendingObject, PendingObjects, PendingRequest, PlanPartRequest,
-    RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, ResumeRequest, STORAGE_UNLOCK, SignCheckpointRequest,
-    SignCheckpointResponse, SignedPosition, StartIngestRequest, StorageUnlockRequest,
-    StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey,
-    VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest, VerifyRequest, from_payload,
-    to_payload,
+    RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, RECOVERY_OPEN_CASE, RecoverCaseRequest, ResumeRequest,
+    STORAGE_UNLOCK, SignCheckpointRequest, SignCheckpointResponse, SignedPosition,
+    StartIngestRequest, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
+    USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK,
+    VaultUnlockRequest, VerifyRequest, from_payload, to_payload,
 };
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -21,13 +21,14 @@ use time::OffsetDateTime;
 use super::*;
 use crate::command::{
     AnchorCheckpointInput, CaseCreated, CaseInput, CheckpointInput, CreateCaseInput, CustodyInput,
-    ImportInput, ImportItemsInput, PrepareImportInput, ReopenCaseInput, RestoreCaseMemberInput,
-    SetCaseMemberInput, StartImportInput, VerifyEvidenceInput,
+    ImportInput, ImportItemsInput, PrepareImportInput, RecoverCaseInput, ReopenCaseInput,
+    RestoreCaseMemberInput, SetCaseMemberInput, StartImportInput, VerifyEvidenceInput,
 };
 
 mod cases;
 mod checkpoints;
 mod imports;
+mod recovery;
 mod verifications;
 
 const PASSWORD: &str = "uma frase bem comprida";
@@ -179,6 +180,39 @@ impl Channel for Mutex<FakeBroker> {
                 } else {
                     refused(ErrorCode::NotAuthenticated)
                 }
+            }
+            RECOVERY_OPEN_CASE => {
+                let request: RecoverCaseRequest = from_payload(payload).unwrap();
+                let recovery = request.recovery_key;
+                if !fake.recovery.contains(&(recovery.public_key, request.code)) {
+                    return refused(ErrorCode::NotAuthenticated);
+                }
+                let own = fake.cases.iter().find(|copy| {
+                    copy.wrapped == request.wrapped_key
+                        && copy.case_id == request.case_id
+                        && copy.recipient == recovery.id
+                });
+                let Some(own) = own else {
+                    return refused(ErrorCode::IntegrityCheckFailed);
+                };
+                let database_key = own.database_key.clone();
+                let mut wrapped_keys = Vec::new();
+                for recipient in request.recipients {
+                    assert!(fake.has_key(&recipient));
+                    let wrapped = String::from(Id::random());
+                    fake.cases.push(FakeCopy {
+                        wrapped: wrapped.clone(),
+                        case_id: request.case_id,
+                        recipient: recipient.id,
+                        database_key: database_key.clone(),
+                    });
+                    wrapped_keys.push(wrapped);
+                }
+                Ok(to_payload(&CreateCaseKeyResponse {
+                    database_key: database_key.into(),
+                    wrapped_keys,
+                })
+                .unwrap())
             }
             CASE_CREATE_KEY => {
                 let request: CreateCaseKeyRequest = from_payload(payload).unwrap();
@@ -727,7 +761,13 @@ fn every_command() -> Vec<Command> {
         Command::SaveCheckpoint(..) => Some(Command::VerifyCustody(case("x"), "x".into())),
         Command::VerifyCustody(..) => Some(void("x", "x", "x")),
         Command::VoidImport(_) => Some(restore_import("x", "x")),
-        Command::RestoreVoidedImport(_) => None,
+        Command::RestoreVoidedImport(_) => Some(Command::ListRecoverableCases),
+        Command::ListRecoverableCases => Some(Command::RecoverCaseAccess(RecoverCaseInput {
+            case_id: "x".to_owned(),
+            code: "x".to_owned().into(),
+            second_member_id: "x".to_owned(),
+        })),
+        Command::RecoverCaseAccess(_) => None,
     };
     let mut commands = vec![Command::GetAppStatus];
     while let Some(next) = after(commands.last().unwrap()) {
@@ -770,7 +810,8 @@ fn each_state_only_runs_its_commands() {
     // set_case_member, close_case, reopen_case, archive_case, reset_user, restore_case_member,
     // select_import_source, prepare_import, start_import, list_evidence, list_import_items,
     // cancel_import, verify_evidence, cancel_verification, create_checkpoint, anchor_checkpoint,
-    // save_checkpoint, verify_custody, void_import, restore_voided_import.
+    // save_checkpoint, verify_custody, void_import, restore_voided_import,
+    // list_recoverable_cases, recover_case_access.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
     assert_eq!(
@@ -814,6 +855,8 @@ fn each_state_only_runs_its_commands() {
             no,
             no,
             no,
+            no,
+            no,
             no
         ]
     );
@@ -822,7 +865,7 @@ fn each_state_only_runs_its_commands() {
         run(locked),
         [
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
         ]
     );
     let no = Some(SessionActive);
@@ -835,7 +878,7 @@ fn each_state_only_runs_its_commands() {
             None, no, no, None, None, None, no, None, None, missing, missing, unknown, None, never,
             never, None, never, never, never, never, never, never, never, missing, never, never,
             never, never, never, never, never, never, never, never, never, never, never, never,
-            never
+            never, never, never
         ]
     );
     let own = Some(VerifierNotAllowed);
@@ -881,6 +924,8 @@ fn each_state_only_runs_its_commands() {
             absent,
             Some(CommandErrorCode::InvalidCheckpoint),
             never,
+            never,
+            never,
             never
         ]
     );
@@ -923,7 +968,9 @@ fn each_state_only_runs_its_commands() {
             absent,
             Some(CommandErrorCode::InvalidCheckpoint),
             absent,
-            absent
+            absent,
+            None,
+            unverified
         ]
     );
     let no = Some(PasswordRequired);
@@ -931,7 +978,7 @@ fn each_state_only_runs_its_commands() {
         run(temporary),
         [
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
         ]
     );
 }

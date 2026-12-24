@@ -23,12 +23,13 @@ const retry = (seconds: number | null) => {
     : `Tente de novo dentro de ${String(Math.ceil(seconds / 60))} minutos.`;
 };
 
-const keyUnavailable =
-  "O sistema operativo não entregou a chave da base de dados. Nada foi apagado. Confirme que entrou no computador com o utilizador habitual, feche a aplicação e volte a abri-la. Se continuar, contacte o suporte e não apague a pasta de dados.";
+/** A `app.db` só abre onde foi criada: numa máquina nova só servem os casos. */
+const fromElsewhere =
+  "Se copiou a pasta de dados de outro computador, aqui só se aproveita a pasta «cases»: peça apoio para começar uma instalação nova com ela, e recupere os casos com a chave de recuperação.";
+const keyUnavailable = `O sistema operativo não entregou a chave da base de dados. Nada foi apagado. Confirme que entrou no computador com o utilizador habitual, feche a aplicação e volte a abri-la. Se continuar, contacte o suporte e não apague a pasta de dados. ${fromElsewhere}`;
 const inUse =
   "A aplicação já está aberta neste computador. Use a janela que já está aberta ou feche-a; esta continua sozinha.";
-const unreadable =
-  "A base de dados está danificada ou pertence a outra instalação. Nada foi apagado. Contacte o suporte e não apague a pasta de dados.";
+const unreadable = `A base de dados está danificada ou pertence a outra instalação. Nada foi apagado. Contacte o suporte e não apague a pasta de dados. ${fromElsewhere}`;
 const newer =
   "A base de dados foi usada por uma versão mais recente da aplicação. Instale essa versão para continuar.";
 const storageUnavailable =
@@ -181,6 +182,7 @@ const custodyActions = new Map([
   ["CASE_CLOSED", "Caso fechado"],
   ["CASE_REOPENED", "Caso reaberto"],
   ["CASE_ARCHIVED", "Caso arquivado"],
+  ["CASE_RECOVERED", "Caso recuperado com a chave de recuperação"],
   ["IMPORT_CONFIRMED", "Importação confirmada por quem a fez"],
   ["IMPORT_STARTED", "Importação iniciada"],
   ["IMPORT_CANCEL_REQUESTED", "Pedido para cancelar a importação"],
@@ -381,6 +383,16 @@ export const messages = {
     refresh: "Atualizar casos",
     unreadable: "Não foi possível abrir este caso",
     create: "Criar caso",
+    findRecoverable: "Procurar casos para recuperar",
+    recover: "Recuperar caso",
+    recoverIntro:
+      "Para um caso que já ninguém consegue abrir neste computador. Precisa do código que estava em papel quando o caso foi criado. Os membros que não têm conta aqui deixam de constar.",
+    recoverFolder: (folder: string) =>
+      `Se o caso vem de outro computador: feche a aplicação nos dois, copie a pasta do caso, que está dentro de «cases», para dentro de «cases» em ${folder}, e volte a abrir a aplicação. Não copie mais nada, e deixe de usar o caso no outro computador.`,
+    noneRecoverable: "Não há aqui nenhum caso por recuperar.",
+    chooseCase: "Escolha o caso",
+    caseToRecover: "Caso",
+    caseToRecoverHint: "Se houver dois com o mesmo número, tente um de cada vez.",
     needsVerifiedKey:
       "Para criar um caso, outra pessoa tem primeiro de verificar a sua chave.",
     noCandidates:
