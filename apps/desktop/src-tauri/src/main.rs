@@ -426,7 +426,9 @@ mod tests {
                 "allow-save-checkpoint",
                 "allow-verify-custody",
                 "allow-void-import",
-                "allow-restore-voided-import"
+                "allow-restore-voided-import",
+                "allow-list-recoverable-cases",
+                "allow-recover-case-access"
             ]
         );
         assert_eq!(capability.windows, ["main"]);
