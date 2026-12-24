@@ -88,7 +88,7 @@ impl App {
     }
 
     /// Abre a base de um caso como quem tem a chave, por fora da aplicação.
-    fn tamper(&self, case_id: &str, change: &str) {
+    pub(super) fn tamper(&self, case_id: &str, change: &str) {
         let key = lock(&self.broker).cases[0].database_key.clone();
         let path = self.data().join("cases").join(case_id).join("case.db");
         let connection = rusqlite::Connection::open(path).unwrap();

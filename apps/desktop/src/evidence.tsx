@@ -433,9 +433,11 @@ export function EvidenceList(props: {
               {text.more(item.total - item.items.length)}
             </button>
           )}
-          {/* Sem nada selado não há o que anular. */}
+          {/* Sem nada selado não há o que anular. Uma interrompida que ainda não se conciliou é
+              recusada: só se oferece depois. */}
           {props.voiding &&
             !isRunning(item) &&
+            (item.status !== "INTERRUPTED" || props.unresolved !== null) &&
             (item.acquired > 0 || item.voided) && (
               <VoidForm {...props.voiding} item={item} />
             )}

@@ -108,6 +108,8 @@ const errors: Record<
     "Não há aqui evidência selada para verificar. Volte a abrir o caso e tente de novo.",
   CUSTODY_REGRESSED:
     "Não se assinou: a custódia já não tem o último ponto que este computador assinou. Pode ter sido reposta uma cópia antiga do caso. Compare-a com um ponto de controlo guardado fora daqui.",
+  CUSTODY_BROKEN:
+    "Não se assinou: a cadeia de custódia foi alterada, e um ponto de controlo dela nunca iria conferir. Veja o aviso na cadeia de custódia e peça apoio.",
   CHECKPOINTS_DAMAGED:
     "Não se assinou: o registo do que este computador já assinou neste caso está danificado.",
   INVALID_LOCATION: "Escreva onde o guardou, até 500 caracteres.",
@@ -441,7 +443,7 @@ export const messages = {
       REGRESSED:
         "Esta custódia já não tem o último ponto que este computador assinou: perdeu eventos, ou tem outros no lugar deles. Pode ter sido reposta uma cópia antiga do caso. Compare-a com um ponto de controlo guardado fora daqui.",
       DAMAGED:
-        "O registo do que este computador já assinou neste caso está danificado. Compare a custódia com um ponto de controlo guardado fora daqui.",
+        "O registo do que este computador já assinou neste caso está danificado ou incompleto. Compare a custódia com um ponto de controlo guardado fora daqui.",
       UNKNOWN:
         "Não se conseguiu confirmar se a custódia ainda tem o último ponto assinado. Volte a abrir o caso.",
     },
@@ -463,6 +465,9 @@ export const messages = {
       "Por exemplo, o cofre, o processo em papel ou a pen, e com quem. Não se consegue confirmar: fica registado que o declarou.",
     sign: "Assinar um ponto de controlo agora",
     compare: "Comparar com um ponto de controlo guardado",
+    unknownSigner:
+      "Atenção: este ficheiro foi assinado com uma chave que o caso não conhece. Pode ter sido feito por outra pessoa, ou o caso ter sido reposto de uma cópia antiga: confirme de onde veio antes de tirar conclusões.",
+    earlier: "Mostrar pontos de controlo anteriores",
     compared: {
       MATCHES: (seq: number, total: number) =>
         `Confere: a custódia é a mesma até ao evento ${String(seq)}.${total > seq ? " O ponto de controlo não cobre os que vieram depois." : ""}`,
@@ -603,7 +608,7 @@ export const messages = {
     title: (source: string, at: string) => `${source}, ${dateTime.format(new Date(at))}`,
     operator: "Importado por",
     voided: (mark: VoidView) =>
-      `Importação anulada em ${dateTime.format(new Date(mark.at))}, por ${mark.by}: ${mark.reason}. O conteúdo não se abre nem sai em relatórios ou pacotes de evidência. Nada foi apagado.`,
+      `Importação anulada em ${dateTime.format(new Date(mark.at))}, por ${mark.by}. O conteúdo não se abre nem sai em relatórios ou pacotes de evidência. Nada foi apagado. Motivo: ${mark.reason}`,
     voidImport: "Anular a importação",
     voidImportHint:
       "Para uma importação feita por engano. O conteúdo deixa de se poder abrir na aplicação, mas nada é apagado, e pode desfazer a anulação.",

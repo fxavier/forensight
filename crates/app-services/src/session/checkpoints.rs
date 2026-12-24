@@ -11,6 +11,7 @@ use std::{
 
 use domain_cases::location;
 use domain_custody::{Chain, Checkpoint, CheckpointVersion, Comparison, Link};
+use platform_durability::sync_parent;
 use protocol::{
     CHECKPOINT_LAST, CHECKPOINT_SIGN, ErrorCode, LastCheckpointRequest, LastCheckpointResponse,
     Sha256, SignCheckpointRequest, SignCheckpointResponse, SignedPosition,
@@ -35,7 +36,7 @@ use crate::{
     keys::ask,
 };
 
-/// Checkpoints que o caso mostra. O último ancorado vem sempre.
+/// Checkpoints que o caso mostra, além dos que ainda se podem declarar.
 const SHOWN: u32 = 5;
 /// Um checkpoint tem poucas centenas de bytes: um ficheiro maior é outra coisa.
 const MAX_FILE: u64 = 64 * 1024;
@@ -60,15 +61,21 @@ impl Core {
     }
 
     fn sign(&self, file: &mut CaseDb, case_id: &str) -> Result<(), CommandError> {
+        // ponytail: lê a cadeia inteira por assinatura, como `list_custody` por página.
+        let (mut events, intact) = file.custody().map_err(change_error)?;
         // Uma custódia que perdeu o que já se tinha assinado não se assina por cima, mesmo que
         // entretanto tenha crescido: era apagar o rasto.
         if let Some(last) = self.last_signed(case_id)?
-            && file.event_hash(last.seq).map_err(change_error)?.as_deref()
-                != Some(last.event_hash.as_str())
+            && !holds(&events, last.seq, last.event_hash.as_str())
         {
             return Err(CommandErrorCode::CustodyRegressed.into());
         }
-        let (seq, event_hash) = file.custody_head().map_err(change_error)?;
+        // Um checkpoint de uma cadeia partida nunca mais conferia, e parecia proteger.
+        if intact.is_err() {
+            return Err(CommandErrorCode::CustodyBroken.into());
+        }
+        let head = events.pop().ok_or(CommandErrorCode::CustodyBroken)?;
+        let (seq, event_hash) = (head.seq, head.event_hash);
         let request = SignCheckpointRequest {
             case_id: parse_id(case_id)?,
             seq,
@@ -183,6 +190,10 @@ impl Core {
             result,
             seq: checkpoint.seq,
             total: count(events.len()),
+            known_signer: case
+                .file
+                .knows_signer(&checkpoint.public_key)
+                .map_err(change_error)?,
         })
     }
 
@@ -205,9 +216,14 @@ impl Core {
             .first()
             .and_then(|event| event.payload.get("occurredAt"))
             .and_then(Value::as_str);
+        // O registo do broker guarda-se antes do do caso: só fica para trás se lho tirarem.
+        let newest = checkpoints.first().map_or(0, |item| item.seq);
         let signed = match self.last_signed(case_id) {
             Ok(Some(last)) if !holds(events, last.seq, last.event_hash.as_str()) => {
                 SignedStanding::Regressed
+            }
+            Ok(last) if last.as_ref().map_or(0, |last| last.seq) < newest => {
+                SignedStanding::Damaged
             }
             Ok(_) => SignedStanding::Consistent,
             Err(error) if error.code == CommandErrorCode::CheckpointsDamaged => {
@@ -262,11 +278,11 @@ fn checkpoint_error(error: RequestError) -> CommandError {
 pub(super) fn read(path: &Path) -> Result<Checkpoint, CommandError> {
     let invalid = CommandErrorCode::InvalidCheckpoint;
     let mut content = Vec::new();
-    let file = File::open(path).map_err(|_| invalid)?;
-    // Um dispositivo ou um canal podiam nunca acabar.
-    if !file.metadata().is_ok_and(|metadata| metadata.is_file()) {
+    // Um dispositivo ou um canal podiam nunca acabar, e um canal nem sequer abrir.
+    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
         return Err(invalid.into());
     }
+    let file = File::open(path).map_err(|_| invalid)?;
     file.take(MAX_FILE)
         .read_to_end(&mut content)
         .map_err(|_| invalid)?;
@@ -289,6 +305,8 @@ pub(super) fn save(
     let written = File::create_new(&path).and_then(|mut file| {
         file.write_all(content.as_bytes())
             .and_then(|()| file.sync_all())
+            // Podem tirar a pen a seguir.
+            .and_then(|()| sync_parent(&path))
             .inspect_err(|_| {
                 // Foi criado aqui e ficou incompleto.
                 let _ = std::fs::remove_file(&path);

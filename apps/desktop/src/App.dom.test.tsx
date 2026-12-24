@@ -989,7 +989,8 @@ it("lets only the manager void an import, with a reason, and undo it", async () 
     input: { caseId: "c1", sessionId: "i1", reason: "Pasta errada" },
   });
   const text = document.body.textContent;
-  expect(text).toContain("por rui (rui): Pasta errada");
+  expect(text).toContain("por rui (rui)");
+  expect(text).toContain("Motivo: Pasta errada");
   // O resultado original continua à vista.
   expect(text).toContain("Completa");
 
@@ -999,6 +1000,18 @@ it("lets only the manager void an import, with a reason, and undo it", async () 
     input: { caseId: "c1", sessionId: "i1" },
   });
   expect(document.body.textContent).not.toContain("Importação anulada em");
+
+  // O que o backend ainda recusaria não se oferece: a correr, ou interrompida e por conciliar.
+  imports = [{ ...imported("RUNNING"), acquired: 1 }];
+  await openCase("LAB_MANAGER");
+  expect(document.body.textContent).not.toContain("Anular a importação");
+  imports = [{ ...imported("INTERRUPTED"), acquired: 1 }];
+  unresolved = null;
+  await openCase("LAB_MANAGER");
+  expect(document.body.textContent).not.toContain("Anular a importação");
+  unresolved = 0;
+  await openCase("LAB_MANAGER");
+  expect(document.body.textContent).toContain("Anular a importação");
 });
 
 it("lets go of a choice and does nothing when none is made", async () => {
@@ -1133,13 +1146,14 @@ it("warns when the custody is not the one that was signed", async () => {
   // Quem revê compara, mas não assina nem declara.
   expect(document.body.textContent).not.toContain("Assinar um ponto");
   const compare = "Comparar com um ponto de controlo guardado";
-  comparison = { result: "TRUNCATED", seq: 5, total: 1 };
+  comparison = { result: "TRUNCATED", seq: 5, total: 1, knownSigner: false };
   await press(compare);
   expect(alerts()[1]).toContain("cobre 5 eventos e a custódia só tem 1");
-  comparison = { result: "DIFFERENT", seq: 5, total: 9 };
+  expect(alerts()[2]).toContain("uma chave que o caso não conhece");
+  comparison = { result: "DIFFERENT", seq: 5, total: 9, knownSigner: true };
   await press(compare);
   expect(alerts()[1]).toContain("Foi alterada ou substituída");
-  comparison = { result: "MATCHES", seq: 5, total: 9 };
+  comparison = { result: "MATCHES", seq: 5, total: 9, knownSigner: true };
   await press(compare);
   expect(alerts()).toHaveLength(1);
   expect(document.body.textContent).toContain("não cobre os que vieram depois");

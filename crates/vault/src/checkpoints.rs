@@ -31,7 +31,9 @@ impl Vault {
         let mut last = None;
         for entry in entries {
             let name = entry?.file_name();
-            last = last.max(name.to_str().and_then(|name| name.parse::<i64>().ok()));
+            let seq = name.to_str().and_then(|name| name.parse::<i64>().ok());
+            // `+7` e `007` não são nomes que se tenham escrito aqui.
+            last = last.max(seq.filter(|seq| *seq.to_string() == *name));
         }
         let Some(seq) = last else {
             return Ok(None);

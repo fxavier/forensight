@@ -1,7 +1,7 @@
 use protocol::{INGEST_FINISHED, IngestFinished};
 
 use super::*;
-use crate::command::{AnchoringView, ComparisonResult, SignedStanding};
+use crate::command::{AnchoringView, ComparisonResult, CustodyComparison, SignedStanding};
 
 fn anchor(case_id: &str, checkpoint_id: &str, location: &str) -> Command {
     Command::AnchorCheckpoint(AnchorCheckpointInput {
@@ -35,9 +35,13 @@ impl App {
     }
 
     fn compare(&self, case_id: &str, file: &Path) -> Result<ComparisonResult, CommandErrorCode> {
+        self.compared(case_id, file).map(|compared| compared.result)
+    }
+
+    fn compared(&self, case_id: &str, file: &Path) -> Result<CustodyComparison, CommandErrorCode> {
         let command = Command::VerifyCustody(case(case_id), file.to_owned());
         match self.core.dispatch(command) {
-            Ok(Reply::CustodyComparison(comparison)) => Ok(comparison.result),
+            Ok(Reply::CustodyComparison(comparison)) => Ok(comparison),
             Ok(other) => panic!("unexpected {other:?}"),
             Err(error) => Err(error.code),
         }
@@ -189,6 +193,91 @@ fn a_restored_old_copy_of_the_case_is_noticed() {
     let after = app.anchoring(&id);
     assert_eq!(after.signed, SignedStanding::Regressed);
     assert_eq!(after.checkpoints, vec![]);
+}
+
+/// Quem tem a pen, mas não a máquina, pode assinar o que quiser com uma chave sua.
+#[test]
+fn a_checkpoint_signed_by_a_stranger_is_told_apart() {
+    let (app, id) = App::with_case();
+    app.core.dispatch(create(&id)).unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let own = app.anchoring(&id).checkpoints.remove(0);
+    let own = app.save(&id, &own.id, outside.path());
+    assert!(app.compared(&id, &own).unwrap().known_signer);
+
+    let forged = Checkpoint::sign(&[99; 32], &id, 5000, &format!("sha256:{}", "0".repeat(64)));
+    let file = outside.path().join("falso.json");
+    fs::write(&file, serde_json::to_vec(&forged).unwrap()).unwrap();
+    let compared = app.compared(&id, &file).unwrap();
+    assert_eq!(compared.result, ComparisonResult::Truncated);
+    assert!(!compared.known_signer);
+}
+
+#[test]
+fn a_broken_custody_is_never_signed() {
+    let (app, id) = App::with_case();
+    app.tamper(
+        &id,
+        "DROP TRIGGER custody_event_no_update;
+         UPDATE custody_event SET payload_jcs = replace(payload_jcs, 'Interno', 'Externo');",
+    );
+    assert!(app.custody(&id).unwrap().broken.is_some());
+    assert_eq!(app.code(create(&id)), Some(CommandErrorCode::CustodyBroken));
+    // Nem por si, ao fechar; e o trabalho não para por isso.
+    assert_eq!(app.close(&id), None);
+    assert_eq!(app.anchoring(&id).checkpoints, vec![]);
+}
+
+#[test]
+fn a_lost_record_of_the_broker_is_noticed_and_a_new_signature_heals_it() {
+    let (app, id) = App::with_case();
+    app.core.dispatch(create(&id)).unwrap();
+    lock(&app.broker).signed.clear();
+    assert_eq!(app.anchoring(&id).signed, SignedStanding::Damaged);
+    assert_eq!(app.close(&id), None);
+    assert_eq!(app.anchoring(&id).signed, SignedStanding::Consistent);
+}
+
+/// Entre guardar um e declará-lo podem assinar-se muitos outros.
+#[test]
+fn every_checkpoint_after_the_last_anchor_can_still_be_declared() {
+    let (app, id) = App::with_case();
+    app.core.dispatch(create(&id)).unwrap();
+    let first = app.anchoring(&id).checkpoints.remove(0);
+    for _ in 0..4 {
+        assert_eq!(app.close(&id), None);
+        app.core.dispatch(Command::ArchiveCase(case(&id))).unwrap();
+        app.core.dispatch(reopen(&id, "x")).unwrap();
+    }
+    assert_eq!(app.signed(&id).len(), 9);
+    assert_eq!(app.code(anchor(&id, &first.id, "Cofre")), None);
+    assert_eq!(app.signed(&id).len(), 9);
+    let newest = app.anchoring(&id).checkpoints.remove(0);
+    assert_eq!(app.code(anchor(&id, &newest.id, "Cofre")), None);
+    assert_eq!(app.signed(&id).len(), 5);
+}
+
+/// O que está na base não chega: um ancorado que a custódia já não tem não cobre nada, e um cuja
+/// assinatura foi mexida não sai para uma pen.
+#[test]
+fn a_checkpoint_changed_in_the_database_protects_nothing() {
+    let (app, id) = App::with_case();
+    app.core.dispatch(create(&id)).unwrap();
+    let checkpoint = app.anchoring(&id).checkpoints.remove(0);
+    assert_eq!(app.code(anchor(&id, &checkpoint.id, "Cofre")), None);
+    assert_eq!(app.anchoring(&id).unanchored, 1);
+    let other = format!("sha256:{}", "0".repeat(64));
+    app.tamper(
+        &id,
+        &format!(
+            "DROP TRIGGER checkpoint_no_update; UPDATE checkpoint SET event_hash = '{other}';"
+        ),
+    );
+    assert_eq!(app.anchoring(&id).unanchored, 2);
+    let outside = tempfile::tempdir().unwrap();
+    let refused = app.code(save(&id, &checkpoint.id, outside.path()));
+    assert_eq!(refused, Some(CommandErrorCode::CaseUnreadable));
+    assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
 }
 
 #[test]
