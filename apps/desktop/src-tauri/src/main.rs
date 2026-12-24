@@ -424,7 +424,9 @@ mod tests {
                 "allow-create-checkpoint",
                 "allow-anchor-checkpoint",
                 "allow-save-checkpoint",
-                "allow-verify-custody"
+                "allow-verify-custody",
+                "allow-void-import",
+                "allow-restore-voided-import"
             ]
         );
         assert_eq!(capability.windows, ["main"]);

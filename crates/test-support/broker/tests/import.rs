@@ -832,10 +832,12 @@ fn a_kill_at_any_step_never_gives_a_false_success() {
 
             let import = lab.evidence().remove(0);
             let sealed = usize::try_from(import.acquired).unwrap();
-            let expected = if sealed == 0 {
-                ImportStatus::Failed
-            } else {
-                ImportStatus::Partial
+            // O sinal demora, sobretudo em Windows: podem ter acabado todos antes de ele chegar.
+            let finished = import.status == ImportStatus::Completed;
+            let expected = match sealed {
+                0 => ImportStatus::Failed,
+                3 if finished => ImportStatus::Completed,
+                _ => ImportStatus::Partial,
             };
             assert_eq!(import.status, expected, "{at}");
             for item in &import.items {
@@ -869,7 +871,12 @@ fn a_kill_at_any_step_never_gives_a_false_success() {
             );
             assert!(files(&lab.case_folder().join("journal")).is_empty(), "{at}");
             let actions = lab.actions();
-            assert_eq!(actions.last().unwrap(), "IMPORT_RECONCILED", "{at}");
+            let last = if finished {
+                "IMPORT_FINISHED"
+            } else {
+                "IMPORT_RECONCILED"
+            };
+            assert_eq!(actions.last().unwrap(), last, "{at}");
             assert_eq!(lab.settle(), Some(0), "{at}");
             assert_eq!(lab.actions(), actions, "{at}");
         }
