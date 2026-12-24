@@ -333,10 +333,6 @@ impl Staged {
             step("WRITTEN");
             Ok(written)
         });
-        let finished = finished.and_then(|written| {
-            record(&paths.journal, State::Hashed)?;
-            Ok(written)
-        });
         let written = match finished {
             Ok(written) => written,
             Err(error) => {
@@ -344,6 +340,14 @@ impl Staged {
                 return Err(error);
             }
         };
+        if let Err(error) = record(&paths.journal, State::Hashed) {
+            // A linha pode ter chegado ao disco. Primeiro o journal: ao contrário, ele daria por
+            // completo um objeto já apagado. Se não sair, fica tudo, e o objeto aproveita-se.
+            close(&paths.journal)?;
+            sync_parent(&paths.journal)?;
+            remove(&paths.staging)?;
+            return Err(error);
+        }
         step("HASHED");
         paths.move_to_objects()?;
         step("PLACED");
@@ -661,6 +665,32 @@ mod tests {
         fs::write(&case.paths.journal, text).unwrap();
         let (entries, unreadable) = case.vault.open_entries(case.entry.case_id).unwrap();
         assert_eq!((entries.len(), unreadable), (0, 1));
+    }
+
+    /// O journal nunca pode dar por completo um objeto cujos bytes se apagaram.
+    #[cfg(unix)]
+    #[test]
+    fn a_step_that_cannot_be_recorded_never_leaves_a_journal_without_its_object() {
+        use std::os::unix::fs::PermissionsExt;
+        let allow = |path: &Path, mode| {
+            fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let case = fixture();
+        let staged = case.staged();
+        allow(&case.paths.journal, 0o400);
+        assert!(staged.seal(&KEY, &mut |_| {}).is_err());
+        assert!(!case.paths.journal.exists() && !case.paths.staging.exists());
+
+        // Nem o journal se consegue apagar.
+        let case = fixture();
+        let staged = case.staged();
+        let folder = case.paths.journal.parent().unwrap();
+        allow(&case.paths.journal, 0o400);
+        allow(folder, 0o500);
+        let sealed = staged.seal(&KEY, &mut |_| {});
+        allow(folder, 0o700);
+        assert!(sealed.is_err());
+        assert!(case.paths.journal.exists() && case.paths.staging.exists());
     }
 
     #[test]

@@ -787,7 +787,7 @@ fn a_file_that_does_not_fit_leaves_the_earlier_evidence_intact() {
 
 /// SEAL-002, com um disco mesmo cheio: `TMPDIR` tem de estar num volume pequeno, só para isto.
 #[test]
-#[ignore = "enche o disco onde está a pasta temporária"]
+#[ignore = "enche o disco da pasta temporária; no macOS, usar um volume HFS+ e não APFS"]
 fn a_full_disk_leaves_the_earlier_evidence_intact() {
     let lab = Lab::new();
     let first = lab.source("1", b"antes");
