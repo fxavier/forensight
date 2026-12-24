@@ -224,6 +224,22 @@ impl Vault {
         verify(&path, object_id, vault_key, read)
     }
 
+    /// Como [`Vault::verify`], mas entrega o conteúdo a `sink`, em segmentos já autenticados. Só
+    /// está completo se devolver sem erro.
+    ///
+    /// # Errors
+    /// Os mesmos.
+    pub fn read(
+        &self,
+        case_id: Id,
+        object_id: Id,
+        vault_key: &[u8; 32],
+        sink: impl FnMut(&[u8]) -> Result<(), VaultError>,
+    ) -> Result<Digest, VaultError> {
+        let path = object_path(&self.case(case_id), object_id);
+        read_object(File::open(path)?, vault_key, object_id, sink)
+    }
+
     /// Fecha o journal de um objeto cujo resultado já está na `case.db`. Pode repetir-se.
     /// Não toca nos bytes, mesmo que estejam incompletos.
     ///

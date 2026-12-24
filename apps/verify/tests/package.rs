@@ -1,5 +1,7 @@
 //! EXPORT-002: um pacote válido é aceite, e nenhuma variante o é.
 
+#![forbid(unsafe_code)]
+
 use std::{
     io::{Cursor, Write as _},
     process::{Command, Stdio},
@@ -239,6 +241,7 @@ fn a_valid_package_is_accepted_and_described() {
         withheld: 1,
         excluded: 1,
         sealed: false,
+        manifest_sha256: sha256(&files[0].1),
         public_key: checkpoint.public_key.clone(),
         checkpoint: None,
     };
@@ -339,7 +342,7 @@ fn each_link_from_the_signature_to_the_content_is_checked() {
     assert!(matches!(refusal(&files), Refusal::ReportCustody));
     // Sem o último evento.
     let end = custody.trim_end().rfind('\n').unwrap();
-    files[2].1 = custody[..=end].as_bytes().to_vec();
+    files[2].1 = custody.as_bytes()[..=end].to_vec();
     assert!(matches!(refusal(&files), Refusal::NotCovered));
 
     // Assinado por quem o fez, mas a dizer coisas que não batem certo.
@@ -388,12 +391,15 @@ fn a_checkpoint_from_elsewhere_tells_a_forged_history() {
     for given in [
         other(2, CASE, GENESIS),
         other(3, CASE, &kept.event_hash),
-        other(9, CASE, &kept.event_hash),
         other(2, "outro", &kept.event_hash),
         unsigned,
     ] {
         assert!(matches!(with(&good, &given), Err(Refusal::Checkpoint)));
     }
+    // O que se assinou depois de exportar não é sinal de nada.
+    let later = other(6, CASE, &kept.event_hash);
+    let refused = with(&good, &later);
+    assert!(matches!(refused, Err(Refusal::LaterCheckpoint)));
 }
 
 /// Alterações ao acaso, sempre as mesmas: nunca aceita nem rebenta. `FUZZ_PACKAGES` faz mais.
@@ -466,6 +472,8 @@ fn the_program_explains_itself_in_portuguese() {
     let (writer, code) = PackageWriter::sealed(Cursor::default()).unwrap();
     std::fs::write(path("cifrado.fsp"), write(writer, &files)).unwrap();
     std::fs::write(path("checkpoint.json"), &files[1].1).unwrap();
+    let later = Checkpoint::sign(&SEED, CASE, 9, GENESIS).to_file().unwrap();
+    std::fs::write(path("depois.json"), later).unwrap();
 
     let run = |arguments: &[&str], input: &str| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_forensight-verify"))
@@ -493,6 +501,10 @@ fn the_program_explains_itself_in_portuguese() {
     let (status, said) = run(&["bom.zip", "--checkpoint", "checkpoint.json"], "");
     assert_eq!(status, Some(0), "{said}");
     assert!(said.contains("até ao evento 5"), "{said}");
+
+    let (status, said) = run(&["bom.zip", "--checkpoint", "depois.json"], "");
+    assert_eq!(status, Some(2), "{said}");
+    assert!(!said.contains("REJEITADO"), "{said}");
 
     let (status, said) = run(&["mau.zip", "--extrair", "saida"], "");
     assert_eq!(status, Some(1), "{said}");

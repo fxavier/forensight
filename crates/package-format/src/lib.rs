@@ -65,11 +65,42 @@ Como verificar
   Não precisa de rede, nem de instalar nada, nem de ser administrador.
 
 O que a verificação prova
-  Que nada mudou desde que o pacote foi assinado. Não prova quem o assinou:
-  confirme por outra via, com quem o exportou, a chave que o programa mostra, ou
-  compare com um ponto de controlo guardado antes:
+  Que nada mudou desde que o pacote foi assinado. Não prova quem o assinou: peça
+  a quem o exportou, por outra via, o SHA-256 do manifesto, e confirme que é igual
+  ao que o programa mostra. Se já tinha um ponto de controlo do caso, de antes da
+  exportação, pode também compará-lo:
 
     forensight-verify pacote.zip --checkpoint checkpoint.json
 
   Não prova que os ficheiros não tinham sido alterados antes de serem importados.
 ";
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, path::Path};
+
+    use schemars::{JsonSchema, schema_for};
+
+    use super::{Manifest, Report};
+
+    fn check<T: JsonSchema>(name: &str) {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../contracts")
+            .join(format!("{name}.schema.json"));
+        let generated = serde_json::to_string_pretty(&schema_for!(T)).unwrap() + "\n";
+        if std::env::var_os("UPDATE_CONTRACTS").is_some() {
+            fs::write(&path, &generated).unwrap();
+        }
+        assert!(
+            fs::read_to_string(&path).unwrap() == generated,
+            "{name}.schema.json is out of date; run UPDATE_CONTRACTS=1 cargo test -p package-format"
+        );
+    }
+
+    /// Para quem quiser ler um pacote sem o `forensight-verify`.
+    #[test]
+    fn schemas_match_the_rust_types() {
+        check::<Manifest>("package-manifest");
+        check::<Report>("report");
+    }
+}

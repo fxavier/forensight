@@ -118,9 +118,11 @@ fn run(arguments: &Arguments) -> Result<ExitCode, String> {
             print(&verified);
             Ok(ExitCode::SUCCESS)
         }
-        Err(refusal @ (Refusal::Extract(_) | Refusal::Read(ReadError::Io(_)))) => {
-            Err(refusal.to_string())
-        }
+        Err(
+            refusal @ (Refusal::Extract(_)
+            | Refusal::LaterCheckpoint
+            | Refusal::Read(ReadError::Io(_))),
+        ) => Err(refusal.to_string()),
         Err(refusal) => {
             println!("REJEITADO\n{}", clean(&refusal.to_string()));
             Ok(ExitCode::from(1))
@@ -159,6 +161,7 @@ fn print(found: &Verified) {
         found.events, found.withheld
     );
     println!("Importações que ficaram de fora: {}", found.excluded);
+    println!("SHA-256 do manifesto: {}", found.manifest_sha256);
     println!("Chave que assinou: {}", found.public_key);
     match found.checkpoint {
         Some((seq, true)) => println!(
@@ -168,7 +171,7 @@ fn print(found: &Verified) {
             "\nA cadeia de custódia contém o ponto de controlo indicado, até ao evento {seq}, mas ele foi assinado com outra chave. É o que acontece se o caso mudou de computador. Confirme com quem exportou."
         ),
         None => println!(
-            "\nATENÇÃO: isto não prova quem assinou. Confirme a chave com quem exportou, por outra via, ou use --checkpoint."
+            "\nATENÇÃO: isto não prova quem assinou. Peça a quem exportou, por outra via, o SHA-256 do manifesto, e confirme que é igual a este."
         ),
     }
 }

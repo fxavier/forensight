@@ -26,7 +26,7 @@ function Facts({ facts }: { facts: [string, string][] }) {
   );
 }
 
-function Progress({ activity }: { activity: Activity }) {
+export function Progress({ activity }: { activity: Activity }) {
   const { name, running } = text.activities[activity.kind];
   return (
     <p>

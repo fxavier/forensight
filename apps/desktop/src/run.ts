@@ -98,6 +98,7 @@ export interface Commands {
   preview_export: [PreviewExportInput, ExportPreview];
   /** `null` se a pessoa fechar o diálogo sem escolher. */
   export_package: [ExportPackageInput, Exported | null];
+  cancel_export: [CaseInput, null];
 }
 
 /**

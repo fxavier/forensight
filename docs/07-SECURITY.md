@@ -60,7 +60,7 @@ Case actions also require case membership. Commands for later releases are added
 | `get_case`, `list_evidence`, `list_import_items`, `get_evidence`, `verify_evidence`, `cancel_verification`, `list_custody`, `verify_custody` | ✓ | ✓ | ✓ | ✓ | – |
 | `create_checkpoint`, `anchor_checkpoint`, `save_checkpoint` | ✓ | ✓ | ✓ | – | – |
 | `preview_export`, `export_package` (`REPORT`) | ✓ | ✓ | ✓ | – | – |
-| `preview_export`, `export_package` (`EVIDENCE_PACKAGE`) | – | ✓ | ✓ | – | – |
+| `preview_export`, `export_package` (`EVIDENCE_PACKAGE`), `cancel_export` | – | ✓ | ✓ | – | – |
 | `list_users`, `verify_user_key`, `get_recovery_key` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `create_user`, `reset_user`, `disable_user`, `set_user_role` | – | – | – | – | ✓ |
 | `create_recovery_key`, `test_recovery_key`, `list_recoverable_cases`, `recover_case_access` | – | – | ✓ | – | – |
@@ -122,7 +122,8 @@ Neither vault nor disk encryption protects data while a session is unlocked on a
 - After a custody lost what was signed, for instance because an old copy was restored, that case is never signed again. In 0.1 there is no way to accept the loss: the warning stays, and the checkpoints kept outside are the proof.
 - `verify_custody` compares the case with a checkpoint file chosen in a native dialog. The signature only shows that the file was not changed since it was signed, by whatever key it carries; the result says when the case has no checkpoint of that key, because anyone can then have made the file. It tells a shorter custody from one with other events in the place of those covered.
 - Anchoring never blocks work. The case always shows how many events are unanchored and since when, and reports state it. The system cannot verify that the copy exists, so reports say that the user *declared* it.
-- An export is recorded in custody after the file is written, with its SHA-256, and a checkpoint covers it. The report is in clear and holds the names of the people in the custody; the screen says so before it leaves.
+- An evidence package is recorded before it leaves, with the hash of its manifest, and the signature of that event goes inside it. By default it is encrypted with a code that is shown once and kept nowhere; in clear only if the user confirms it. The broker writes it, because only it decrypts objects, to the folder of the native dialog, and deletes it if it does not reach the end. The code does not survive the screen being locked: a lost code means another export.
+- A report is recorded in custody after the file is written, with its SHA-256, and a checkpoint covers it. The report is in clear and holds the names of the people in the custody; the screen says so before it leaves.
 - Optional RFC 3161 timestamp through a request file carried to a connected machine.
 - Assurance statement for reports and marketing: *"tampering is detectable up to the last external checkpoint"*.
 - Checkpoint signatures prove which installation signed. They do not stop the owner of the machine from rewriting later events.

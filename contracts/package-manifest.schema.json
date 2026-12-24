@@ -1,0 +1,59 @@
+{
+  "$id": "forensight/package-manifest/1.0",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Package manifest",
+  "description": "Os campos estão por ordem alfabética, como no relatório: assim a forma escrita é a canónica.",
+  "type": "object",
+  "properties": {
+    "caseId": {
+      "type": "string"
+    },
+    "files": {
+      "description": "Pela ordem em que estão no pacote: o relatório, as instruções e os objetos.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PackagedFile"
+      }
+    },
+    "manifestVersion": {
+      "$ref": "#/$defs/ManifestVersion"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "caseId",
+    "files",
+    "manifestVersion"
+  ],
+  "$defs": {
+    "ManifestVersion": {
+      "type": "string",
+      "enum": [
+        "1.0"
+      ]
+    },
+    "PackagedFile": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "sha256": {
+          "description": "Em hexadecimal minúsculo.",
+          "type": "string"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "sha256",
+        "sizeBytes"
+      ]
+    }
+  }
+}

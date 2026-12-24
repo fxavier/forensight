@@ -1159,6 +1159,8 @@ dependencies = [
  "domain-custody",
  "hex",
  "keys",
+ "package-format",
+ "platform-durability",
  "platform-keystore",
  "platform-process",
  "protocol",
@@ -3964,6 +3966,7 @@ version = "0.1.0"
 dependencies = [
  "app-services",
  "forensight-runtime",
+ "forensight-verify",
  "platform-keystore",
  "protocol",
  "serde_json",

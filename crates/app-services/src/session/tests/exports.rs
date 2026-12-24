@@ -29,6 +29,7 @@ fn export(case_id: &str, sessions: &[&str], custody_seq: i64, folder: &Path) -> 
         kind: ExportKind::Report,
         session_ids: sessions.iter().map(|id| (*id).to_owned()).collect(),
         custody_seq,
+        clear: false,
     };
     Command::ExportPackage(input, folder.to_owned())
 }
@@ -51,7 +52,7 @@ impl App {
     }
 
     /// Uma importação de um ficheiro, já acabada. O hash do conteúdo é só de `byte`.
-    fn imported(&self, case_id: &str, byte: u8) -> String {
+    pub(super) fn imported(&self, case_id: &str, byte: u8) -> String {
         assert_eq!(self.import(case_id), None);
         let plan = self.received().1;
         self.event(

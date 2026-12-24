@@ -50,10 +50,12 @@ let moreItems: ImportView["items"] = [];
 let activity: Activity | null = null;
 let incidents = 0;
 let verifying = false;
+let exporting = false;
 let unrecorded: number | null = null;
 let verifications: CaseView["verifications"] = [];
 let imports: ImportView[] = [];
 let chosen = true;
+let exportCode: string | null = null;
 let unresolved: number | null = 0;
 let signed = true;
 let exportPreview: ExportPreview;
@@ -133,6 +135,7 @@ beforeEach(async () => {
   activity = null;
   incidents = 0;
   verifying = false;
+  exporting = false;
   unrecorded = null;
   verifications = [];
   rejected = [];
@@ -142,6 +145,7 @@ beforeEach(async () => {
   exportPreview = { custodySeq: 7, included: [], excluded: [], unanchored: 3 };
   imports = [];
   chosen = true;
+  exportCode = null;
   comparison = null;
   anchoring = {
     unanchored: 1,
@@ -236,6 +240,7 @@ beforeEach(async () => {
         unresolved,
         incidents,
         verifying,
+        exporting,
         unrecorded,
         verifications,
       });
@@ -247,7 +252,9 @@ beforeEach(async () => {
     if (command === "preview_export") return Promise.resolve(exportPreview);
     if (command === "export_package") {
       return Promise.resolve(
-        chosen ? { file: "relatorio.json", sha256: "ab12", signed } : null,
+        chosen
+          ? { file: "relatorio.json", sha256: "ab12", signed, code: exportCode }
+          : null,
       );
     }
     if (command === "verify_custody") return Promise.resolve(comparison);
@@ -1460,9 +1467,122 @@ it("shows what a report leaves out before asking for the password", async () => 
   fill("Escolher a pasta e exportar", "password", "frase");
   await press("Escolher a pasta e exportar");
   expect(invoke).toHaveBeenCalledWith("export_package", {
-    input: { caseId: "c1", kind: "REPORT", sessionIds: ["i1"], custodySeq: 7 },
+    input: { caseId: "c1", kind: "REPORT", sessionIds: ["i1"], custodySeq: 7, clear: false },
   });
   expect(document.body.textContent).toContain("guardado como relatorio.json");
   expect(document.body.textContent).toContain("ab12");
   expect(document.body.textContent).toContain("não se conseguiu assinar");
+});
+
+/** Assinala a caixa com este texto. */
+const tick = (label: string) =>
+  act(() => {
+    const found = [...document.querySelectorAll("label")].find((item) =>
+      item.textContent.includes(label),
+    );
+    if (!found) throw new Error(`no label ${label}`);
+    found.click();
+    return Promise.resolve();
+  });
+
+const ended = (action: string, detail: string, objectId: string | null = null) => {
+  const [created] = custody.events;
+  if (!created) throw new Error("no event");
+  custody = {
+    ...custody,
+    events: [...custody.events, { ...created, seq: 9, action, detail, objectId }],
+  };
+};
+
+it("shows the code of a package once and says how it ended", async () => {
+  imports = [{ ...imported("COMPLETED", { outcome: "ACQUIRED" }), acquired: 1 }];
+  await openCase("OPERATOR");
+  expect(document.body.textContent).toContain("Ver o que sai");
+  expect(document.body.textContent).not.toContain("Incluir os ficheiros");
+
+  await openCase("EXAMINER");
+  await tick("Incluir os ficheiros");
+  await press("Ver o que sai");
+  expect(invoke).toHaveBeenCalledWith("preview_export", {
+    input: { caseId: "c1", kind: "EVIDENCE_PACKAGE", sessionIds: ["i1"] },
+  });
+
+  // Em claro só depois de o confirmar, e voltar atrás esquece-o.
+  expect(document.body.textContent).toContain("O pacote sai cifrado");
+  await tick("Exportar sem cifra");
+  expect(document.body.textContent).toContain("Sem cifra, quem tiver o pacote");
+  await press("Voltar à escolha");
+  await press("Ver o que sai");
+  expect(document.body.textContent).toContain("O pacote sai cifrado");
+
+  exportPreview = {
+    ...exportPreview,
+    included: [
+      {
+        sessionId: "i1",
+        sourceDescription: "Telemóvel",
+        createdAt: "2026-12-23T09:50:00Z",
+        total: 1,
+        acquired: 1,
+        exclusion: null,
+      },
+    ],
+  };
+  await press("Voltar à escolha");
+  await press("Ver o que sai");
+  exportCode = "0123 4567";
+  exporting = true;
+  fill("Escolher a pasta e exportar", "password", "frase");
+  await press("Escolher a pasta e exportar");
+  expect(invoke).toHaveBeenCalledWith("export_package", {
+    input: {
+      caseId: "c1",
+      kind: "EVIDENCE_PACKAGE",
+      sessionIds: ["i1"],
+      custodySeq: 7,
+      clear: false,
+    },
+  });
+  expect(document.querySelector("output")?.textContent).toBe("0123 4567");
+  // Ainda não se sabe se vai sair.
+  expect(document.body.textContent).not.toContain("guardado como");
+  await press("Cancelar a exportação");
+  expect(invoke).toHaveBeenCalledWith("cancel_export", {
+    input: { caseId: "c1" },
+  });
+
+  // Acabou sem que se chegasse a ver o trabalho a correr.
+  exporting = false;
+  ended("PACKAGE_EXPORTED", "pacote");
+  await wait(2000);
+  expect(document.body.textContent).toContain("Pacote guardado como relatorio.json");
+  expect(document.querySelector("output")?.textContent).toBe("0123 4567");
+  await press("Já o escrevi");
+  expect(document.body.textContent).not.toContain("0123 4567");
+});
+
+it("says why a package did not leave", async () => {
+  imports = [{ ...imported("COMPLETED", { outcome: "ACQUIRED" }), acquired: 1 }];
+  await openCase("LAB_MANAGER");
+  await tick("Incluir os ficheiros");
+  await press("Ver o que sai");
+  await tick("Exportar sem cifra");
+  fill("Escolher a pasta e exportar", "password", "frase");
+  exporting = true;
+  activity = { kind: "EXPORT", percent: 30 };
+  await press("Escolher a pasta e exportar");
+  expect(invoke).toHaveBeenCalledWith("export_package", {
+    input: expect.objectContaining({ clear: true }) as unknown,
+  });
+  await wait(2000);
+  expect(document.body.textContent).toContain("30%");
+  exporting = false;
+  activity = null;
+  ended("PACKAGE_EXPORT_FAILED", "ALTERED", "o1");
+  await wait(2000);
+  const alerts = [...document.querySelectorAll("[role=alert]")];
+  const alert = alerts.map((item) => item.textContent).join();
+  expect(alert).toContain("não ficou nenhum ficheiro");
+  expect(alert).toContain("no objeto o1");
+  expect(document.body.textContent).not.toContain("guardado como");
 });

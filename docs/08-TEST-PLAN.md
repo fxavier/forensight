@@ -58,7 +58,7 @@ Wine results do not count as Windows certification. Windows 10 is supported only
 - `CUST-002`: tail truncation and database rollback are detected with an external checkpoint.
 - `CUST-003`: broker refuses to sign a sequence lower than the last one.
 - `CUST-004`: a signed checkpoint stays unanchored until a user declares it; case and report show the count and age of unanchored events.
-- `EXPORT-001`: export requires confirmation and reauthentication, and creates event and checkpoint.
+- `EXPORT-001`: export requires confirmation and reauthentication, and creates event and checkpoint. A package leaves with every sealed object that was chosen, or leaves no file; in clear only if confirmed; an operator exports only reports.
 - `EXPORT-002`: `forensight-verify` accepts a valid package and rejects every tampered variant, on a machine without the product.
 - `REPORT-001`: report contains method, scope, free-text authorisation reference when present, item outcomes, interactions, clock offset, hashes, versions, limitations and custody.
 - `REPORT-002`: same input yields identical `report.json` bytes.

@@ -62,6 +62,8 @@ pub struct Verified {
     /// Importações que ficaram de fora.
     pub excluded: usize,
     pub sealed: bool,
+    /// O mesmo que a aplicação mostra a quem exporta. Cobre o relatório e os objetos.
+    pub manifest_sha256: String,
     /// Chave que assinou. Só outra via pode dizer de quem é.
     pub public_key: String,
     /// Evento até onde a custódia é a do ponto de controlo que se deu, e se foi a mesma chave.
@@ -96,6 +98,8 @@ pub enum Refusal {
     Object(String),
     /// A custódia não contém o ponto de controlo que se deu.
     Checkpoint,
+    /// O ponto de controlo que se deu é posterior ao pacote: não há com que o comparar.
+    LaterCheckpoint,
     /// Não se conseguiu escrever o que se extrai.
     Extract(io::Error),
 }
@@ -153,6 +157,9 @@ impl fmt::Display for Refusal {
             ),
             Self::Checkpoint => f.write_str(
                 "A cadeia de custódia deste pacote não contém o ponto de controlo indicado: é de outro caso, ou a história do caso foi mudada.",
+            ),
+            Self::LaterCheckpoint => f.write_str(
+                "O ponto de controlo indicado foi assinado depois deste pacote, por isso não se pode comparar com ele. Isto não diz nada contra o pacote. Use um guardado antes da exportação, ou corra o programa sem --checkpoint.",
             ),
             Self::Extract(error) => write!(f, "Não se conseguiu escrever o conteúdo: {error}."),
         }
@@ -260,6 +267,7 @@ fn check(
         withheld,
         excluded: report.excluded.len(),
         sealed,
+        manifest_sha256: manifest_hash,
         public_key: checkpoint.public_key,
         checkpoint: matched,
     })
@@ -354,7 +362,11 @@ fn compare(given: &Checkpoint, own: &Checkpoint, events: &[ReportEvent]) -> Resu
     let contained = events
         .iter()
         .any(|event| event.seq == given.seq && event.event_hash == given.event_hash);
-    if given.is_authentic() && given.case_id == own.case_id && contained {
+    if !given.is_authentic() || given.case_id != own.case_id {
+        Err(Refusal::Checkpoint)
+    } else if given.seq > own.seq {
+        Err(Refusal::LaterCheckpoint)
+    } else if contained {
         Ok(given.public_key == own.public_key)
     } else {
         Err(Refusal::Checkpoint)

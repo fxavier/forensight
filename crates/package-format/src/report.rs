@@ -9,6 +9,8 @@ use serde_json::Value;
 
 /// Um relatório inteiro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(title = "Report", extend("$id" = "forensight/report/1.0")))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Report {
     pub anchoring: ReportAnchoring,
@@ -35,12 +37,14 @@ impl Report {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum ReportVersion {
     #[serde(rename = "1.0")]
     V1,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Software {
     pub product: String,
@@ -48,6 +52,7 @@ pub struct Software {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportCase {
     pub classification: String,
@@ -61,6 +66,7 @@ pub struct ReportCase {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportImport {
     /// Texto livre, nunca validado.
@@ -83,6 +89,7 @@ pub struct ReportImport {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Counts {
     pub acquired: u64,
@@ -92,6 +99,7 @@ pub struct Counts {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ImportMethod {
     pub provider_id: String,
@@ -101,6 +109,7 @@ pub struct ImportMethod {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportItem {
     /// O mesmo nos ficheiros que só fazem sentido juntos, como uma base SQLite e o seu `-wal`.
@@ -119,6 +128,7 @@ pub struct ReportItem {
 
 /// O que ficou no cofre.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportObject {
     pub acquired_at: String,
@@ -135,6 +145,7 @@ pub struct ReportObject {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Incident {
     pub detected_at: String,
@@ -144,6 +155,7 @@ pub struct Incident {
 
 /// Uma importação que ficou de fora. Só se diz qual é, e não o que tem.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ExcludedImport {
     pub created_at: String,
@@ -155,6 +167,7 @@ pub struct ExcludedImport {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Exclusion {
     /// Quem exportou não a escolheu.
@@ -166,6 +179,7 @@ pub enum Exclusion {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportVoid {
     pub at: String,
@@ -174,6 +188,7 @@ pub struct ReportVoid {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportVerification {
     pub checked: u32,
@@ -189,6 +204,7 @@ pub struct ReportVerification {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportCustody {
     /// Onde a cadeia se parte. `null` se confere.
@@ -198,6 +214,7 @@ pub struct ReportCustody {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BrokenAt {
     pub kind: String,
@@ -205,6 +222,7 @@ pub struct BrokenAt {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportEvent {
     pub event_hash: String,
@@ -217,6 +235,7 @@ pub struct ReportEvent {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportAnchoring {
     /// O último ponto de controlo que alguém declarou ter guardado fora do computador.
@@ -230,6 +249,7 @@ pub struct ReportAnchoring {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportAnchor {
     pub declared_at: String,
@@ -246,6 +266,7 @@ pub struct ReportAnchor {
 
 /// O que o relatório não prova.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Limitation {
     pub code: String,

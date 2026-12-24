@@ -51,6 +51,7 @@ pub fn carries_secrets(message_type: &str) -> bool {
             | RECOVERY_OPEN_CASE
             | CASE_CREATE_KEY
             | CASE_OPEN
+            | crate::PACKAGE_BEGIN
     )
 }
 

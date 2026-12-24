@@ -7,6 +7,7 @@ mod broker;
 mod checkpoint;
 mod identity;
 mod ingest;
+mod package;
 
 pub use acquire::acquire;
 pub use broker::run;

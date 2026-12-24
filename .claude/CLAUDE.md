@@ -6,7 +6,7 @@ ForenSight is an offline desktop platform for authorised acquisition and forensi
 
 ## Current state
 
-**DF-001.1, DF-002, DF-005.1, the recovery key and the recovery of a case on another machine (DF-003.1), cases with their members, status and custody (DF-004.2, part of DF-004.1, and DF-005.2), and the import of files and folders, their voiding and their verification (part of DF-003.2, and DF-007), and the JSON report (part of DF-008.1): the workspace, CI, the IPC protocol, a supervised broker, the encrypted `app.db`, the session, the accounts, the recovery key, one encrypted `case.db` per case with its members and custody chain, the vault with its seal journal and its reconciliation after an interruption, the verification of sealed evidence with its incidents, signed checkpoints of the custody and where they were kept, the export of a JSON report, and the acquisition worker.** There are no parsers yet. Crates follow `docs/05-MONOREPO.md` but, except for `protocol`, `keys`, `vault`, `platform/keystore`, `platform/durability`, `platform/process`, `storage-sqlite`, `app-services`, `domain/identity`, `domain/cases`, `domain/custody`, `domain/acquisition`, `package-format`, `test-support/broker`, `apps/runtime` and `apps/desktop`, are empty placeholders. `forensight-runtime parse` and `forensight-verify` exit with an error on purpose until they are implemented. The spike in `spikes/` has its own Cargo workspace.
+**DF-001.1, DF-002, DF-005.1, the recovery key and the recovery of a case on another machine (DF-003.1), cases with their members, status and custody (DF-004.2, part of DF-004.1, and DF-005.2), and the import of files and folders, their voiding and their verification (part of DF-003.2, and DF-007), and the export of a JSON report or of an evidence package with its verifier (DF-008): the workspace, CI, the IPC protocol, a supervised broker, the encrypted `app.db`, the session, the accounts, the recovery key, one encrypted `case.db` per case with its members and custody chain, the vault with its seal journal and its reconciliation after an interruption, the verification of sealed evidence with its incidents, signed checkpoints of the custody and where they were kept, the export of a JSON report and of a signed evidence package, `forensight-verify`, and the acquisition worker.** There are no parsers yet. Crates follow `docs/05-MONOREPO.md` but, except for `protocol`, `keys`, `vault`, `platform/keystore`, `platform/durability`, `platform/process`, `storage-sqlite`, `app-services`, `domain/identity`, `domain/cases`, `domain/custody`, `domain/acquisition`, `package-format`, `test-support/broker`, `apps/runtime`, `apps/verify` and `apps/desktop`, are empty placeholders. `forensight-runtime parse` exits with an error on purpose until it is implemented. The spike in `spikes/` has its own Cargo workspace.
 
 Decisions and gates (see `backlog/README.md`):
 - Spike 001 is **approved**, including C10 on a GitHub Windows Server runner (`.github/workflows/spike-001.yml`). That does not certify the product: installer, USB and DPAPI still need Windows 10/11.
@@ -34,6 +34,8 @@ npm run tauri -- build --no-bundle                # release binary, no installer
 
 To measure an import with a large file or a folder: `FORENSIGHT_LARGE_FILE=<path> cargo test --release -p test-broker --test import -- --ignored --nocapture measure_a_large_file`.
 
+To fuzz the verifier for longer: `FUZZ_PACKAGES=200000 cargo test --release -p forensight-verify damage -- --nocapture`.
+
 `SEAL-002` fills the disk that holds the temporary folder, so it only runs on a small volume made for it (CI uses a tmpfs; on macOS use HFS+, because a small APFS volume refuses writes before it is full): `TMPDIR=<volume> cargo test -p test-broker --test import -- --ignored --exact --nocapture a_full_disk_leaves_the_earlier_evidence_intact`.
 
 **Never let a test or a manual run ask the shipped `forensight-runtime` for keys:** it uses the OS key store of whoever runs it. `crates/test-support/broker` is the same broker over a fake key store; tests that use the dispatcher belong there.
@@ -50,7 +52,7 @@ The version lives in both `VERSION` and the root `Cargo.toml`; the first test ab
 The contracts and `apps/desktop/src/generated.ts` are generated from Rust types; a test fails when they differ. Regenerate, then validate the examples:
 
 ```bash
-UPDATE_CONTRACTS=1 cargo test -p protocol -p app-services
+UPDATE_CONTRACTS=1 cargo test -p protocol -p app-services -p package-format
 uvx check-jsonschema --check-metaschema contracts/*.schema.json
 uvx check-jsonschema --schemafile contracts/evidence-manifest.schema.json contracts/examples/evidence-manifest.json
 ```

@@ -17,19 +17,23 @@ use std::{
 };
 
 use protocol::{
-    Ack, ErrorCode, Event, EventKind, EventWindow, ExpectedObject, FrameKind, IMPORT_PROVIDER,
-    INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PROGRESS, ITEM_READ, Id,
-    ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemRead, MAX_PLAN, Message,
-    MessageType, OBJECT_VERIFIED, ObjectReady, ObjectVerified, Outcome, PendingObject,
-    PendingObjects, PlanItem, PlanPartRequest, ProtocolVersion, ReasonCode, Request, ResumeRequest,
-    Sha256, Sha256Hex, StartIngestRequest, Timestamp, VerifyFailure, VerifyRequest, from_payload,
-    read_frame, to_payload, write_frame,
+    Ack, BeginPackageRequest, ErrorCode, Event, EventKind, EventWindow, ExpectedObject, FrameKind,
+    IMPORT_PROVIDER, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PROGRESS,
+    ITEM_READ, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemRead, MAX_PLAN,
+    Message, MessageType, OBJECT_VERIFIED, ObjectReady, ObjectVerified, Outcome, PACKAGE_FINISHED,
+    PackageFailure, PackageFinished, PackagePartRequest, PendingObject, PendingObjects, PlanItem,
+    PlanPartRequest, ProtocolVersion, ReasonCode, Request, ResumeRequest, Sha256, Sha256Hex,
+    StartIngestRequest, Timestamp, VerifyFailure, VerifyRequest, from_payload, read_frame,
+    to_payload, write_frame,
 };
 use serde::Serialize;
 use vault::{Digest, Entry, Pending, State, Vault, VaultError};
 use zeroize::Zeroizing;
 
-use crate::broker::{Output, send};
+use crate::{
+    broker::{Output, send},
+    package::{Draft, Package},
+};
 
 /// Intervalo mínimo entre dois sinais de progresso.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
@@ -55,6 +59,32 @@ pub(crate) struct Ingests<W> {
     plan: Option<(Id, String)>,
     /// A última sessão começada, e como a parar.
     current: Option<(Id, Arc<AtomicBool>)>,
+    /// Um pacote à espera dos objetos.
+    package: Option<Draft>,
+    /// A sessão do último pacote a que se acrescentaram objetos.
+    writing: Option<Id>,
+}
+
+/// Quanto se espera, ao acabar o processo, para que um pacote a meio se apague. Menos do que a
+/// aplicação espera antes de o matar.
+const ABANDON: Duration = Duration::from_secs(3);
+
+/// A aplicação já não está: um pacote a meio não pode ficar no destino, porque pode ter evidência em
+/// claro.
+impl<W> Drop for Ingests<W> {
+    fn drop(&mut self) {
+        let Some((session_id, cancelled)) = &self.current else {
+            return;
+        };
+        if self.writing != Some(*session_id) {
+            return;
+        }
+        cancelled.store(true, Ordering::Release);
+        let started = Instant::now();
+        while self.busy.load(Ordering::Acquire) && started.elapsed() < ABANDON {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
 }
 
 impl<W: Write + Send + 'static> Ingests<W> {
@@ -67,6 +97,8 @@ impl<W: Write + Send + 'static> Ingests<W> {
             busy: Arc::new(AtomicBool::new(false)),
             plan: None,
             current: None,
+            package: None,
+            writing: None,
         }
     }
 
@@ -93,8 +125,10 @@ impl<W: Write + Send + 'static> Ingests<W> {
         Ok(())
     }
 
-    /// Pára a importação desta sessão. Se já acabou, não há nada a fazer.
-    pub(crate) fn cancel(&self, session_id: Id) {
+    /// Pára o trabalho com este identificador, ou deita fora o pacote que ainda não tinha objetos.
+    /// Se já acabou, não há nada a fazer.
+    pub(crate) fn cancel(&mut self, session_id: Id) {
+        self.package.take_if(|draft| draft.id == session_id);
         if let Some((current, cancelled)) = &self.current
             && *current == session_id
         {
@@ -219,6 +253,67 @@ impl<W: Write + Send + 'static> Ingests<W> {
             let read =
                 |object, read: &mut Read<'_>| vault.verify(case_id, object, &vault_key, read);
             let _ = verify(id, &expected, &read, events, cancelled);
+        })
+    }
+
+    /// Cria o ficheiro de um pacote. Devolve o código que o abre, se for cifrado.
+    pub(crate) fn begin_package(
+        &mut self,
+        request: BeginPackageRequest,
+        vault_key: VaultKey,
+    ) -> Result<Option<Zeroizing<String>>, ErrorCode> {
+        // Um que tenha ficado por acabar já não interessa a ninguém.
+        self.package = None;
+        let (package, code) = Package::create(request.path.into(), request.sealed, request.files)
+            .map_err(|error| {
+            report(&error.into());
+            ErrorCode::StorageUnavailable
+        })?;
+        self.package = Some(Draft {
+            id: request.package_id,
+            case_id: request.case_id,
+            vault_key,
+            package,
+        });
+        Ok(code)
+    }
+
+    /// Uma parte que não se consiga juntar deita fora o pacote.
+    pub(crate) fn add_to_package(&mut self, part: &PackagePartRequest) -> Result<(), ErrorCode> {
+        let draft = self.package.take();
+        let mut draft = draft
+            .filter(|draft| draft.id == part.package_id)
+            .ok_or(ErrorCode::ProtocolViolation)?;
+        draft
+            .package
+            .add(part.text.as_bytes())
+            .map_err(|error| match error.kind() {
+                ErrorKind::InvalidInput => ErrorCode::ProtocolViolation,
+                _ => {
+                    report(&error.into());
+                    ErrorCode::StorageUnavailable
+                }
+            })?;
+        self.package = Some(draft);
+        Ok(())
+    }
+
+    /// Acrescenta os objetos ao pacote. Não espera pelo fim.
+    pub(crate) fn write_package(
+        &mut self,
+        correlation_id: Id,
+        package_id: Id,
+    ) -> Result<(), ErrorCode> {
+        let draft = self.package.take();
+        let expected = self.expected(package_id)?;
+        let draft = draft
+            .filter(|draft| draft.id == package_id && draft.package.is_ready())
+            .ok_or(ErrorCode::ProtocolViolation)?;
+        let vault = self.vault.clone();
+        self.writing = Some(package_id);
+        self.run(correlation_id, package_id, move |events, cancelled| {
+            let finished = fill_package(draft, &expected, &vault, events, cancelled);
+            let _ = events.emit(PACKAGE_FINISHED, &finished);
         })
     }
 
@@ -468,22 +563,8 @@ fn verify(
             meter.add(bytes);
             Ok(())
         });
-        let failure = match found {
-            Ok(digest)
-                if Sha256Hex::from_digest(&digest.sha256) == object.sha256
-                    && digest.size == object.size_bytes =>
-            {
-                None
-            }
-            Ok(_) | Err(VaultError::Integrity) => Some(VerifyFailure::Altered),
-            Err(VaultError::Stopped) => break,
-            Err(VaultError::Io(error)) if error.kind() == ErrorKind::NotFound => {
-                Some(VerifyFailure::Missing)
-            }
-            Err(error) => {
-                report(&error);
-                Some(VerifyFailure::Unreadable)
-            }
+        let Ok(failure) = compare(found, object) else {
+            break;
         };
         before = before.saturating_add(object.size_bytes);
         meter.set(before);
@@ -497,6 +578,118 @@ fn verify(
         )?;
     }
     Some(())
+}
+
+/// Só sai um pacote com todos os objetos, tal como o caso os registou.
+fn fill_package(
+    draft: Draft,
+    expected: &[ExpectedObject],
+    vault: &Vault,
+    events: &Events<impl Write>,
+    cancelled: &AtomicBool,
+) -> PackageFinished {
+    let Draft {
+        id: package_id,
+        case_id,
+        vault_key,
+        mut package,
+    } = draft;
+    let failed = |failure, object_id| PackageFinished {
+        package_id,
+        failure: Some(failure),
+        object_id,
+        size_bytes: 0,
+    };
+    let not_written = |error: io::Error| {
+        report(&error.into());
+        failed(PackageFailure::NotWritten, None)
+    };
+    let sizes = expected.iter().map(|object| object.size_bytes);
+    let mut meter = Meter {
+        events,
+        progress: IngestProgress {
+            session_id: package_id,
+            done_bytes: 0,
+            total_bytes: sizes.fold(0, u64::saturating_add),
+        },
+        last: Instant::now(),
+    };
+    for object in expected {
+        if cancelled.load(Ordering::Acquire) {
+            return failed(PackageFailure::Cancelled, None);
+        }
+        if let Err(error) = package.start(object) {
+            return not_written(error);
+        }
+        let mut left = object.size_bytes;
+        let mut written = Ok(());
+        let found = vault.read(case_id, object.object_id, &vault_key, |piece| {
+            if cancelled.load(Ordering::Acquire) {
+                return Err(VaultError::Stopped);
+            }
+            // Um objeto maior do que o registado não é um erro de escrita.
+            left = left
+                .checked_sub(piece.len() as u64)
+                .ok_or(VaultError::Integrity)?;
+            written = package.write(piece);
+            if written.is_err() {
+                return Err(VaultError::Stopped);
+            }
+            meter.add(piece.len() as u64);
+            Ok(())
+        });
+        if let Err(error) = written {
+            return not_written(error);
+        }
+        match compare(found, object) {
+            Ok(None) => {}
+            Ok(Some(failure)) => {
+                let failure = match failure {
+                    VerifyFailure::Altered => PackageFailure::Altered,
+                    VerifyFailure::Missing => PackageFailure::Missing,
+                    VerifyFailure::Unreadable => PackageFailure::Unreadable,
+                };
+                return failed(failure, Some(object.object_id));
+            }
+            Err(Stopped) => return failed(PackageFailure::Cancelled, None),
+        }
+    }
+    match package.finish() {
+        Ok(size_bytes) => PackageFinished {
+            package_id,
+            failure: None,
+            object_id: None,
+            size_bytes,
+        },
+        Err(error) => not_written(error),
+    }
+}
+
+/// Pediu-se para parar a meio.
+struct Stopped;
+
+/// Se o que se leu é o que o caso registou.
+fn compare(
+    found: Result<Digest, VaultError>,
+    object: &ExpectedObject,
+) -> Result<Option<VerifyFailure>, Stopped> {
+    Ok(match found {
+        Ok(digest)
+            if Sha256Hex::from_digest(&digest.sha256) == object.sha256
+                && digest.size == object.size_bytes =>
+        {
+            None
+        }
+        Ok(_) | Err(VaultError::Integrity) => Some(VerifyFailure::Altered),
+        Err(VaultError::Stopped) => return Err(Stopped),
+        Err(VaultError::Io(error)) if error.kind() == ErrorKind::NotFound => {
+            Some(VerifyFailure::Missing)
+        }
+        Err(error) => {
+            report(&error);
+            Some(VerifyFailure::Unreadable)
+        }
+    })
 }
 
 struct Job<'a, 'b, W> {
@@ -688,7 +881,7 @@ pub(crate) fn report(error: &VaultError) {
 
 #[cfg(test)]
 mod tests {
-    use protocol::Response;
+    use protocol::{PackageFile, Response};
 
     use super::*;
 
@@ -807,6 +1000,231 @@ mod tests {
             Some("ALTERED"),
         ];
         assert_eq!(failures, expected.map(|text| text.map(str::to_owned)));
+    }
+
+    /// Dois objetos selados, e a pasta para onde se exporta.
+    struct Sealed {
+        folder: tempfile::TempDir,
+        vault: Vault,
+        case_id: Id,
+        objects: Vec<ExpectedObject>,
+    }
+
+    impl Sealed {
+        fn new() -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let vault = Vault::new(folder.path().join("cases"));
+            let case_id = Id::random();
+            let objects = ["primeiro", "segundo"].map(|content| {
+                let entry = Entry {
+                    case_id,
+                    session_id: Id::random(),
+                    plan_item_id: Id::random(),
+                    object_id: Id::random(),
+                };
+                let mut staged = vault.stage(entry, &[7; 32]).unwrap();
+                staged.write(content.as_bytes()).unwrap();
+                let digest = staged.seal(&[7; 32], &mut |_| {}).unwrap();
+                ExpectedObject {
+                    object_id: entry.object_id,
+                    sha256: Sha256Hex::from_digest(&digest.sha256),
+                    size_bytes: digest.size,
+                }
+            });
+            Self {
+                folder,
+                vault,
+                case_id,
+                objects: objects.to_vec(),
+            }
+        }
+
+        fn path(&self) -> std::path::PathBuf {
+            self.folder.path().join("pacote.zip")
+        }
+
+        fn draft(&self) -> Draft {
+            let files = vec![PackageFile {
+                name: "manifest.json".to_owned(),
+                size_bytes: 4,
+            }];
+            let (mut package, code) = Package::create(self.path(), false, files).unwrap();
+            assert!(code.is_none() && !package.is_ready());
+            // Em pedaços que não coincidem com os ficheiros.
+            package.add(b"ab").unwrap();
+            assert!(!package.is_ready());
+            package.add(b"cd").unwrap();
+            assert!(package.is_ready());
+            Draft {
+                id: Id::random(),
+                case_id: self.case_id,
+                vault_key: Zeroizing::new([7; 32]),
+                package,
+            }
+        }
+
+        fn fill(&self, cancelled: bool) -> PackageFinished {
+            let cancelled = AtomicBool::new(cancelled);
+            fill_package(
+                self.draft(),
+                &self.objects,
+                &self.vault,
+                &events(),
+                &cancelled,
+            )
+        }
+    }
+
+    /// EXPORT-001: ou o pacote sai com tudo, ou não fica nenhum ficheiro.
+    #[test]
+    fn a_package_has_every_object_or_leaves_nothing() {
+        let mut sealed = Sealed::new();
+        let done = sealed.fill(false);
+        assert_eq!(done.failure, None);
+        let content = std::fs::read(sealed.path()).unwrap();
+        assert_eq!(content.len() as u64, done.size_bytes);
+        for text in ["abcd", "primeiro", "segundo"] {
+            assert!(
+                content
+                    .windows(text.len())
+                    .any(|part| part == text.as_bytes())
+            );
+        }
+        std::fs::remove_file(sealed.path()).unwrap();
+
+        let refused = |sealed: &Sealed, cancelled, failure, object: Option<usize>| {
+            let done = sealed.fill(cancelled);
+            assert_eq!(done.failure, Some(failure));
+            assert_eq!(
+                done.object_id,
+                object.map(|index| sealed.objects[index].object_id)
+            );
+            assert_eq!(done.size_bytes, 0);
+            assert!(!sealed.path().exists(), "{failure:?}");
+        };
+        refused(&sealed, true, PackageFailure::Cancelled, None);
+        let good = sealed.objects.clone();
+        // O que está no cofre está inteiro, mas não é o que o caso registou.
+        sealed.objects[1].sha256 = sealed.objects[0].sha256.clone();
+        refused(&sealed, false, PackageFailure::Altered, Some(1));
+        for size in [1, 100] {
+            sealed.objects = good.clone();
+            sealed.objects[0].size_bytes = size;
+            refused(&sealed, false, PackageFailure::Altered, Some(0));
+        }
+        sealed.objects = good;
+        sealed.objects[1].object_id = Id::random();
+        refused(&sealed, false, PackageFailure::Missing, Some(1));
+    }
+
+    #[test]
+    fn a_package_that_is_abandoned_leaves_no_file_and_never_replaces_one() {
+        let sealed = Sealed::new();
+        let draft = sealed.draft();
+        // Mais conteúdo do que o declarado.
+        let mut package = draft.package;
+        assert!(package.add(b"x").is_err());
+        drop(package);
+        assert!(!sealed.path().exists());
+
+        std::fs::write(sealed.path(), "de outra pessoa").unwrap();
+        assert!(Package::create(sealed.path(), true, Vec::new()).is_err());
+        let kept = std::fs::read(sealed.path()).unwrap();
+        assert_eq!(kept, b"de outra pessoa");
+    }
+
+    /// Cada pedido só serve o pacote que começou, e só com tudo o que ele declarou.
+    #[test]
+    fn a_package_is_only_written_when_it_is_ready() {
+        let sealed = Sealed::new();
+        let output: Output<Vec<u8>> = Arc::default();
+        let mut ingests = Ingests::new(output, sealed.vault.clone());
+        let id = Id::random();
+        let begin = |ingests: &mut Ingests<Vec<u8>>| {
+            let request = BeginPackageRequest {
+                package_id: id,
+                case_id: sealed.case_id,
+                case_key_version: 1,
+                wrapped_key: String::new(),
+                path: sealed.path().to_str().unwrap().to_owned(),
+                sealed: false,
+                files: vec![PackageFile {
+                    name: "a".to_owned(),
+                    size_bytes: 2,
+                }],
+            };
+            ingests
+                .begin_package(request, Zeroizing::new([7; 32]))
+                .unwrap();
+            let objects = serde_json::to_string(&sealed.objects).unwrap();
+            let part = PlanPartRequest {
+                session_id: id,
+                offset: 0,
+                text: objects,
+            };
+            ingests.add_plan_part(&part).unwrap();
+        };
+        let part = |package_id, text: &str| PackagePartRequest {
+            package_id,
+            text: text.to_owned(),
+        };
+        let refused = Err(ErrorCode::ProtocolViolation);
+        begin(&mut ingests);
+        assert_eq!(ingests.add_to_package(&part(id, "a")), Ok(()));
+        assert_eq!(ingests.write_package(Id::random(), id), refused);
+        assert!(!sealed.path().exists());
+
+        begin(&mut ingests);
+        assert_eq!(ingests.add_to_package(&part(Id::random(), "ab")), refused);
+        assert!(!sealed.path().exists());
+
+        begin(&mut ingests);
+        ingests.cancel(Id::random());
+        assert!(sealed.path().exists());
+        ingests.cancel(id);
+        assert!(!sealed.path().exists());
+
+        begin(&mut ingests);
+        assert_eq!(ingests.add_to_package(&part(id, "ab")), Ok(()));
+        assert_eq!(ingests.write_package(Id::random(), id), Ok(()));
+        while ingests.busy.load(Ordering::Acquire) {
+            thread::yield_now();
+        }
+        assert!(sealed.path().exists());
+    }
+
+    /// A aplicação morreu: manda-se parar o pacote e espera-se que o seu ficheiro se apague. Uma
+    /// importação não se cancela: o journal retoma-a.
+    #[test]
+    fn a_package_being_written_is_stopped_when_the_app_is_gone() {
+        for package in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let vault = Vault::new(folder.path().to_owned());
+            let mut ingests = Ingests::new(Output::<Vec<u8>>::default(), vault);
+            let id = Id::random();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let busy = Arc::clone(&ingests.busy);
+            ingests.current = Some((id, Arc::clone(&cancelled)));
+            ingests.writing = package.then_some(id);
+            busy.store(true, Ordering::Release);
+            let writer = package.then(|| {
+                let (busy, cancelled) = (Arc::clone(&busy), Arc::clone(&cancelled));
+                thread::spawn(move || {
+                    let started = Instant::now();
+                    while !cancelled.load(Ordering::Acquire) && started.elapsed() < ABANDON {
+                        thread::yield_now();
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                    busy.store(false, Ordering::Release);
+                })
+            });
+            drop(ingests);
+            assert_eq!(cancelled.load(Ordering::Acquire), package);
+            assert_eq!(busy.load(Ordering::Acquire), !package);
+            if let Some(writer) = writer {
+                writer.join().unwrap();
+            }
+        }
     }
 
     #[test]

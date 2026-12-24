@@ -1,8 +1,13 @@
-import { useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 
-import { CredentialsForm, TextField, focus } from "./form";
+import { Progress } from "./evidence";
+import { CredentialsForm, OneTimeSecret, TextField, focus } from "./form";
 import type {
+  Activity,
+  CaseView,
+  CustodyEntry,
   ExportImport,
+  ExportKind,
   ExportPreview,
   Exported,
   ImportView,
@@ -12,6 +17,9 @@ import type { Run } from "./run";
 
 const text = messages.exports;
 
+/** De quanto em quanto se volta a ler o caso, enquanto não se vê o trabalho a correr. */
+const RETRY = 2000;
+
 const names = (imports: ExportImport[]) => (
   <ul>
     {imports.map((item) => (
@@ -20,65 +28,181 @@ const names = (imports: ExportImport[]) => (
   </ul>
 );
 
-/** Escolher o que entra num relatório, ver o que fica de fora e escrevê-lo numa pasta. */
+function Checkbox(props: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  children: ReactNode;
+}) {
+  return (
+    <label>
+      <input
+        type="checkbox"
+        checked={props.checked}
+        onChange={(event) => {
+          props.onChange(event.currentTarget.checked);
+        }}
+      />{" "}
+      {props.children}
+    </label>
+  );
+}
+
+/** O que se exportou, e o último evento que se tinha visto antes. */
+type Done = Exported & { kind: ExportKind; seq: number };
+
+/** Escolher o que sai, ver o que fica de fora e escrever um relatório ou um pacote numa pasta. */
 export function ExportPanel(props: {
-  caseId: string;
+  view: CaseView;
   imports: ImportView[];
+  events: CustodyEntry[];
+  activity: Activity | null;
+  /** Só um examinador ou um responsável exportam os ficheiros. */
+  packages: boolean;
   run: Run;
   onChanged: () => Promise<void>;
 }) {
-  const { caseId, run } = props;
+  const { view, activity, run, onChanged } = props;
+  const caseId = view.id;
   const [left, setLeft] = useState<string[]>([]);
+  const [kind, setKind] = useState<ExportKind>("REPORT");
+  const [clear, setClear] = useState(false);
   const [preview, setPreview] = useState<ExportPreview | null>(null);
-  const [done, setDone] = useState<Exported | null>(null);
+  const [done, setDone] = useState<Done | null>(null);
+  const [code, setCode] = useState<string | null>(null);
   // Uma anulada nunca sai: não se oferece, e a pré-visualização declara-a.
   const offered = props.imports.filter((item) => item.voided === null);
   const sessionIds = offered
     .map((item) => item.sessionId)
     .filter((id) => !left.includes(id));
 
+  // Um pacote pequeno pode começar e acabar entre duas consultas do estado.
+  const unseen = view.exporting && activity === null;
+  useEffect(() => {
+    if (!unseen) return;
+    const timer = setInterval(() => void onChanged(), RETRY);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [unseen, onChanged]);
+
+  // O resultado de um pacote é o que a custódia disser.
+  const result = props.events.find(
+    (event) =>
+      done?.kind === "EVIDENCE_PACKAGE" &&
+      event.seq > done.seq &&
+      (event.action === "PACKAGE_EXPORTED" ||
+        event.action === "PACKAGE_EXPORT_FAILED"),
+  );
+  const failed = result?.action === "PACKAGE_EXPORT_FAILED";
+  const ready = done?.kind === "REPORT" || (result !== undefined && !failed);
+
+  const send = async (
+    chosen: ExportPreview,
+    password: string,
+  ): Promise<string | null> => {
+    const refused = await run("reauthenticate", { password });
+    if (refused !== null) return refused;
+    const sessionIds = chosen.included.map((item) => item.sessionId);
+    const failure = await run(
+      "export_package",
+      // O que se viu, e não o que entretanto mudou.
+      {
+        caseId,
+        kind,
+        sessionIds,
+        custodySeq: chosen.custodySeq,
+        clear: kind === "EVIDENCE_PACKAGE" && clear,
+      },
+      (reply) => {
+        if (reply === null) return;
+        setDone({ ...reply, kind, seq: chosen.custodySeq });
+        setCode(reply.code);
+        setPreview(null);
+        setClear(false);
+      },
+    );
+    if (failure === null) {
+      await onChanged();
+    } else if (kind === "EVIDENCE_PACKAGE") {
+      // O que falhou pode já constar da custódia: o que se viu deixou de servir.
+      await run("preview_export", { caseId, kind, sessionIds }, setPreview);
+    }
+    return failure;
+  };
+
   return (
     <>
       <h5>{text.heading}</h5>
-      {done && (
+      {code !== null && !failed && (
+        <OneTimeSecret
+          title={text.code}
+          secret={code}
+          instructions={text.codeInstructions}
+          done={text.codeDone}
+          onDone={() => {
+            setCode(null);
+          }}
+        />
+      )}
+      {activity?.kind === "EXPORT" && <Progress activity={activity} />}
+      {done && ready && (
         <div role="status">
-          <p>{text.done(done.file)}</p>
+          <p>{text.done[done.kind](done.file)}</p>
           <p>
-            {text.hash} <code>{done.sha256}</code>
+            {text.hash[done.kind]} <code className="hash">{done.sha256}</code>
           </p>
         </div>
       )}
+      {failed && (
+        <p role="alert">{text.failed(result.detail, result.objectId)}</p>
+      )}
       {done && !done.signed && <p role="alert">{text.unsigned}</p>}
-      {preview === null ? (
+      {view.exporting ? (
+        <CredentialsForm
+          title={text.cancel}
+          submit={text.cancel}
+          onValues={async () => {
+            const failure = await run("cancel_export", { caseId });
+            if (failure === null) await onChanged();
+            return failure;
+          }}
+        >
+          <p>{text.cancelHint}</p>
+        </CredentialsForm>
+      ) : preview === null ? (
         <CredentialsForm
           title={text.choose}
           submit={text.preview}
           onValues={async () => {
             setDone(null);
-            return run(
-              "preview_export",
-              { caseId, kind: "REPORT", sessionIds },
-              setPreview,
-            );
+            return run("preview_export", { caseId, kind, sessionIds }, setPreview);
           }}
         >
-          <p>{text.intro}</p>
+          {props.packages && (
+            <Checkbox
+              checked={kind === "EVIDENCE_PACKAGE"}
+              onChange={(checked) => {
+                setKind(checked ? "EVIDENCE_PACKAGE" : "REPORT");
+              }}
+            >
+              {text.withFiles}
+            </Checkbox>
+          )}
+          <p>{text.intro[kind]}</p>
           {offered.map((item) => (
-            <label key={item.sessionId}>
-              <input
-                type="checkbox"
-                checked={!left.includes(item.sessionId)}
-                onChange={(event) => {
-                  const { checked } = event.currentTarget;
-                  setLeft((last) =>
-                    checked
-                      ? last.filter((id) => id !== item.sessionId)
-                      : [...last, item.sessionId],
-                  );
-                }}
-              />{" "}
+            <Checkbox
+              key={item.sessionId}
+              checked={!left.includes(item.sessionId)}
+              onChange={(checked) => {
+                setLeft((last) =>
+                  checked
+                    ? last.filter((id) => id !== item.sessionId)
+                    : [...last, item.sessionId],
+                );
+              }}
+            >
               {messages.evidence.title(item.sourceDescription, item.createdAt)}
-            </label>
+            </Checkbox>
           ))}
         </CredentialsForm>
       ) : (
@@ -101,33 +225,22 @@ export function ExportPanel(props: {
           <CredentialsForm
             title={text.confirm}
             submit={text.submit}
-            onValues={async (values) => {
-              const password = values.get("password") ?? "";
-              const failure =
-                (await run("reauthenticate", { password })) ??
-                (await run(
-                  "export_package",
-                  {
-                    caseId,
-                    kind: "REPORT",
-                    // O que se viu, e não o que entretanto mudou.
-                    sessionIds: preview.included.map((item) => item.sessionId),
-                    custodySeq: preview.custodySeq,
-                  },
-                  (reply) => {
-                    if (reply === null) return;
-                    setDone(reply);
-                    setPreview(null);
-                  },
-                ));
-              if (failure === null) await props.onChanged();
-              return failure;
-            }}
+            onValues={(values) => send(preview, values.get("password") ?? "")}
           >
+            {kind === "EVIDENCE_PACKAGE" && (
+              <>
+                <Checkbox checked={clear} onChange={setClear}>
+                  {text.clear}
+                </Checkbox>
+                <p role={clear ? "alert" : undefined}>
+                  {clear ? text.clearWarning : text.sealed}
+                </p>
+              </>
+            )}
             <TextField
               name="password"
               label={messages.password}
-              hint={text.passwordHint}
+              hint={text.passwordHint[kind]}
               password="current-password"
             />
           </CredentialsForm>
@@ -135,6 +248,7 @@ export function ExportPanel(props: {
             type="button"
             onClick={() => {
               setPreview(null);
+              setClear(false);
             }}
           >
             {text.back}

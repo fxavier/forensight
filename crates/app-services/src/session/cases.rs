@@ -225,6 +225,7 @@ impl Core {
     pub(super) fn case(&self, work: &mut Work, case_id: &str) -> Result<CaseView, CommandError> {
         let running = work.running.as_ref();
         let verifying = running.is_some_and(|running| running.verifies(case_id));
+        let exporting = running.is_some_and(|running| running.exports(case_id));
         let unrecorded = Id::try_from(case_id.to_owned()).ok();
         let unrecorded = unrecorded.and_then(|id| work.unrecorded.get(&id).copied());
         let db = self.db(&mut work.db)?;
@@ -273,6 +274,7 @@ impl Core {
             unresolved,
             incidents,
             verifying,
+            exporting,
             unrecorded,
             verifications: verifications
                 .into_iter()
@@ -706,8 +708,14 @@ fn subject(detail: &Value) -> Option<String> {
     if let (Some(source), Some(reason)) = (text("sourceDescription"), text("reason")) {
         return Some(format!("{source}: {reason}"));
     }
-    if let (Some(file), Some(hash)) = (text("fileName"), text("sha256")) {
-        return Some(format!("{file}, SHA-256 {hash}"));
+    if let Some(file) = text("fileName") {
+        // O de um pacote é o do manifesto, que cobre tudo o que ele tem.
+        let hash = text("sha256").or_else(|| text("manifestSha256"));
+        return Some(match (text("reasonCode"), hash) {
+            (Some(reason), _) => reason.to_owned(),
+            (None, Some(hash)) => format!("{file}, SHA-256 {hash}"),
+            (None, None) => file.to_owned(),
+        });
     }
     [
         "reason",

@@ -1,5 +1,6 @@
 import type {
   ExportImport,
+  ExportKind,
   ActivityKind,
   BreakKind,
   CaseStatus,
@@ -104,13 +105,13 @@ const errors: Record<
   PLAN_CHANGED:
     "Este plano já não serve, e nada foi importado. Cancele, escolha outra vez o que quer importar e reveja o plano novo.",
   IMPORT_RUNNING:
-    "Já há uma importação ou uma verificação a correr. Espere que acabe e tente de novo.",
+    "Já há uma importação, uma verificação ou uma exportação a correr. Espere que acabe e tente de novo.",
   NOTHING_TO_VERIFY:
     "Não há aqui evidência selada para verificar. Volte a abrir o caso e tente de novo.",
   CUSTODY_REGRESSED:
     "Não se assinou: a custódia já não tem o último ponto que este computador assinou. Pode ter sido reposta uma cópia antiga do caso. Compare-a com um ponto de controlo guardado fora daqui.",
   CUSTODY_BROKEN:
-    "Não se assinou: a cadeia de custódia foi alterada, e um ponto de controlo dela nunca iria conferir. Veja o aviso na cadeia de custódia e peça apoio.",
+    "A cadeia de custódia foi alterada: não se assina um ponto de controlo, que nunca iria conferir, nem sai um pacote, que não provaria nada. Veja o aviso na cadeia de custódia e peça apoio.",
   CHECKPOINTS_DAMAGED:
     "Não se assinou: o registo do que este computador já assinou neste caso está danificado.",
   INVALID_LOCATION: "Escreva onde o guardou, até 500 caracteres.",
@@ -122,7 +123,10 @@ const errors: Record<
   FILE_NOT_SAVED:
     "Não se conseguiu escrever nessa pasta, ou já lá está outro ficheiro com o mesmo nome. Escolha outra.",
   TOO_MANY_OBJECTS:
-    "Este caso tem mais objetos do que cabem numa verificação. Verifique-os um a um, na lista de evidência.",
+    "São mais ficheiros do que cabem de uma vez. Para verificar, faça-o um a um, na lista de evidência; para exportar um pacote, escolha menos importações.",
+  NOTHING_TO_EXPORT:
+    "O que escolheu não tem nenhum ficheiro selado. Escolha outras importações, ou exporte só o relatório.",
+  EXPORT_CANCELLED: "A exportação foi cancelada, e não ficou nenhum ficheiro.",
   BROKER_UNAVAILABLE:
     "O serviço de evidência não respondeu. Aguarde uns segundos e tente de novo.",
   KEY_UNAVAILABLE: keyUnavailable,
@@ -198,6 +202,9 @@ const custodyActions = new Map([
   ["IMPORT_RECONCILED", "Apurado o que ficou da importação interrompida"],
   ["IMPORT_VOIDED", "Importação anulada"],
   ["REPORT_EXPORTED", "Relatório exportado"],
+  ["PACKAGE_EXPORT_STARTED", "Pacote de evidência começado"],
+  ["PACKAGE_EXPORTED", "Pacote de evidência exportado"],
+  ["PACKAGE_EXPORT_FAILED", "Pacote de evidência não exportado"],
   ["IMPORT_RESTORED", "Anulação de uma importação desfeita"],
   ["INTEGRITY_INCIDENT", "Incidente de integridade"],
   ["VERIFICATION_PASSED", "Verificação terminada, sem incidentes"],
@@ -238,6 +245,21 @@ const reasons = new Map([
     "o disco não deixou ler o objeto até ao fim, e não se sabe se mudou",
   ],
 ]);
+
+/** Porque um pacote não saiu (`PackageFailure`, em `crates/protocol`). */
+const packageReasons = new Map([
+  ["CANCELLED", "alguém cancelou"],
+  ["INTERRUPTED", "a aplicação ou o serviço de evidência pararam a meio"],
+  [
+    "NOT_WRITTEN",
+    "não se conseguiu escrever no destino. Pode estar cheio, ter sido retirado ou não aceitar ficheiros deste tamanho: uma pen em FAT32 só aceita até 4 GB",
+  ],
+  ["NOT_SIGNED", "não se conseguiu assinar a custódia"],
+]);
+const packageFailure = (reason: string | null, objectId: string | null) => {
+  const why = packageReasons.get(reason ?? "") ?? reasons.get(reason ?? "");
+  return `${why ?? reason ?? "motivo desconhecido"}${objectId === null ? "" : `, no objeto ${objectId}`}`;
+};
 
 const number = new Intl.NumberFormat("pt-PT");
 const bytes = (size: number) =>
@@ -432,6 +454,9 @@ export const messages = {
         return `${name}: ${scope}, ${String(checked)} de ${String(total)} verificados${quarantined > 0 ? `; ${String(quarantined)} em quarentena de fora` : ""}`;
       }
       if (detail === null) return name;
+      if (action === "PACKAGE_EXPORT_FAILED") {
+        return `${name}: ${packageFailure(detail, objectId)}`;
+      }
       const object =
         action === "INTEGRITY_INCIDENT" && objectId !== null
           ? `, no objeto ${objectId}`
@@ -440,12 +465,17 @@ export const messages = {
     },
   },
   exports: {
-    heading: "Relatório",
-    choose: "Escolher o que entra no relatório",
-    intro:
-      "O relatório leva os dados do caso, o resultado e o hash de cada ficheiro das importações que escolher, e a custódia. Não leva os ficheiros.",
+    heading: "Exportar",
+    choose: "Escolher o que sai",
+    withFiles: "Incluir os ficheiros: exportar um pacote de evidência",
+    intro: {
+      REPORT:
+        "O relatório leva os dados do caso, o resultado e o hash de cada ficheiro das importações que escolher, e a custódia. Não leva os ficheiros.",
+      EVIDENCE_PACKAGE:
+        "O pacote leva os ficheiros selados das importações que escolher, o relatório, a custódia e a sua assinatura. Quem o recebe verifica-o com o forensight-verify, sem precisar deste programa. Um ficheiro em quarentena não sai, e o relatório di-lo.",
+    } satisfies Record<ExportKind, string>,
     preview: "Ver o que sai",
-    included: "Entra no relatório",
+    included: "Sai",
     excluded: "Fica de fora, e o relatório declara-o",
     nothing: "Nada.",
     item: (item: ExportImport) => {
@@ -463,12 +493,32 @@ export const messages = {
       `A custódia vai até ao evento ${number.format(seq)}. O relatório também diz quantos eventos estão por ancorar: ${number.format(unanchored)}. Leva os nomes de quem trabalhou no caso.`,
     confirm: "Confirmar e exportar",
     submit: "Escolher a pasta e exportar",
-    passwordHint:
-      "O relatório sai sem cifra: quem tiver o ficheiro lê-o. A exportação fica na cadeia de custódia, em seu nome.",
+    passwordHint: {
+      REPORT:
+        "O relatório sai sem cifra: quem tiver o ficheiro lê-o. A exportação fica na cadeia de custódia, em seu nome.",
+      EVIDENCE_PACKAGE: "A exportação fica na cadeia de custódia, em seu nome.",
+    } satisfies Record<ExportKind, string>,
+    sealed:
+      "O pacote sai cifrado. O código que o abre aparece uma só vez, depois de escolher a pasta.",
+    clear: "Exportar sem cifra",
+    clearWarning:
+      "Sem cifra, quem tiver o pacote, ou encontrar a pen, abre todos os ficheiros. Só o faça se quem o recebe não puder usar um código.",
+    code: "Código do pacote",
+    codeInstructions:
+      "Escreva-o agora: não fica guardado e não volta a aparecer. Sem ele, ninguém abre o pacote. Entregue-o a quem o vai receber por outra via, e nunca junto com o ficheiro.",
+    codeDone: "Já o escrevi",
+    cancel: "Cancelar a exportação",
+    cancelHint: "O que já se escreveu no destino é apagado.",
+    failed: (reason: string | null, objectId: string | null) =>
+      `O pacote não saiu, e não ficou nenhum ficheiro: ${packageFailure(reason, objectId)}.`,
     back: "Voltar à escolha",
-    done: (file: string) =>
-      `Relatório guardado como ${file}. Entregue também o hash, por outra via: quem o recebe confirma com ele que o ficheiro não mudou.`,
-    hash: "SHA-256:",
+    done: {
+      REPORT: (file: string) =>
+        `Relatório guardado como ${file}. Entregue também o hash, por outra via: quem o recebe confirma com ele que o ficheiro não mudou.`,
+      EVIDENCE_PACKAGE: (file: string) =>
+        `Pacote guardado como ${file}. Entregue também o hash, por outra via: o forensight-verify mostra-o, e quem recebe o pacote confirma que é igual.`,
+    } satisfies Record<ExportKind, (file: string) => string>,
+    hash: { REPORT: "SHA-256:", EVIDENCE_PACKAGE: "SHA-256 do manifesto:" },
     unsigned:
       "O relatório saiu e ficou registado, mas não se conseguiu assinar um ponto de controlo. Veja os avisos dos pontos de controlo e tente assinar um agora.",
   },
@@ -575,6 +625,10 @@ export const messages = {
         name: "A verificar",
         running: (percent) =>
           `Há uma verificação a correr: ${String(percent)}%. Só depois se pode importar ou verificar outra vez.`,
+      },
+      EXPORT: {
+        name: "A exportar",
+        running: (percent) => `Há um pacote a ser exportado: ${String(percent)}%.`,
       },
     } satisfies Record<
       ActivityKind,
