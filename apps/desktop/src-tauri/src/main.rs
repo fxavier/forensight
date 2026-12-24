@@ -510,12 +510,15 @@ mod tests {
         assert!(!app.windows.is_empty());
         for window in &app.windows {
             assert!(window.incognito && !window.general_autofill_enabled);
+            // A exceção é o servidor de `tauri dev`, que a CSP fecha no produto.
             // Sem isto, o WebView2 liga-se à Microsoft. Substitui os argumentos do wry, por isso repete-os.
             let arguments = window
                 .additional_browser_args
                 .as_deref()
                 .unwrap_or_default();
-            assert!(arguments.contains(r#"--host-resolver-rules="MAP * ~NOTFOUND""#));
+            assert!(
+                arguments.contains(r#"--host-resolver-rules="MAP * ~NOTFOUND, EXCLUDE 127.0.0.1""#)
+            );
             assert!(arguments.contains("msWebOOUI,msPdfOOUI,msSmartScreenProtection"));
         }
     }

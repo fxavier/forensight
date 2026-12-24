@@ -57,7 +57,7 @@ O instalador faz-se numa máquina Windows de quem publica. A CI faz outro, com u
    scripts/test-journey.ps1 -Resume
    ```
 
-   Se a importação acabar antes de a energia faltar, repete com `-LargeFile 20GB`.
+   No fim, o teste diz se o corte apanhou a importação a meio. Se não apanhou, repete e tira a energia mais cedo.
 7. Prova à mão, em Windows 10 e em Windows 11 limpos e sem rede: instalar, criar a primeira conta, criar um caso, importar um ficheiro, desinstalar, reinstalar e abrir o mesmo caso.
 
 ## O que o instalador faz

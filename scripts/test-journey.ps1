@@ -177,6 +177,7 @@ try {
     Send-Text $name; Send-Key '{TAB}'; Send-Text $name.ToLower(); Send-Key '{TAB}'; Send-Text $role
     Press 'Criar conta'
     $temporary[$name] = Read-Secret "Palavra-passe temporária de $name" 'Copie-a agora'
+    $secrets["palavra-passe temporária de $name"] = $temporary[$name]
     Press 'Já a copiei'
   }
   Save-Shot '1-contas'
@@ -269,9 +270,10 @@ try {
   Send-Form $people.rui
   [void](Wait-Page 'Sessão de Rui')
 
-  @{ mark = $mark; started = $started.ToString('o'); recovery = $recovery; code = $code } | ConvertTo-Json | Set-Content $state
-  # A aplicação morre a meio de uma importação. Antes, o que é do teste chega ao disco.
-  if ($PowerCut) { Write-VolumeCache $env:SystemDrive.TrimEnd(':'); Start-Sleep -Seconds 5 }
+  # Só este ficheiro é obrigado a chegar ao disco: o resto tem de lá estar por mérito do produto.
+  $bytes = [Text.Encoding]::UTF8.GetBytes((@{ mark = $mark; started = $started.ToString('o'); recovery = $recovery; code = $code } | ConvertTo-Json))
+  $stream = [IO.File]::Create($state); $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true); $stream.Dispose()
+  # A aplicação morre a meio de uma importação.
   Press 'Abrir *'
   [void](Wait-Page '3 ficheiros selados de 3')
   Press 'Importar ficheiro'
@@ -290,7 +292,9 @@ try {
     throw 'FALHOU: a energia não foi tirada'
   }
   Stop-Process -Id $app.Id -Force
-  Wait-Until 'acabam todos os processos' { -not (Get-Runtime) } 30
+  Wait-Until 'acabam todos os processos' {
+    -not (Get-Runtime) -and -not (Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Where-Object CommandLine -like "*$data*")
+  } 30
   Write-Host 'ok: não ficam processos órfãos'
   } else {
     $secrets['código de recuperação'] = $saved.recovery
@@ -299,9 +303,14 @@ try {
   Start-App
   Enter-Session 'rui' $people.rui 'Sessão de Rui'
   Press 'Abrir *'
-  [void](Wait-Page 'a aplicação ou o computador pararam a meio deste ficheiro')
+  $stopped = 'a aplicação ou o computador pararam a meio deste ficheiro'
+  if ($Resume) {
+    # Se o corte apanhou o objeto já completo, o produto acaba de o selar: também está certo.
+    $page = Wait-Page "$stopped|1 ficheiro selado de 1" 600
+    Write-Host $(if ($page -match $stopped) { 'o corte apanhou a importação a meio' } else { 'o ficheiro grande ficou selado: o corte veio tarde, ou o produto acabou o que faltava' })
+  } else { [void](Wait-Page $stopped) }
   Press 'Verificar todo o caso'
-  [void](Wait-Page '(?s)Verificação terminada, sem incidentes.*Verificação terminada, sem incidentes')
+  [void](Wait-Page '(?s)Verificação terminada, sem incidentes.*Verificação terminada, sem incidentes' 900)
   [void](Wait-Page '3 ficheiros selados de 3')
   Save-Shot '5-depois-da-morte'
 
@@ -335,9 +344,12 @@ try {
   Remove-Item $control
   Stop-Process -Id $app.Id -Force
   Wait-Until 'o broker acaba' { -not (Get-Runtime) }
+  $before = $unread; $script:unread = @()
   $found += @(Find-Marks $data)
+  $late = $unread; $script:unread = @($before) + @($late)
   Write-Host "procurados $scanned ficheiros; $($unread.Count) por ler"
   $unread | Where-Object { $_ -like "$data*" } | Sort-Object -Unique | ForEach-Object { Write-Host "por ler: $_" }
+  Assert (-not ($late | Where-Object { $_ -like "$data*" })) 'com a aplicação fechada, leram-se todos os ficheiros dela'
   Assert ($found -like '*controlo.txt') 'a procura encontra o que está em claro'
   $found = @($found | Where-Object { $_ -notlike '*controlo.txt' } | Sort-Object -Unique)
   $found | ForEach-Object { Write-Host "em claro: $_" }
@@ -355,7 +367,8 @@ try {
   Assert (-not $web) 'nem o WebView2'
 
   # Um código interno no ecrã é um texto por traduzir.
-  $raw = @($seen | Select-String '\b[A-Z]{3,}_[A-Z_]{2,}\b|\bundefined\b|\bnull\b|\[object' -CaseSensitive -AllMatches | ForEach-Object { $_.Matches.Value } | Sort-Object -Unique)
+  $words = 'ACTIVE|ADMIN|ALTERED|ARCHIVED|CANCELLED|CANCELLING|CLOSED|COMPLETED|CONSISTENT|DAMAGED|DIFFERENT|EXAMINER|EXPORT|FAILED|FORBIDDEN|IMPORT|INSERTED|INTERRUPTED|MATCHES|MISSING|NONE|OPEN|OPERATOR|PARTIAL|RECOVERY|REGRESSED|REPORT|RESTORABLE|REVIEWER|RUNNING|THROTTLED|TRUNCATED|UNKNOWN|UNLINKED|VERIFICATION|VOIDED'
+  $raw = @($seen | Select-String "\b($words)\b|\b[A-Z]{3,}_[A-Z_]{2,}\b|\bundefined\b|\bnull\b|\[object" -CaseSensitive -AllMatches | ForEach-Object { $_.Matches.Value } | Sort-Object -Unique)
   $raw | ForEach-Object { Write-Host "por traduzir: $_" }
   Assert (-not $raw) "nenhum código interno nos $($seen.Count) ecrãs diferentes que se viram"
   Assert (-not ($found | Where-Object { $_ -like "*$data*" })) 'nada em claro na pasta de dados da aplicação'

@@ -51,7 +51,7 @@ Wine results do not count as Windows certification. Windows 10 is supported only
 - `EVD-003`: verification detects altered, truncated, swapped and reordered segments.
 - `SEAL-001`: killing any process at each journal step never yields false success; reconciliation converges.
 - `SEAL-002`: full disk and power loss leave prior evidence intact. Full disk runs in CI; power loss is done by a person with `scripts/test-journey.ps1 -PowerCut` and `-Resume` (`docs/10-RELEASE.md`).
-- `DB-001`: no known fixture string appears in clear on disk, including WAL, FTS, temporary files and logs. `scripts/test-journey.ps1` searches, after the whole workflow in the installed product, the user profile, `ProgramData` and the temporary folders, in UTF-8 and UTF-16. Not searched: the page file, free disk space, compressed content and files over 300 MB.
+- `DB-001`: no known fixture string appears in clear on disk, including WAL, FTS, temporary files and logs. `scripts/test-journey.ps1` searches, after the whole workflow in the installed product, the user profile, `ProgramData` and the temporary folders, in UTF-8 and UTF-16. Not searched: the page file, free disk space, compressed content, files over 300 MB, files last written before the test, and files outside the product's folder that Windows does not let it read.
 
 ### Custody and export
 - `CUST-001`: intact chain validates; altered, removed or inserted event is located.
@@ -87,7 +87,7 @@ Wine results do not count as Windows certification. Windows 10 is supported only
 - `IPC-001`: malformed, oversized, out-of-order and wrong-version messages are rejected without state change.
 - `BACKUP-001`: case backup restores and verifies on another machine.
 - `INST-001`: install, upgrade, offline update with invalid signature rejected, uninstall preserves cases. `scripts/test-installer.ps1` covers install, reinstall, an altered broker and uninstall in CI, on machines that did not build it, with the network adapters disabled until the app works, then, in one short run without login, with the network on and Windows auditing connections, of which none may be from the app or the broker (those of WebView2 are only listed), and with a throwaway certificate: Windows Server 2025 x64 with WebView2 removed first, and Windows 11 ARM64, which emulates x64 and where installing over the app just after its first run may need a second try, because the emulation service holds the file. Missing: Windows 10, Windows 11 x64, the final certificate, and an upgrade between two versions.
-- `I18N-001`: no untranslated user-facing text in pt-MZ. `scripts/test-journey.ps1` looks for internal codes in every screen of the workflow, which it goes through with the keyboard only. It does not see screens outside the workflow.
+- `I18N-001`: no untranslated user-facing text in pt-MZ. `scripts/test-journey.ps1` looks for the internal codes of the contract in every screen of the workflow, which it goes through with the keyboard only. It does not see screens outside the workflow, or text in another language.
 
 ## 4. Device lab
 
