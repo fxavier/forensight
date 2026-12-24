@@ -9,6 +9,7 @@ domain-acquisition = { path = "../domain/acquisition" }
 domain-cases = { path = "../domain/cases" }
 domain-custody = { path = "../domain/custody" }
 domain-identity = { path = "../domain/identity" }
+platform-durability = { path = "../platform/durability" }
 protocol = { path = "../protocol" }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

@@ -92,6 +92,7 @@ dependencies = [
  "domain-cases",
  "domain-custody",
  "domain-identity",
+ "platform-durability",
  "protocol",
  "rusqlite",
  "serde",
