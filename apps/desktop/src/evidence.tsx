@@ -225,7 +225,8 @@ export function EvidenceList(props: {
   return (
     <>
       <h5>{text.heading}</h5>
-      {props.unresolved !== 0 && (
+      {/* Com uma importação a correr não se vê; quando acaba, volta-se a ler. */}
+      {props.unresolved !== 0 && (props.unresolved !== null || !importing) && (
         <p role="alert">{text.unresolved(props.unresolved)}</p>
       )}
       {imports.length === 0 && <p>{text.empty}</p>}

@@ -10,6 +10,7 @@
 //! porque permitiriam reconhecer ficheiros conhecidos sem abrir o caso.
 
 use std::{
+    ffi::OsStr,
     fs::{self, File, OpenOptions},
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
@@ -132,7 +133,7 @@ impl Vault {
     }
 
     /// Objetos de um caso com o journal aberto. O segundo valor conta os registos ilegíveis. Um
-    /// cortado antes do fim da primeira linha não conta: o objeto ainda não tinha começado.
+    /// cortado antes do fim da primeira linha, e sem objeto nenhum, apaga-se: não chegou a começar.
     ///
     /// # Errors
     /// Se a pasta não puder ser lida.
@@ -146,7 +147,7 @@ impl Vault {
         for file in files {
             let file = file?;
             let text = fs::read(file.path())?;
-            if !text.contains(&b'\n') {
+            if !text.contains(&b'\n') && self.never_started(case_id, &file.file_name())? {
                 close(&file.path())?;
                 continue;
             }
@@ -184,12 +185,17 @@ impl Vault {
                 if !paths.object.try_exists()? && paths.staging.try_exists()? {
                     paths.move_to_objects()?;
                 }
+                (self.step)("PLACED");
                 record(&paths.journal, State::Moved)?;
+                (self.step)("MOVED");
             }
             State::Moved => {}
         }
         match verify(&paths.object, entry.object_id, vault_key, read) {
-            Ok(digest) => Ok(Pending::Ready(digest)),
+            Ok(digest) => {
+                (self.step)("VERIFIED");
+                Ok(Pending::Ready(digest))
+            }
             Err(error) if is_loss(&error) => {
                 record(&paths.journal, State::Quarantined)?;
                 Ok(Pending::Quarantined)
@@ -231,6 +237,17 @@ impl Vault {
         let paths = self.paths(entry);
         let found = fs::metadata(paths.object).or_else(|_| fs::metadata(paths.staging));
         found.map_or(0, |found| found.len())
+    }
+
+    /// Se não há bytes de um objeto com o nome deste journal.
+    fn never_started(&self, case_id: Id, name: &OsStr) -> Result<bool, VaultError> {
+        let id = name.to_str().map(|name| Id::try_from(name.to_owned()));
+        let Some(Ok(object_id)) = id else {
+            return Ok(false);
+        };
+        let case = self.case(case_id);
+        let staging = case.join("staging").join(name);
+        Ok(!staging.try_exists()? && !object_path(&case, object_id).try_exists()?)
     }
 
     fn case(&self, case_id: Id) -> PathBuf {
@@ -297,7 +314,7 @@ impl Staged {
     ///
     /// # Errors
     /// [`VaultError::Integrity`] se o que está no disco não for o que foi escrito: o objeto fica
-    /// em quarentena. Se o conteúdo não coube no disco, não fica nada. Com outro erro, o journal
+    /// em quarentena. Se o disco falhar antes de o objeto estar dado como completo, não fica nada. Com outro erro, o journal
     /// continua aberto e [`Vault::resume`] prossegue.
     pub fn seal(
         self,
@@ -313,6 +330,11 @@ impl Staged {
         // Fecha o ficheiro: no Windows, um ficheiro aberto não muda de pasta.
         let finished = writer.finish().and_then(|(written, file)| {
             file.sync_all()?;
+            step("WRITTEN");
+            Ok(written)
+        });
+        let finished = finished.and_then(|written| {
+            record(&paths.journal, State::Hashed)?;
             Ok(written)
         });
         let written = match finished {
@@ -322,8 +344,6 @@ impl Staged {
                 return Err(error);
             }
         };
-        step("WRITTEN");
-        record(&paths.journal, State::Hashed)?;
         step("HASHED");
         paths.move_to_objects()?;
         step("PLACED");
@@ -657,8 +677,14 @@ mod tests {
             assert_eq!(case.state(), Some(State::Hashed));
             assert_eq!(case.resume(), Pending::Ready(digest));
         }
-        // Nem a primeira linha ficou completa: ainda não havia objeto.
-        fs::write(&case.paths.journal, &first[..9]).unwrap();
+        // Sem a primeira linha, e com o objeto lá: diz-se, e não se apaga.
+        for broken in [&first[..9], &[0; 50]] {
+            fs::write(&case.paths.journal, broken).unwrap();
+            let (entries, unreadable) = case.vault.open_entries(case.entry.case_id).unwrap();
+            assert_eq!((entries.len(), unreadable), (0, 1));
+        }
+        // Sem objeto nenhum, não chegou a começar.
+        fs::remove_file(&case.paths.object).unwrap();
         assert_eq!(case.state(), None);
         assert!(!case.paths.journal.exists());
     }

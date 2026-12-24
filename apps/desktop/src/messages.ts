@@ -409,7 +409,7 @@ export const messages = {
     planHash: "Código do plano",
     confirm: "Confirmar e importar",
     importing: (percent: number) =>
-      `Há uma importação a correr: ${String(percent)}%. Pode continuar a trabalhar, bloquear a sessão ou sair dela, mas não feche a aplicação.`,
+      `Há uma importação a correr, ou a ser apurada: ${String(percent)}%. Pode continuar a trabalhar, bloquear a sessão ou sair dela, mas não feche a aplicação.`,
     cancel: "Cancelar a importação",
     cancelHint:
       "O que já está selado fica no caso. O resto não é importado, e a lista mostra o que faltou.",

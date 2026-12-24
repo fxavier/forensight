@@ -518,7 +518,7 @@ impl Core {
 
     /// Apura o que ficou por confirmar no cofre deste caso, depois de uma interrupção. O que obriga
     /// a reler objetos continua depois de devolver, como uma importação. Devolve quantos ficaram por
-    /// apurar: nada se apaga.
+    /// apurar, que nada apaga, ou `None` se há outro trabalho a correr e nem se pôde ver.
     ///
     /// Precisa da chave do caso, por isso só acontece quando um membro o abre.
     pub(super) fn recover_imports(
@@ -528,10 +528,10 @@ impl Core {
         file: CaseDb,
         copy: &CaseCopy,
         opened_by: &UserRecord,
-    ) -> Result<u32, CommandError> {
-        // O que está aberto no cofre é o que está a ser importado.
+    ) -> Result<Option<u32>, CommandError> {
+        // Neste caso, o que está aberto no cofre é o que está a ser importado.
         if work.running.is_some() {
-            return Ok(0);
+            return Ok(None);
         }
         let mut running = Running {
             session_id: Id::random(),
@@ -553,7 +553,7 @@ impl Core {
         complete.retain(|object| !work.attempted.contains(object));
         let unresolved = unknown.saturating_add(count(found.saturating_sub(complete.len())));
         if complete.is_empty() {
-            return Ok(unresolved);
+            return Ok(Some(unresolved));
         }
         work.attempted.extend(&complete);
         let request = ResumeRequest {
@@ -563,10 +563,15 @@ impl Core {
             wrapped_key: copy.wrapped_key.clone(),
             object_ids: complete,
         };
-        let _: Payload = ask(&*self.broker, JOURNAL_RESUME, &request)?;
+        let started = ask(&*self.broker, JOURNAL_RESUME, &request).map(|_: Payload| ());
+        if started == Err(RequestError::TimedOut) {
+            // Pode ter começado: só um processo novo garante que não continua às escondidas.
+            self.broker.replace();
+        }
+        started?;
         work.running = Some(running);
         lock(&self.view).importing = Some(0);
-        Ok(unresolved)
+        Ok(Some(unresolved))
     }
 
     /// Compara o cofre com o caso. Fecha o que já está registado, dá por interrompido o que ficou
@@ -591,7 +596,9 @@ impl Core {
                     [object.session_id, object.plan_item_id, object.object_id].map(String::from);
                 let record = running.file.object_record(&session, &item, &id);
                 match (record.map_err(change_error)?, object.complete) {
-                    (ObjectRecord::Recorded, _) | (ObjectRecord::StorageFailed, false) => {}
+                    // Um incompleto de um item que já tem resultado: só faltava fechar o journal.
+                    (ObjectRecord::Recorded, _)
+                    | (ObjectRecord::StorageFailed | ObjectRecord::Settled, false) => {}
                     (ObjectRecord::Open, false) => {
                         self.interrupted(running, &session, &item, &id)?;
                     }
@@ -600,7 +607,7 @@ impl Core {
                         left.complete.push(object.object_id);
                         continue;
                     }
-                    (ObjectRecord::Unknown, _) => {
+                    (ObjectRecord::Unknown, _) | (ObjectRecord::Settled, true) => {
                         left.unknown = left.unknown.saturating_add(1);
                         continue;
                     }

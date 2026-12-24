@@ -34,7 +34,7 @@ npm run tauri -- build --no-bundle                # release binary, no installer
 
 To measure an import with a large file or a folder: `FORENSIGHT_LARGE_FILE=<path> cargo test --release -p test-broker --test import -- --ignored --nocapture measure_a_large_file`.
 
-`SEAL-002` fills the disk that holds the temporary folder, so it only runs on a small volume made for it (CI uses a tmpfs): `TMPDIR=<volume> cargo test -p test-broker --test import -- --ignored --exact --nocapture a_full_disk_leaves_the_earlier_evidence_intact`.
+`SEAL-002` fills the disk that holds the temporary folder, so it only runs on a small volume made for it (CI uses a tmpfs; on macOS use HFS+, because a small APFS volume refuses writes before it is full): `TMPDIR=<volume> cargo test -p test-broker --test import -- --ignored --exact --nocapture a_full_disk_leaves_the_earlier_evidence_intact`.
 
 **Never let a test or a manual run ask the shipped `forensight-runtime` for keys:** it uses the OS key store of whoever runs it. `crates/test-support/broker` is the same broker over a fake key store; tests that use the dispatcher belong there.
 

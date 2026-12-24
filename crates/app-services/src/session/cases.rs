@@ -225,7 +225,8 @@ impl Core {
         let unresolved = self
             .recover_imports(work, case_id, file, &copy, opened_by)
             .inspect_err(|error| report("vault not reconciled", error))
-            .ok();
+            .ok()
+            .flatten();
         let members = members.iter().map(|id| {
             // As contas nunca são apagadas: um membro desconhecido não se esconde.
             let user = users.iter().find(|user| user.id == *id);

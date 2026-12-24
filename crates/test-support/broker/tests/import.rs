@@ -263,6 +263,26 @@ struct Closed {
 }
 
 impl Closed {
+    /// Abre a aplicação noutro processo e importa a pasta, ou só abre o caso, até ser morto em
+    /// `stop`: `<quem> <passo>`.
+    fn kill_at(&self, stop: &str, settle: bool) -> std::process::Output {
+        let mut helper = std::process::Command::new(std::env::current_exe().unwrap());
+        helper
+            .args(["--exact", "helper_import", "--ignored"])
+            .env("HELPER_FOLDER", &self.folder)
+            .env("HELPER_CASE", &self.case_id)
+            .env("HELPER_STOP", stop);
+        if settle {
+            helper.env("HELPER_SETTLE", "1");
+        }
+        let output = helper.output().unwrap();
+        assert!(
+            !self.folder.join("stop-at").exists(),
+            "{stop}: never reached, {output:?}"
+        );
+        output
+    }
+
     fn case_folder(&self) -> PathBuf {
         self.folder.join("data/cases").join(&self.case_id)
     }
@@ -575,11 +595,54 @@ fn helper_import() {
         temporary: None,
     };
     lab.enter("eva", &phrase("eva"));
-    let plan = lab.plan(&lab.folder.join("origem"));
     let stop = format!("{stop} {}", std::process::id());
-    fs::write(lab.folder.join("stop-at"), stop).unwrap();
+    let stop_there = || fs::write(lab.folder.join("stop-at"), stop).unwrap();
+    if std::env::var_os("HELPER_SETTLE").is_some() {
+        stop_there();
+        lab.settle();
+        return;
+    }
+    let plan = lab.plan(&lab.folder.join("origem"));
+    stop_there();
     lab.start(&plan).unwrap();
     lab.wait();
+}
+
+/// Morto a meio de apurar uma importação que já tinha sido morta a meio.
+#[test]
+fn a_kill_while_settling_is_settled_the_next_time() {
+    let mut lab = Lab::new();
+    let content = vec![1; 3_000_000];
+    lab.source("1", &content);
+    for (import, settle, sealed) in [
+        ("STAGING", &["COMMITTING", "COMMITTED"][..], 0),
+        (
+            "HASHED",
+            &["PLACED", "MOVED", "VERIFIED", "COMMITTING", "COMMITTED"],
+            1,
+        ),
+    ] {
+        for step in settle {
+            for who in ["broker", "both"] {
+                let at = format!("both {import}, {who} {step}");
+                lab = lab.reopened_after(|lab| {
+                    lab.kill_at(&format!("both {import}"), false);
+                    lab.kill_at(&format!("{who} {step}"), true);
+                });
+                assert_eq!(lab.settle(), Some(0), "{at}");
+                let import = lab.evidence().remove(0);
+                let expected = [ImportStatus::Failed, ImportStatus::Partial][sealed];
+                assert_eq!(import.status, expected, "{at}");
+                let evidence = import.items[0].evidence.as_ref();
+                let hash = evidence.and_then(|evidence| evidence.sha256.clone());
+                assert_eq!(hash, (sealed == 1).then(|| sha256(&content)), "{at}");
+                assert!(files(&lab.case_folder().join("journal")).is_empty(), "{at}");
+                let actions = lab.actions();
+                assert_eq!(lab.settle(), Some(0), "{at}");
+                assert_eq!(lab.actions(), actions, "{at}");
+            }
+        }
+    }
 }
 
 /// SEAL-001: cada processo morto em cada passo, e a seguir a aplicação aberta de novo.
@@ -606,14 +669,7 @@ fn a_kill_at_any_step_never_gives_a_false_success() {
         for who in ["broker", "app", "both"] {
             let at = format!("{who} {step}");
             lab = lab.reopened_after(|lab| {
-                let killed = std::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", "helper_import", "--ignored"])
-                    .env("HELPER_FOLDER", &lab.folder)
-                    .env("HELPER_CASE", &lab.case_id)
-                    .env("HELPER_STOP", &at)
-                    .output()
-                    .unwrap();
-                assert!(!lab.folder.join("stop-at").exists(), "{at}: never reached");
+                let killed = lab.kill_at(&at, false);
                 assert_eq!(killed.status.success(), who == "broker", "{at}: {killed:?}");
             });
             assert_eq!(lab.settle(), Some(0), "{at}");
@@ -670,13 +726,7 @@ fn an_object_changed_during_the_interruption_is_quarantined() {
     lab.source("1", b"conteudo");
     let mut changed = PathBuf::new();
     lab = lab.reopened_after(|lab| {
-        std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "helper_import", "--ignored"])
-            .env("HELPER_FOLDER", &lab.folder)
-            .env("HELPER_CASE", &lab.case_id)
-            .env("HELPER_STOP", "both VERIFIED")
-            .output()
-            .unwrap();
+        lab.kill_at("both VERIFIED", false);
         changed = files(&lab.case_folder().join("objects")).remove(0);
         let mut bytes = fs::read(&changed).unwrap();
         *bytes.last_mut().unwrap() ^= 1;
@@ -750,11 +800,11 @@ fn a_full_disk_leaves_the_earlier_evidence_intact() {
     };
     let bytes = fs::read(object).unwrap();
 
-    lab.source("2", &vec![7; 8 << 20]);
+    lab.source("2", &vec![7; 32 << 20]);
     lab.source("3", b"depois");
     let filler = lab.folder.join("enchimento");
     // Primeiro com menos espaço do que o ficheiro ocupa, e depois sem nenhum.
-    for room in [6 << 20, 0] {
+    for room in [16 << 20, 0] {
         let plan = lab.plan(first.parent().unwrap());
         let mut file = fs::File::create(&filler).unwrap();
         for size in [1 << 20, 4096, 1] {
@@ -767,6 +817,8 @@ fn a_full_disk_leaves_the_earlier_evidence_intact() {
         let started = lab.start(&plan);
         lab.wait();
         println!("com {room} bytes livres: {started:?}");
+        // Se nem começasse, isto não provava nada.
+        assert!(started.is_ok() || room == 0);
         assert_eq!(fs::read(object).unwrap(), bytes);
         drop(file);
         fs::remove_file(&filler).unwrap();

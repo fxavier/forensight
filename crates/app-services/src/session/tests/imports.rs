@@ -821,6 +821,47 @@ fn what_cannot_be_settled_is_shown_and_kept() {
     assert_eq!(app.unresolved(&id), None);
 }
 
+/// Morrer entre registar o resultado e fechar o journal não deixa um aviso para sempre.
+#[test]
+fn a_settlement_cut_short_is_finished_the_next_time() {
+    let (app, id) = App::with_case();
+    let plan = app.import_folder(&id, 2);
+    app.leave(&plan, 0, false);
+    app.core.broker_lost("morto");
+    app.enter("rui", PASSWORD);
+    lock(&app.broker).failure = Some((OBJECT_COMMIT, RequestError::Unavailable));
+    app.unresolved(&id);
+    assert_eq!(lock(&app.broker).pending.len(), 1);
+    lock(&app.broker).failure = None;
+    let settled = app.actions_of(&id);
+    assert_eq!(app.unresolved(&id), Some(0));
+    assert!(lock(&app.broker).pending.is_empty());
+    assert_eq!(app.actions_of(&id), settled);
+
+    // Um objeto completo de um item que já tem outro resultado não se fecha: mostra-se.
+    app.leave(&plan, 0, true);
+    assert_eq!(app.unresolved(&id), Some(1));
+    assert_eq!(lock(&app.broker).pending.len(), 1);
+}
+
+/// Com outro trabalho a correr não se pergunta ao cofre, e diz-se que não se sabe.
+#[test]
+fn nothing_is_said_to_be_settled_without_looking() {
+    let (app, id) = App::with_case();
+    let other = app.create_case("ivo").id;
+    let plan = app.import_folder(&id, 1);
+    assert_eq!((app.unresolved(&id), app.unresolved(&other)), (None, None));
+    app.leave(&plan, 0, true);
+    app.core.broker_lost("morto");
+    app.enter("rui", PASSWORD);
+    // Sem resposta, o broker pode ter começado: é trocado.
+    let replaced = lock(&app.broker).replaced;
+    lock(&app.broker).failure = Some((JOURNAL_RESUME, RequestError::TimedOut));
+    assert_eq!(app.unresolved(&id), None);
+    assert_eq!(lock(&app.broker).replaced, replaced + 1);
+    assert!(!app.importing());
+}
+
 /// Mais do que cabe numa resposta.
 #[test]
 fn a_long_journal_is_settled_in_parts() {

@@ -29,7 +29,7 @@
 
 Rules:
 - The UI cannot supply filesystem paths, shell commands or URLs. `select_import_source` and `export_package` open a native dialog in the host and return an opaque reference. The plan shown for confirmation includes the path, which the host already holds.
-- `get_case` also settles what an interruption left in the vault (section 7). `unresolved` counts the objects it could not settle, or is `null` if it could not ask.
+- `get_case` also settles what an interruption left in the vault (section 7). `unresolved` counts the objects it could not settle, or is `null` if it could not ask, which includes any time another import or reconciliation is running.
 - `prepare_import` returns the plan and its hash. `start_import` confirms that hash: a plan prepared again, by someone else, for another case or already used is `PLAN_CHANGED`.
 - A case cannot be closed or archived while it receives an import: `IMPORT_RUNNING`.
 - `select_import_source` takes a file or a folder, up to 100 000 items, and does not follow links. What cannot be imported (a link, a special file, a folder that cannot be listed, a name that is not Unicode or that Windows would change) stays in the plan with its reason, in `rejected`: the hash covers it, the operator sees it before confirming, and it makes the session `PARTIAL`. An empty subfolder leaves no trace.
@@ -176,7 +176,9 @@ Every step waits for the disk, except the `MOVED` line and the removal of the jo
 | any | object recorded | committed |
 | incomplete (`STAGING`) | item without outcome | item `FAILED`, reason `INTERRUPTED`; the bytes stay in `staging`, and custody has the object ID |
 | complete | item without outcome, or failed because of the disk | `journal.resume`: moved if needed, reread, and then `SEALED` or `QUARANTINED` |
-| any | item unknown, or with another outcome | kept, and shown to the user as unresolved |
+| incomplete (`STAGING`) | item with an outcome | committed: only the journal was missing |
+| complete | item with another outcome | kept, and shown to the user as unresolved |
+| any | item unknown, or unreadable journal | kept, and shown to the user as unresolved |
 
 An interrupted session with nothing left to settle becomes `PARTIAL` if it has sealed objects, otherwise `FAILED`; never `COMPLETED`, even with every item sealed. A `FAILED` session that turns out to have a sealed object becomes `PARTIAL`. Custody records the person who opened the case, and `recovered: true` on each result. An object that cannot be read now is tried again only after the broker restarts; meanwhile its session stays `INTERRUPTED` and the screen says so.
 

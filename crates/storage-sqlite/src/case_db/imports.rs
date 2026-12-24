@@ -75,7 +75,9 @@ pub enum ObjectRecord {
     Open,
     /// O item falhou por causa do disco, e o objeto pode afinal estar completo.
     StorageFailed,
-    /// O caso não tem este item, ou já lhe deu outro resultado.
+    /// O item já tem outro resultado, sem este objeto.
+    Settled,
+    /// O caso não tem este item.
     Unknown,
 }
 
@@ -225,7 +227,8 @@ impl CaseDb {
             {
                 ObjectRecord::StorageFailed
             }
-            _ => ObjectRecord::Unknown,
+            Some(_) => ObjectRecord::Settled,
+            None => ObjectRecord::Unknown,
         })
     }
 
@@ -716,7 +719,7 @@ mod tests {
         let sealed = ImportChange::Sealed(evidence("i1", true));
         db.change_import(&sealed, &event("7")).unwrap();
         assert_eq!(record(&db, "i1", "o1"), Ok(ObjectRecord::Recorded));
-        assert_eq!(record(&db, "i1", "o2"), Ok(ObjectRecord::Unknown));
+        assert_eq!(record(&db, "i1", "o2"), Ok(ObjectRecord::Settled));
         let expected = UnsettledImport {
             session_id: "s".to_owned(),
             status: "FAILED".to_owned(),
@@ -735,7 +738,7 @@ mod tests {
             quarantined: None,
         };
         db.change_import(&changed, &event("9")).unwrap();
-        assert_eq!(record(&db, "i2", "o2"), Ok(ObjectRecord::Unknown));
+        assert_eq!(record(&db, "i2", "o2"), Ok(ObjectRecord::Settled));
         assert!(db.change_import(&full, &event("9")).is_err());
     }
 
