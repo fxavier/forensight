@@ -5,6 +5,7 @@ use std::{
     error::Error,
     ffi::OsString,
     fmt,
+    fs::File,
     io::{self, BufReader, Read, Write},
     num::NonZeroU64,
     path::{Path, PathBuf},
@@ -44,6 +45,8 @@ pub enum BrokerState {
     Active,
     /// Morreu vezes de mais; a próxima tentativa espera.
     Unavailable,
+    /// O programa não é o que foi publicado: não se arranca. Só reinstalar o resolve.
+    Altered,
 }
 
 /// Prazos da vigilância.
@@ -246,6 +249,20 @@ impl Broker {
     /// # Errors
     /// Se um dos caminhos não for absoluto ou se não for possível criar a thread.
     pub fn start(program: PathBuf, folder: &Path, timeouts: Timeouts) -> io::Result<Self> {
+        Self::start_checked(program, folder, timeouts, || Ok(None))
+    }
+
+    /// O mesmo, mas confirma o programa antes de cada arranque. `check` devolve o ficheiro aberto,
+    /// que assim fica até o processo existir.
+    ///
+    /// # Errors
+    /// Os de [`Self::start`].
+    pub fn start_checked(
+        program: PathBuf,
+        folder: &Path,
+        timeouts: Timeouts,
+        check: impl Fn() -> Result<Option<File>, Failure> + Send + 'static,
+    ) -> io::Result<Self> {
         if !program.is_absolute() || !folder.is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -258,7 +275,7 @@ impl Broker {
             let arguments = [OsString::from("broker"), folder.into()];
             thread::Builder::new()
                 .name("broker-supervisor".to_owned())
-                .spawn(move || supervise(&shared, &program, &arguments, timeouts))?
+                .spawn(move || supervise(&shared, &program, &arguments, timeouts, &check))?
         };
         Ok(Self {
             shared,
@@ -344,10 +361,27 @@ impl Drop for Broker {
     }
 }
 
-fn supervise(shared: &Shared, program: &Path, arguments: &[OsString], timeouts: Timeouts) {
+fn supervise(
+    shared: &Shared,
+    program: &Path,
+    arguments: &[OsString],
+    timeouts: Timeouts,
+    check: &dyn Fn() -> Result<Option<File>, Failure>,
+) {
     let mut restarts = VecDeque::new();
     loop {
-        let result = run_once(shared, program, arguments, timeouts);
+        let confirmed = match check() {
+            Ok(confirmed) => confirmed,
+            Err(error) => {
+                let _ = writeln!(io::stderr(), "forensight: broker not started: {error}");
+                let mut status = shared.lock();
+                status.state = BrokerState::Altered;
+                let stopping = shared.changed.wait_while(status, |status| !status.stopping);
+                drop(stopping);
+                return;
+            }
+        };
+        let result = run_once(shared, program, arguments, timeouts, confirmed);
         {
             let mut status = shared.lock();
             status.disconnect();
@@ -405,8 +439,10 @@ fn run_once(
     program: &Path,
     arguments: &[OsString],
     timeouts: Timeouts,
+    confirmed: Option<File>,
 ) -> Result<(), Failure> {
     let mut child = command(program, arguments).spawn()?;
+    drop(confirmed);
     let result = watch(shared, &mut child, timeouts);
     let stopping = {
         let mut status = shared.lock();

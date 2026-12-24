@@ -500,6 +500,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "components"
+version = "0.1.0"
+dependencies = [
+ "domain-custody",
+ "ed25519-dalek",
+ "getrandom 0.4.4",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+]
+
+[[package]]
 name = "concurrent-queue"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1146,6 +1159,7 @@ name = "forensight-desktop"
 version = "0.1.0"
 dependencies = [
  "app-services",
+ "components",
  "rfd",
  "tauri",
  "tauri-build",

@@ -4,7 +4,12 @@
 // Sem consola em Windows; em debug fica, para ver os erros.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::{env, io, path::PathBuf, pin::Pin, sync::mpsc};
+use std::{
+    env, io,
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::mpsc,
+};
 
 use app_services::{
     AnchorCheckpointInput, BootstrapInput, Broker, CaseInput, CheckpointInput, Command,
@@ -15,6 +20,7 @@ use app_services::{
     SetUserRoleInput, StartImportInput, TestRecoveryKeyInput, Timeouts, UserInput,
     VerifyEvidenceInput, VerifyUserKeyInput, VoidImportInput,
 };
+use components::confirm;
 use tauri::{Manager, RunEvent, State, WebviewWindow};
 
 type Answer = Result<Reply, CommandError>;
@@ -313,10 +319,25 @@ fn cancel_verification(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> A
     dispatcher.dispatch(Command::CancelVerification(input))
 }
 
-/// O broker está na pasta da aplicação. A DF-001.2 passa a confirmá-lo contra o manifesto assinado.
-fn runtime_path() -> io::Result<PathBuf> {
+/// Chave pública de quem publica as versões, dada ao compilar. Uma versão final sem ela nunca
+/// arranca o broker; em desenvolvimento não há manifesto, e não se confirma nada.
+const COMPONENT_KEY: Option<&str> = option_env!("FORENSIGHT_COMPONENT_KEY");
+
+/// O broker está na pasta da aplicação, e só arranca se for o que o manifesto de componentes diz.
+fn start_broker(folder: &Path) -> io::Result<Broker> {
     let name = format!("forensight-runtime{}", env::consts::EXE_SUFFIX);
-    Ok(env::current_exe()?.with_file_name(name))
+    let program = env::current_exe()?.with_file_name(&name);
+    let own = program.parent().unwrap_or(&program).to_owned();
+    Broker::start_checked(
+        program,
+        folder,
+        Timeouts::default(),
+        move || match COMPONENT_KEY {
+            None if cfg!(debug_assertions) => Ok(None),
+            None => Err("this build has no component key".into()),
+            Some(key) => Ok(Some(confirm(&own, &name, key, env!("CARGO_PKG_VERSION"))?)),
+        },
+    )
 }
 
 fn context() -> tauri::Context {
@@ -374,7 +395,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build(context())?;
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
     let folder = app.path().app_local_data_dir()?;
-    let broker = Broker::start(runtime_path()?, &folder, Timeouts::default())?;
+    let broker = start_broker(&folder)?;
     app.manage(Dispatcher::new(broker, folder)?);
     app.run(|app, event| {
         // O Tauri termina o processo sem largar o estado: um broker preso ficaria órfão.
