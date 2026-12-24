@@ -1,6 +1,7 @@
 # Percurso completo num Windows descartável, com a aplicação instalada e SÓ COM O TECLADO: contas, chave
 # de recuperação, caso, importação, verificação, ponto de controlo, pacote e forensight-verify. Depois
-# mata a aplicação a meio de uma importação, e procura no disco o que nunca lá devia estar em claro.
+# mata a aplicação a meio de uma importação, desinstala-a e reinstala-a, abre o mesmo caso, e procura no
+# disco o que nunca lá devia estar em claro.
 #
 # Lê o ecrã pela acessibilidade do Windows, como um leitor de ecrã. Usa o keystore verdadeiro de quem o
 # corre: nunca numa máquina com casos.
@@ -301,6 +302,12 @@ try {
   }
   Stop-App
   Write-Host 'ok: não ficam processos órfãos'
+  # O caso tem de abrir depois de desinstalar, mesmo a pedir que se apaguem os dados, e reinstalar.
+  Start-Process (Join-Path $folder 'uninstall.exe') -ArgumentList '/S', '/DELETEAPPDATA' -Wait
+  Wait-Until 'o programa foi desinstalado' { -not (Test-Path $folder) }
+  Start-Sleep -Seconds 5
+  $setup = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
+  Assert ($setup.ExitCode -eq 0 -and (Test-Path $main)) 'desinstalado e reinstalado'
   } else {
     $secrets['código de recuperação'] = $saved.recovery
     $secrets['código do pacote'] = $saved.code
