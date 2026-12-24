@@ -123,7 +123,9 @@ mod tests {
         assert_eq!(last(&vault, case).unwrap().unwrap().seq, 2);
 
         let changed = String::from_utf8(good.clone()).unwrap();
-        let changed = changed.replace("\"seq\":2", "\"seq\":1");
+        // Só a assinatura mostra que o hash não é o que se assinou.
+        let [from, to] = ["a", "b"].map(|event| position(case, 2, event).event_hash);
+        let changed = changed.replace(from.as_str(), to.as_str());
         let foreign = sign(&vault, &seed, &position(other, 2, "a")).unwrap();
         let foreign = serde_json::to_vec(&foreign).unwrap();
         for content in [&good[..good.len() / 2], changed.as_bytes(), &foreign] {
