@@ -483,6 +483,7 @@ impl Core {
                                 SessionStatus::finished(counts.acquired, counts.total, cancelled)
                             });
                             self.finish(&mut running, status);
+                            self.sign_after(&mut running.file, &String::from(running.case_id));
                         }
                     }
                 }
@@ -681,6 +682,7 @@ impl Core {
                 return Ok(left);
             }
         }
+        let mut reconciled = false;
         for import in running.file.unsettled_imports().map_err(change_error)? {
             let id = import.session_id;
             let status = SessionStatus::parse(&import.status);
@@ -698,7 +700,11 @@ impl Core {
                 };
                 let detail = json!({"sessionId": id, "status": status});
                 self.record(running, None, action::IMPORT_RECONCILED, &change, detail)?;
+                reconciled = true;
             }
+        }
+        if reconciled {
+            self.sign_after(&mut running.file, &String::from(running.case_id));
         }
         Ok(left)
     }

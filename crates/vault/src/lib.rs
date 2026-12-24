@@ -11,6 +11,7 @@
     )
 )]
 
+mod checkpoints;
 mod journal;
 mod object;
 

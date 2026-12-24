@@ -13,6 +13,7 @@
     )
 )]
 
+mod checkpoint;
 mod envelope;
 mod exchange;
 mod framing;
@@ -25,6 +26,10 @@ mod values;
 #[cfg(test)]
 mod contracts;
 
+pub use checkpoint::{
+    CHECKPOINT_LAST, CHECKPOINT_SIGN, LastCheckpointRequest, LastCheckpointResponse,
+    SignCheckpointRequest, SignCheckpointResponse, SignedPosition,
+};
 pub use envelope::{
     Ack, AckKind, DecodeError, ErrorCode, ErrorDetail, Event, EventKind, Failure, HEARTBEAT, HELLO,
     HelloRequest, HelloResponse, Message, Outcome, Payload, Request, RequestKind, Response,

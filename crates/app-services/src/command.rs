@@ -48,6 +48,12 @@ pub enum Command {
     ListImportItems(ImportItemsInput),
     VerifyEvidence(VerifyEvidenceInput),
     CancelVerification(CaseInput),
+    CreateCheckpoint(CaseInput),
+    AnchorCheckpoint(AnchorCheckpointInput),
+    /// A pasta vem do diálogo nativo, aberto pelo host, e nunca da interface.
+    SaveCheckpoint(CheckpointInput, PathBuf),
+    /// O ficheiro vem do diálogo nativo, como em `SaveCheckpoint`.
+    VerifyCustody(CaseInput, PathBuf),
 }
 
 /// Primeira conta, sempre de administrador.
@@ -146,7 +152,7 @@ pub struct CreateCaseInput {
     pub second_member_id: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct CaseInput {
@@ -180,6 +186,24 @@ pub struct VerifyEvidenceInput {
     pub case_id: String,
     /// `null` para todo o caso.
     pub object_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CheckpointInput {
+    pub case_id: String,
+    pub checkpoint_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AnchorCheckpointInput {
+    pub case_id: String,
+    pub checkpoint_id: String,
+    /// Onde ficou guardado, em texto livre.
+    pub location: String,
 }
 
 /// O que o diálogo nativo deixa escolher.
@@ -285,6 +309,9 @@ impl Command {
             | Self::PrepareImport(_)
             | Self::StartImport(_)
             | Self::CancelImport(_) => only(&[Role::Operator, Role::LabManager])?,
+            Self::CreateCheckpoint(_) | Self::AnchorCheckpoint(_) | Self::SaveCheckpoint(..) => {
+                only(&[Role::Operator, Role::Examiner, Role::LabManager])?
+            }
             // A pertença ao caso é verificada a seguir, pela cópia da chave.
             Self::GetCase(_)
             | Self::ListCustody(_)
@@ -292,6 +319,7 @@ impl Command {
             | Self::ListImportItems(_)
             | Self::VerifyEvidence(_)
             | Self::CancelVerification(_)
+            | Self::VerifyCustody(..)
             | Self::RestoreCaseMember(_) => only(&[
                 Role::Operator,
                 Role::Examiner,
@@ -330,6 +358,8 @@ pub enum Reply {
     ImportPlan(ImportPlanView),
     Evidence(Vec<ImportView>),
     ImportItems(Vec<ImportItemView>),
+    SavedCheckpoint(SavedCheckpoint),
+    CustodyComparison(CustodyComparison),
     /// Feito, sem mais nada a dizer.
     Done,
 }
@@ -619,6 +649,97 @@ pub struct CustodyView {
     pub earlier: bool,
     /// Primeiro ponto em que a cadeia não bate certo. `None` não prova que não faltem os últimos.
     pub broken: Option<CustodyBreak>,
+    pub anchoring: AnchoringView,
+}
+
+/// Até onde a custódia está protegida contra quem controla a máquina.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AnchoringView {
+    /// Eventos depois do último checkpoint que alguém declarou ter guardado fora da máquina.
+    pub unanchored: u32,
+    /// Quando aconteceu o primeiro deles. RFC 3339, em UTC.
+    pub since: Option<String>,
+    pub signed: SignedStanding,
+    /// Do mais avançado para o mais antigo.
+    pub checkpoints: Vec<CheckpointView>,
+}
+
+/// Se a custódia ainda tem o último ponto que o broker assinou.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum SignedStanding {
+    /// Tem, ou ainda não se assinou nenhum.
+    Consistent,
+    /// Já não tem: perdeu eventos, ou tem outros no lugar deles.
+    Regressed,
+    /// O registo do broker está danificado, ou falta-lhe um que o caso tem.
+    Damaged,
+    /// Não se conseguiu perguntar.
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CheckpointView {
+    pub id: String,
+    /// Último evento que cobre.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub seq: i64,
+    pub event_hash: String,
+    /// RFC 3339, em UTC.
+    pub created_at: String,
+    /// `null` enquanto ninguém declarar que o guardou fora da máquina.
+    pub anchor: Option<AnchorView>,
+}
+
+/// Uma declaração, e não um facto que o sistema tenha confirmado.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AnchorView {
+    pub location: String,
+    pub by: String,
+    /// RFC 3339, em UTC.
+    pub at: String,
+}
+
+/// O nome do ficheiro que se escreveu na pasta escolhida.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SavedCheckpoint {
+    pub file: String,
+}
+
+/// A custódia comparada com um checkpoint guardado.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CustodyComparison {
+    pub result: ComparisonResult,
+    /// Último evento que o checkpoint cobre.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub seq: i64,
+    /// Eventos que a custódia tem agora.
+    pub total: u32,
+    /// Se o caso tem algum checkpoint assinado com a mesma chave. Sem isso, qualquer pessoa pode ter
+    /// feito o ficheiro, e o resultado não prova nada por si.
+    pub known_signer: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum ComparisonResult {
+    Matches,
+    /// A custódia acaba antes do checkpoint.
+    Truncated,
+    /// Tem outros eventos no lugar dos que ele cobre.
+    Different,
 }
 
 /// Um evento. Se tiver sido alterado, pode faltar qualquer campo.
@@ -901,6 +1022,19 @@ pub enum CommandErrorCode {
     ImportRunning,
     /// O caso não tem evidência selada, ou o objeto não é evidência selada deste caso.
     NothingToVerify,
+    /// A custódia já não tem o que o broker assinou: não se assina por cima.
+    CustodyRegressed,
+    /// A cadeia de custódia está partida: não se assina.
+    CustodyBroken,
+    /// O registo do que o broker assinou está danificado.
+    CheckpointsDamaged,
+    /// Falta dizer onde ficou guardado, ou o texto não serve.
+    InvalidLocation,
+    /// O ficheiro não é um checkpoint, ou foi alterado.
+    InvalidCheckpoint,
+    CheckpointOfAnotherCase,
+    /// Não se conseguiu escrever na pasta escolhida, ou já lá está outro ficheiro com esse nome.
+    CheckpointNotSaved,
     /// O caso tem mais objetos do que cabem numa verificação.
     TooManyObjects,
     BrokerUnavailable,

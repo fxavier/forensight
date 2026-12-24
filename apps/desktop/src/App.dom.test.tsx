@@ -11,6 +11,7 @@ import type {
   CaseSummary,
   CaseView,
   CommandError,
+  CustodyComparison,
   CustodyView,
   ImportPlanView,
   ImportView,
@@ -38,6 +39,8 @@ let slowList: Promise<unknown> | null = null;
 let members: CaseMember[] = [];
 let withoutManager: string[] = [];
 let custody: CustodyView;
+let anchoring: CustodyView["anchoring"];
+let comparison: CustodyComparison | null = null;
 let rejected: ImportPlanView["rejectedItems"] = [];
 let moreItems: ImportView["items"] = [];
 let activity: Activity | null = null;
@@ -128,6 +131,13 @@ beforeEach(async () => {
   unresolved = 0;
   imports = [];
   chosen = true;
+  comparison = null;
+  anchoring = {
+    unanchored: 1,
+    since: "2026-12-23T09:30:00Z",
+    signed: "CONSISTENT",
+    checkpoints: [],
+  };
   custody = {
     events: [
       {
@@ -143,6 +153,7 @@ beforeEach(async () => {
     broken: null,
     total: 1,
     earlier: false,
+    anchoring,
   };
   users = [
     {
@@ -212,6 +223,28 @@ beforeEach(async () => {
       });
     }
     if (command === "list_custody") return Promise.resolve(custody);
+    if (command === "save_checkpoint") {
+      return Promise.resolve(chosen ? { file: "checkpoint-1.json" } : null);
+    }
+    if (command === "verify_custody") return Promise.resolve(comparison);
+    if (command === "create_checkpoint") {
+      custody = {
+        ...custody,
+        anchoring: {
+          ...anchoring,
+          checkpoints: [
+            {
+              id: "k1",
+              seq: 1,
+              eventHash: "sha256:abc",
+              createdAt: "2026-12-23T10:00:00Z",
+              anchor: null,
+            },
+          ],
+        },
+      };
+      return Promise.resolve(null);
+    }
     if (command === "list_import_items") return Promise.resolve(moreItems);
     if (command === "list_evidence") return Promise.resolve(imports);
     if (command === "select_import_source") {
@@ -594,6 +627,7 @@ it("shows where the custody of a case was altered", async () => {
     broken: { seq: 1, kind: "ALTERED" },
     total: 1,
     earlier: false,
+    anchoring,
   };
   await wait(2000);
   await press("Atualizar casos");
@@ -980,6 +1014,70 @@ const checked = (
   ...changes,
 });
 
+it("shows what is unanchored until someone declares where a checkpoint is", async () => {
+  await openCase("EXAMINER");
+  const seen = () => document.body.textContent;
+  expect(seen()).toContain("1 evento por ancorar, desde");
+  await press("Assinar um ponto de controlo agora");
+  expect(seen()).toContain("Até ao evento 1, assinado em");
+  expect(seen()).toContain("Ainda não foi declarado fora deste computador");
+  // Já está assinado até ao fim.
+  expect(seen()).not.toContain("Assinar um ponto de controlo agora");
+
+  chosen = false;
+  await press("Guardar em ficheiro");
+  expect(seen()).not.toContain("Guardado como");
+  chosen = true;
+  await press("Guardar em ficheiro");
+  expect(invoke).toHaveBeenCalledWith("save_checkpoint", {
+    input: { caseId: "c1", checkpointId: "k1" },
+  });
+  expect(seen()).toContain("Guardado como checkpoint-1.json");
+  // Guardar o ficheiro não é declarar que saiu daqui.
+  expect(seen()).toContain("Ainda não foi declarado fora deste computador");
+
+  const field = document.querySelector<HTMLInputElement>("[name=location]");
+  if (!field) throw new Error("no location");
+  field.value = "Cofre 2";
+  const [checkpoint] = custody.anchoring.checkpoints;
+  if (!checkpoint) throw new Error("no checkpoint");
+  const anchor = { location: "Cofre 2", by: "Ana (ana)", at: "2026-12-23T11:00:00Z" };
+  custody = {
+    ...custody,
+    total: 2,
+    anchoring: { ...anchoring, checkpoints: [{ ...checkpoint, anchor }] },
+  };
+  await press("Declarar");
+  expect(invoke).toHaveBeenCalledWith("anchor_checkpoint", {
+    input: { caseId: "c1", checkpointId: "k1", location: "Cofre 2" },
+  });
+  expect(seen()).toContain("Ana (ana) declarou");
+  expect(seen()).toContain("que o guardou em: Cofre 2");
+  expect(document.querySelector("[name=location]")).toBeNull();
+});
+
+it("warns when the custody is not the one that was signed", async () => {
+  custody = { ...custody, anchoring: { ...anchoring, signed: "REGRESSED" } };
+  await openCase("REVIEWER");
+  const alerts = () =>
+    [...document.querySelectorAll("[role=alert]")].map((item) => item.textContent);
+  expect(alerts()[0]).toContain("já não tem o último ponto");
+  // Quem revê compara, mas não assina nem declara.
+  expect(document.body.textContent).not.toContain("Assinar um ponto");
+  const compare = "Comparar com um ponto de controlo guardado";
+  comparison = { result: "TRUNCATED", seq: 5, total: 1, knownSigner: false };
+  await press(compare);
+  expect(alerts()[1]).toContain("cobre 5 eventos e a custódia só tem 1");
+  expect(alerts()[2]).toContain("uma chave que o caso não conhece");
+  comparison = { result: "DIFFERENT", seq: 5, total: 9, knownSigner: true };
+  await press(compare);
+  expect(alerts()[1]).toContain("Foi alterada ou substituída");
+  comparison = { result: "MATCHES", seq: 5, total: 9, knownSigner: true };
+  await press(compare);
+  expect(alerts()).toHaveLength(1);
+  expect(document.body.textContent).toContain("não cobre os que vieram depois");
+});
+
 it("verifies the whole case for any member and shows what it found", async () => {
   await openCase("REVIEWER");
   const seen = () => document.body.textContent;
@@ -1103,6 +1201,7 @@ it("reads long lists in pages, without losing what is on the screen", async () =
     broken: null,
     total: 2,
     earlier: true,
+    anchoring,
   };
   // A correr, a ordem ainda muda.
   const [ended] = imports;
@@ -1121,7 +1220,7 @@ it("reads long lists in pages, without losing what is on the screen", async () =
   expect(invoke).toHaveBeenCalledWith("list_import_items", {
     input: { caseId: "c1", sessionId: "i1", offset: 1 },
   });
-  custody = { events: [event], broken: null, total: 2, earlier: false };
+  custody = { events: [event], broken: null, total: 2, earlier: false, anchoring };
   await press("Mostrar eventos anteriores");
   expect(invoke).toHaveBeenCalledWith("list_custody", {
     input: { caseId: "c1", before: 2 },

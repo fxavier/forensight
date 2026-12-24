@@ -42,7 +42,7 @@ export type AppStatus = { version: string, broker: BrokerState, storage: Storage
  */
 activity: Activity | null, };
 
-export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "NOTHING_TO_VERIFY" | "TOO_MANY_OBJECTS" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
+export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "NOTHING_TO_VERIFY" | "CUSTODY_REGRESSED" | "CUSTODY_BROKEN" | "CHECKPOINTS_DAMAGED" | "INVALID_LOCATION" | "INVALID_CHECKPOINT" | "CHECKPOINT_OF_ANOTHER_CASE" | "CHECKPOINT_NOT_SAVED" | "TOO_MANY_OBJECTS" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
 
 export type CommandError = { code: CommandErrorCode, 
 /**
@@ -210,6 +210,42 @@ export type BreakKind = "MISSING" | "INSERTED" | "ALTERED" | "UNLINKED";
 
 export type CustodyBreak = { seq: number, kind: BreakKind, };
 
+export type SignedStanding = "CONSISTENT" | "REGRESSED" | "DAMAGED" | "UNKNOWN";
+
+export type AnchorView = { location: string, by: string, 
+/**
+ * RFC 3339, em UTC.
+ */
+at: string, };
+
+export type CheckpointView = { id: string, 
+/**
+ * Último evento que cobre.
+ */
+seq: number, eventHash: string, 
+/**
+ * RFC 3339, em UTC.
+ */
+createdAt: string, 
+/**
+ * `null` enquanto ninguém declarar que o guardou fora da máquina.
+ */
+anchor: AnchorView | null, };
+
+export type AnchoringView = { 
+/**
+ * Eventos depois do último checkpoint que alguém declarou ter guardado fora da máquina.
+ */
+unanchored: number, 
+/**
+ * Quando aconteceu o primeiro deles. RFC 3339, em UTC.
+ */
+since: string | null, signed: SignedStanding, 
+/**
+ * Do mais avançado para o mais antigo.
+ */
+checkpoints: Array<CheckpointView>, };
+
 export type CustodyView = { 
 /**
  * Uma página, por ordem.
@@ -226,7 +262,34 @@ earlier: boolean,
 /**
  * Primeiro ponto em que a cadeia não bate certo. `None` não prova que não faltem os últimos.
  */
-broken: CustodyBreak | null, };
+broken: CustodyBreak | null, anchoring: AnchoringView, };
+
+export type CheckpointInput = { caseId: string, checkpointId: string, };
+
+export type AnchorCheckpointInput = { caseId: string, checkpointId: string, 
+/**
+ * Onde ficou guardado, em texto livre.
+ */
+location: string, };
+
+export type SavedCheckpoint = { file: string, };
+
+export type ComparisonResult = "MATCHES" | "TRUNCATED" | "DIFFERENT";
+
+export type CustodyComparison = { result: ComparisonResult, 
+/**
+ * Último evento que o checkpoint cobre.
+ */
+seq: number, 
+/**
+ * Eventos que a custódia tem agora.
+ */
+total: number, 
+/**
+ * Se o caso tem algum checkpoint assinado com a mesma chave. Sem isso, qualquer pessoa pode ter
+ * feito o ficheiro, e o resultado não prova nada por si.
+ */
+knownSigner: boolean, };
 
 export type SetCaseMemberInput = { caseId: string, userId: string, 
 /**

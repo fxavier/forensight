@@ -70,6 +70,11 @@ impl<W: Write + Send + 'static> Ingests<W> {
         }
     }
 
+    /// Os ficheiros dos casos.
+    pub(crate) const fn vault(&self) -> &Vault {
+        &self.vault
+    }
+
     /// Junta uma parte ao plano. Uma parte fora do sítio deita-o fora.
     pub(crate) fn add_plan_part(&mut self, part: &PlanPartRequest) -> Result<(), ErrorCode> {
         let so_far = match self.plan.take() {
@@ -676,7 +681,7 @@ fn storage(error: VaultError) -> ReasonCode {
     }
 }
 
-fn report(error: &VaultError) {
+pub(crate) fn report(error: &VaultError) {
     // Sem `eprintln!`, que entra em pânico se o stderr estiver fechado.
     let _ = writeln!(io::stderr(), "forensight-runtime: {error}");
 }

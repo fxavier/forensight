@@ -2,8 +2,8 @@ use storage_sqlite::AppDb;
 
 use super::*;
 use crate::command::{
-    BreakKind, CaseHeader, CaseSummary, CaseView, CustodyBreak, CustodyEntry, CustodyView,
-    MemberAccess,
+    AnchoringView, BreakKind, CaseHeader, CaseSummary, CaseView, CustodyBreak, CustodyEntry,
+    CustodyView, MemberAccess, SignedStanding,
 };
 
 const REFERENCE: &str = "Praia da Costa do Sol";
@@ -70,7 +70,7 @@ impl App {
         }
     }
 
-    fn custody(&self, case_id: &str) -> Result<CustodyView, CommandErrorCode> {
+    pub(super) fn custody(&self, case_id: &str) -> Result<CustodyView, CommandErrorCode> {
         let command = Command::ListCustody(super::custody(case_id, None));
         match self.core.dispatch(command) {
             Ok(Reply::Custody(custody)) => Ok(custody),
@@ -88,7 +88,7 @@ impl App {
     }
 
     /// Abre a base de um caso como quem tem a chave, por fora da aplicação.
-    fn tamper(&self, case_id: &str, change: &str) {
+    pub(super) fn tamper(&self, case_id: &str, change: &str) {
         let key = lock(&self.broker).cases[0].database_key.clone();
         let path = self.data().join("cases").join(case_id).join("case.db");
         let connection = rusqlite::Connection::open(path).unwrap();
@@ -137,6 +137,12 @@ fn both_members_open_a_new_case_and_see_its_custody() {
             earlier: false,
             events: vec![entry],
             broken: None,
+            anchoring: AnchoringView {
+                unanchored: 1,
+                since: Some("2027-01-15T08:00:00Z".to_owned()),
+                signed: SignedStanding::Consistent,
+                checkpoints: vec![],
+            },
         };
         assert_eq!(app.custody(&created.id), Ok(custody));
     }

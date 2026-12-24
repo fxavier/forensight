@@ -10,11 +10,11 @@ use std::{
 };
 
 use app_services::{
-    BootstrapInput, Broker, CaseInput, Command, CommandErrorCode, CreateCaseInput, CreateUserInput,
-    CustodyInput, CustodyView, Dispatcher, ImportPlanView, ImportStatus, ImportView, LoginInput,
-    PrepareImportInput, Reply, Role, SetPasswordInput, StartImportInput, StorageState,
-    TestRecoveryKeyInput, Timeouts, VerificationResult, VerificationView, VerifyEvidenceInput,
-    VerifyUserKeyInput,
+    BootstrapInput, Broker, CaseInput, CheckpointInput, Command, CommandErrorCode,
+    ComparisonResult, CreateCaseInput, CreateUserInput, CustodyInput, CustodyView, Dispatcher,
+    ImportPlanView, ImportStatus, ImportView, LoginInput, PrepareImportInput, Reply, Role,
+    SetPasswordInput, SignedStanding, StartImportInput, StorageState, TestRecoveryKeyInput,
+    Timeouts, VerificationResult, VerificationView, VerifyEvidenceInput, VerifyUserKeyInput,
 };
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -824,10 +824,12 @@ fn a_kill_at_any_step_never_gives_a_false_success() {
 
             let import = lab.evidence().remove(0);
             let sealed = usize::try_from(import.acquired).unwrap();
-            let expected = if sealed == 0 {
-                ImportStatus::Failed
-            } else {
-                ImportStatus::Partial
+            // O sinal demora, sobretudo em Windows: podem ter acabado todos antes de ele chegar.
+            let finished = import.status == ImportStatus::Completed;
+            let expected = match sealed {
+                0 => ImportStatus::Failed,
+                3 if finished => ImportStatus::Completed,
+                _ => ImportStatus::Partial,
             };
             assert_eq!(import.status, expected, "{at}");
             for item in &import.items {
@@ -861,7 +863,12 @@ fn a_kill_at_any_step_never_gives_a_false_success() {
             );
             assert!(files(&lab.case_folder().join("journal")).is_empty(), "{at}");
             let actions = lab.actions();
-            assert_eq!(actions.last().unwrap(), "IMPORT_RECONCILED", "{at}");
+            let last = if finished {
+                "IMPORT_FINISHED"
+            } else {
+                "IMPORT_RECONCILED"
+            };
+            assert_eq!(actions.last().unwrap(), last, "{at}");
             assert_eq!(lab.settle(), Some(0), "{at}");
             assert_eq!(lab.actions(), actions, "{at}");
         }
@@ -1034,4 +1041,61 @@ fn measure_a_large_file() {
     let started = Instant::now();
     assert_eq!(lab.custody().broken, None);
     println!("custódia em {:?}", started.elapsed());
+}
+
+/// CUST-002 e CUST-003 com os processos verdadeiros: o broker lembra-se do que assinou, mesmo depois
+/// de reiniciar, e uma cópia antiga do caso não passa pela atual.
+#[test]
+fn an_old_copy_of_the_case_does_not_pass_for_the_current_one() {
+    let lab = Lab::new();
+    let old = lab.folder.join("antiga.db");
+    // Fechada, está toda num ficheiro.
+    let lab = lab.reopened_after(|closed| {
+        fs::copy(closed.case_folder().join("case.db"), &old).unwrap();
+    });
+    let file = lab.source("nota.txt", b"conteudo");
+    lab.start(&lab.plan(&file)).unwrap();
+    lab.wait();
+
+    // Selar assinou, sem ninguém pedir.
+    let custody = lab.custody();
+    let [signed] = custody.anchoring.checkpoints.as_slice() else {
+        panic!("{:?}", custody.anchoring);
+    };
+    assert_eq!(signed.seq, i64::from(custody.total));
+    let input = CheckpointInput {
+        case_id: lab.case_id.clone(),
+        checkpoint_id: signed.id.clone(),
+    };
+    let outside = lab.folder.join("pen");
+    fs::create_dir(&outside).unwrap();
+    let saved = lab
+        .app
+        .dispatch(Command::SaveCheckpoint(input, outside.clone()));
+    let Ok(Reply::SavedCheckpoint(saved)) = saved else {
+        panic!("{saved:?}");
+    };
+    let saved = outside.join(saved.file);
+    let compare = |lab: &Lab| {
+        let command = Command::VerifyCustody(lab.input(), saved.clone());
+        match lab.app.dispatch(command) {
+            Ok(Reply::CustodyComparison(comparison)) => comparison.result,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    assert_eq!(compare(&lab), ComparisonResult::Matches);
+
+    let lab = lab.reopened_after(|closed| {
+        let current = closed.case_folder().join("case.db");
+        fs::copy(&old, &current).unwrap();
+        for extra in ["case.db-wal", "case.db-shm"] {
+            let _ = fs::remove_file(closed.case_folder().join(extra));
+        }
+    });
+    let custody = lab.custody();
+    assert_eq!((custody.total, custody.broken), (1, None));
+    assert_eq!(custody.anchoring.signed, SignedStanding::Regressed);
+    assert_eq!(compare(&lab), ComparisonResult::Truncated);
+    let sign = Command::CreateCheckpoint(lab.input());
+    assert_eq!(lab.run(sign), Err(CommandErrorCode::CustodyRegressed));
 }

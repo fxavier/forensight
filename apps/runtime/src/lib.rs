@@ -4,6 +4,7 @@
 
 mod acquire;
 mod broker;
+mod checkpoint;
 mod identity;
 mod ingest;
 

@@ -36,6 +36,16 @@ const ALLOWED_IN_DOMAIN = new Set([
   "zeroize", // digest: apaga memória
   "cpufeatures", // sha2: deteta as instruções SHA do processador
   "libc", // cpufeatures: a mesma deteção em ARM; não é usada para I/O
+  // Checkpoints: Ed25519 da mesma família que o X25519 do broker, sem gerar chaves nem ler nada.
+  "ed25519-dalek",
+  "ed25519", // ed25519-dalek: o formato da assinatura
+  "signature", // ed25519: os traits
+  "subtle", // ed25519-dalek: comparação em tempo constante
+  "curve25519-dalek", // ed25519-dalek: a curva
+  "curve25519-dalek-derive", // curve25519-dalek: só na compilação
+  "fiat-crypto", // curve25519-dalek: aritmética verificada
+  "rustc_version", // curve25519-dalek: só na compilação
+  "semver", // rustc_version: só na compilação
 ]);
 
 const DOMAIN = "crates/domain/";

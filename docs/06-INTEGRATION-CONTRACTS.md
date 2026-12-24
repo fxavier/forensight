@@ -23,12 +23,12 @@
 | Devices | `discover_devices`, `get_device_capabilities` |
 | Acquisition | `create_plan`, `approve_plan`, `start_session`, `cancel_session`, `get_session` |
 | Evidence | `list_evidence`, `list_import_items`, `get_evidence`, `verify_evidence`, `cancel_verification` |
-| Custody | `list_custody`, `verify_custody`, `create_checkpoint`, `anchor_checkpoint` |
+| Custody | `list_custody`, `verify_custody`, `create_checkpoint`, `save_checkpoint`, `anchor_checkpoint` |
 | Processing | `start_processing`, `get_job`, `cancel_job`, `search_artifacts`, `get_timeline` |
 | Export | `preview_export`, `export_package` |
 
 Rules:
-- The UI cannot supply filesystem paths, shell commands or URLs. `select_import_source` and `export_package` open a native dialog in the host and return an opaque reference. The plan shown for confirmation includes the path, which the host already holds.
+- The UI cannot supply filesystem paths, shell commands or URLs. `select_import_source` and `export_package` open a native dialog in the host and return an opaque reference. `save_checkpoint` and `verify_custody` also open one, and return only the name of the file written and the result of the comparison. The plan shown for confirmation includes the path, which the host already holds.
 - `get_case` also settles what an interruption left in the vault (section 7). `unresolved` counts the objects it could not settle, or is `null` if it could not ask, which includes any time another import, reconciliation or verification is running. It also gives the last verifications, how many objects ever failed one, and `unrecorded` when the last one could not be written to `case.db`: that warning lives in memory until a whole check is recorded. A failure the broker reported just before it died or the application closed may not reach the case, whose verification then ends as interrupted.
 - `prepare_import` returns the plan and its hash. `start_import` confirms that hash: a plan prepared again, by someone else, for another case or already used is `PLAN_CHANGED`.
 - A case cannot be closed or archived while it receives an import: `IMPORT_RUNNING`.
@@ -72,7 +72,8 @@ Lifecycle:
 | `object.verify` | `{verifyId, caseId, caseKeyVersion, wrappedKey}`. Rereads sealed objects and compares each with the hash and size in `case.db`. The list, `[{objectId, sha256, sizeBytes}]`, goes before it with `ingest.plan_part`, with `verifyId` as the session. Answers at once; `ingest.cancel` stops it, even in the middle of an object, and `ingest.finished` carries the `verifyId`. Not while anything else runs |
 | `parse.start`, `parse.cancel` | Parser job |
 | `derived.read` | Bounded pages of parser output, for import into `case.db` |
-| `checkpoint.sign` | Signs `{caseId, seq, eventHash}`; refuses a `seq` lower than the last one signed |
+| `checkpoint.sign` | Signs `{caseId, seq, eventHash}` and returns `{publicKey, signature}`. Needs no open session, because an import may end with it locked. `CHECKPOINT_REGRESSION` for a `seq` lower than the last one signed, or the same with another hash; the same position again returns the same signature |
+| `checkpoint.last` | `{caseId}`: the last position signed for a case, `{last: {seq, eventHash}}`, or `null`. `INTEGRITY_CHECK_FAILED` if the broker's record of it was changed |
 | `package.export` | Builds an export package |
 | `journal.pending` | `{caseId}`: up to 1000 objects of a case whose journal is still open, whether each is complete, whether there are more, and how many entries cannot be read |
 | `journal.resume` | Finishes and rereads the complete objects it lists, with the session user's copy of the case key. Answers at once; each result arrives as in an import, and `ingest.finished` carries its `resumeId` instead of a session. Not while an import runs |

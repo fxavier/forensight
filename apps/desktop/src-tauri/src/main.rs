@@ -7,11 +7,12 @@
 use std::{env, io, path::PathBuf, pin::Pin, sync::mpsc};
 
 use app_services::{
-    BootstrapInput, Broker, CaseInput, Command, CommandError, CommandErrorCode, CreateCaseInput,
-    CreateUserInput, CustodyInput, Dispatcher, ImportItemsInput, LoginInput, PrepareImportInput,
-    ReauthenticateInput, ReopenCaseInput, Reply, RestoreCaseMemberInput, SelectSourceInput,
-    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput, TestRecoveryKeyInput,
-    Timeouts, UserInput, VerifyEvidenceInput, VerifyUserKeyInput,
+    AnchorCheckpointInput, BootstrapInput, Broker, CaseInput, CheckpointInput, Command,
+    CommandError, CommandErrorCode, CreateCaseInput, CreateUserInput, CustodyInput, Dispatcher,
+    ImportItemsInput, LoginInput, PrepareImportInput, ReauthenticateInput, ReopenCaseInput, Reply,
+    RestoreCaseMemberInput, SelectSourceInput, SetCaseMemberInput, SetPasswordInput,
+    SetUserRoleInput, StartImportInput, TestRecoveryKeyInput, Timeouts, UserInput,
+    VerifyEvidenceInput, VerifyUserKeyInput,
 };
 use tauri::{Manager, RunEvent, State, WebviewWindow};
 
@@ -151,13 +152,31 @@ async fn select_import_source(
     dispatcher: State<'_, Dispatcher>,
     input: SelectSourceInput,
 ) -> Result<Option<Reply>, CommandError> {
-    dispatcher.check(&Command::SelectImportSource(PathBuf::new()))?;
+    with_path(
+        &window,
+        &dispatcher,
+        input.folder,
+        Command::SelectImportSource,
+    )
+    .await
+}
+
+/// Executa um comando com o caminho escolhido no diálogo nativo, que a interface nunca vê. `None` se a
+/// pessoa o fechar sem escolher.
+async fn with_path(
+    window: &WebviewWindow,
+    dispatcher: &Dispatcher,
+    folder: bool,
+    command: impl Fn(PathBuf) -> Command,
+) -> Result<Option<Reply>, CommandError> {
+    // Quem não o pode fazer sabe-o antes de escolher.
+    dispatcher.check(&command(PathBuf::new()))?;
     let (sender, dialog) = mpsc::channel();
     let parent = window.clone();
     // Em macOS o diálogo tem de nascer na thread que desenha a janela; a espera faz-se fora dela.
     let opened = window.run_on_main_thread(move || {
         let dialog = rfd::AsyncFileDialog::new().set_parent(&parent);
-        let choice: Pin<Box<dyn Future<Output = _> + Send>> = if input.folder {
+        let choice: Pin<Box<dyn Future<Output = _> + Send>> = if folder {
             Box::pin(dialog.pick_folder())
         } else {
             Box::pin(dialog.pick_file())
@@ -168,13 +187,11 @@ async fn select_import_source(
     let Some(file) = dialog.ok_or(CommandErrorCode::InternalError)?.await else {
         return Ok(None);
     };
-    let path = file.path().to_owned();
+    let command = command(file.path().to_owned());
     let app = window.app_handle().clone();
     // Percorrer uma pasta grande demora: numa thread que pode esperar.
-    let chosen = tauri::async_runtime::spawn_blocking(move || {
-        app.state::<Dispatcher>()
-            .dispatch(Command::SelectImportSource(path))
-    });
+    let chosen =
+        tauri::async_runtime::spawn_blocking(move || app.state::<Dispatcher>().dispatch(command));
     chosen
         .await
         .map_err(|_| CommandErrorCode::InternalError)?
@@ -209,6 +226,42 @@ fn list_evidence(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer 
 #[tauri::command(async)]
 fn verify_evidence(dispatcher: State<'_, Dispatcher>, input: VerifyEvidenceInput) -> Answer {
     dispatcher.dispatch(Command::VerifyEvidence(input))
+}
+
+#[tauri::command(async)]
+fn create_checkpoint(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
+    dispatcher.dispatch(Command::CreateCheckpoint(input))
+}
+
+#[tauri::command(async)]
+fn anchor_checkpoint(dispatcher: State<'_, Dispatcher>, input: AnchorCheckpointInput) -> Answer {
+    dispatcher.dispatch(Command::AnchorCheckpoint(input))
+}
+
+/// Guarda um checkpoint na pasta que a pessoa escolher. `None` se fechar o diálogo sem escolher.
+#[tauri::command]
+async fn save_checkpoint(
+    window: WebviewWindow,
+    dispatcher: State<'_, Dispatcher>,
+    input: CheckpointInput,
+) -> Result<Option<Reply>, CommandError> {
+    with_path(&window, &dispatcher, true, move |path| {
+        Command::SaveCheckpoint(input.clone(), path)
+    })
+    .await
+}
+
+/// Compara a custódia com o checkpoint do ficheiro que a pessoa escolher.
+#[tauri::command]
+async fn verify_custody(
+    window: WebviewWindow,
+    dispatcher: State<'_, Dispatcher>,
+    input: CaseInput,
+) -> Result<Option<Reply>, CommandError> {
+    with_path(&window, &dispatcher, false, move |path| {
+        Command::VerifyCustody(input.clone(), path)
+    })
+    .await
 }
 
 #[tauri::command(async)]
@@ -261,7 +314,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             list_evidence,
             list_import_items,
             verify_evidence,
-            cancel_verification
+            cancel_verification,
+            create_checkpoint,
+            anchor_checkpoint,
+            save_checkpoint,
+            verify_custody
         ])
         .build(context())?;
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
@@ -339,7 +396,11 @@ mod tests {
                 "allow-list-evidence",
                 "allow-list-import-items",
                 "allow-verify-evidence",
-                "allow-cancel-verification"
+                "allow-cancel-verification",
+                "allow-create-checkpoint",
+                "allow-anchor-checkpoint",
+                "allow-save-checkpoint",
+                "allow-verify-custody"
             ]
         );
         assert_eq!(capability.windows, ["main"]);

@@ -58,7 +58,7 @@ Case actions also require case membership. Commands for later releases are added
 | `select_import_source`, `prepare_import`, `start_import`, `cancel_import` | ✓ | – | ✓ | – | – |
 | `void_import`, `restore_voided_import` | – | – | ✓ | – | – |
 | `get_case`, `list_evidence`, `list_import_items`, `get_evidence`, `verify_evidence`, `cancel_verification`, `list_custody`, `verify_custody` | ✓ | ✓ | ✓ | ✓ | – |
-| `create_checkpoint`, `anchor_checkpoint` | ✓ | ✓ | ✓ | – | – |
+| `create_checkpoint`, `anchor_checkpoint`, `save_checkpoint` | ✓ | ✓ | ✓ | – | – |
 | `preview_export`, `export_package` (`REPORT`) | ✓ | ✓ | ✓ | – | – |
 | `preview_export`, `export_package` (`EVIDENCE_PACKAGE`) | – | ✓ | ✓ | – | – |
 | `list_users`, `verify_user_key`, `get_recovery_key` | ✓ | ✓ | ✓ | ✓ | ✓ |
@@ -111,6 +111,12 @@ Neither vault nor disk encryption protects data while a session is unlocked on a
 - Seal sequence and reconciliation: `06-INTEGRATION-CONTRACTS.md`, section 7.
 - Custody chain: one per case, sequence without gaps, canonical JSON, domain-separated SHA-256.
 - A **checkpoint** (sequence, hash, signature) is signed at session seal, export and case closure. It becomes **anchored**, and only then external, when a user takes it off the machine, printed or on removable media, and records where it was kept.
+- The signature is Ed25519 over `forensight/checkpoint/v1`, a zero byte and the canonical JSON `[caseId, seq, eventHash]`. The key is a secret of its own in the OS key store, created when first needed; each checkpoint carries its public key.
+- The broker keeps every checkpoint it signed next to the case's vault files, and never signs a lower sequence, nor the same one with another hash. The app also refuses to sign over a custody that no longer has the last signed event, even if it has grown past it, and the case shows it. Whoever controls the machine can delete those files, so only a checkpoint that left it is proof.
+- Failing to sign never undoes a seal or a closure: it leaves more events unanchored. Signing adds no custody event; declaring an anchor does, so at least that one is always unanchored.
+- It does not sign a custody whose chain is broken, because that checkpoint could never match. If the broker's record is behind the checkpoints of the case, the case says so.
+- After a custody lost what was signed, for instance because an old copy was restored, that case is never signed again. In 0.1 there is no way to accept the loss: the warning stays, and the checkpoints kept outside are the proof.
+- `verify_custody` compares the case with a checkpoint file chosen in a native dialog. The signature only shows that the file was not changed since it was signed, by whatever key it carries; the result says when the case has no checkpoint of that key, because anyone can then have made the file. It tells a shorter custody from one with other events in the place of those covered.
 - Anchoring never blocks work. The case always shows how many events are unanchored and since when, and reports state it. The system cannot verify that the copy exists, so reports say that the user *declared* it.
 - Optional RFC 3161 timestamp through a request file carried to a connected machine.
 - Assurance statement for reports and marketing: *"tampering is detectable up to the last external checkpoint"*.
