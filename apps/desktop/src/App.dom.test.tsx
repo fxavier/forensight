@@ -926,6 +926,18 @@ it("shows the progress and cancels only the import of the open case", async () =
   expect(document.body.textContent).toContain("não se chegou a tentar");
 });
 
+it("shows the end of an import that ended while the case was being opened", async () => {
+  imports = [imported("RUNNING")];
+  invoke.mockClear();
+  await openCase("OPERATOR");
+  const reads = () =>
+    invoke.mock.calls.filter(([command]) => command === "list_evidence").length;
+  expect(reads()).toBe(2);
+  // Uma vez só, e não a cada desenho.
+  await wait(6000);
+  expect(reads()).toBe(2);
+});
+
 it("reads long lists in pages, without losing what is on the screen", async () => {
   const [file] = imported("PARTIAL").items;
   if (!file) throw new Error("no file");

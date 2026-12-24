@@ -210,7 +210,8 @@ export function EvidenceList(props: {
 }) {
   const { imports, onSettled } = props;
   const importing = props.importing !== null;
-  const was = useRef(importing);
+  // Pode ter acabado enquanto se abria o caso: a lista ainda diz que corre.
+  const was = useRef(importing || imports.some(isRunning));
   useEffect(() => {
     if (was.current && !importing) void onSettled();
     was.current = importing;

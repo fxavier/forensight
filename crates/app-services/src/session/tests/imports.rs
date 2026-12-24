@@ -623,6 +623,10 @@ fn a_cancellation_that_cannot_be_recorded_still_stops_the_import() {
     // O salto do relógio bloqueou a sessão.
     app.enter("rui", PASSWORD);
     assert_eq!(lock(&app.broker).cancelled, [plan.session_id]);
+    // Pedir outra vez, já com o caso a aceitar escritas, deixa registado quem pediu.
+    let cancel = Command::CancelImport(super::case(&id));
+    assert_eq!(app.code(cancel), None);
+    assert_eq!(app.import_status(&id), ImportStatus::Cancelling);
     app.event(INGEST_FINISHED, &finished(&plan));
     assert_eq!(app.import_status(&id), ImportStatus::Cancelled);
 }

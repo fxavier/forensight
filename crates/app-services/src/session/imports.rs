@@ -73,6 +73,8 @@ pub(super) struct Running {
     operator_name: String,
     /// Alguém pediu para parar.
     cancelled: bool,
+    /// E o pedido ficou na custódia.
+    cancel_recorded: bool,
     file: CaseDb,
 }
 
@@ -228,6 +230,7 @@ impl Core {
             operator_id: user_id,
             operator_name: person(operator),
             cancelled: false,
+            cancel_recorded: false,
             file: case.file,
         };
         self.confirm(&mut running, &draft, &grant_hash, &expires_at)?;
@@ -298,8 +301,9 @@ impl Core {
         let Some(running) = running.filter(|running| running.is_for(case_id)) else {
             return Ok(());
         };
+        running.cancelled = true;
         let mut recorded = Ok(());
-        if !running.cancelled {
+        if !running.cancel_recorded {
             let session_id = String::from(running.session_id);
             let change = ImportChange::Cancelling {
                 session_id: &session_id,
@@ -308,9 +312,9 @@ impl Core {
             // Pode não ser quem a começou.
             let actor = Some((user_id, person(user)));
             let action = action::IMPORT_CANCEL_REQUESTED;
-            // Se não se conseguir registar, pára-se na mesma, e diz-se.
+            // Se não se conseguir registar, pára-se na mesma, e diz-se. O pedido seguinte regista-se.
             recorded = self.record(running, actor, action, &change, detail);
-            running.cancelled = true;
+            running.cancel_recorded = recorded.is_ok();
         }
         let session_id = running.session_id;
         let request = CancelIngestRequest { session_id };
