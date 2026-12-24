@@ -1,6 +1,7 @@
 # Percurso completo num Windows descartável, com a aplicação instalada e SÓ COM O TECLADO: contas, chave
 # de recuperação, caso, importação, verificação, ponto de controlo, pacote e forensight-verify. Depois
-# mata a aplicação a meio de uma importação, e procura no disco o que nunca lá devia estar em claro.
+# mata a aplicação a meio de uma importação, desinstala-a e reinstala-a, abre o mesmo caso, e procura no
+# disco o que nunca lá devia estar em claro.
 #
 # Lê o ecrã pela acessibilidade do Windows, como um leitor de ecrã. Usa o keystore verdadeiro de quem o
 # corre: nunca numa máquina com casos.
@@ -124,6 +125,13 @@ function Start-App {
   $script:app = Start-Process $main -PassThru
   Wait-Until 'a janela abre' { $script:app.Refresh(); $script:app.MainWindowHandle -ne 0 }
 }
+# Mata a aplicação, e espera pelo broker, pelo worker e pelo WebView2, que ainda tem ficheiros abertos.
+function Stop-App {
+  Stop-Process -Id $script:app.Id -Force
+  Wait-Until 'acabam todos os processos' {
+    -not (Get-Runtime) -and -not (Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Where-Object CommandLine -like "*$data*")
+  } 30
+}
 function Enter-Session($username, $password, $expected) {
   [void](Wait-Page 'Uma palavra-passe temporária serve')
   Go-To 'Nome de utilizador' Edit
@@ -159,6 +167,7 @@ $stream = [IO.File]::Create($large); $stream.SetLength($LargeFile); $stream.Disp
 
 auditpol /set '/subcategory:{0CCE9226-69AE-11D9-BED3-505054503030}' /success:enable /failure:enable | Out-Null
 wevtutil sl Security /ms:1073741824
+Write-Host "$((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version) $env:PROCESSOR_ARCHITECTURE; rede: $(@(Get-NetAdapter | Where-Object Status -eq 'Up').Count) placas"
 $setup = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
 Assert ($setup.ExitCode -eq 0) 'instalado'
 }
@@ -291,11 +300,14 @@ try {
     Start-Sleep -Seconds 600
     throw 'FALHOU: a energia não foi tirada'
   }
-  Stop-Process -Id $app.Id -Force
-  Wait-Until 'acabam todos os processos' {
-    -not (Get-Runtime) -and -not (Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" | Where-Object CommandLine -like "*$data*")
-  } 30
+  Stop-App
   Write-Host 'ok: não ficam processos órfãos'
+  # O caso tem de abrir depois de desinstalar, mesmo a pedir que se apaguem os dados, e reinstalar.
+  Start-Process (Join-Path $folder 'uninstall.exe') -ArgumentList '/S', '/DELETEAPPDATA' -Wait
+  Wait-Until 'o programa foi desinstalado' { -not (Test-Path $folder) }
+  Start-Sleep -Seconds 5
+  $setup = Start-Process $Installer -ArgumentList '/S' -Wait -PassThru
+  Assert ($setup.ExitCode -eq 0 -and (Test-Path $main)) 'desinstalado e reinstalado'
   } else {
     $secrets['código de recuperação'] = $saved.recovery
     $secrets['código do pacote'] = $saved.code
@@ -342,8 +354,7 @@ try {
   $roots = $env:USERPROFILE, $env:TEMP, $env:ProgramData, $folder, (Join-Path $env:SystemRoot 'Temp')
   $found = @(Find-Marks $roots)
   Remove-Item $control
-  Stop-Process -Id $app.Id -Force
-  Wait-Until 'o broker acaba' { -not (Get-Runtime) }
+  Stop-App
   $before = $unread; $script:unread = @()
   $found += @(Find-Marks $data)
   $late = $unread; $script:unread = @($before) + @($late)
@@ -354,13 +365,18 @@ try {
   $found = @($found | Where-Object { $_ -notlike '*controlo.txt' } | Sort-Object -Unique)
   $found | ForEach-Object { Write-Host "em claro: $_" }
 
+  # O controlo é uma ligação deste guião a si próprio, que também existe numa máquina sem rede.
+  $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $listener.Start()
+  $client = [Net.Sockets.TcpClient]::new('127.0.0.1', $listener.LocalEndpoint.Port)
+  $client.Dispose(); $listener.Stop()
+  Start-Sleep -Seconds 2
   # 5154 é uma porta à escuta; 5156 e 5157, uma ligação permitida ou recusada.
   $tried = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 5154, 5156, 5157; StartTime = $started } | ForEach-Object {
     $fields = @{}
     ([xml]$_.ToXml()).Event.EventData.Data | ForEach-Object { $fields[$_.Name] = $_.'#text' }
     [pscustomobject]@{ Program = Split-Path $fields.Application -Leaf; To = $fields['DestAddress']; Port = $fields['DestPort'] }
   })
-  Assert ($tried.Count) 'o Windows registou as ligações da máquina'
+  Assert ($tried | Where-Object Program -eq (Get-Process -Id $PID).MainModule.ModuleName) 'o Windows registou as ligações da máquina'
   Assert (-not ($tried | Where-Object Program -like 'forensight*')) 'em todo o percurso, a aplicação e o broker não se ligaram nem ficaram à escuta'
   $web = @($tried | Where-Object Program -eq 'msedgewebview2.exe' | Group-Object To, Port | ForEach-Object Name)
   $web | ForEach-Object { Write-Host "WebView2: $_" }
@@ -374,7 +390,8 @@ try {
   Assert (-not ($found | Where-Object { $_ -like "*$data*" })) 'nada em claro na pasta de dados da aplicação'
   Assert (-not $found) 'nada em claro no resto do perfil, nos temporários e no programa'
 } catch {
-  Save-Shot 'falha'
+  # Com o ecrã bloqueado não há imagem, e o erro que interessa é o primeiro.
+  try { Save-Shot 'falha' } catch { Write-Host "sem imagem: $_" }
   throw
 }
 # O forensight-verify deixou um código de erro, quando recusou o pacote de propósito.

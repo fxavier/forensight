@@ -42,13 +42,13 @@ O instalador faz-se numa máquina Windows de quem publica. A CI faz outro, com u
 
    Com `-NoNetwork` desliga a rede até a aplicação funcionar, e com `-NoWebView` tira antes o WebView2, o que não se consegue em Windows 11.
 
-5. Prova o percurso completo, noutro Windows descartável, numa consola de administrador do PowerShell 7. O teste conduz a aplicação só com o teclado: não toques no computador enquanto corre.
+5. Prova o percurso completo, noutro Windows descartável, numa consola de administrador do PowerShell 7. Abre-a à mão: lançado por uma tarefa agendada logo depois de arrancar, o teste fica numa sessão sem cofre de credenciais, e a aplicação diz que o Windows não entregou a chave. O teste conduz a aplicação só com o teclado: não toques no computador enquanto corre.
 
    ```powershell
    scripts/test-journey.ps1 -Installer <instalador>
    ```
 
-   Cria as contas, a chave de recuperação e um caso, importa, verifica, exporta e confere o pacote, mata a aplicação a meio de uma importação, e procura no disco e nas ligações o que lá não devia estar.
+   Cria as contas, a chave de recuperação e um caso, importa, verifica, exporta e confere o pacote, mata a aplicação a meio de uma importação, desinstala-a, reinstala-a e abre o mesmo caso, e procura no disco e nas ligações o que lá não devia estar.
 6. Prova uma perda de energia, noutro Windows descartável. O teste para a meio de uma importação de 3 GB e diz quando se tira a energia. Tira-a mesmo: desligar pelo Windows não serve. Numa máquina virtual, usa a opção que corta a energia.
 
    ```powershell
@@ -58,7 +58,7 @@ O instalador faz-se numa máquina Windows de quem publica. A CI faz outro, com u
    ```
 
    No fim, o teste diz se o corte apanhou a importação a meio. Se não apanhou, repete e tira a energia mais cedo.
-7. Prova à mão, em Windows 10 e em Windows 11 limpos e sem rede: instalar, criar a primeira conta, criar um caso, importar um ficheiro, desinstalar, reinstalar e abrir o mesmo caso.
+7. Repete o passo 5 num Windows 11 x64 limpo e sem placa de rede. Se falhar logo no primeiro ecrã, com «Estava:» vazio e a aplicação à vista, foi o WebView2 que não entregou o texto à acessibilidade (visto uma vez em 13 arranques): repete a partir de um Windows limpo.
 
 ## O que o instalador faz
 
