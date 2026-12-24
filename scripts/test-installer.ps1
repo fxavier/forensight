@@ -47,7 +47,8 @@ function Save-Screen($path) {
 Write-Host "$((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version) $env:PROCESSOR_ARCHITECTURE"
 if ($NoWebView) {
   $folder = "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application"
-  Get-ChildItem $folder -Recurse -Filter setup.exe | ForEach-Object {
+  # Entre parênteses: o desinstalador apaga a pasta que se está a percorrer.
+  @(Get-ChildItem $folder -Recurse -Filter setup.exe) | ForEach-Object {
     Start-Process $_.FullName -ArgumentList '--uninstall', '--msedgewebview', '--system-level', '--force-uninstall' -Wait
   }
   Assert (-not (Get-WebView)) 'a máquina não tem o WebView2'

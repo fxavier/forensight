@@ -185,14 +185,18 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  # INST-001 noutra máquina, sem WebView2 e com a rede desligada. O Windows 11 do GitHub é ARM e corre
+  # INST-001 noutra máquina, com a rede desligada e, onde se pode tirar, sem WebView2. O Windows 11 do GitHub é ARM e corre
   # o programa x64 em emulação: não substitui um Windows 10/11 x64.
   maquina-limpa:
     needs: instalador
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, windows-11-arm]
+        include:
+          - os: windows-latest
+            options: -NoWebView
+          # Aqui o WebView2 faz parte do sistema.
+          - os: windows-11-arm
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
@@ -211,7 +215,7 @@ jobs:
             Import-Certificate instalador/ci.cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
           }
           $installer = (Get-Item instalador/*-setup.exe).FullName
-          ./scripts/test-installer.ps1 -Installer $installer -Screenshot "$env:RUNNER_TEMP\janela.png" -NoNetwork -NoWebView
+          ./scripts/test-installer.ps1 -Installer $installer -Screenshot "$env:RUNNER_TEMP\janela.png" -NoNetwork ${{ matrix.options }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
