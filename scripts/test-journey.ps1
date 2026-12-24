@@ -98,7 +98,16 @@ function Test-Dialog {
 function Send-Dialog($path) {
   Wait-Until 'a janela de escolher ficheiros' { Test-Dialog }
   Start-Sleep -Milliseconds 800
-  Send-Text $path
+  # As sugestões da janela comem letras a quem escreve depressa: cola-se, e confirma-se o que ficou.
+  Wait-Until "o caminho $path na janela" {
+    [Windows.Forms.Clipboard]::SetText($path)
+    Send-Key '^a'; Send-Key '^v'
+    Start-Sleep -Milliseconds 400
+    [Windows.Forms.Clipboard]::Clear()
+    Send-Key '^a'; Send-Key '^c'
+    Start-Sleep -Milliseconds 200
+    [Windows.Forms.Clipboard]::GetText() -eq $path
+  } 20
   Send-Key '{ENTER}'
   Start-Sleep -Milliseconds 1200
   # Numa pasta, o Enter só entra nela: escolhe-se com o botão que vem a seguir.
@@ -333,16 +342,17 @@ try {
   $found = @($found | Where-Object { $_ -notlike '*controlo.txt' } | Sort-Object -Unique)
   $found | ForEach-Object { Write-Host "em claro: $_" }
 
-  $tried = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 5156, 5157; StartTime = $started } | ForEach-Object {
+  # 5154 é uma porta à escuta; 5156 e 5157, uma ligação permitida ou recusada.
+  $tried = @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 5154, 5156, 5157; StartTime = $started } | ForEach-Object {
     $fields = @{}
     ([xml]$_.ToXml()).Event.EventData.Data | ForEach-Object { $fields[$_.Name] = $_.'#text' }
-    [pscustomobject]@{ Program = Split-Path $fields.Application -Leaf; To = $fields.DestAddress; Port = $fields.DestPort }
+    [pscustomobject]@{ Program = Split-Path $fields.Application -Leaf; To = $fields['DestAddress']; Port = $fields['DestPort'] }
   })
   Assert ($tried.Count) 'o Windows registou as ligações da máquina'
-  Assert (-not ($tried | Where-Object Program -like 'forensight*')) 'em todo o percurso, a aplicação e o broker não tentaram ligar-se a nada'
+  Assert (-not ($tried | Where-Object Program -like 'forensight*')) 'em todo o percurso, a aplicação e o broker não se ligaram nem ficaram à escuta'
   $web = @($tried | Where-Object Program -eq 'msedgewebview2.exe' | Group-Object To, Port | ForEach-Object Name)
-  Write-Host "WebView2: $($web -join '; ')"
-  Assert (-not ($web | Where-Object { $_ -notmatch '^(::1|127\.0\.0\.1),' })) 'o WebView2 só falou com o próprio computador'
+  $web | ForEach-Object { Write-Host "WebView2: $_" }
+  Assert (-not $web) 'nem o WebView2'
 
   # Um código interno no ecrã é um texto por traduzir.
   $raw = @($seen | Select-String '\b[A-Z]{3,}_[A-Z_]{2,}\b|\bundefined\b|\bnull\b|\[object' -CaseSensitive -AllMatches | ForEach-Object { $_.Matches.Value } | Sort-Object -Unique)
@@ -354,3 +364,5 @@ try {
   Save-Shot 'falha'
   throw
 }
+# O forensight-verify deixou um código de erro, quando recusou o pacote de propósito.
+exit 0

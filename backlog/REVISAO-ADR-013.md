@@ -1,0 +1,11 @@
+# Revisão do ADR-013 no fim da fatia 0.1
+
+**Estado:** rascunho de 2026-12-24, escrito pelo Claude. Falta a decisão de Xavier. O ADR-013 pede as condições 1 a 3 verificadas por escrito; basta uma para reabrir a decisão sobre o control plane.
+
+| Condição | O que se sabe | Reabre? |
+|---|---|---|
+| 1. Windows: a C10 falha em Windows real por causa da stack Rust | A C10 passou em Windows Server x64. O produto instalado faz o percurso completo em Windows Server 2025 x64, com o cofre de chaves do Windows, e arranca em Windows 11 ARM64. Nenhuma falha encontrada veio do Rust: as duas do produto eram da configuração do WebView2. **Falta** Windows 10 e 11 x64. | Até agora, não |
+| 2. Prazo: mais de 12 dias no total, com mais de metade do desvio em domínio | **Falta** preencher os dias reais em [ESTIMATIVA-0.1.md](ESTIMATIVA-0.1.md). Só a DF-001.1 tem. | Por saber |
+| 3. Ecossistema: um requisito obrigatório do cliente sem biblioteca Rust mantida | Nenhum na 0.1. Ainda não há pedido do cliente sobre assinatura qualificada de relatórios. **Falta** confirmar com o cliente. | Até agora, não |
+
+**Decisão:** por tomar.

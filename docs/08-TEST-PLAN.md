@@ -50,8 +50,8 @@ Wine results do not count as Windows certification. Windows 10 is supported only
 - `EVD-002`: sealed evidence cannot be modified through the application.
 - `EVD-003`: verification detects altered, truncated, swapped and reordered segments.
 - `SEAL-001`: killing any process at each journal step never yields false success; reconciliation converges.
-- `SEAL-002`: full disk and power loss leave prior evidence intact.
-- `DB-001`: no known fixture string appears in clear on disk, including WAL, FTS, temporary files and logs.
+- `SEAL-002`: full disk and power loss leave prior evidence intact. Full disk runs in CI; power loss is done by a person with `scripts/test-journey.ps1 -PowerCut` and `-Resume` (`docs/10-RELEASE.md`).
+- `DB-001`: no known fixture string appears in clear on disk, including WAL, FTS, temporary files and logs. `scripts/test-journey.ps1` searches, after the whole workflow in the installed product, the user profile, `ProgramData` and the temporary folders, in UTF-8 and UTF-16. Not searched: the page file, free disk space, compressed content and files over 300 MB.
 
 ### Custody and export
 - `CUST-001`: intact chain validates; altered, removed or inserted event is located.
@@ -83,11 +83,11 @@ Wine results do not count as Windows certification. Windows 10 is supported only
 - `TL-001`: timeline shows timezone source, precision and offset.
 
 ### Operation
-- `OFFLINE-001`: complete workflow with network disabled; no egress and no listening TCP port.
+- `OFFLINE-001`: complete workflow with network disabled; no egress and no listening TCP port. In CI, `scripts/test-installer.ps1` starts the product with the network adapters disabled, and `scripts/test-journey.ps1` runs the complete workflow with the network on while Windows audits connections and listening ports: none may be from the app, the broker or WebView2.
 - `IPC-001`: malformed, oversized, out-of-order and wrong-version messages are rejected without state change.
 - `BACKUP-001`: case backup restores and verifies on another machine.
 - `INST-001`: install, upgrade, offline update with invalid signature rejected, uninstall preserves cases. `scripts/test-installer.ps1` covers install, reinstall, an altered broker and uninstall in CI, on machines that did not build it, with the network adapters disabled until the app works, then, in one short run without login, with the network on and Windows auditing connections, of which none may be from the app or the broker (those of WebView2 are only listed), and with a throwaway certificate: Windows Server 2025 x64 with WebView2 removed first, and Windows 11 ARM64, which emulates x64 and where installing over the app just after its first run may need a second try, because the emulation service holds the file. Missing: Windows 10, Windows 11 x64, the final certificate, and an upgrade between two versions.
-- `I18N-001`: no untranslated user-facing text in pt-MZ.
+- `I18N-001`: no untranslated user-facing text in pt-MZ. `scripts/test-journey.ps1` looks for internal codes in every screen of the workflow, which it goes through with the keyboard only. It does not see screens outside the workflow.
 
 ## 4. Device lab
 

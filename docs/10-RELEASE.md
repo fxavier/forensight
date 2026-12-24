@@ -42,7 +42,23 @@ O instalador faz-se numa máquina Windows de quem publica. A CI faz outro, com u
 
    Com `-NoNetwork` desliga a rede até a aplicação funcionar, e com `-NoWebView` tira antes o WebView2, o que não se consegue em Windows 11.
 
-5. Prova à mão, em Windows 10 e em Windows 11 limpos e sem rede: instalar, criar a primeira conta, criar um caso, importar um ficheiro, desinstalar, reinstalar e abrir o mesmo caso.
+5. Prova o percurso completo, noutro Windows descartável, numa consola de administrador do PowerShell 7. O teste conduz a aplicação só com o teclado: não toques no computador enquanto corre.
+
+   ```powershell
+   scripts/test-journey.ps1 -Installer <instalador>
+   ```
+
+   Cria as contas, a chave de recuperação e um caso, importa, verifica, exporta e confere o pacote, mata a aplicação a meio de uma importação, e procura no disco e nas ligações o que lá não devia estar.
+6. Prova uma perda de energia, noutro Windows descartável. O teste para a meio de uma importação de 3 GB e diz quando se tira a energia. Tira-a mesmo: desligar pelo Windows não serve. Numa máquina virtual, usa a opção que corta a energia.
+
+   ```powershell
+   scripts/test-journey.ps1 -Installer <instalador> -PowerCut
+   # tirar a energia, ligar outra vez, entrar com a mesma conta do Windows
+   scripts/test-journey.ps1 -Resume
+   ```
+
+   Se a importação acabar antes de a energia faltar, repete com `-LargeFile 20GB`.
+7. Prova à mão, em Windows 10 e em Windows 11 limpos e sem rede: instalar, criar a primeira conta, criar um caso, importar um ficheiro, desinstalar, reinstalar e abrir o mesmo caso.
 
 ## O que o instalador faz
 

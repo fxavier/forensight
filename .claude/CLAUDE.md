@@ -32,7 +32,7 @@ npm run tauri -- dev                              # run the app
 npm run tauri -- build --no-bundle                # release binary, no installer
 ```
 
-A release build needs `FORENSIGHT_COMPONENT_KEY` and a signed `components.json` next to it, or it never starts the broker, on purpose. The installer is made only on Windows, with `node scripts/build-installer.mjs` (`docs/10-RELEASE.md`). `scripts/test-installer.ps1` starts the real product: run it only on a throwaway Windows.
+A release build needs `FORENSIGHT_COMPONENT_KEY` and a signed `components.json` next to it, or it never starts the broker, on purpose. The installer is made only on Windows, with `node scripts/build-installer.mjs` (`docs/10-RELEASE.md`). `scripts/test-installer.ps1` and `scripts/test-journey.ps1` start the real product: run them only on a throwaway Windows.
 
 To measure an import with a large file or a folder: `FORENSIGHT_LARGE_FILE=<path> cargo test --release -p test-broker --test import -- --ignored --nocapture measure_a_large_file`.
 
