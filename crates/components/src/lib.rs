@@ -86,6 +86,8 @@ impl From<io::Error> for Refusal {
     fn from(error: io::Error) -> Self {
         match error.kind() {
             io::ErrorKind::NotFound => Self::Missing,
+            // O manifesto não é texto.
+            io::ErrorKind::InvalidData => Self::Manifest,
             _ => Self::Io(error),
         }
     }
@@ -282,11 +284,13 @@ mod tests {
                 Err(Refusal::Manifest)
             ));
         }
-        fs::write(path(COMPONENTS), "{}").unwrap();
-        assert!(matches!(
-            check("runtime", &key, "1.2.3"),
-            Err(Refusal::Manifest)
-        ));
+        for content in [&b"{}"[..], b"\xff"] {
+            fs::write(path(COMPONENTS), content).unwrap();
+            assert!(matches!(
+                check("runtime", &key, "1.2.3"),
+                Err(Refusal::Manifest)
+            ));
+        }
 
         write(&good);
         for content in ["Broker", "broker ", ""] {

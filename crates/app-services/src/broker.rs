@@ -381,7 +381,13 @@ fn supervise(
     loop {
         let result = match check() {
             Ok(confirmed) => run_once(shared, program, arguments, timeouts, confirmed),
-            Err(error) if error.is::<io::Error>() => Err(error),
+            Err(error) if error.is::<io::Error>() => {
+                // Quem tem o ficheiro ocupado costuma largá-lo logo: não gastar as tentativas.
+                if !pause(shared, Duration::from_secs(1)) {
+                    return;
+                }
+                Err(error)
+            }
             Err(error) => {
                 shared.record_lost(&error);
                 let mut status = shared.lock();

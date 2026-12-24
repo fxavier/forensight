@@ -93,6 +93,6 @@ Assert (Test-Path $case) 'reinstalar conserva os casos'
 
 # O pior pedido possível: com o programa aberto, e a apagar também os dados.
 Start-Process (Join-Path $folder 'uninstall.exe') -ArgumentList '/S', '/DELETEAPPDATA' -Wait
-Wait-Until 'o programa foi desinstalado' { -not (Test-Path $main) -and -not (Get-Entry) }
+Wait-Until 'o programa foi desinstalado' { -not (Test-Path $folder) -and -not (Get-Entry) }
 Start-Sleep -Seconds 5
 Assert ((Test-Path $case) -and (Test-Path (Join-Path $data 'app.db'))) 'desinstalar conserva os casos e as contas'
