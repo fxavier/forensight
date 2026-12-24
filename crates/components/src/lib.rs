@@ -53,8 +53,10 @@ pub struct Component {
 /// Porque um ficheiro não é de confiança.
 #[derive(Debug)]
 pub enum Refusal {
-    /// Falta, ou não se conseguiu ler.
+    /// Não se conseguiu ler agora, por exemplo porque um antivírus o tem aberto.
     Io(io::Error),
+    /// O manifesto ou o ficheiro não está lá.
+    Missing,
     /// O manifesto não tem a forma de um, ou não foi assinado com esta chave.
     Manifest,
     /// O manifesto é de outra versão do produto.
@@ -69,6 +71,7 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => write!(f, "component could not be read: {error}"),
+            Self::Missing => f.write_str("component or its manifest is missing"),
             Self::Manifest => f.write_str("component manifest is not authentic"),
             Self::Version => f.write_str("component manifest is of another version"),
             Self::Unlisted => f.write_str("component is not in the manifest"),
@@ -81,7 +84,10 @@ impl std::error::Error for Refusal {}
 
 impl From<io::Error> for Refusal {
     fn from(error: io::Error) -> Self {
-        Self::Io(error)
+        match error.kind() {
+            io::ErrorKind::NotFound => Self::Missing,
+            _ => Self::Io(error),
+        }
     }
 }
 
@@ -237,7 +243,7 @@ mod tests {
         };
         assert!(matches!(
             check("runtime", &key, "1.2.3"),
-            Err(Refusal::Io(_))
+            Err(Refusal::Missing)
         ));
         write(&good);
         check("runtime", &key, "1.2.3").unwrap();
@@ -290,5 +296,27 @@ mod tests {
                 Err(Refusal::Altered)
             ));
         }
+        fs::remove_file(path("runtime")).unwrap();
+        assert!(matches!(
+            check("runtime", &key, "1.2.3"),
+            Err(Refusal::Missing)
+        ));
+
+        // Ocupado não é o mesmo que trocado.
+        fs::write(path("runtime"), "broker").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(path("runtime"), fs::Permissions::from_mode(0o000)).unwrap();
+        }
+        #[cfg(windows)]
+        let _busy = OpenOptions::new()
+            .append(true)
+            .open(path("runtime"))
+            .unwrap();
+        assert!(matches!(
+            check("runtime", &key, "1.2.3"),
+            Err(Refusal::Io(_))
+        ));
     }
 }

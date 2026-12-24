@@ -23,14 +23,16 @@ O instalador faz-se numa máquina Windows de quem publica. A CI faz outro, com u
 2. Num checkout limpo desse commit, em PowerShell:
 
    ```powershell
+   npm ci
    $env:FORENSIGHT_COMPONENT_KEY_FILE = '<ficheiro da chave>'
    $env:FORENSIGHT_CERT_THUMBPRINT = '<impressão digital do certificado>'
    $env:FORENSIGHT_TIMESTAMP_URL = '<servidor de carimbo temporal da entidade>'
-   npm ci
    node scripts/build-installer.mjs
    ```
 
-   Sem o carimbo temporal, a assinatura deixa de valer quando o certificado expirar.
+   Decifra a chave só depois do `npm ci`, numa pasta que só a tua conta leia, e apaga o ficheiro decifrado assim que o instalador estiver feito. Os programas do `npm` e do `cargo` correm com a tua conta: usa uma máquina só para isto.
+
+   O carimbo temporal tem de ser de um servidor RFC 3161. Sem ele, a assinatura deixa de valer quando o certificado expirar.
 3. O resultado fica em `target/installer/`: o instalador e o seu SHA-256. Entrega o SHA-256 por outro canal.
 4. Prova-o num Windows descartável, porque o teste arranca o produto e desinstala-o no fim:
 
@@ -42,7 +44,8 @@ O instalador faz-se numa máquina Windows de quem publica. A CI faz outro, com u
 
 ## O que o instalador faz
 
-- Instala em `Program Files`, onde só um administrador escreve, e leva o WebView2: não precisa de rede.
-- Instala por cima de uma versão anterior e conserva os dados. Recusa uma versão mais antiga.
+- Instala em `Program Files`, onde só um administrador escreve, recusa qualquer outra pasta, e leva o WebView2: não precisa de rede.
+- Instala por cima de uma versão anterior e conserva os dados. Se o programa estiver aberto, pede para o fechar; em modo silencioso, fecha-o.
+- Não instala uma versão mais antiga por cima. No ecrã, quem instala ainda pode desinstalar primeiro a mais recente: os dados ficam, mas a versão antiga não os abre.
 - Desinstalar **nunca apaga** os casos nem as contas, que ficam em `%LOCALAPPDATA%\mz.forensight.desktop`, mesmo que se escolha apagar os dados da aplicação. Quem quiser apagá-los fá-lo à mão.
 - Junto ao programa ficam o `forensight-verify.exe`, o manifesto de componentes e os SBOM.

@@ -21,9 +21,12 @@ const timestampUrl = process.env.FORENSIGHT_TIMESTAMP_URL ?? null;
 if (process.platform !== "win32") throw new Error("O instalador só se faz em Windows.");
 if (!keyFile) throw new Error("Falta FORENSIGHT_COMPONENT_KEY_FILE.");
 if (!/^[0-9A-Fa-f]{40}$/.test(thumbprint ?? "")) throw new Error("Falta FORENSIGHT_CERT_THUMBPRINT.");
+if (!timestampUrl) console.warn("AVISO: sem carimbo temporal, a assinatura deixa de valer quando o certificado expirar.");
 
 // Uma máquina limpa não tem o runtime do Visual C++: vai dentro de cada executável.
+// Só a ferramenta que assina sabe onde está a chave.
 const env = { ...process.env, RUSTFLAGS: "-C target-feature=+crt-static" };
+delete env.FORENSIGHT_COMPONENT_KEY_FILE;
 const run = (command, args, options = {}) => {
   console.log(`> ${command} ${args.join(" ")}`);
   return execFileSync(command, args, { cwd: root, env, stdio: ["ignore", "inherit", "inherit"], ...options });
@@ -75,7 +78,7 @@ run(components, ["assinar", keyFile, files, ...names]);
 env.FORENSIGHT_COMPONENT_KEY = execFileSync(components, ["chave-publica", keyFile], { encoding: "utf8" }).trim();
 
 const signing = "target/installer/signing.json";
-writeFileSync(join(root, signing), JSON.stringify({ bundle: { windows: { certificateThumbprint: thumbprint, timestampUrl } } }));
+writeFileSync(join(root, signing), JSON.stringify({ bundle: { windows: { certificateThumbprint: thumbprint, timestampUrl, tsp: timestampUrl !== null } } }));
 const config = ["apps/desktop/src-tauri/installer/tauri.json", signing].flatMap((path) => ["--config", join(root, path)]);
 npm(["run", "tauri", "--", "build", "--bundles", "nsis", ...config]);
 

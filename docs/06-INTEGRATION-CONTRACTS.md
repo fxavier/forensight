@@ -54,7 +54,8 @@ Lifecycle:
 1. The app launches the broker by absolute path, with the data folder as its only argument (`forensight-runtime broker <folder>`), after checking it against the signed component manifest.
    - `components.json`, next to the programs, holds the product version and the name, size and SHA-256 of each file, signed with Ed25519 over `"forensight/components/v1\0" || JCS([productVersion, files])`. The public key is built into the app.
    - The check runs before every start, including restarts, and the file stays open until the process exists; on Windows nobody can write to it meanwhile.
-   - If a file is missing, differs or the version is another, the broker never starts and the state is `altered` until the app is opened again. A release build with no key refuses too. Only a debug build with no key skips the check.
+   - Only `forensight-runtime` is checked. If it or the manifest is missing or differs, or the version is another, the broker never starts, the refusal goes to the audit, and the state is `altered` until the app is opened again. A file that cannot be read at that moment counts as a failed start and is tried again.
+   - The other files in the manifest are for whoever checks an installation by hand. A release build with no key refuses too. Only a debug build with no key skips the check.
 2. The app sends `hello` with its product version and a random nonce; the broker answers with its own and repeats the app's nonce. Any other message before it, or an invalid message at any time, closes the channel.
 3. `vault.unlock` carries the password once. Argon2id runs in the broker, which keeps the user's private key open until `vault.lock`. The answer carries no keys: each case is opened when needed with `case.open`, which returns the key of its `case.db`, never a vault key.
 4. The broker emits `heartbeat` every 5 s. After 3 misses the app treats it as dead. The heartbeat goes one way only: the broker learns of the app's death from EOF.

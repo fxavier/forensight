@@ -446,7 +446,9 @@ fn a_program_that_is_not_the_signed_one_is_never_started() {
         Broker::start_checked(program, &env::temp_dir(), Timeouts::default(), move || {
             // Trocado depois do primeiro arranque.
             match checks.fetch_add(1, Ordering::Relaxed) {
-                0 => Ok(Some(fs::File::open(RUNTIME)?)),
+                // Ocupado, por exemplo por um antivírus: tenta-se de novo.
+                0 => Err(std::io::Error::other("ocupado").into()),
+                1 => Ok(Some(fs::File::open(RUNTIME)?)),
                 _ => Err("trocado".into()),
             }
         })
@@ -458,6 +460,6 @@ fn a_program_that_is_not_the_signed_one_is_never_started() {
     assert_eq!(broker.pid(), None);
     // Não volta a tentar, e a aplicação fecha na mesma.
     thread::sleep(Duration::from_millis(200));
-    assert_eq!(checks.load(Ordering::Relaxed), 2);
+    assert_eq!(checks.load(Ordering::Relaxed), 3);
     broker.shutdown();
 }

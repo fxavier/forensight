@@ -165,6 +165,14 @@ impl Shared {
         self.status.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn record_lost(&self, error: &Failure) {
+        let record = self.on_lost.get();
+        if !record.is_some_and(|record| record(&error.to_string())) {
+            // Sem `eprintln!`, que entra em pânico se o stderr estiver fechado.
+            let _ = writeln!(io::stderr(), "forensight: broker lost: {error}");
+        }
+    }
+
     fn request(
         &self,
         message_type: &str,
@@ -253,7 +261,8 @@ impl Broker {
     }
 
     /// O mesmo, mas confirma o programa antes de cada arranque. `check` devolve o ficheiro aberto,
-    /// que assim fica até o processo existir.
+    /// que assim fica até o processo existir. Um [`io::Error`] é passageiro e tenta-se de novo;
+    /// qualquer outro erro é uma recusa, e o broker não volta a arrancar.
     ///
     /// # Errors
     /// Os de [`Self::start`].
@@ -370,10 +379,11 @@ fn supervise(
 ) {
     let mut restarts = VecDeque::new();
     loop {
-        let confirmed = match check() {
-            Ok(confirmed) => confirmed,
+        let result = match check() {
+            Ok(confirmed) => run_once(shared, program, arguments, timeouts, confirmed),
+            Err(error) if error.is::<io::Error>() => Err(error),
             Err(error) => {
-                let _ = writeln!(io::stderr(), "forensight: broker not started: {error}");
+                shared.record_lost(&error);
                 let mut status = shared.lock();
                 status.state = BrokerState::Altered;
                 let stopping = shared.changed.wait_while(status, |status| !status.stopping);
@@ -381,7 +391,6 @@ fn supervise(
                 return;
             }
         };
-        let result = run_once(shared, program, arguments, timeouts, confirmed);
         {
             let mut status = shared.lock();
             status.disconnect();
@@ -391,14 +400,8 @@ fn supervise(
             }
         }
         // Sem base de dados aberta, o registo fica no stderr.
-        if let Err(error) = result
-            && !shared
-                .on_lost
-                .get()
-                .is_some_and(|record| record(&error.to_string()))
-        {
-            // Sem `eprintln!`, que entra em pânico se o stderr estiver fechado.
-            let _ = writeln!(io::stderr(), "forensight: broker lost: {error}");
+        if let Err(error) = result {
+            shared.record_lost(&error);
         }
         if !pause(shared, restart_delay(&mut restarts, Instant::now())) {
             return;

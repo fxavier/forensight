@@ -22,7 +22,7 @@ Confidentiality, integrity, provenance, availability and accountability of evide
 | Lost OS profile or hardware | Loss of evidence | Offline recovery key, tested; case backup | Loss of both |
 | Power loss | Corrupted or falsely complete evidence | Seal journal, durable flush, reconciliation | Session may end `PARTIAL` |
 | Remote wipe of device | Loss of source | Network isolation checklist before connection | Command already received |
-| Program files replaced or mixed between versions | Runtime compromise | Installed where only an administrator writes; signed component manifest checked before each broker start | An administrator can also replace the app, which holds the key and does the check |
+| Program files replaced or mixed between versions | Runtime compromise | The installer refuses any folder outside `Program Files`, where only an administrator writes; signed component manifest checked before each broker start | An administrator can also replace the app, which holds the key and does the check |
 | Supply-chain compromise | Runtime compromise | Locked dependencies, advisories, SBOM, signed builds | Compromised upstream release |
 | Accidental cloud sync | Exfiltration | Warning when vault is in a synced folder | User override |
 

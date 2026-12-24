@@ -31,6 +31,9 @@ function Stop-App($app) {
 }
 
 Assert ((Get-AuthenticodeSignature $Installer).Status -eq 'Valid') 'o instalador está assinado'
+$open = Join-Path $env:SystemDrive 'fora\ForenSight'
+$setup = Start-Process $Installer -ArgumentList '/S', "/D=$open" -Wait -PassThru
+Assert (($setup.ExitCode -ne 0) -and -not (Test-Path $open) -and -not (Get-Entry)) 'recusa uma pasta fora de Program Files'
 Install
 $folder = (Get-Entry).InstallLocation.Trim('"')
 Assert ($folder.StartsWith($env:ProgramFiles)) "instalado em $folder, onde só um administrador escreve"
@@ -80,10 +83,15 @@ Set-Content $case 'evidência'
 Install
 $app = Start-Process $main -PassThru
 Wait-Until 'depois de reinstalar, o broker volta a arrancar' { Get-Runtime }
-Stop-App $app
+# Com o programa aberto, como numa atualização.
+Install
+$app.Refresh()
+Assert ($app.HasExited -and -not (Get-Runtime)) 'instalar por cima fecha a aplicação e o broker'
+$app = Start-Process $main -PassThru
+Wait-Until 'e o broker arranca outra vez' { Get-Runtime }
 Assert (Test-Path $case) 'reinstalar conserva os casos'
 
-# O pior pedido possível: apagar também os dados.
+# O pior pedido possível: com o programa aberto, e a apagar também os dados.
 Start-Process (Join-Path $folder 'uninstall.exe') -ArgumentList '/S', '/DELETEAPPDATA' -Wait
 Wait-Until 'o programa foi desinstalado' { -not (Test-Path $main) -and -not (Get-Entry) }
 Start-Sleep -Seconds 5

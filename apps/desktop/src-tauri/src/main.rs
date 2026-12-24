@@ -20,7 +20,7 @@ use app_services::{
     SetUserRoleInput, StartImportInput, TestRecoveryKeyInput, Timeouts, UserInput,
     VerifyEvidenceInput, VerifyUserKeyInput, VoidImportInput,
 };
-use components::confirm;
+use components::{Refusal, confirm};
 use tauri::{Manager, RunEvent, State, WebviewWindow};
 
 type Answer = Result<Reply, CommandError>;
@@ -335,7 +335,11 @@ fn start_broker(folder: &Path) -> io::Result<Broker> {
         move || match COMPONENT_KEY {
             None if cfg!(debug_assertions) => Ok(None),
             None => Err("this build has no component key".into()),
-            Some(key) => Ok(Some(confirm(&own, &name, key, env!("CARGO_PKG_VERSION"))?)),
+            Some(key) => match confirm(&own, &name, key, env!("CARGO_PKG_VERSION")) {
+                Ok(file) => Ok(Some(file)),
+                Err(Refusal::Io(error)) => Err(error.into()),
+                Err(refusal) => Err(refusal.into()),
+            },
         },
     )
 }
