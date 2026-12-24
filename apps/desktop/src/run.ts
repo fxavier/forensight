@@ -14,6 +14,9 @@ import type {
   CustodyComparison,
   CustodyInput,
   CustodyView,
+  ExportPackageInput,
+  ExportPreview,
+  Exported,
   ImportItemView,
   ImportInput,
   ImportItemsInput,
@@ -21,6 +24,7 @@ import type {
   ImportSource,
   ImportView,
   PrepareImportInput,
+  PreviewExportInput,
   StartImportInput,
   UserInput,
   LoginInput,
@@ -91,6 +95,9 @@ export interface Commands {
   restore_voided_import: [ImportInput, null];
   list_recoverable_cases: [undefined, RecoverableCases];
   recover_case_access: [RecoverCaseInput, null];
+  preview_export: [PreviewExportInput, ExportPreview];
+  /** `null` se a pessoa fechar o diálogo sem escolher. */
+  export_package: [ExportPackageInput, Exported | null];
 }
 
 /**

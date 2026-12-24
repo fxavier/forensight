@@ -12,10 +12,10 @@ use std::{
 use app_services::{
     BootstrapInput, Broker, CaseInput, CheckpointInput, Command, CommandErrorCode,
     ComparisonResult, CreateCaseInput, CreateUserInput, CustodyInput, CustodyView, Dispatcher,
-    ImportPlanView, ImportStatus, ImportView, LoginInput, PrepareImportInput, RecoverCaseInput,
-    Reply, Role, SetPasswordInput, SignedStanding, StartImportInput, StorageState,
-    TestRecoveryKeyInput, Timeouts, VerificationResult, VerificationView, VerifyEvidenceInput,
-    VerifyUserKeyInput,
+    ExportKind, ExportPackageInput, ImportPlanView, ImportStatus, ImportView, LoginInput,
+    PrepareImportInput, RecoverCaseInput, Reply, Role, SetPasswordInput, SignedStanding,
+    StartImportInput, StorageState, TestRecoveryKeyInput, Timeouts, VerificationResult,
+    VerificationView, VerifyEvidenceInput, VerifyUserKeyInput,
 };
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -1092,6 +1092,26 @@ fn an_old_copy_of_the_case_does_not_pass_for_the_current_one() {
         }
     };
     assert_eq!(compare(&lab), ComparisonResult::Matches);
+
+    // EXPORT-001: sai um relatório, e o broker assina a custódia que já o diz.
+    let session_ids = vec![lab.evidence()[0].session_id.clone()];
+    let input = ExportPackageInput {
+        case_id: lab.case_id.clone(),
+        kind: ExportKind::Report,
+        session_ids,
+        custody_seq: custody.total.into(),
+    };
+    let exported = Command::ExportPackage(input, outside.clone());
+    let Ok(Reply::Exported(exported)) = lab.app.dispatch(exported) else {
+        panic!("not exported");
+    };
+    let report = fs::read(outside.join(exported.file)).unwrap();
+    assert_eq!(sha256(&report), exported.sha256);
+    let text = String::from_utf8(report).unwrap();
+    assert!(text.contains(&sha256(b"conteudo")));
+    let after = lab.custody().anchoring.checkpoints.remove(0);
+    assert!(exported.signed);
+    assert_eq!(after.seq, i64::from(custody.total) + 1);
 
     let lab = lab.reopened_after(|closed| {
         let current = closed.case_folder().join("case.db");

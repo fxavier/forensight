@@ -30,8 +30,7 @@ use crate::{
     broker::RequestError,
     command::{
         AnchorCheckpointInput, AnchorView, AnchoringView, CheckpointInput, CheckpointView,
-        CommandError, CommandErrorCode, ComparisonResult, CustodyComparison, SavedCheckpoint,
-        SignedStanding,
+        CommandError, CommandErrorCode, ComparisonResult, CustodyComparison, SignedStanding,
     },
     keys::ask,
 };
@@ -60,7 +59,7 @@ impl Core {
         }
     }
 
-    fn sign(&self, file: &mut CaseDb, case_id: &str) -> Result<(), CommandError> {
+    pub(super) fn sign(&self, file: &mut CaseDb, case_id: &str) -> Result<(), CommandError> {
         // ponytail: lê a cadeia inteira por assinatura, como `list_custody` por página.
         let (mut events, intact) = file.custody().map_err(change_error)?;
         // Uma custódia que perdeu o que já se tinha assinado não se assina por cima, mesmo que
@@ -240,7 +239,7 @@ impl Core {
     }
 }
 
-fn holds(events: &[Link], seq: i64, event_hash: &str) -> bool {
+pub(super) fn holds(events: &[Link], seq: i64, event_hash: &str) -> bool {
     events
         .binary_search_by_key(&seq, |event| event.seq)
         .ok()
@@ -295,26 +294,30 @@ pub(super) fn read(path: &Path) -> Result<Checkpoint, CommandError> {
 }
 
 /// Escreve na pasta que se escolheu no diálogo. Nunca por cima de outro ficheiro; se já lá estiver o
-/// mesmo, não há nada a fazer.
-pub(super) fn save(
-    folder: &Path,
-    name: String,
-    content: &str,
-) -> Result<SavedCheckpoint, CommandError> {
-    let path = folder.join(&name);
-    let written = File::create_new(&path).and_then(|mut file| {
+/// mesmo, não há nada a fazer, e devolve `false`.
+pub(super) fn save(path: &Path, content: &str) -> Result<bool, CommandError> {
+    let written = File::create_new(path).and_then(|mut file| {
         file.write_all(content.as_bytes())
             .and_then(|()| file.sync_all())
             // Podem tirar a pen a seguir.
-            .and_then(|()| sync_parent(&path))
+            .and_then(|()| sync_parent(path))
             .inspect_err(|_| {
                 // Foi criado aqui e ficou incompleto.
-                let _ = std::fs::remove_file(&path);
+                let _ = std::fs::remove_file(path);
             })
     });
-    if written.is_ok() || std::fs::read(&path).is_ok_and(|found| found == content.as_bytes()) {
-        Ok(SavedCheckpoint { file: name })
+    if written.is_ok() {
+        return Ok(true);
+    }
+    // Um canal ou um dispositivo com esse nome podiam nunca acabar.
+    let size = std::fs::metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file);
+    let same = size.is_some_and(|found| found.len() == content.len() as u64)
+        && std::fs::read(path).is_ok_and(|found| found == content.as_bytes());
+    if same {
+        Ok(false)
     } else {
-        Err(CommandErrorCode::CheckpointNotSaved.into())
+        Err(CommandErrorCode::FileNotSaved.into())
     }
 }

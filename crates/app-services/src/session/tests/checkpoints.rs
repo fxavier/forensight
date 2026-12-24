@@ -303,7 +303,7 @@ fn only_a_checkpoint_of_this_case_can_be_compared() {
         assert_eq!(app.compare(&id, &file), invalid, "{wrong}");
     }
     let refused = app.code(save(&id, &checkpoint.id, outside.path()));
-    assert_eq!(refused, Some(CommandErrorCode::CheckpointNotSaved));
+    assert_eq!(refused, Some(CommandErrorCode::FileNotSaved));
     assert_eq!(fs::read_to_string(&file).unwrap(), "{}");
     assert_eq!(app.compare(&id, outside.path()), invalid, "a folder");
     let missing = app.code(save(&id, "x", outside.path()));

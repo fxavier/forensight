@@ -1,4 +1,5 @@
 import type {
+  ExportImport,
   ActivityKind,
   BreakKind,
   CaseStatus,
@@ -116,7 +117,9 @@ const errors: Record<
   INVALID_CHECKPOINT:
     "O ficheiro não é um ponto de controlo, ou foi alterado depois de assinado.",
   CHECKPOINT_OF_ANOTHER_CASE: "O ponto de controlo é de outro caso.",
-  CHECKPOINT_NOT_SAVED:
+  EXPORT_LEFT_BEHIND:
+    "A exportação não ficou registada no caso, e não se conseguiu apagar o ficheiro já escrito. Apague-o à mão na pasta que escolheu: está em claro e o nome começa por «relatorio-». Depois exporte de novo.",
+  FILE_NOT_SAVED:
     "Não se conseguiu escrever nessa pasta, ou já lá está outro ficheiro com o mesmo nome. Escolha outra.",
   TOO_MANY_OBJECTS:
     "Este caso tem mais objetos do que cabem numa verificação. Verifique-os um a um, na lista de evidência.",
@@ -194,6 +197,7 @@ const custodyActions = new Map([
   ["IMPORT_INTERRUPTED", "Importação interrompida"],
   ["IMPORT_RECONCILED", "Apurado o que ficou da importação interrompida"],
   ["IMPORT_VOIDED", "Importação anulada"],
+  ["REPORT_EXPORTED", "Relatório exportado"],
   ["IMPORT_RESTORED", "Anulação de uma importação desfeita"],
   ["INTEGRITY_INCIDENT", "Incidente de integridade"],
   ["VERIFICATION_PASSED", "Verificação terminada, sem incidentes"],
@@ -434,6 +438,39 @@ export const messages = {
           : "";
       return `${name}: ${reasons.get(detail) ?? detail}${object}`;
     },
+  },
+  exports: {
+    heading: "Relatório",
+    choose: "Escolher o que entra no relatório",
+    intro:
+      "O relatório leva os dados do caso, o resultado e o hash de cada ficheiro das importações que escolher, e a custódia. Não leva os ficheiros.",
+    preview: "Ver o que sai",
+    included: "Entra no relatório",
+    excluded: "Fica de fora, e o relatório declara-o",
+    nothing: "Nada.",
+    item: (item: ExportImport) => {
+      const why =
+        item.exclusion === null
+          ? ""
+          : {
+              NOT_SELECTED: ". Não foi escolhida",
+              RUNNING: ". Ainda está a decorrer",
+              VOIDED: ". Foi anulada",
+            }[item.exclusion];
+      return `${messages.evidence.title(item.sourceDescription, item.createdAt)}: ${files(item.acquired, "selado", "selados")} de ${number.format(item.total)}${why}.`;
+    },
+    declares: (seq: number, unanchored: number) =>
+      `A custódia vai até ao evento ${number.format(seq)}. O relatório também diz quantos eventos estão por ancorar: ${number.format(unanchored)}. Leva os nomes de quem trabalhou no caso.`,
+    confirm: "Confirmar e exportar",
+    submit: "Escolher a pasta e exportar",
+    passwordHint:
+      "O relatório sai sem cifra: quem tiver o ficheiro lê-o. A exportação fica na cadeia de custódia, em seu nome.",
+    back: "Voltar à escolha",
+    done: (file: string) =>
+      `Relatório guardado como ${file}. Entregue também o hash, por outra via: quem o recebe confirma com ele que o ficheiro não mudou.`,
+    hash: "SHA-256:",
+    unsigned:
+      "O relatório saiu e ficou registado, mas não se conseguiu assinar um ponto de controlo. Veja os avisos dos pontos de controlo e tente assinar um agora.",
   },
   checkpoints: {
     heading: "Pontos de controlo",

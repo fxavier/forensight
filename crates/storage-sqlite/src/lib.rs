@@ -14,8 +14,9 @@ pub use app_db::{
 };
 pub use case_db::{
     AnchorRecord, CaseDb, CaseFileChange, CaseInfo, CheckpointRecord, CustodyEvent, EvidenceRecord,
-    ImportChange, ImportCounts, ImportItemRecord, ImportRecord, IncidentRecord, NewCaseFile,
-    NewCheckpoint, NewEvidence, NewImport, NewVerification, ObjectRecord, SealedRecord,
-    UnsettledImport, VerificationChange, VerificationRecord, recovery_files,
+    FullItemRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord, IncidentRecord,
+    NewCaseFile, NewCheckpoint, NewEvidence, NewImport, NewVerification, ObjectDetails,
+    ObjectRecord, SealedRecord, UnsettledImport, VerificationChange, VerificationRecord,
+    recovery_files,
 };
 pub use connection::StorageError;

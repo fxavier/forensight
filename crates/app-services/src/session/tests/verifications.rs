@@ -9,7 +9,7 @@ use crate::command::{
     Activity, ActivityKind, CaseView, Coverage, IncidentView, VerificationResult, VerificationView,
 };
 
-fn verify(case_id: &str, object_id: Option<Id>) -> Command {
+pub(super) fn verify(case_id: &str, object_id: Option<Id>) -> Command {
     Command::VerifyEvidence(VerifyEvidenceInput {
         case_id: case_id.to_owned(),
         object_id: object_id.map(String::from),
@@ -18,7 +18,7 @@ fn verify(case_id: &str, object_id: Option<Id>) -> Command {
 
 impl App {
     /// Um caso com três objetos selados e a importação acabada.
-    fn with_evidence() -> (Self, String, Vec<Id>) {
+    pub(super) fn with_evidence() -> (Self, String, Vec<Id>) {
         let (app, id) = Self::with_case();
         let plan = app.import_folder(&id, 3);
         let seal = |item: &protocol::PlanItem| {
@@ -41,13 +41,13 @@ impl App {
     }
 
     /// O que o broker recebeu na última verificação.
-    fn asked(&self) -> (Id, Vec<ExpectedObject>) {
+    pub(super) fn asked(&self) -> (Id, Vec<ExpectedObject>) {
         let broker = lock(&self.broker);
         let (request, list) = broker.verifies.last().unwrap();
         (request.verify_id, serde_json::from_str(list).unwrap())
     }
 
-    fn seen(&self, verify_id: Id, object_id: Id, failure: Option<VerifyFailure>) {
+    pub(super) fn seen(&self, verify_id: Id, object_id: Id, failure: Option<VerifyFailure>) {
         let seen = ObjectVerified {
             verify_id,
             object_id,
@@ -56,7 +56,7 @@ impl App {
         self.event(OBJECT_VERIFIED, &seen);
     }
 
-    fn end(&self, session_id: Id) {
+    pub(super) fn end(&self, session_id: Id) {
         self.event(INGEST_FINISHED, &IngestFinished { session_id });
     }
 

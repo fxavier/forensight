@@ -1,6 +1,6 @@
 //! Eventos encadeados: cada um inclui o hash do anterior.
 
-use std::fmt;
+use std::{borrow::Borrow, fmt};
 
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -79,7 +79,14 @@ impl Chain {
     /// # Errors
     /// Se `payload` tiver um número sem forma canónica.
     pub fn hash(&self, seq: i64, payload: &Value, prev_hash: &str) -> Result<String, NotCanonical> {
-        let content = canonical(&json!([self.scope, seq, payload, prev_hash]))?;
+        // Parte a parte, para não copiar o conteúdo: um caso pode ter centenas de milhares de eventos.
+        let content = format!(
+            "[{},{},{},{}]",
+            canonical(&json!(self.scope))?,
+            canonical(&json!(seq))?,
+            canonical(payload)?,
+            canonical(&json!(prev_hash))?,
+        );
         let digest = Sha256::new()
             .chain_update(self.domain)
             .chain_update([0])
@@ -94,15 +101,18 @@ impl Chain {
     ///
     /// # Errors
     /// O primeiro evento alterado, retirado ou inserido.
-    pub fn verify(&self, events: impl IntoIterator<Item = Link>) -> Result<(), Break> {
-        let mut last = Link {
-            seq: 0,
-            payload: Value::Null,
-            prev_hash: String::new(),
-            event_hash: GENESIS.to_owned(),
-        };
-        for event in events {
-            let expected = last.seq + 1;
+    pub fn verify<E: Borrow<Link>>(
+        &self,
+        events: impl IntoIterator<Item = E>,
+    ) -> Result<(), Break> {
+        let mut last: Option<E> = None;
+        for item in events {
+            let event: &Link = item.borrow();
+            let (last_seq, last_hash) = match &last {
+                Some(last) => (last.borrow().seq, last.borrow().event_hash.as_str()),
+                None => (0, GENESIS),
+            };
+            let expected = last_seq + 1;
             let broken = |seq, kind| Err(Break { seq, kind });
             if event.seq > expected {
                 return broken(expected, BreakKind::Missing);
@@ -110,15 +120,14 @@ impl Chain {
             if event.seq < expected {
                 return broken(event.seq, BreakKind::Inserted);
             }
-            if self.hash(event.seq, &event.payload, &event.prev_hash)
-                != Ok(event.event_hash.clone())
-            {
+            let hash = self.hash(event.seq, &event.payload, &event.prev_hash);
+            if hash.as_ref() != Ok(&event.event_hash) {
                 return broken(event.seq, BreakKind::Altered);
             }
-            if event.prev_hash != last.event_hash {
+            if event.prev_hash != last_hash {
                 return broken(event.seq, BreakKind::Unlinked);
             }
-            last = event;
+            last = Some(item);
         }
         Ok(())
     }

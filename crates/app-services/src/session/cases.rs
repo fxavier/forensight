@@ -52,7 +52,7 @@ pub(super) struct Founder<'a> {
 /// Um caso aberto por um dos seus membros.
 pub(super) struct OpenCase {
     pub(super) file: CaseDb,
-    info: CaseInfo,
+    pub(super) info: CaseInfo,
     members: Vec<String>,
     pub(super) copy: CaseCopy,
 }
@@ -705,6 +705,9 @@ fn subject(detail: &Value) -> Option<String> {
     // Uma importação anulada: qual, e porquê.
     if let (Some(source), Some(reason)) = (text("sourceDescription"), text("reason")) {
         return Some(format!("{source}: {reason}"));
+    }
+    if let (Some(file), Some(hash)) = (text("fileName"), text("sha256")) {
+        return Some(format!("{file}, SHA-256 {hash}"));
     }
     [
         "reason",

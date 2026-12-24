@@ -109,12 +109,40 @@ pub struct ImportRecord {
     pub created_at: String,
     pub finished_at: Option<String>,
     pub plan_hash: String,
+    /// `IMPORT` ou `ACQUISITION`.
+    pub source_type: String,
+    pub provider_id: String,
+    pub provider_version: String,
     /// `CONFIRMED` ou `APPROVED`.
     pub clearance: String,
     pub counts: ImportCounts,
     /// Os primeiros.
     pub items: Vec<ImportItemRecord>,
     pub voided: Option<VoidRecord>,
+}
+
+/// Um item de uma importação, com tudo o que se sabe dele.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FullItemRecord {
+    pub plan_item_id: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub modified_at_ms: Option<i64>,
+    pub group_id: Option<String>,
+    pub outcome: String,
+    pub reason_code: Option<String>,
+    pub object: Option<ObjectDetails>,
+}
+
+/// Um objeto do cofre, como o caso o registou.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectDetails {
+    pub object_id: String,
+    pub state: String,
+    pub sha256: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub hash_origin: String,
+    pub acquired_at: String,
 }
 
 /// Quem anulou uma importação, quando e porquê.
@@ -340,7 +368,10 @@ impl CaseDb {
                LIMIT ?3 OFFSET ?2)
              SELECT json_extract(descriptor_json, '$.path'),
                     json_extract(descriptor_json, '$.sizeBytes'),
-                    outcome, plan_item.reason_code, e.id, e.state, e.hash_value, e.acquired_at,
+                    outcome,
+                    -- Recusado ao planear, e parou-se antes de o dizer.
+                    COALESCE(plan_item.reason_code, json_extract(descriptor_json, '$.rejected')),
+                    e.id, e.state, e.hash_value, e.acquired_at,
                     i.reason_code, detected_by_name, detected_at
              FROM page JOIN plan_item ON plan_item.id = item_id
              LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id
@@ -378,6 +409,49 @@ impl CaseDb {
         Ok(items.collect::<Result<_, _>>()?)
     }
 
+    /// Todos os itens de uma importação, pela ordem do plano.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    // ponytail: até 100 000 de uma vez, o limite de uma importação.
+    pub fn full_items(&self, session_id: &str) -> Result<Vec<FullItemRecord>, StorageError> {
+        let mut items = self.connection.prepare(
+            "SELECT plan_item.id, json_extract(descriptor_json, '$.path'),
+                    json_extract(descriptor_json, '$.sizeBytes'),
+                    json_extract(descriptor_json, '$.modifiedAtMs'),
+                    json_extract(descriptor_json, '$.groupId'), outcome,
+                    COALESCE(plan_item.reason_code, json_extract(descriptor_json, '$.rejected')),
+                    e.id, state, hash_value, size_bytes, hash_origin, acquired_at
+             FROM plan_item JOIN plan ON plan.id = plan_id
+             LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id
+             WHERE plan.session_id = ?1 ORDER BY position",
+        )?;
+        let items = items.query_map([session_id], |row| {
+            let object = match row.get(7)? {
+                Some(object_id) => Some(ObjectDetails {
+                    object_id,
+                    state: row.get(8)?,
+                    sha256: row.get(9)?,
+                    size_bytes: row.get(10)?,
+                    hash_origin: row.get(11)?,
+                    acquired_at: row.get(12)?,
+                }),
+                None => None,
+            };
+            Ok(FullItemRecord {
+                plan_item_id: row.get(0)?,
+                path: row.get(1)?,
+                size_bytes: row.get(2)?,
+                modified_at_ms: row.get(3)?,
+                group_id: row.get(4)?,
+                outcome: row.get(5)?,
+                reason_code: row.get(6)?,
+                object,
+            })
+        })?;
+        Ok(items.collect::<Result<_, _>>()?)
+    }
+
     /// As importações do caso, da mais recente para a mais antiga, com os primeiros `items` de cada
     /// uma.
     ///
@@ -387,7 +461,8 @@ impl CaseDb {
         let mut sessions = self.connection.prepare(
             "SELECT s.id, source_description, purpose, authorization_reference, operator_name,
                     status, created_at, finished_at, plan.plan_hash, kind,
-                    voided_by_name, voided_at, void_reason
+                    voided_by_name, voided_at, void_reason, source_type, provider_id,
+                    provider_version
              FROM ingest_session AS s
              JOIN plan ON plan.session_id = s.id
              JOIN plan_clearance USING (plan_hash)
@@ -405,6 +480,9 @@ impl CaseDb {
                     created_at: row.get(6)?,
                     finished_at: row.get(7)?,
                     plan_hash: row.get(8)?,
+                    source_type: row.get(13)?,
+                    provider_id: row.get(14)?,
+                    provider_version: row.get(15)?,
                     clearance: row.get(9)?,
                     counts: ImportCounts {
                         acquired: 0,

@@ -43,6 +43,8 @@ pub struct NewVerification<'a> {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerificationRecord {
+    /// `None` se foi todo o caso.
+    pub object_id: Option<String>,
     /// De onde veio o único objeto verificado. `None` se foi todo o caso.
     pub path: Option<String>,
     pub result: String,
@@ -88,6 +90,26 @@ impl CaseDb {
     /// Se a leitura falhar.
     pub fn quarantined(&self) -> Result<u32, StorageError> {
         self.count("SELECT COUNT(*) FROM evidence_object WHERE state = 'QUARANTINED'")
+    }
+
+    /// Todos os incidentes, cada um com o seu objeto, por ordem.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn incidents(&self) -> Result<Vec<(String, IncidentRecord)>, StorageError> {
+        let mut incidents = self.connection.prepare(
+            "SELECT object_id, reason_code, detected_by_name, detected_at
+             FROM integrity_incident ORDER BY detected_at, id",
+        )?;
+        let incidents = incidents.query_map([], |row| {
+            let incident = IncidentRecord {
+                reason_code: row.get(1)?,
+                detected_by: row.get(2)?,
+                detected_at: row.get(3)?,
+            };
+            Ok((row.get(0)?, incident))
+        })?;
+        Ok(incidents.collect::<Result<_, _>>()?)
     }
 
     /// Quantos objetos têm algum incidente.
@@ -141,7 +163,7 @@ impl CaseDb {
     pub fn verifications(&self, limit: u32) -> Result<Vec<VerificationRecord>, StorageError> {
         let mut verifications = self.connection.prepare(
             "SELECT source_path, result, total, checked, failed, quarantined, verified_by_name,
-                    started_at, finished_at
+                    started_at, finished_at, object_id
              FROM verification AS v LEFT JOIN evidence_object AS e ON e.id = object_id
              WHERE v.id IN (SELECT id FROM verification ORDER BY finished_at DESC, id DESC LIMIT ?1)
                 OR v.id = (SELECT id FROM verification
@@ -151,6 +173,7 @@ impl CaseDb {
         )?;
         let verifications = verifications.query_map([limit], |row| {
             Ok(VerificationRecord {
+                object_id: row.get(9)?,
                 path: row.get(0)?,
                 result: row.get(1)?,
                 total: row.get(2)?,

@@ -22,7 +22,7 @@ fn prepare(case_id: &str, selection_id: &str, description: &str) -> Command {
     })
 }
 
-fn start(case_id: &str, plan_hash: &str) -> Command {
+pub(super) fn start(case_id: &str, plan_hash: &str) -> Command {
     Command::StartImport(StartImportInput {
         case_id: case_id.to_owned(),
         plan_hash: plan_hash.to_owned(),
@@ -43,7 +43,7 @@ impl App {
         path
     }
 
-    fn select(&self, path: &Path) -> Result<ImportSource, CommandErrorCode> {
+    pub(super) fn select(&self, path: &Path) -> Result<ImportSource, CommandErrorCode> {
         let command = Command::SelectImportSource(path.to_owned());
         match self.core.dispatch(command) {
             Ok(Reply::ImportSource(source)) => Ok(source),
@@ -52,7 +52,12 @@ impl App {
         }
     }
 
-    fn prepare(&self, case_id: &str, source: &ImportSource, description: &str) -> ImportPlanView {
+    pub(super) fn prepare(
+        &self,
+        case_id: &str,
+        source: &ImportSource,
+        description: &str,
+    ) -> ImportPlanView {
         let command = prepare(case_id, &source.selection_id, description);
         match self.core.dispatch(command).unwrap() {
             Reply::ImportPlan(plan) => plan,
@@ -70,7 +75,7 @@ impl App {
     }
 
     /// O que o broker recebeu para a última importação.
-    fn received(&self) -> (ExecutionGrant, ImportPlan, String) {
+    pub(super) fn received(&self) -> (ExecutionGrant, ImportPlan, String) {
         let broker = lock(&self.broker);
         let (request, jcs) = broker.ingests.last().unwrap();
         let plan = serde_json::from_str(jcs).unwrap();
@@ -110,7 +115,7 @@ fn ready(plan: &ImportPlan) -> ObjectReady {
     item_ready(plan, 0)
 }
 
-fn item_ready(plan: &ImportPlan, item: usize) -> ObjectReady {
+pub(super) fn item_ready(plan: &ImportPlan, item: usize) -> ObjectReady {
     ObjectReady {
         session_id: plan.session_id,
         plan_item_id: plan.items[item].plan_item_id,
@@ -120,7 +125,7 @@ fn item_ready(plan: &ImportPlan, item: usize) -> ObjectReady {
     }
 }
 
-fn item_failed(plan: &ImportPlan, item: usize, reason_code: ReasonCode) -> ItemFinished {
+pub(super) fn item_failed(plan: &ImportPlan, item: usize, reason_code: ReasonCode) -> ItemFinished {
     ItemFinished {
         session_id: plan.session_id,
         plan_item_id: plan.items[item].plan_item_id,
