@@ -57,7 +57,7 @@ for (const [folder, name] of Object.entries(crates)) {
   run("cargo", ["cyclonedx", "--manifest-path", `${folder}/Cargo.toml`, "--no-build-deps", ...options]);
 }
 // Escreve um ao lado de cada Cargo.toml do workspace: só interessam os que se escolheram.
-const written = execFileSync("git", ["ls-files", "--others", "--", "*/sbom-*.json"], { cwd: root, encoding: "utf8" });
+const written = execFileSync("git", ["ls-files", "--others", "--exclude-standard", "--", "*/sbom-*.json"], { cwd: root, encoding: "utf8" });
 for (const path of written.split("\n").filter(Boolean)) {
   const own = Object.entries(crates).find(([folder, name]) => path === `${folder}/sbom-${name}.json`);
   if (own) renameSync(join(root, path), join(files, `sbom-${own[1]}.json`));

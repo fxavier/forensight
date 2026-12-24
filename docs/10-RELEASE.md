@@ -7,7 +7,7 @@ O instalador faz-se numa máquina Windows de quem publica. A CI faz outro, com u
 1. **Chave do manifesto de componentes.** Numa máquina de confiança:
 
    ```bash
-   cargo run --release -p forensight-components -- nova-chave <ficheiro>
+   cargo run --release -p components -- nova-chave <ficheiro>
    ```
 
    - Guarda o ficheiro cifrado, fora do computador, com uma segunda cópia noutro local. Não a ponhas no repositório nem na CI.
