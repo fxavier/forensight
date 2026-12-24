@@ -67,6 +67,17 @@ impl SessionStatus {
             _ => Self::Partial,
         }
     }
+
+    /// Como fica uma sessão interrompida, depois de se apurar o que ficou no cofre. Nunca é
+    /// `Completed`, mesmo com tudo selado: não correu do princípio ao fim.
+    #[must_use]
+    pub const fn reconciled(acquired: u64) -> Self {
+        if acquired > 0 {
+            Self::Partial
+        } else {
+            Self::Failed
+        }
+    }
 }
 
 /// O nome da base SQLite a que este ficheiro pertence, ou o próprio nome se não for auxiliar de
@@ -132,6 +143,8 @@ mod tests {
         assert_eq!(finished(3, 3, true), SessionStatus::Completed);
         assert_eq!(finished(1, 3, true), SessionStatus::Cancelled);
         assert_eq!(finished(0, 3, true), SessionStatus::Cancelled);
+        assert_eq!(SessionStatus::reconciled(3), SessionStatus::Partial);
+        assert_eq!(SessionStatus::reconciled(0), SessionStatus::Failed);
         for status in SessionStatus::ALL {
             assert_eq!(SessionStatus::parse(status.as_str()), Some(status));
         }

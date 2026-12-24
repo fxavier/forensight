@@ -298,6 +298,7 @@ stateDiagram-v2
   CANCELLING --> INTERRUPTED
   INTERRUPTED --> PARTIAL: reconciled, sealed objects exist
   INTERRUPTED --> FAILED: reconciled, nothing sealed
+  FAILED --> PARTIAL: an object the disk seemed to refuse was complete
 ```
 
 An `IMPORT` session uses the same machine with a plan generated from the file or folder the user chose. The operator's confirmation makes it `READY`: no approver is needed, the different-approver policy does not apply, and custody records that there was no third-party approval.

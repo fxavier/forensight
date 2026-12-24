@@ -606,6 +606,7 @@ export function CasesPanel({
             <>
               <EvidenceList
                 imports={opened.imports}
+                unresolved={opened.view.unresolved}
                 importing={importing}
                 onSettled={() => update(opened.view.id)}
                 onMore={(item) => {

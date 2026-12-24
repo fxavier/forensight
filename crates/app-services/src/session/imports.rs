@@ -11,14 +11,15 @@ use protocol::{
     CancelIngestRequest, CommitObjectRequest, Event, ExecutionGrant, IMPORT_PROVIDER,
     INGEST_CANCEL, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PLAN_PART,
     INGEST_PROGRESS, INGEST_START, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished,
-    MAX_PLAN, OBJECT_COMMIT, ObjectReady, Payload, PlanItem, PlanPartRequest, PlanVersion,
-    ProviderId, ReasonCode, Sha256, StartIngestRequest, Timestamp, from_payload,
+    JOURNAL_PENDING, JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT, ObjectReady, Payload, PendingObjects,
+    PendingRequest, PlanItem, PlanPartRequest, PlanVersion, ProviderId, ReasonCode, ResumeRequest,
+    Sha256, StartIngestRequest, Timestamp, from_payload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use storage_sqlite::{
-    CaseDb, CustodyEvent, ImportChange, ImportCounts, ImportItemRecord, ImportRecord, NewEvidence,
-    NewImport,
+    CaseCopy, CaseDb, CustodyEvent, ImportChange, ImportCounts, ImportItemRecord, ImportRecord,
+    NewEvidence, NewImport, ObjectRecord, UserRecord,
 };
 use uuid::Uuid;
 
@@ -71,6 +72,9 @@ pub(super) struct Running {
     key_version: u32,
     operator_id: String,
     operator_name: String,
+    /// Só se está a apurar o que ficou no cofre: `session_id` é o deste trabalho, e os objetos podem
+    /// ser de várias importações.
+    recovering: bool,
     /// Alguém pediu para parar.
     cancelled: bool,
     /// E o pedido ficou na custódia.
@@ -81,6 +85,10 @@ pub(super) struct Running {
 impl Running {
     pub(super) fn is_for(&self, case_id: &str) -> bool {
         String::from(self.case_id) == case_id
+    }
+
+    fn expects(&self, session_id: Id) -> bool {
+        self.recovering || self.session_id == session_id
     }
 }
 
@@ -229,6 +237,7 @@ impl Core {
             key_version: case.copy.key_version,
             operator_id: user_id,
             operator_name: person(operator),
+            recovering: false,
             cancelled: false,
             cancel_recorded: false,
             file: case.file,
@@ -301,6 +310,10 @@ impl Core {
         let Some(running) = running.filter(|running| running.is_for(case_id)) else {
             return Ok(());
         };
+        // Apurar não se cancela: só confirma o que já está selado.
+        if running.recovering {
+            return Err(CommandErrorCode::ImportRunning.into());
+        }
         running.cancelled = true;
         let mut recorded = Ok(());
         if !running.cancel_recorded {
@@ -382,13 +395,13 @@ impl Core {
         match kind {
             INGEST_OBJECT_READY => {
                 let ready: ObjectReady = parse(payload)?;
-                if ready.session_id == running.session_id {
+                if running.expects(ready.session_id) {
                     self.seal(running, &ready)?;
                 }
             }
             INGEST_ITEM_FINISHED => {
                 let item: ItemFinished = parse(payload)?;
-                if item.session_id == running.session_id {
+                if running.expects(item.session_id) {
                     self.item_failed(running, &item)?;
                 }
             }
@@ -404,6 +417,11 @@ impl Core {
                     && let Some(mut running) = work.running.take()
                 {
                     lock(&self.view).importing = None;
+                    if running.recovering {
+                        // Agora só sobra o que não se conseguiu ler.
+                        self.sweep(&mut running)?;
+                        return Ok(());
+                    }
                     let counts = running.file.import_counts(&String::from(session_id));
                     // Sem se saber o que ficou, não se diz que acabou.
                     let status = counts.map_or(SessionStatus::Interrupted, |counts| {
@@ -436,6 +454,7 @@ impl Core {
             "sizeBytes": ready.size_bytes,
             "keyVersion": running.key_version,
         });
+        let detail = recovered(running, detail);
         let change = ImportChange::Sealed(evidence);
         self.record(running, None, action::EVIDENCE_SEALED, &change, detail)?;
         self.commit(running.case_id, ready.object_id);
@@ -452,6 +471,7 @@ impl Core {
             "reasonCode": reason,
             "quarantinedObjectId": object,
         });
+        let detail = recovered(running, detail);
         let change = ImportChange::ItemFailed {
             plan_item_id: &id,
             outcome: match item.reason_code {
@@ -478,26 +498,194 @@ impl Core {
 
     /// Diz ao broker que o resultado já está no caso. Se falhar, o journal fica aberto e apura-se
     /// depois: o objeto já está registado.
-    fn commit(&self, case_id: Id, object_id: Id) {
+    fn commit(&self, case_id: Id, object_id: Id) -> bool {
         let request = CommitObjectRequest { case_id, object_id };
         let done = ask(&*self.broker, OBJECT_COMMIT, &request).map(|_: Payload| ());
-        if let Err(error) = done {
-            report("object not committed", &error.into());
-        }
+        done.map_err(|error| report("object not committed", &error.into()))
+            .is_ok()
     }
 
     /// O broker morreu ou a aplicação vai fechar: o que faltava fica por apurar.
     pub(super) fn interrupt_import(&self, work: &mut Work) {
+        work.attempted.clear();
         if let Some(mut running) = work.running.take() {
             lock(&self.view).importing = None;
-            self.finish(&mut running, SessionStatus::Interrupted);
+            if !running.recovering {
+                self.finish(&mut running, SessionStatus::Interrupted);
+            }
         }
+    }
+
+    /// Apura o que ficou por confirmar no cofre deste caso, depois de uma interrupção. O que obriga
+    /// a reler objetos continua depois de devolver, como uma importação. Devolve quantos ficaram por
+    /// apurar, que nada apaga, ou `None` se há outro trabalho a correr e nem se pôde ver.
+    ///
+    /// Precisa da chave do caso, por isso só acontece quando um membro o abre.
+    pub(super) fn recover_imports(
+        &self,
+        work: &mut Work,
+        case_id: &str,
+        file: CaseDb,
+        copy: &CaseCopy,
+        opened_by: &UserRecord,
+    ) -> Result<Option<u32>, CommandError> {
+        // Neste caso, o que está aberto no cofre é o que está a ser importado.
+        if work.running.is_some() {
+            return Ok(None);
+        }
+        let mut running = Running {
+            session_id: Id::random(),
+            case_id: parse_id(case_id)?,
+            key_version: copy.key_version,
+            operator_id: opened_by.id.clone(),
+            operator_name: person(opened_by),
+            recovering: true,
+            cancelled: false,
+            cancel_recorded: false,
+            file,
+        };
+        let Left {
+            mut complete,
+            unknown,
+        } = self.sweep(&mut running)?;
+        let found = complete.len();
+        // Uma vez por processo: um disco que não deixa ler não pode prender o caso em tentativas.
+        complete.retain(|object| !work.attempted.contains(object));
+        let unresolved = unknown.saturating_add(count(found.saturating_sub(complete.len())));
+        if complete.is_empty() {
+            return Ok(Some(unresolved));
+        }
+        work.attempted.extend(&complete);
+        let request = ResumeRequest {
+            resume_id: running.session_id,
+            case_id: running.case_id,
+            case_key_version: copy.key_version,
+            wrapped_key: copy.wrapped_key.clone(),
+            object_ids: complete,
+        };
+        let started = ask(&*self.broker, JOURNAL_RESUME, &request).map(|_: Payload| ());
+        if started == Err(RequestError::TimedOut) {
+            // Pode ter começado: só um processo novo garante que não continua às escondidas.
+            self.broker.replace();
+        }
+        started?;
+        work.running = Some(running);
+        lock(&self.view).importing = Some(0);
+        Ok(Some(unresolved))
+    }
+
+    /// Compara o cofre com o caso. Fecha o que já está registado, dá por interrompido o que ficou
+    /// incompleto, e fecha as importações de que não falte apurar nada.
+    fn sweep(&self, running: &mut Running) -> Result<Left, CommandError> {
+        let request = PendingRequest {
+            case_id: running.case_id,
+        };
+        let mut left: Left;
+        // Importações com objetos por apurar.
+        let mut open = HashSet::new();
+        loop {
+            let pending: PendingObjects = ask(&*self.broker, JOURNAL_PENDING, &request)?;
+            left = Left {
+                unknown: pending.unreadable,
+                ..Left::default()
+            };
+            open.clear();
+            let mut closed = false;
+            for object in pending.objects {
+                let [session, item, id] =
+                    [object.session_id, object.plan_item_id, object.object_id].map(String::from);
+                let record = running.file.object_record(&session, &item, &id);
+                match (record.map_err(change_error)?, object.complete) {
+                    // Um incompleto de um item que já tem resultado: só faltava fechar o journal.
+                    (ObjectRecord::Recorded, _)
+                    | (ObjectRecord::StorageFailed | ObjectRecord::Settled, false) => {}
+                    (ObjectRecord::Open, false) => {
+                        self.interrupted(running, &session, &item, &id)?;
+                    }
+                    (ObjectRecord::Open | ObjectRecord::StorageFailed, true) => {
+                        open.insert(session);
+                        left.complete.push(object.object_id);
+                        continue;
+                    }
+                    (ObjectRecord::Unknown, _) | (ObjectRecord::Settled, true) => {
+                        left.unknown = left.unknown.saturating_add(1);
+                        continue;
+                    }
+                }
+                closed |= self.commit(running.case_id, object.object_id);
+            }
+            if !pending.more {
+                break;
+            }
+            // Sem ver todos, não se fecha nenhuma importação.
+            if !closed {
+                return Ok(left);
+            }
+        }
+        for import in running.file.unsettled_imports().map_err(change_error)? {
+            let id = import.session_id;
+            let status = SessionStatus::parse(&import.status);
+            if !matches!(
+                status,
+                Some(SessionStatus::Interrupted | SessionStatus::Failed)
+            ) {
+                self.end(running, &id, SessionStatus::Interrupted)?;
+            }
+            if !open.contains(&id) {
+                let status = SessionStatus::reconciled(import.acquired).as_str();
+                let change = ImportChange::Reconciled {
+                    session_id: &id,
+                    status,
+                };
+                let detail = json!({"sessionId": id, "status": status});
+                self.record(running, None, action::IMPORT_RECONCILED, &change, detail)?;
+            }
+        }
+        Ok(left)
+    }
+
+    /// Um objeto cuja escrita não chegou ao fim. O que se escreveu fica no disco.
+    fn interrupted(
+        &self,
+        running: &mut Running,
+        session_id: &str,
+        plan_item_id: &str,
+        object_id: &str,
+    ) -> Result<(), CommandError> {
+        let reason_code = ReasonCode::Interrupted.as_str();
+        let change = ImportChange::ItemFailed {
+            plan_item_id,
+            outcome: "FAILED",
+            reason_code,
+            quarantined: None,
+        };
+        let detail = json!({
+            "sessionId": session_id,
+            "planItemId": plan_item_id,
+            "reasonCode": reason_code,
+            "quarantinedObjectId": null,
+            "incompleteObjectId": object_id,
+        });
+        let detail = recovered(running, detail);
+        self.record(running, None, action::IMPORT_ITEM_FAILED, &change, detail)
     }
 
     fn finish(&self, running: &mut Running, status: SessionStatus) {
         let session_id = String::from(running.session_id);
+        if let Err(error) = self.end(running, &session_id, status) {
+            // Fica como estava, e apura-se quando alguém abrir o caso.
+            report("import end not recorded", &error);
+        }
+    }
+
+    fn end(
+        &self,
+        running: &mut Running,
+        session_id: &str,
+        status: SessionStatus,
+    ) -> Result<(), CommandError> {
         let change = ImportChange::Finished {
-            session_id: &session_id,
+            session_id,
             status: status.as_str(),
         };
         let detail = json!({"sessionId": session_id, "status": status.as_str()});
@@ -505,10 +693,7 @@ impl Core {
             SessionStatus::Interrupted => action::IMPORT_INTERRUPTED,
             _ => action::IMPORT_FINISHED,
         };
-        if let Err(error) = self.record(running, None, action, &change, detail) {
-            // Fica como estava, e a lista mostra-a como interrompida.
-            report("import end not recorded", &error);
-        }
+        self.record(running, None, action, &change, detail)
     }
 
     /// `actor` é quem o fez, se não for quem confirmou a importação.
@@ -568,6 +753,25 @@ impl Core {
             .map_err(change_error)?;
         Ok(items.into_iter().map(item_view).collect())
     }
+}
+
+/// O que ficou no cofre por apurar.
+#[derive(Default)]
+struct Left {
+    /// Completos: falta relê-los.
+    complete: Vec<Id>,
+    /// Registos ilegíveis ou de que o caso não sabe.
+    unknown: u32,
+}
+
+/// Na custódia vê-se que não foi durante a importação.
+fn recovered(running: &Running, mut detail: Value) -> Value {
+    if running.recovering
+        && let Some(detail) = detail.as_object_mut()
+    {
+        detail.insert("recovered".to_owned(), true.into());
+    }
+    detail
 }
 
 fn count(items: usize) -> u32 {

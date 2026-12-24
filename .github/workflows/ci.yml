@@ -122,6 +122,14 @@ jobs:
       # Nos dois sistemas e com todas as features: `forbid` só vê o código que é compilado.
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo test --workspace --all-features --locked
+      # SEAL-002: um volume pequeno, em memória, que o teste enche.
+      - name: Disco cheio
+        if: runner.os == 'Linux'
+        run: |
+          sudo mkdir /mnt/cheio
+          sudo mount -t tmpfs -o size=300m,mode=1777 tmpfs /mnt/cheio
+          TMPDIR=/mnt/cheio cargo test -p test-broker --all-features --locked --test import -- \
+            --ignored --exact --nocapture a_full_disk_leaves_the_earlier_evidence_intact
       # O Credential Manager verdadeiro; no Linux do runner não há Secret Service.
       - name: Keystore do Windows
         if: runner.os == 'Windows'

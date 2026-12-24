@@ -29,6 +29,7 @@
 
 Rules:
 - The UI cannot supply filesystem paths, shell commands or URLs. `select_import_source` and `export_package` open a native dialog in the host and return an opaque reference. The plan shown for confirmation includes the path, which the host already holds.
+- `get_case` also settles what an interruption left in the vault (section 7). `unresolved` counts the objects it could not settle, or is `null` if it could not ask, which includes any time another import or reconciliation is running.
 - `prepare_import` returns the plan and its hash. `start_import` confirms that hash: a plan prepared again, by someone else, for another case or already used is `PLAN_CHANGED`.
 - A case cannot be closed or archived while it receives an import: `IMPORT_RUNNING`.
 - `select_import_source` takes a file or a folder, up to 100 000 items, and does not follow links. What cannot be imported (a link, a special file, a folder that cannot be listed, a name that is not Unicode or that Windows would change) stays in the plan with its reason, in `rejected`: the hash covers it, the operator sees it before confirming, and it makes the session `PARTIAL`. An empty subfolder leaves no trace.
@@ -70,7 +71,8 @@ Lifecycle:
 | `derived.read` | Bounded pages of parser output, for import into `case.db` |
 | `checkpoint.sign` | Signs `{caseId, seq, eventHash}`; refuses a `seq` lower than the last one signed |
 | `package.export` | Builds an export package |
-| `journal.pending` | Startup reconciliation |
+| `journal.pending` | `{caseId}`: up to 1000 objects of a case whose journal is still open, whether each is complete, whether there are more, and how many entries cannot be read |
+| `journal.resume` | Finishes and rereads the complete objects it lists, with the session user's copy of the case key. Answers at once; each result arrives as in an import, and `ingest.finished` carries its `resumeId` instead of a session. Not while an import runs |
 
 | Event | Meaning |
 |---|---|
@@ -167,7 +169,20 @@ The journal is one append-only file per object, `cases/<caseId>/journal/<objectI
 
 Every step waits for the disk, except the `MOVED` line and the removal of the journal: if a power cut loses either, reconciliation finds the object in its place and repeats the step. A sealed object still costs several flushes, so with small files the time is per file and not per byte.
 
-On startup, `journal.pending` is reconciled: an object present in both sides is committed; one missing in `case.db` is offered again from step 4; one failing verification becomes `QUARANTINED`. Nothing is deleted automatically.
+**Reconciliation** needs the case key, so it happens when a member opens the case (`get_case`) and no import is running, not at startup. Until then the import shows as `INTERRUPTED`. The app asks for `journal.pending` and compares it with `case.db`:
+
+| Vault | `case.db` | Result |
+|---|---|---|
+| any | object recorded | committed |
+| incomplete (`STAGING`) | item without outcome | item `FAILED`, reason `INTERRUPTED`; the bytes stay in `staging`, and custody has the object ID |
+| complete | item without outcome, or failed because of the disk | `journal.resume`: moved if needed, reread, and then `SEALED` or `QUARANTINED` |
+| incomplete (`STAGING`) | item with an outcome | committed: only the journal was missing |
+| complete | item with another outcome | kept, and shown to the user as unresolved |
+| any | item unknown, or unreadable journal | kept, and shown to the user as unresolved |
+
+An interrupted session with nothing left to settle becomes `PARTIAL` if it has sealed objects, otherwise `FAILED`; never `COMPLETED`, even with every item sealed. A `FAILED` session that turns out to have a sealed object becomes `PARTIAL`. Custody records the person who opened the case, and `recovered: true` on each result. An object that cannot be read now is tried again only after the broker restarts; meanwhile its session stays `INTERRUPTED` and the screen says so.
+
+The app never deletes a sealed or incomplete object by itself. Only the broker removes what it was writing, when the read fails, is cancelled or does not fit on the disk, before any result is reported.
 
 ## 8. Provider interface
 

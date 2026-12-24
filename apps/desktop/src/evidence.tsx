@@ -202,6 +202,8 @@ const isRunning = ({ status }: ImportView) =>
 /** As importações do caso, com o resultado de cada ficheiro. */
 export function EvidenceList(props: {
   imports: ImportView[];
+  /** Objetos do cofre que não se conseguiram apurar. `null` se não se sabe. */
+  unresolved: number | null;
   importing: number | null;
   /** Já não há nenhuma a correr. */
   onSettled: () => Promise<void>;
@@ -211,7 +213,10 @@ export function EvidenceList(props: {
   const { imports, onSettled } = props;
   const importing = props.importing !== null;
   // Pode ter acabado enquanto se abria o caso: a lista ainda diz que corre.
-  const was = useRef(importing || imports.some(isRunning));
+  const was = useRef(
+    importing ||
+      imports.some((item) => isRunning(item) || item.status === "INTERRUPTED"),
+  );
   useEffect(() => {
     if (was.current && !importing) void onSettled();
     was.current = importing;
@@ -220,13 +225,17 @@ export function EvidenceList(props: {
   return (
     <>
       <h5>{text.heading}</h5>
+      {/* Com uma importação a correr não se vê; quando acaba, volta-se a ler. */}
+      {props.unresolved !== 0 && (props.unresolved !== null || !importing) && (
+        <p role="alert">{text.unresolved(props.unresolved)}</p>
+      )}
       {imports.length === 0 && <p>{text.empty}</p>}
       {imports.map((item) => (
         <section key={item.sessionId}>
           <h6>{text.title(item.sourceDescription, item.createdAt)}</h6>
           <Facts
             facts={[
-              [text.status, text.statuses[item.status]],
+              [text.status, text.statusOf(item)],
               [text.content, text.counts(item)],
               [text.operator, item.operator],
               [text.purpose, item.purpose ?? text.notGiven],

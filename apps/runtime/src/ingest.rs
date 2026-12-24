@@ -20,17 +20,20 @@ use protocol::{
     Ack, ErrorCode, Event, EventKind, EventWindow, FrameKind, IMPORT_PROVIDER, INGEST_FINISHED,
     INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PROGRESS, ITEM_READ, Id, ImportPlan,
     IngestFinished, IngestProgress, ItemFinished, ItemRead, MAX_PLAN, Message, MessageType,
-    ObjectReady, Outcome, PlanItem, PlanPartRequest, ProtocolVersion, ReasonCode, Request, Sha256,
-    Sha256Hex, StartIngestRequest, Timestamp, from_payload, read_frame, to_payload, write_frame,
+    ObjectReady, Outcome, PendingObject, PendingObjects, PlanItem, PlanPartRequest,
+    ProtocolVersion, ReasonCode, Request, ResumeRequest, Sha256, Sha256Hex, StartIngestRequest,
+    Timestamp, from_payload, read_frame, to_payload, write_frame,
 };
 use serde::Serialize;
-use vault::{Digest, Entry, Vault, VaultError};
+use vault::{Digest, Entry, Pending, State, Vault, VaultError};
 use zeroize::Zeroizing;
 
 use crate::broker::{Output, send};
 
 /// Intervalo mínimo entre dois sinais de progresso.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+/// Objetos por apurar em cada resposta, para que ela caiba numa mensagem.
+const PENDING_PAGE: usize = 1000;
 
 type VaultKey = Zeroizing<[u8; 32]>;
 
@@ -138,8 +141,60 @@ impl<W: Write + Send + 'static> Ingests<W> {
     ) -> Result<(), ErrorCode> {
         self.used.insert(grant_id);
         self.plan = None;
+        let vault = self.vault.clone();
+        self.run(correlation_id, plan.session_id, move |events, cancelled| {
+            // `None` se a aplicação já não ouve: o processo está a acabar.
+            let _ = import(&plan, &vault, &vault_key, events, cancelled);
+        })
+    }
+
+    /// O que ficou por confirmar no cofre de um caso.
+    pub(crate) fn pending(&self, case_id: Id) -> Result<PendingObjects, ErrorCode> {
+        let (entries, unreadable) = self.vault.open_entries(case_id).map_err(|error| {
+            report(&error);
+            ErrorCode::StorageUnavailable
+        })?;
+        Ok(PendingObjects {
+            more: entries.len() > PENDING_PAGE,
+            objects: entries
+                .into_iter()
+                .take(PENDING_PAGE)
+                .map(|(entry, state)| PendingObject {
+                    session_id: entry.session_id,
+                    plan_item_id: entry.plan_item_id,
+                    object_id: entry.object_id,
+                    complete: state != State::Staging,
+                })
+                .collect(),
+            unreadable: u32::try_from(unreadable).unwrap_or(u32::MAX),
+        })
+    }
+
+    /// Acaba e confirma estes objetos, já completos. Não espera pelo fim.
+    pub(crate) fn resume(
+        &mut self,
+        correlation_id: Id,
+        request: ResumeRequest,
+        vault_key: VaultKey,
+    ) -> Result<(), ErrorCode> {
+        if self.busy.load(Ordering::Acquire) {
+            return Err(ErrorCode::ProtocolViolation);
+        }
+        let vault = self.vault.clone();
+        self.run(correlation_id, request.resume_id, move |events, _| {
+            let _ = resume(&request, &vault, &vault_key, events);
+        })
+    }
+
+    /// Faz `work` numa thread própria e diz quando acabou.
+    fn run(
+        &mut self,
+        correlation_id: Id,
+        session_id: Id,
+        work: impl FnOnce(&Events<W>, &AtomicBool) + Send + 'static,
+    ) -> Result<(), ErrorCode> {
         let cancelled = Arc::new(AtomicBool::new(false));
-        self.current = Some((plan.session_id, Arc::clone(&cancelled)));
+        self.current = Some((session_id, Arc::clone(&cancelled)));
         let window = Arc::new(EventWindow::default());
         self.windows.insert(correlation_id, Arc::clone(&window));
         let events = Events {
@@ -147,16 +202,12 @@ impl<W: Write + Send + 'static> Ingests<W> {
             window,
             correlation_id,
         };
-        let vault = self.vault.clone();
         let busy = Arc::clone(&self.busy);
         busy.store(true, Ordering::Release);
         thread::Builder::new()
             .name("ingest".to_owned())
             .spawn(move || {
-                let session_id = plan.session_id;
-                // `None` se a aplicação já não ouve: o processo está a acabar.
-                let _ = import(&plan, &vault, &vault_key, &events, &cancelled);
-                drop(vault_key);
+                work(&events, &cancelled);
                 // Antes do evento: ao recebê-lo, a aplicação pode começar outra.
                 busy.store(false, Ordering::Release);
                 let _ = events.emit(INGEST_FINISHED, &IngestFinished { session_id });
@@ -203,6 +254,32 @@ impl<W: Write> Events<W> {
             payload: to_payload(payload).ok()?,
         };
         send(&self.output, &event).ok()
+    }
+
+    fn object_ready(&self, entry: &Entry, digest: &Digest) -> Option<()> {
+        self.emit(
+            INGEST_OBJECT_READY,
+            &ObjectReady {
+                session_id: entry.session_id,
+                plan_item_id: entry.plan_item_id,
+                object_id: entry.object_id,
+                sha256: Sha256Hex::from_digest(&digest.sha256),
+                size_bytes: digest.size,
+            },
+        )
+    }
+
+    fn item_failed(&self, entry: &Entry, reason_code: ReasonCode) -> Option<()> {
+        self.emit(
+            INGEST_ITEM_FINISHED,
+            &ItemFinished {
+                session_id: entry.session_id,
+                plan_item_id: entry.plan_item_id,
+                reason_code,
+                quarantined_object_id: (reason_code == ReasonCode::IntegrityCheckFailed)
+                    .then_some(entry.object_id),
+            },
+        )
     }
 }
 
@@ -281,26 +358,45 @@ fn import(
         before = before.saturating_add(work(item));
         meter.set(before);
         match result {
-            Ok(digest) => events.emit(
-                INGEST_OBJECT_READY,
-                &ObjectReady {
-                    session_id: entry.session_id,
-                    plan_item_id: entry.plan_item_id,
-                    object_id: entry.object_id,
-                    sha256: Sha256Hex::from_digest(&digest.sha256),
-                    size_bytes: digest.size,
-                },
-            )?,
-            Err(reason_code) => events.emit(
-                INGEST_ITEM_FINISHED,
-                &ItemFinished {
-                    session_id: entry.session_id,
-                    plan_item_id: entry.plan_item_id,
-                    reason_code,
-                    quarantined_object_id: (reason_code == ReasonCode::IntegrityCheckFailed)
-                        .then_some(entry.object_id),
-                },
-            )?,
+            Ok(digest) => events.object_ready(&entry, &digest)?,
+            Err(reason_code) => events.item_failed(&entry, reason_code)?,
+        }
+    }
+    Some(())
+}
+
+/// Um objeto que não se consiga ler agora fica como está, para outra vez.
+fn resume(
+    request: &ResumeRequest,
+    vault: &Vault,
+    vault_key: &VaultKey,
+    events: &Events<impl Write>,
+) -> Option<()> {
+    let wanted: HashSet<Id> = request.object_ids.iter().copied().collect();
+    let (mut entries, _) = vault
+        .open_entries(request.case_id)
+        .inspect_err(report)
+        .ok()?;
+    entries.retain(|(entry, _)| wanted.contains(&entry.object_id));
+    let sizes = entries.iter().map(|(entry, _)| vault.stored_size(entry));
+    let mut meter = Meter {
+        events,
+        progress: IngestProgress {
+            session_id: request.resume_id,
+            done_bytes: 0,
+            total_bytes: sizes.fold(0, u64::saturating_add),
+        },
+        last: Instant::now(),
+    };
+    for (entry, state) in entries {
+        match vault.resume((entry, state), vault_key, &mut |bytes| meter.add(bytes)) {
+            Ok(Pending::Ready(digest)) => events.object_ready(&entry, &digest)?,
+            Ok(Pending::Quarantined) => {
+                events.item_failed(&entry, ReasonCode::IntegrityCheckFailed)?;
+            }
+            // Só se pedem os completos.
+            Ok(Pending::Interrupted) => {}
+            Err(error) => report(&error),
         }
     }
     Some(())
@@ -629,6 +725,7 @@ mod tests {
             (ReasonCode::PermissionDenied, true),
             (ReasonCode::InvalidPath, false),
             (ReasonCode::Cancelled, false),
+            (ReasonCode::Interrupted, false),
             (ReasonCode::StorageFull, false),
             (ReasonCode::StorageUnavailable, false),
             (ReasonCode::IntegrityCheckFailed, false),

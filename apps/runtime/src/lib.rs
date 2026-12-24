@@ -9,3 +9,4 @@ mod ingest;
 
 pub use acquire::acquire;
 pub use broker::run;
+pub use vault::Vault;

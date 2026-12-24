@@ -32,15 +32,17 @@ fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
 struct Lab {
     app: Dispatcher,
     case_id: String,
+    folder: PathBuf,
     // Por último: a pasta só se apaga depois de a aplicação fechar.
-    folder: TempDir,
+    temporary: Option<TempDir>,
 }
 
 impl Lab {
     fn new() -> Self {
-        let folder = tempfile::tempdir().unwrap();
-        fs::create_dir(folder.path().join("keystore")).unwrap();
-        fs::create_dir(folder.path().join("origem")).unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let folder = temporary.path().to_owned();
+        fs::create_dir(folder.join("keystore")).unwrap();
+        fs::create_dir(folder.join("origem")).unwrap();
         let program = Self::program(&folder);
         fs::copy(env!("CARGO_BIN_EXE_test-broker"), program).unwrap();
         let app = Self::open(&folder, StorageState::SetupRequired);
@@ -48,18 +50,52 @@ impl Lab {
             app,
             case_id: String::new(),
             folder,
+            temporary: Some(temporary),
         };
         lab.prepare();
         lab
     }
 
-    fn program(folder: &TempDir) -> PathBuf {
-        let name = format!("test-broker{}", std::env::consts::EXE_SUFFIX);
-        folder.path().join(name)
+    /// Fecha a aplicação, faz `work` e volta a abri-la, com a `eva`.
+    fn reopened_after(self, work: impl FnOnce(&Closed)) -> Self {
+        let Self {
+            app,
+            case_id,
+            folder,
+            temporary,
+        } = self;
+        drop(app);
+        let closed = Closed { case_id, folder };
+        work(&closed);
+        let Closed { case_id, folder } = closed;
+        let lab = Self {
+            app: Self::open(&folder, StorageState::Ready),
+            case_id,
+            folder,
+            temporary,
+        };
+        lab.enter("eva", &phrase("eva"));
+        lab
     }
 
-    fn open(folder: &TempDir, expected: StorageState) -> Dispatcher {
-        let data = folder.path().join("data");
+    /// Abre o caso, espera que se apure o que ficou no cofre e diz o que não se conseguiu apurar.
+    fn settle(&self) -> Option<u32> {
+        let open = || match self.app.dispatch(Command::GetCase(self.input())) {
+            Ok(Reply::Case(case)) => case.unresolved,
+            other => panic!("unexpected {other:?}"),
+        };
+        open();
+        self.wait();
+        open()
+    }
+
+    fn program(folder: &Path) -> PathBuf {
+        let name = format!("test-broker{}", std::env::consts::EXE_SUFFIX);
+        folder.join(name)
+    }
+
+    fn open(folder: &Path, expected: StorageState) -> Dispatcher {
+        let data = folder.join("data");
         let broker = Broker::start(Self::program(folder), &data, Timeouts::default()).unwrap();
         let app = Dispatcher::new(broker, data).unwrap();
         wait_until("storage", || match app.dispatch(Command::GetAppStatus) {
@@ -144,7 +180,7 @@ impl Lab {
     }
 
     fn source(&self, name: &str, content: &[u8]) -> PathBuf {
-        let path = self.folder.path().join("origem").join(name);
+        let path = self.folder.join("origem").join(name);
         fs::write(&path, content).unwrap();
         path
     }
@@ -216,8 +252,45 @@ impl Lab {
     }
 
     fn case_folder(&self) -> PathBuf {
-        self.folder.path().join("data/cases").join(&self.case_id)
+        self.folder.join("data/cases").join(&self.case_id)
     }
+}
+
+/// Uma instalação com a aplicação fechada.
+struct Closed {
+    case_id: String,
+    folder: PathBuf,
+}
+
+impl Closed {
+    /// Abre a aplicação noutro processo e importa a pasta, ou só abre o caso, até ser morto em
+    /// `stop`: `<quem> <passo>`.
+    fn kill_at(&self, stop: &str, settle: bool) -> std::process::Output {
+        let mut helper = std::process::Command::new(std::env::current_exe().unwrap());
+        helper
+            .args(["--exact", "helper_import", "--ignored"])
+            .env("HELPER_FOLDER", &self.folder)
+            .env("HELPER_CASE", &self.case_id)
+            .env("HELPER_STOP", stop);
+        if settle {
+            helper.env("HELPER_SETTLE", "1");
+        }
+        let output = helper.output().unwrap();
+        assert!(
+            !self.folder.join("stop-at").exists(),
+            "{stop}: never reached, {output:?}"
+        );
+        output
+    }
+
+    fn case_folder(&self) -> PathBuf {
+        self.folder.join("data/cases").join(&self.case_id)
+    }
+}
+
+fn sha256(content: &[u8]) -> String {
+    let digest = Sha256::digest(content);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn phrase(username: &str) -> String {
@@ -276,11 +349,7 @@ fn a_file_becomes_sealed_evidence_and_the_source_is_untouched() {
     );
     let evidence = import.items[0].evidence.as_ref().unwrap();
     assert!(!evidence.quarantined);
-    let hash: String = Sha256::digest(&content)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    assert_eq!(evidence.sha256.as_ref(), Some(&hash));
+    assert_eq!(evidence.sha256.as_ref(), Some(&sha256(&content)));
 
     let expected = [
         "CASE_CREATED",
@@ -299,7 +368,7 @@ fn a_file_becomes_sealed_evidence_and_the_source_is_untouched() {
     assert!(files(&lab.case_folder().join("staging")).is_empty());
 
     // Nada do conteúdo nem do nome fica em claro.
-    for file in files(&lab.folder.path().join("data")) {
+    for file in files(&lab.folder.join("data")) {
         if file.ends_with("app.lock") {
             continue;
         }
@@ -502,6 +571,290 @@ fn a_dead_broker_leaves_the_import_interrupted() {
     assert_eq!(lab.actions().last().unwrap(), "IMPORT_INTERRUPTED");
     assert!(files(&lab.case_folder().join("objects")).is_empty());
     assert_eq!(files(&lab.case_folder().join("journal")).len(), 1);
+
+    assert_eq!(lab.settle(), Some(0));
+    let import = lab.evidence().remove(0);
+    assert_eq!(import.status, ImportStatus::Failed);
+    let item = &import.items[0];
+    assert_eq!(item.reason_code.as_deref(), Some("INTERRUPTED"));
+    assert!(files(&lab.case_folder().join("journal")).is_empty());
+    // Nada se apaga sozinho.
+    assert_eq!(files(&staging).len(), 1);
+}
+
+/// Processo com a aplicação, para poder ser morto. Importa a pasta e acaba com a importação.
+#[test]
+#[ignore = "helper process"]
+fn helper_import() {
+    let folder = PathBuf::from(std::env::var_os("HELPER_FOLDER").unwrap());
+    let stop = std::env::var("HELPER_STOP").unwrap();
+    let lab = Lab {
+        app: Lab::open(&folder, StorageState::Ready),
+        case_id: std::env::var("HELPER_CASE").unwrap(),
+        folder,
+        temporary: None,
+    };
+    lab.enter("eva", &phrase("eva"));
+    let stop = format!("{stop} {}", std::process::id());
+    let stop_there = || fs::write(lab.folder.join("stop-at"), stop).unwrap();
+    if std::env::var_os("HELPER_SETTLE").is_some() {
+        stop_there();
+        lab.settle();
+        return;
+    }
+    let plan = lab.plan(&lab.folder.join("origem"));
+    stop_there();
+    lab.start(&plan).unwrap();
+    lab.wait();
+}
+
+/// Morto a meio de apurar uma importação que já tinha sido morta a meio.
+#[test]
+fn a_kill_while_settling_is_settled_the_next_time() {
+    let mut lab = Lab::new();
+    let content = vec![1; 3_000_000];
+    lab.source("1", &content);
+    for (import, settle, sealed) in [
+        ("STAGING", &["COMMITTING", "COMMITTED"][..], 0),
+        (
+            "HASHED",
+            &["PLACED", "MOVED", "VERIFIED", "COMMITTING", "COMMITTED"],
+            1,
+        ),
+    ] {
+        for step in settle {
+            for who in ["broker", "both"] {
+                let at = format!("both {import}, {who} {step}");
+                lab = lab.reopened_after(|lab| {
+                    lab.kill_at(&format!("both {import}"), false);
+                    lab.kill_at(&format!("{who} {step}"), true);
+                });
+                assert_eq!(lab.settle(), Some(0), "{at}");
+                let import = lab.evidence().remove(0);
+                let expected = [ImportStatus::Failed, ImportStatus::Partial][sealed];
+                assert_eq!(import.status, expected, "{at}");
+                let evidence = import.items[0].evidence.as_ref();
+                let hash = evidence.and_then(|evidence| evidence.sha256.clone());
+                assert_eq!(hash, (sealed == 1).then(|| sha256(&content)), "{at}");
+                assert!(files(&lab.case_folder().join("journal")).is_empty(), "{at}");
+                let actions = lab.actions();
+                assert_eq!(lab.settle(), Some(0), "{at}");
+                assert_eq!(lab.actions(), actions, "{at}");
+            }
+        }
+    }
+}
+
+/// SEAL-001: cada processo morto em cada passo, e a seguir a aplicação aberta de novo.
+#[test]
+fn a_kill_at_any_step_never_gives_a_false_success() {
+    let mut lab = Lab::new();
+    let contents = [vec![1; 3_000_000], vec![2; 10], Vec::new()];
+    for (name, content) in ["1", "2", "3"].iter().zip(&contents) {
+        lab.source(name, content);
+    }
+    let steps = [
+        "JOURNAL",
+        "STAGING",
+        "WRITTEN",
+        "HASHED",
+        "PLACED",
+        "MOVED",
+        "VERIFIED",
+        "COMMITTING",
+        "COMMITTED",
+    ];
+    let mut objects = 0;
+    for (index, step) in steps.into_iter().enumerate() {
+        for who in ["broker", "app", "both"] {
+            let at = format!("{who} {step}");
+            lab = lab.reopened_after(|lab| {
+                let killed = lab.kill_at(&at, false);
+                assert_eq!(killed.status.success(), who == "broker", "{at}: {killed:?}");
+            });
+            assert_eq!(lab.settle(), Some(0), "{at}");
+
+            let import = lab.evidence().remove(0);
+            let sealed = usize::try_from(import.acquired).unwrap();
+            let expected = if sealed == 0 {
+                ImportStatus::Failed
+            } else {
+                ImportStatus::Partial
+            };
+            assert_eq!(import.status, expected, "{at}");
+            for item in &import.items {
+                let evidence = item.evidence.as_ref();
+                assert_eq!(evidence.is_some(), item.outcome == "ACQUIRED", "{at}");
+                let hash = evidence.map(|evidence| evidence.sha256.clone().unwrap());
+                let number: usize = item.path[item.path.len() - 1..].parse().unwrap();
+                assert!(
+                    hash.is_none_or(|hash| hash == sha256(&contents[number - 1])),
+                    "{at}"
+                );
+            }
+            let first = import.items.iter().find(|item| item.path.ends_with('1'));
+            let first = first.unwrap();
+            // Se só morre a aplicação, o broker ainda pode acabar este passo e os seguintes.
+            if who != "app" || index >= 3 {
+                let found = (first.outcome.as_str(), first.reason_code.as_deref());
+                let expected = if index < 3 {
+                    ("FAILED", Some("INTERRUPTED"))
+                } else {
+                    ("ACQUIRED", None)
+                };
+                assert_eq!(found, expected, "{at}");
+            }
+            // O cofre e o caso dizem o mesmo, e abrir outra vez não muda nada.
+            objects += sealed;
+            assert_eq!(
+                files(&lab.case_folder().join("objects")).len(),
+                objects,
+                "{at}"
+            );
+            assert!(files(&lab.case_folder().join("journal")).is_empty(), "{at}");
+            let actions = lab.actions();
+            assert_eq!(actions.last().unwrap(), "IMPORT_RECONCILED", "{at}");
+            assert_eq!(lab.settle(), Some(0), "{at}");
+            assert_eq!(lab.actions(), actions, "{at}");
+        }
+    }
+}
+
+#[test]
+fn an_object_changed_during_the_interruption_is_quarantined() {
+    let mut lab = Lab::new();
+    lab.source("1", b"conteudo");
+    let mut changed = PathBuf::new();
+    lab = lab.reopened_after(|lab| {
+        lab.kill_at("both VERIFIED", false);
+        changed = files(&lab.case_folder().join("objects")).remove(0);
+        let mut bytes = fs::read(&changed).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        fs::write(&changed, bytes).unwrap();
+    });
+    let bytes = fs::read(&changed).unwrap();
+    assert_eq!(lab.settle(), Some(0));
+    let import = lab.evidence().remove(0);
+    assert_eq!(import.status, ImportStatus::Failed);
+    let item = &import.items[0];
+    assert_eq!(item.reason_code.as_deref(), Some("INTEGRITY_CHECK_FAILED"));
+    assert!(item.evidence.as_ref().unwrap().quarantined);
+    assert_eq!(fs::read(&changed).unwrap(), bytes);
+}
+
+/// Parte de SEAL-002, com um limite por ficheiro no lugar do disco cheio: o erro é outro, mas
+/// chega na mesma a meio de uma escrita.
+#[cfg(unix)]
+#[test]
+fn a_file_that_does_not_fit_leaves_the_earlier_evidence_intact() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut lab = Lab::new();
+    lab = lab.reopened_after(|lab| {
+        let program = Lab::program(&lab.folder);
+        let real = lab.folder.join("real-broker");
+        fs::rename(&program, &real).unwrap();
+        let script = format!(
+            "#!/bin/sh\ntrap '' XFSZ\nulimit -f 8192\nexec '{}' \"$@\"\n",
+            real.display()
+        );
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    });
+    lab.source("1", b"pequeno");
+    // Um falha a meio. O outro, onde o `sh` conta blocos de 1024 bytes, como no macOS, só falha no
+    // último segmento, já ao fechar.
+    lab.source("2", &vec![7; 20 << 20]);
+    lab.source("3", &vec![7; 8 << 20]);
+    let last = lab.source("4", b"outro");
+    let plan = lab.plan(last.parent().unwrap());
+    lab.start(&plan).unwrap();
+    lab.wait();
+    let import = lab.evidence().remove(0);
+    assert_eq!(import.status, ImportStatus::Partial);
+    assert_eq!((import.acquired, import.failed), (2, 2));
+    for (failed, name) in import.items.iter().zip(['2', '3']) {
+        assert!(failed.path.ends_with(name));
+        assert_eq!(failed.reason_code.as_deref(), Some("STORAGE_FULL"));
+    }
+    // O que não coube não fica a ocupar o disco.
+    assert_eq!(files(&lab.case_folder().join("objects")).len(), 2);
+    for folder in ["staging", "journal"] {
+        let left = files(&lab.case_folder().join(folder));
+        assert!(left.is_empty(), "{folder}");
+    }
+}
+
+/// SEAL-002, com um disco mesmo cheio: `TMPDIR` tem de estar num volume pequeno, só para isto.
+#[test]
+#[ignore = "enche o disco da pasta temporária; no macOS, usar um volume HFS+ e não APFS"]
+fn a_full_disk_leaves_the_earlier_evidence_intact() {
+    let lab = Lab::new();
+    let first = lab.source("1", b"antes");
+    let plan = lab.plan(&first);
+    lab.start(&plan).unwrap();
+    lab.wait();
+    let before = files(&lab.case_folder().join("objects"));
+    let [object] = &before[..] else {
+        panic!("one object expected");
+    };
+    let bytes = fs::read(object).unwrap();
+
+    lab.source("2", &vec![7; 32 << 20]);
+    lab.source("3", b"depois");
+    let filler = lab.folder.join("enchimento");
+    // Primeiro com menos espaço do que o ficheiro ocupa, e depois sem nenhum.
+    for room in [16 << 20, 0] {
+        let plan = lab.plan(first.parent().unwrap());
+        let mut file = fs::File::create(&filler).unwrap();
+        for size in [1 << 20, 4096, 1] {
+            while std::io::Write::write_all(&mut file, &vec![1; size]).is_ok() {}
+        }
+        let size = file.metadata().unwrap().len();
+        file.set_len(size - room).unwrap();
+        // Pode falhar por estar cheio, que é o que se quer.
+        let _ = file.sync_all();
+        let started = lab.start(&plan);
+        lab.wait();
+        println!("com {room} bytes livres: {started:?}");
+        // Se nem começasse, isto não provava nada.
+        assert!(started.is_ok() || room == 0);
+        assert_eq!(fs::read(object).unwrap(), bytes);
+        drop(file);
+        fs::remove_file(&filler).unwrap();
+        let import = lab.evidence().remove(0);
+        println!("{:?} {}/{}", import.status, import.acquired, import.total);
+        if started.is_ok() {
+            assert_ne!(import.status, ImportStatus::Completed);
+        }
+    }
+
+    // Com espaço outra vez, tudo converge e volta a funcionar.
+    let lab = lab.reopened_after(|_| {});
+    assert_eq!(lab.settle(), Some(0));
+    let imports = lab.evidence();
+    for import in &imports {
+        println!(
+            "no fim: {:?} {}/{}",
+            import.status, import.acquired, import.total
+        );
+    }
+    let oldest = imports.last().unwrap();
+    assert_eq!(oldest.status, ImportStatus::Completed);
+    assert!(
+        imports
+            .iter()
+            .all(|import| import.status != ImportStatus::Interrupted)
+    );
+    let sealed: u32 = imports.iter().map(|import| import.acquired).sum();
+    let objects = files(&lab.case_folder().join("objects"));
+    assert_eq!(objects.len(), usize::try_from(sealed).unwrap());
+    assert_eq!(fs::read(object).unwrap(), bytes);
+    assert!(files(&lab.case_folder().join("journal")).is_empty());
+    let plan = lab.plan(first.parent().unwrap());
+    lab.start(&plan).unwrap();
+    lab.wait();
+    assert_eq!(lab.evidence()[0].status, ImportStatus::Completed);
 }
 
 /// Medição, e não verificação: `FORENSIGHT_LARGE_FILE` é o caminho de um ficheiro grande ou de uma

@@ -9,7 +9,6 @@ use std::{
     io::{self, BufRead, Write},
     mem,
     num::NonZeroU64,
-    path::Path,
     process::ExitCode,
     sync::{Arc, Mutex, PoisonError},
     thread,
@@ -19,10 +18,11 @@ use std::{
 use platform_keystore::KeyStore;
 use protocol::{
     CancelIngestRequest, CommitObjectRequest, ErrorCode, Event, EventKind, FramingError, HEARTBEAT,
-    HELLO, HelloRequest, HelloResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START, Id, Lookup,
-    Message, MessageType, OBJECT_COMMIT, Outcome, Payload, ProtocolVersion, Request, Response,
-    ResponseCache, StartIngestRequest, Timestamp, carries_secrets, from_payload, read_line,
-    to_payload, write_message,
+    HELLO, HelloRequest, HelloResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START, Id,
+    JOURNAL_PENDING, JOURNAL_RESUME, Lookup, Message, MessageType, OBJECT_COMMIT, Outcome, Payload,
+    PendingRequest, ProtocolVersion, Request, Response, ResponseCache, ResumeRequest,
+    StartIngestRequest, Timestamp, carries_secrets, from_payload, read_line, to_payload,
+    write_message,
 };
 use vault::Vault;
 
@@ -54,9 +54,9 @@ impl<E: Into<Box<dyn Error + Send + Sync>>> From<E> for Fault {
 
 pub(crate) type Output<W> = Arc<Mutex<W>>;
 
-/// Atende a aplicação pelo stdin e pelo stdout, com as chaves em `store` e os casos em `folder`, a
-/// pasta de dados da aplicação.
-pub fn run(store: impl KeyStore, folder: &Path) -> ExitCode {
+/// Atende a aplicação pelo stdin e pelo stdout, com as chaves em `store` e a evidência em
+/// `vault`.
+pub fn run(store: impl KeyStore, vault: Vault) -> ExitCode {
     // Antes de haver workers: nenhum pode ficar com o canal para a aplicação.
     if let Err(error) = platform_process::keep_channels_private() {
         let _ = writeln!(io::stderr(), "forensight-runtime: {error}");
@@ -67,7 +67,7 @@ pub fn run(store: impl KeyStore, folder: &Path) -> ExitCode {
         io::stdout(),
         HEARTBEAT_INTERVAL,
         Identities::new(store),
-        Vault::new(folder.join("cases")),
+        vault,
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(fault) => {
@@ -154,6 +154,16 @@ fn answer(
         OBJECT_COMMIT => parse(payload)
             .and_then(|CommitObjectRequest { case_id, object_id }| {
                 ingests.commit(case_id, object_id)
+            })
+            .map(|()| Payload::new()),
+        JOURNAL_PENDING => parse(payload)
+            .and_then(|PendingRequest { case_id }| ingests.pending(case_id))
+            .and_then(|pending| to_payload(&pending).map_err(|_| ErrorCode::InternalError)),
+        JOURNAL_RESUME => parse(payload)
+            .and_then(|resume: ResumeRequest| {
+                let version = resume.case_key_version;
+                let key = identities.vault_key(resume.case_id, version, &resume.wrapped_key)?;
+                ingests.resume(request.correlation_id, resume, key)
             })
             .map(|()| Payload::new()),
         other => identities.answer(other, payload),

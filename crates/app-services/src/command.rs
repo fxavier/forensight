@@ -490,6 +490,9 @@ pub struct CaseView {
     /// RFC 3339, em UTC.
     pub created_at: String,
     pub members: Vec<CaseMember>,
+    /// Objetos no cofre que não se conseguiram apurar depois de uma interrupção. `null` se nem se
+    /// conseguiu ver se os há, ou se há uma importação a correr.
+    pub unresolved: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

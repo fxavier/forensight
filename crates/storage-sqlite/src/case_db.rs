@@ -19,7 +19,7 @@ mod imports;
 
 pub use imports::{
     EvidenceRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord, NewEvidence,
-    NewImport,
+    NewImport, ObjectRecord, UnsettledImport,
 };
 
 const MIGRATIONS: &[&str] = &[

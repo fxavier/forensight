@@ -128,7 +128,12 @@ export type CaseView = { id: string, number: string, status: CaseStatus, referen
 /**
  * RFC 3339, em UTC.
  */
-createdAt: string, members: Array<CaseMember>, };
+createdAt: string, members: Array<CaseMember>, 
+/**
+ * Objetos no cofre que não se conseguiram apurar depois de uma interrupção. `null` se nem se
+ * conseguiu ver se os há, ou se há uma importação a correr.
+ */
+unresolved: number | null, };
 
 export type CustodyInput = { caseId: string, 
 /**

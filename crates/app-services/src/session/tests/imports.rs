@@ -631,6 +631,253 @@ fn a_cancellation_that_cannot_be_recorded_still_stops_the_import() {
     assert_eq!(app.import_status(&id), ImportStatus::Cancelled);
 }
 
+impl App {
+    /// O que o cofre ainda tem no journal deste item.
+    fn leave(&self, plan: &ImportPlan, item: usize, complete: bool) -> Id {
+        let object_id = Id::random();
+        lock(&self.broker).pending.push(PendingObject {
+            session_id: plan.session_id,
+            plan_item_id: plan.items[item].plan_item_id,
+            object_id,
+            complete,
+        });
+        object_id
+    }
+
+    /// Abre o caso e diz o que ficou por apurar.
+    fn unresolved(&self, case_id: &str) -> Option<u32> {
+        match self.core.dispatch(Command::GetCase(super::case(case_id))) {
+            Ok(Reply::Case(case)) => case.unresolved,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn actions_of(&self, case_id: &str) -> Vec<String> {
+        let events = self.custody_page(case_id, None).events.into_iter();
+        events.filter_map(|event| event.action).collect()
+    }
+}
+
+/// SEAL-001: a aplicação foi morta a meio. Cada objeto acaba como o cofre o tem, e a importação
+/// nunca como completa.
+#[test]
+fn opening_a_case_settles_what_an_interruption_left() {
+    let (app, id) = App::with_case();
+    let plan = app.import_folder(&id, 5);
+    // Registado, sem que o cofre o tenha sabido.
+    let sealed = ready(&plan);
+    lock(&app.broker).failure = Some((OBJECT_COMMIT, RequestError::Unavailable));
+    app.event(INGEST_OBJECT_READY, &sealed);
+    lock(&app.broker).failure = None;
+    lock(&app.broker).pending.push(PendingObject {
+        session_id: plan.session_id,
+        plan_item_id: sealed.plan_item_id,
+        object_id: sealed.object_id,
+        complete: true,
+    });
+    let cut = app.leave(&plan, 1, false);
+    let whole = app.leave(&plan, 2, true);
+    let changed = app.leave(&plan, 3, true);
+
+    // Só é interrompida: a aplicação morta não chegou a dizê-lo.
+    let app = app.restart();
+    app.enter("ivo", PASSWORD);
+    assert_eq!(app.unresolved(&id), Some(0));
+    assert!(app.importing());
+    assert_eq!(app.import_status(&id), ImportStatus::Interrupted);
+    let request = lock(&app.broker).resumed.pop().unwrap();
+    assert_eq!(request.object_ids, [whole, changed]);
+    assert_eq!(lock(&app.broker).committed, [sealed.object_id, cut]);
+    // Não é uma importação que se possa parar, e o caso espera por ela.
+    let cancel = Command::CancelImport(super::case(&id));
+    assert_eq!(app.code(cancel), Some(CommandErrorCode::ImportRunning));
+
+    let result = ObjectReady {
+        object_id: whole,
+        ..item_ready(&plan, 2)
+    };
+    app.event(INGEST_OBJECT_READY, &result);
+    let quarantined = ItemFinished {
+        quarantined_object_id: Some(changed),
+        ..item_failed(&plan, 3, ReasonCode::IntegrityCheckFailed)
+    };
+    app.event(INGEST_ITEM_FINISHED, &quarantined);
+    let resume_id = request.resume_id;
+    let end = IngestFinished {
+        session_id: resume_id,
+    };
+    app.event(INGEST_FINISHED, &end);
+    assert!(!app.importing());
+
+    let import = app.evidence(&id).remove(0);
+    assert_eq!(import.status, ImportStatus::Partial);
+    let results: Vec<_> = import
+        .items
+        .iter()
+        .map(|item| (&*item.outcome, item.reason_code.as_deref()))
+        .collect();
+    let expected = [
+        ("FAILED", Some("INTERRUPTED")),
+        ("FAILED", Some("INTEGRITY_CHECK_FAILED")),
+        ("NOT_ATTEMPTED", None),
+        ("ACQUIRED", None),
+        ("ACQUIRED", None),
+    ];
+    assert_eq!(results, expected);
+    assert!(import.items[1].evidence.as_ref().unwrap().quarantined);
+    let settled = app.actions_of(&id);
+    assert_eq!(
+        settled[4..],
+        [
+            "IMPORT_ITEM_FAILED",
+            "IMPORT_INTERRUPTED",
+            "EVIDENCE_SEALED",
+            "IMPORT_ITEM_FAILED",
+            "IMPORT_RECONCILED"
+        ]
+    );
+    // Converge: abrir outra vez não muda nada.
+    assert_eq!(app.unresolved(&id), Some(0));
+    assert_eq!(app.actions_of(&id), settled);
+    assert!(lock(&app.broker).resumed.is_empty());
+}
+
+/// O disco falhou ao acabar de selar, mas o objeto estava inteiro.
+#[test]
+fn an_object_that_the_disk_kept_after_all_is_not_lost() {
+    let (app, id) = App::with_case();
+    let plan = app.import_folder(&id, 2);
+    app.event(
+        INGEST_ITEM_FINISHED,
+        &item_failed(&plan, 0, ReasonCode::StorageUnavailable),
+    );
+    app.event(
+        INGEST_ITEM_FINISHED,
+        &item_failed(&plan, 1, ReasonCode::StorageFull),
+    );
+    let object_id = app.leave(&plan, 0, true);
+    let cut = app.leave(&plan, 1, false);
+    app.event(INGEST_FINISHED, &finished(&plan));
+    assert_eq!(app.import_status(&id), ImportStatus::Failed);
+    assert_eq!(app.unresolved(&id), Some(0));
+    let resumed = lock(&app.broker).resumed.pop().unwrap();
+    assert_eq!(resumed.object_ids, [object_id]);
+    assert_eq!(lock(&app.broker).committed, [cut]);
+    let result = ObjectReady {
+        object_id,
+        ..ready(&plan)
+    };
+    app.event(INGEST_OBJECT_READY, &result);
+    app.event(
+        INGEST_FINISHED,
+        &IngestFinished {
+            session_id: resumed.resume_id,
+        },
+    );
+    let import = app.evidence(&id).remove(0);
+    assert_eq!(import.status, ImportStatus::Partial);
+    assert_eq!((import.acquired, import.failed), (1, 1));
+}
+
+/// O que não se consegue apurar diz-se, não se apaga e não se tenta sem fim.
+#[test]
+fn what_cannot_be_settled_is_shown_and_kept() {
+    let (app, id) = App::with_case();
+    let plan = app.import_folder(&id, 2);
+    let stranger = ImportPlan {
+        session_id: Id::random(),
+        ..plan.clone()
+    };
+    app.leave(&stranger, 0, true);
+    app.leave(&plan, 1, true);
+    app.core.broker_lost("morto");
+    app.enter("rui", PASSWORD);
+    assert_eq!(app.unresolved(&id), Some(1));
+    let request = lock(&app.broker).resumed.pop().unwrap();
+    // O broker não o conseguiu ler: não diz nada dele.
+    app.event(
+        INGEST_FINISHED,
+        &IngestFinished {
+            session_id: request.resume_id,
+        },
+    );
+    assert_eq!(app.import_status(&id), ImportStatus::Interrupted);
+    assert_eq!(app.unresolved(&id), Some(2));
+    assert!(lock(&app.broker).resumed.is_empty());
+    assert!(!app.importing());
+    assert!(lock(&app.broker).committed.is_empty());
+    // Com outro broker, tenta-se de novo.
+    app.core.broker_lost("morto");
+    app.enter("rui", PASSWORD);
+    assert_eq!(app.unresolved(&id), Some(1));
+    assert_eq!(lock(&app.broker).resumed.len(), 1);
+    // Se este morrer a meio, a importação continua por apurar.
+    app.core.broker_lost("morto");
+    app.enter("rui", PASSWORD);
+    assert_eq!(app.import_status(&id), ImportStatus::Interrupted);
+
+    // Sem resposta do cofre, o caso abre-se e diz-se que não se sabe.
+    lock(&app.broker).failure = Some((JOURNAL_PENDING, RequestError::TimedOut));
+    assert_eq!(app.unresolved(&id), None);
+}
+
+/// Morrer entre registar o resultado e fechar o journal não deixa um aviso para sempre.
+#[test]
+fn a_settlement_cut_short_is_finished_the_next_time() {
+    let (app, id) = App::with_case();
+    let plan = app.import_folder(&id, 2);
+    app.leave(&plan, 0, false);
+    app.core.broker_lost("morto");
+    app.enter("rui", PASSWORD);
+    lock(&app.broker).failure = Some((OBJECT_COMMIT, RequestError::Unavailable));
+    app.unresolved(&id);
+    assert_eq!(lock(&app.broker).pending.len(), 1);
+    lock(&app.broker).failure = None;
+    let settled = app.actions_of(&id);
+    assert_eq!(app.unresolved(&id), Some(0));
+    assert!(lock(&app.broker).pending.is_empty());
+    assert_eq!(app.actions_of(&id), settled);
+
+    // Um objeto completo de um item que já tem outro resultado não se fecha: mostra-se.
+    app.leave(&plan, 0, true);
+    assert_eq!(app.unresolved(&id), Some(1));
+    assert_eq!(lock(&app.broker).pending.len(), 1);
+}
+
+/// Com outro trabalho a correr não se pergunta ao cofre, e diz-se que não se sabe.
+#[test]
+fn nothing_is_said_to_be_settled_without_looking() {
+    let (app, id) = App::with_case();
+    let other = app.create_case("ivo").id;
+    let plan = app.import_folder(&id, 1);
+    assert_eq!((app.unresolved(&id), app.unresolved(&other)), (None, None));
+    app.leave(&plan, 0, true);
+    app.core.broker_lost("morto");
+    app.enter("rui", PASSWORD);
+    // Sem resposta, o broker pode ter começado: é trocado.
+    let replaced = lock(&app.broker).replaced;
+    lock(&app.broker).failure = Some((JOURNAL_RESUME, RequestError::TimedOut));
+    assert_eq!(app.unresolved(&id), None);
+    assert_eq!(lock(&app.broker).replaced, replaced + 1);
+    assert!(!app.importing());
+}
+
+/// Mais do que cabe numa resposta.
+#[test]
+fn a_long_journal_is_settled_in_parts() {
+    let (app, id) = App::with_case();
+    let plan = app.import_folder(&id, 7);
+    for item in 0..7 {
+        app.leave(&plan, item, false);
+    }
+    app.core.broker_lost("morto");
+    app.enter("rui", PASSWORD);
+    assert_eq!(app.unresolved(&id), Some(0));
+    assert_eq!(app.import_status(&id), ImportStatus::Failed);
+    assert_eq!(lock(&app.broker).committed.len(), 7);
+    assert!(!app.importing());
+}
+
 /// Percorrer uma pasta demora: entretanto pode ter entrado outra pessoa.
 #[test]
 fn a_choice_belongs_to_who_made_it() {
