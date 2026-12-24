@@ -143,6 +143,12 @@ function RecoverCase(props: {
 }) {
   const { found, candidates, run } = props;
   const possible = found.cases.length > 0 && candidates.length > 0;
+  const folder = (
+    <>
+      {found.unreadable > 0 && <p>{text.unreadableCopies(found.unreadable)}</p>}
+      <p className="free">{text.recoverFolder(found.folder)}</p>
+    </>
+  );
   const cancel = (
     <button type="button" onClick={props.onCancel}>
       {messages.users.cancel}
@@ -154,7 +160,7 @@ function RecoverCase(props: {
         <p role="status" tabIndex={-1} ref={focus}>
           {found.cases.length === 0 ? text.noneRecoverable : text.noCandidates}
         </p>
-        <p className="free">{text.recoverFolder(found.folder)}</p>
+        {folder}
         {cancel}
       </>
     );
@@ -207,7 +213,7 @@ function RecoverCase(props: {
         label={messages.password}
         password="current-password"
       />
-      <p className="free">{text.recoverFolder(found.folder)}</p>
+      {folder}
       {cancel}
     </CredentialsForm>
   );
@@ -345,6 +351,8 @@ function ManageCase(props: CaseActions & { users: UserSummary[] }) {
 
 function CaseDetails(props: {
   view: CaseView;
+  /** O número na lista, que num caso recuperado pode ser outro. */
+  listed: string;
   custody: CustodyView;
   onEarlier: () => void;
   evidence: ReactNode;
@@ -374,7 +382,7 @@ function CaseDetails(props: {
   return (
     <section className="panel">
       <h4 tabIndex={-1} ref={focus}>
-        {text.title(view.number)}
+        {text.title(view.number, props.listed)}
       </h4>
       <dl>
         {facts.map(([name, value]) => (
@@ -392,6 +400,9 @@ function CaseDetails(props: {
         </p>
       ) : (
         <p>{text.intact(custody.total)}</p>
+      )}
+      {custody.events.some((event) => event.action === "CASE_RECOVERED") && (
+        <p>{text.recovered}</p>
       )}
       {props.checkpoints}
       <h5>{text.events}</h5>
@@ -736,6 +747,10 @@ export function CasesPanel({
           // Outro caso, ou o mesmo depois de mudar, volta a receber o foco.
           key={opened.shown}
           view={opened.view}
+          listed={
+            cases?.find((item) => item.id === opened.view.id)?.number ??
+            opened.view.number
+          }
           custody={opened.custody}
           onEarlier={() => {
             void execute(() => showEarlier(opened));

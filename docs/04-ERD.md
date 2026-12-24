@@ -355,7 +355,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 ## Model constraints
 
 - IDs are UUIDv7. Object IDs in the vault are random (UUIDv4), so names reveal neither content nor order.
-- `cases/<caseId>/recovery.json` holds the copy of the case key wrapped for the recovery key, with the case number, the versions and the public key it was wrapped for. It is written with the case and never changes. The same copy in `WRAPPED_CASE_KEY` cannot be read on another machine, because `app.db` is bound to the key store of the first one. It holds no secret, but shows the case number to whoever reads the folder.
+- `cases/<caseId>/recovery.json` holds the copy of the case key wrapped for the recovery key, with the case number, the versions and the public key it was wrapped for. It is written last when the case is created, and never changes. The same copy in `WRAPPED_CASE_KEY` cannot be read on another machine, because `app.db` is bound to the key store of the first one. It holds no secret, but shows the case number to whoever reads the folder.
 - A recovered case keeps its number, which its custody covers. If this installation already has that number, `CASE_DIRECTORY` adds `-R2`, `-R3` and so on.
 - Vault path: `cases/<caseId>/objects/<aa>/<objectId>`. The hash lives only in the encrypted database. No deduplication across cases.
 - An `EVIDENCE_OBJECT` row is inserted once, as `SEALED`, only after the ciphertext is durable, reread, decrypted and its hash confirmed, or as `QUARANTINED` if that check failed. The insert and its custody event share one transaction. Triggers reject any later change, as they do for a cleared plan and for a used clearance. A quarantined object may have no hash or size: what was read back is not trusted.

@@ -551,6 +551,8 @@ pub struct RecoverableCases {
     /// Onde se põe a cópia da pasta dos casos de outra máquina. Só para mostrar.
     pub folder: String,
     pub cases: Vec<RecoverableCase>,
+    /// Outros que também ninguém abre, mas cuja cópia da chave falta ou não se percebe.
+    pub unreadable: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

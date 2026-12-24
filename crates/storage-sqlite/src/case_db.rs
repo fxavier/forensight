@@ -118,7 +118,8 @@ impl CaseDb {
         let created = Self::fill(&home, key, case, event)
             .and_then(|()| make_durable(folder, &home).map_err(io_error));
         if created.is_err() {
-            // Foi criada aqui e não chegou a ter nada. Se ficar, ninguém tem a chave dela.
+            // Foi criada aqui e não chegou a ter nada. Se ficar, só aparece entre os casos por
+            // recuperar.
             let _ = fs::remove_dir_all(&home);
         }
         created
@@ -130,12 +131,6 @@ impl CaseDb {
         case: &NewCaseFile<'_>,
         event: &CustodyEvent,
     ) -> Result<(), StorageError> {
-        fs::File::create_new(home.join(RECOVERY_FILE))
-            .and_then(|mut file| {
-                file.write_all(case.recovery.as_bytes())?;
-                file.sync_all()
-            })
-            .map_err(io_error)?;
         let connection = connection::open(&home.join(FILE), key, true, MIGRATIONS)?;
         let mut db = Self {
             connection,
@@ -163,7 +158,14 @@ impl CaseDb {
                 )?;
             }
             Ok(())
-        })
+        })?;
+        // Só depois da base: com esta cópia, o caso já se pode recuperar.
+        fs::File::create_new(home.join(RECOVERY_FILE))
+            .and_then(|mut file| {
+                file.write_all(case.recovery.as_bytes())?;
+                file.sync_all()
+            })
+            .map_err(io_error)
     }
 
     /// Abre a base de um caso com a chave que o broker deu. Nunca a cria.
@@ -304,12 +306,12 @@ impl CaseDb {
     }
 }
 
-/// A pasta de cada caso e a sua cópia da chave para a recuperação. Um ficheiro que não se consegue
-/// ler fica de fora.
+/// A pasta de cada caso e a sua cópia da chave para a recuperação, ou `None` se não se conseguir
+/// ler. Uma pasta sem `case.db` não é de um caso.
 ///
 /// # Errors
 /// Se não for possível ver a pasta dos casos.
-pub fn recovery_files(folder: &Path) -> Result<Vec<(String, String)>, StorageError> {
+pub fn recovery_files(folder: &Path) -> Result<Vec<(String, Option<String>)>, StorageError> {
     let entries = match fs::read_dir(folder.join(CASES)) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -318,14 +320,25 @@ pub fn recovery_files(folder: &Path) -> Result<Vec<(String, String)>, StorageErr
     let mut found = Vec::new();
     for entry in entries {
         let entry = entry.map_err(io_error)?;
-        let mut content = String::new();
-        let read = fs::File::open(entry.path().join(RECOVERY_FILE))
-            .and_then(|file| file.take(MAX_RECOVERY_FILE).read_to_string(&mut content));
-        if let (Ok(_), Ok(name)) = (read, entry.file_name().into_string()) {
-            found.push((name, content));
+        if let Ok(name) = entry.file_name().into_string()
+            && entry.path().join(FILE).is_file()
+        {
+            found.push((name, read_recovery(&entry.path().join(RECOVERY_FILE)).ok()));
         }
     }
     Ok(found)
+}
+
+fn read_recovery(path: &Path) -> io::Result<String> {
+    // Abrir um FIFO ficava à espera para sempre, e a pasta pode vir de fora.
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let mut content = String::new();
+    fs::File::open(path)?
+        .take(MAX_RECOVERY_FILE)
+        .read_to_string(&mut content)?;
+    Ok(content)
 }
 
 fn home(folder: &Path, case_id: &str) -> PathBuf {
@@ -467,7 +480,7 @@ mod tests {
     fn a_recovered_case_has_only_the_members_it_is_given() {
         let (folder, mut db) = database();
         let copies = recovery_files(folder.path()).unwrap();
-        assert_eq!(copies, [(CASE.to_owned(), "cópia".to_owned())]);
+        assert_eq!(copies, [(CASE.to_owned(), Some("cópia".to_owned()))]);
         let recover = CaseFileChange::Recover(&["eva", "rui", "rui"]);
         db.change(&recover, &event("2")).unwrap();
         let mut members = db.members().unwrap();
@@ -483,6 +496,18 @@ mod tests {
         fs::write(folder.path().join(CASES).join("solto"), "x").unwrap();
         assert_eq!(recovery_files(folder.path()).unwrap(), copies);
         assert_eq!(recovery_files(&folder.path().join("nada")), Ok(vec![]));
+
+        // Uma cópia que falta ou que não é um ficheiro não esconde que o caso está cá.
+        let copy = home(folder.path(), CASE).join(RECOVERY_FILE);
+        fs::remove_file(&copy).unwrap();
+        let unreadable = Ok(vec![(CASE.to_owned(), None)]);
+        assert_eq!(recovery_files(folder.path()), unreadable);
+        #[cfg(unix)]
+        {
+            let made = std::process::Command::new("mkfifo").arg(&copy).status();
+            assert!(made.unwrap().success());
+            assert_eq!(recovery_files(folder.path()), unreadable);
+        }
     }
 
     #[test]
