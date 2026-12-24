@@ -131,7 +131,10 @@ Install
 $app = Start-Process $main -PassThru
 Wait-Until 'depois de reinstalar, o broker volta a arrancar' { Get-Runtime }
 # Com o programa aberto, como numa atualização. Várias vezes, porque depende de quem acaba primeiro.
+# No primeiro segundo da aplicação, o Windows 11 fecha-a mas responde com erro, e o instalador para.
 foreach ($time in 1..3) {
+  Wait-Until 'a aplicação está aberta' { $app.Refresh(); $app.MainWindowHandle -ne 0 }
+  Start-Sleep -Seconds 3
   Install
   $app.Refresh()
   Assert ($app.HasExited -and -not (Get-Runtime)) "instalar por cima fecha a aplicação e o broker ($time)"
