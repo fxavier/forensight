@@ -6,7 +6,7 @@ use protocol::{
 
 use super::*;
 use crate::command::{
-    Activity, ActivityKind, CaseView, IncidentView, VerificationResult, VerificationView,
+    Activity, ActivityKind, CaseView, Coverage, IncidentView, VerificationResult, VerificationView,
 };
 
 fn verify(case_id: &str, object_id: Option<Id>) -> Command {
@@ -273,4 +273,86 @@ fn a_verification_that_did_not_start_leaves_nothing_running() {
     app.enter("rui", PASSWORD);
     assert_eq!(app.view(&id).verifications, []);
     assert_eq!(app.code(verify(&id, None)), None);
+}
+
+/// Sem isto, a verificação limpa anterior passava por esta.
+#[test]
+fn a_verification_that_cannot_be_recorded_is_never_silent() {
+    let (app, id, objects) = App::with_evidence();
+    let check = |failures: &[(Id, VerifyFailure)]| {
+        assert_eq!(app.code(verify(&id, None)), None);
+        let (verify_id, _) = app.asked();
+        for object in &objects[failures.len()..] {
+            app.seen(verify_id, *object, None);
+        }
+        for (object, failure) in failures {
+            app.seen(verify_id, *object, Some(*failure));
+        }
+        app.end(verify_id);
+        app.view(&id)
+    };
+    let clean = check(&[]);
+    assert_eq!((clean.unrecorded, clean.verifications.len()), (None, 1));
+
+    // O caso recusa um objeto que não conhece, como recusaria tudo com o disco cheio.
+    let stranger = (Id::random(), VerifyFailure::Altered);
+    let known = (objects[0], VerifyFailure::Missing);
+    let failed = check(&[stranger, known]);
+    assert_eq!(app.core.status().activity, None);
+    assert_eq!(failed.unrecorded, Some(2));
+    // Não há um fim que diga quantos sem dizer quais.
+    assert_eq!(failed.verifications, clean.verifications);
+
+    // Verificar só um objeto não apaga o aviso; todo o caso, sim.
+    assert_eq!(app.code(verify(&id, Some(objects[1]))), None);
+    let (verify_id, _) = app.asked();
+    lock(&app.broker).verifies.clear();
+    app.seen(verify_id, objects[1], None);
+    app.end(verify_id);
+    assert_eq!(app.view(&id).unrecorded, Some(2));
+    let again = check(&[known]);
+    assert_eq!((again.unrecorded, again.incidents), (None, 1));
+}
+
+/// Um disco que voltou a ter espaço: o que faltava registar ainda entra.
+#[test]
+fn an_incident_is_recorded_as_soon_as_the_case_allows_it() {
+    let (app, id, objects) = App::with_evidence();
+    assert_eq!(app.code(verify(&id, None)), None);
+    let (verify_id, _) = app.asked();
+    let path = app.data().join("cases").join(&id).join("case.db");
+    let key = lock(&app.broker).cases[0].database_key.clone();
+    let other = rusqlite::Connection::open(path).unwrap();
+    let refuse = "CREATE TRIGGER full BEFORE INSERT ON integrity_incident
+        BEGIN SELECT RAISE(ABORT, 'full'); END;";
+    other
+        .execute_batch(&format!("PRAGMA key = \"x'{key}'\"; {refuse}"))
+        .unwrap();
+    app.seen(verify_id, objects[0], Some(VerifyFailure::Altered));
+    assert_eq!(app.view(&id).incidents, 0);
+    other.execute_batch("DROP TRIGGER full;").unwrap();
+    for object in &objects[1..] {
+        app.seen(verify_id, *object, None);
+    }
+    app.end(verify_id);
+    let view = app.view(&id);
+    assert_eq!((view.incidents, view.unrecorded), (1, None));
+    assert_eq!(numbers(&view.verifications[0]).1, [3, 3, 1]);
+
+    // A custódia diz o que se verificou, e que objeto falhou.
+    let custody = custody(&id, None);
+    let Ok(Reply::Custody(custody)) = app.core.dispatch(Command::ListCustody(custody)) else {
+        panic!("no custody");
+    };
+    let [.., incident, end] = custody.events.as_slice() else {
+        panic!("{custody:?}");
+    };
+    assert_eq!(incident.object_id, Some(String::from(objects[0])));
+    assert_eq!((incident.coverage, &end.object_id), (None, &None));
+    let whole = Coverage {
+        checked: 3,
+        total: 3,
+        quarantined: 0,
+    };
+    assert_eq!(end.coverage, Some(whole));
 }

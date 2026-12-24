@@ -200,6 +200,9 @@ struct Work {
     running: Option<imports::Running>,
     /// Objetos que já se tentou apurar desde que o broker arrancou.
     attempted: HashSet<Id>,
+    /// Casos cuja última verificação não se conseguiu registar, e os objetos que não passaram.
+    // Só em memória: se o disco deixasse escrever, estaria no caso.
+    unrecorded: HashMap<Id, u32>,
 }
 
 pub(crate) struct Core {
@@ -237,6 +240,7 @@ impl Core {
                 draft: None,
                 running: None,
                 attempted: HashSet::new(),
+                unrecorded: HashMap::new(),
             }),
             view: Mutex::new(View {
                 storage: StorageState::Starting,

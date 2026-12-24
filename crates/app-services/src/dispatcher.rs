@@ -150,7 +150,7 @@ mod tests {
         broker::BrokerState,
         command::{
             Activity, ActivityKind, AppStatus, BootstrapInput, BreakKind, CaseCreated, CaseHeader,
-            CaseInput, CaseMember, CaseSummary, CaseView, CommandError, CommandErrorCode,
+            CaseInput, CaseMember, CaseSummary, CaseView, CommandError, CommandErrorCode, Coverage,
             CreateCaseInput, CreateUserInput, CustodyBreak, CustodyEntry, CustodyInput,
             CustodyView, EvidenceView, ImportItemView, ImportItemsInput, ImportPlanView,
             ImportSource, ImportStatus, ImportView, IncidentView, KeyStatus, KeyVerification,
@@ -217,6 +217,7 @@ mod tests {
             VerificationView::decl(&config),
             CaseView::decl(&config),
             CustodyInput::decl(&config),
+            Coverage::decl(&config),
             CustodyEntry::decl(&config),
             BreakKind::decl(&config),
             CustodyBreak::decl(&config),

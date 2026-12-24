@@ -317,7 +317,7 @@ function CaseDetails(props: {
                   : messages.dateTime(event.occurredAt)}
               </td>
               <td>{event.actor ?? text.unknown}</td>
-              <td className="free">{text.action(event.action, event.detail)}</td>
+              <td className="free">{text.action(event)}</td>
             </tr>
           ))}
         </tbody>

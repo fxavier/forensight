@@ -51,6 +51,9 @@ export function VerificationPanel(props: {
   return (
     <>
       <h5>{text.verification}</h5>
+      {view.unrecorded !== null && (
+        <p role="alert">{text.unrecorded(view.unrecorded)}</p>
+      )}
       {view.incidents > 0 && <p role="alert">{text.incidents(view.incidents)}</p>}
       <p role="status" className="free">
         {last ? text.verified(last) : text.neverVerified}
@@ -295,6 +298,8 @@ export function EvidenceList(props: {
 }) {
   const { imports, onSettled } = props;
   const active = props.activity !== null;
+  const moving = (item: ImportView) =>
+    isRunning(item) || (active && props.verifying);
   // Pode ter acabado enquanto se abria o caso: a lista ainda diz que corre.
   const was = useRef(
     active ||
@@ -369,10 +374,10 @@ export function EvidenceList(props: {
             </tbody>
           </table>
           {/* A correr, a ordem muda a cada resultado: juntar páginas repetiria uns e esconderia outros. */}
-          {item.items.length < item.total && isRunning(item) && (
+          {item.items.length < item.total && moving(item) && (
             <p>{text.moreLater(item.total - item.items.length)}</p>
           )}
-          {item.items.length < item.total && !isRunning(item) && (
+          {item.items.length < item.total && !moving(item) && (
             <button
               type="button"
               onClick={() => {

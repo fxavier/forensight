@@ -528,6 +528,9 @@ pub struct CaseView {
     pub incidents: u32,
     /// Se há uma verificação deste caso a correr.
     pub verifying: bool,
+    /// Objetos que não passaram numa verificação que não se conseguiu registar. `null` se todas o
+    /// ficaram.
+    pub unrecorded: Option<u32>,
     /// As últimas, da mais recente para a mais antiga.
     pub verifications: Vec<VerificationView>,
 }
@@ -630,6 +633,20 @@ pub struct CustodyEntry {
     pub occurred_at: Option<String>,
     /// A pessoa incluída, retirada ou restaurada, ou o motivo de reabrir.
     pub detail: Option<String>,
+    /// O objeto a que diz respeito, se for só um.
+    pub object_id: Option<String>,
+    /// Só no fim de uma verificação.
+    pub coverage: Option<Coverage>,
+}
+
+/// Quanto uma verificação chegou a ver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Coverage {
+    pub checked: u32,
+    pub total: u32,
+    /// Os que ficaram de fora por estarem em quarentena.
+    pub quarantined: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -884,6 +901,8 @@ pub enum CommandErrorCode {
     ImportRunning,
     /// O caso não tem evidência selada, ou o objeto não é evidência selada deste caso.
     NothingToVerify,
+    /// O caso tem mais objetos do que cabem numa verificação.
+    TooManyObjects,
     BrokerUnavailable,
     KeyUnavailable,
     AppInUse,

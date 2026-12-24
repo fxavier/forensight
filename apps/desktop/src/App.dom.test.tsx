@@ -43,6 +43,7 @@ let moreItems: ImportView["items"] = [];
 let activity: Activity | null = null;
 let incidents = 0;
 let verifying = false;
+let unrecorded: number | null = null;
 let verifications: CaseView["verifications"] = [];
 let imports: ImportView[] = [];
 let chosen = true;
@@ -120,6 +121,7 @@ beforeEach(async () => {
   activity = null;
   incidents = 0;
   verifying = false;
+  unrecorded = null;
   verifications = [];
   rejected = [];
   moreItems = [];
@@ -134,6 +136,8 @@ beforeEach(async () => {
         actor: "Ana (ana)",
         occurredAt: "2026-12-23T09:30:00Z",
         detail: null,
+        objectId: null,
+        coverage: null,
       },
     ],
     broken: null,
@@ -203,6 +207,7 @@ beforeEach(async () => {
         unresolved,
         incidents,
         verifying,
+        unrecorded,
         verifications,
       });
     }
@@ -585,7 +590,7 @@ it("shows where the custody of a case was altered", async () => {
     { id: "c1", number: "FS-2026-0001", status: "OPEN", header: null },
   ];
   custody = {
-    events: [{ seq: 1, action: null, actor: null, occurredAt: "ontem", detail: null }],
+    events: [{ seq: 1, action: null, actor: null, occurredAt: "ontem", detail: null, objectId: null, coverage: null }],
     broken: { seq: 1, kind: "ALTERED" },
     total: 1,
     earlier: false,
@@ -1142,4 +1147,41 @@ it("offers imports only to who can make them, in an open case", async () => {
   await press("Abrir");
   expect(document.body.textContent).toContain("Evidência");
   expect(document.body.textContent).not.toContain("Importar ficheiro");
+});
+
+it("never lets an older check stand for one that was not recorded", async () => {
+  unrecorded = 1;
+  verifications = [checked()];
+  const [event] = custody.events;
+  if (!event) throw new Error("no event");
+  const coverage = { checked: 1, total: 1, quarantined: 0 };
+  custody = {
+    ...custody,
+    events: [
+      { ...event, action: "INTEGRITY_INCIDENT", detail: "ALTERED", objectId: "o7" },
+      { ...event, seq: 2, action: "VERIFICATION_PASSED", objectId: "o8", coverage },
+    ],
+  };
+  await openCase("REVIEWER");
+  expect(document.querySelector("[role=alert]")?.textContent).toContain(
+    "a última verificação não ficou registada",
+  );
+  expect(document.querySelector("[role=alert]")?.textContent).toContain(
+    "1 objeto não estava como foi selado",
+  );
+  const seen = document.body.textContent;
+  expect(seen).toContain("no objeto o7");
+  expect(seen).toContain("só o objeto o8, 1 de 1 verificados");
+});
+
+it("does not join pages while the case is being verified", async () => {
+  imports = [{ ...sealed(), acquired: 1, total: 3 }];
+  activity = { kind: "VERIFICATION", percent: 1 };
+  verifying = true;
+  await openCase("REVIEWER");
+  expect(document.body.textContent).not.toContain("Mostrar mais");
+  activity = null;
+  verifying = false;
+  await wait(4000);
+  expect(document.body.textContent).toContain("Mostrar mais");
 });

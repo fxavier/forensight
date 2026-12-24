@@ -3,6 +3,7 @@ import type {
   BreakKind,
   CaseStatus,
   CommandErrorCode,
+  CustodyEntry,
   ImportItemView,
   ImportStatus,
   ImportView,
@@ -102,6 +103,8 @@ const errors: Record<
     "Já há uma importação ou uma verificação a correr. Espere que acabe e tente de novo.",
   NOTHING_TO_VERIFY:
     "Não há aqui evidência selada para verificar. Volte a abrir o caso e tente de novo.",
+  TOO_MANY_OBJECTS:
+    "Este caso tem mais objetos do que cabem numa verificação. Verifique-os um a um, na lista de evidência.",
   BROKER_UNAVAILABLE:
     "O serviço de evidência não respondeu. Aguarde uns segundos e tente de novo.",
   KEY_UNAVAILABLE: keyUnavailable,
@@ -377,11 +380,20 @@ export const messages = {
     what: "O quê",
     unknown: "Ilegível",
     earlier: "Mostrar eventos anteriores",
-    action: (action: string | null, detail: string | null) => {
+    action: ({ action, detail, objectId, coverage }: CustodyEntry) => {
       if (action === null) return "Ilegível";
       const name = custodyActions.get(action) ?? action;
+      if (coverage !== null) {
+        const { checked, total, quarantined } = coverage;
+        const scope = objectId === null ? "todo o caso" : `só o objeto ${objectId}`;
+        return `${name}: ${scope}, ${String(checked)} de ${String(total)} verificados${quarantined > 0 ? `; ${String(quarantined)} em quarentena de fora` : ""}`;
+      }
       if (detail === null) return name;
-      return `${name}: ${reasons.get(detail) ?? detail}`;
+      const object =
+        action === "INTEGRITY_INCIDENT" && objectId !== null
+          ? `, no objeto ${objectId}`
+          : "";
+      return `${name}: ${reasons.get(detail) ?? detail}${object}`;
     },
   },
   evidence: {
@@ -456,6 +468,8 @@ export const messages = {
     cancelVerificationHint:
       "O que já se encontrou fica registado, e a verificação fica como incompleta.",
     earlierVerifications: "Verificações anteriores",
+    unrecorded: (failed: number) =>
+      `Atenção: a última verificação não ficou registada no caso, e os resultados abaixo são de verificações anteriores. ${failed === 0 ? "Não encontrou problemas até onde chegou" : `${number.format(failed)} ${failed === 1 ? "objeto não estava" : "objetos não estavam"} como ${failed === 1 ? "foi selado" : "foram selados"}`}. Veja se há espaço no disco e verifique outra vez todo o caso antes de fechar a aplicação, que esquece este aviso.`,
     incidents: (count: number) =>
       `Atenção: ${number.format(count)} ${count === 1 ? "objeto selado não passou" : "objetos selados não passaram"} numa verificação. ${count === 1 ? "Está marcado" : "Estão marcados"} na lista, antes dos outros. Este aviso fica mesmo que uma verificação posterior corra bem.`,
     incident: (incident: IncidentView) =>

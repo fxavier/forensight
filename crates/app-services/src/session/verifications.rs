@@ -3,9 +3,11 @@
 //! Corre como uma importação: uma de cada vez, sem esperar pelo fim, e com a sessão bloqueada ou
 //! terminada. Pode ser de um caso fechado, porque não lhe acrescenta evidência.
 
+use std::collections::VecDeque;
+
 use protocol::{
-    CancelIngestRequest, ExpectedObject, INGEST_CANCEL, Id, OBJECT_VERIFY, ObjectVerified, Payload,
-    Sha256Hex, VerifyRequest,
+    CancelIngestRequest, ExpectedObject, INGEST_CANCEL, Id, MAX_PLAN, OBJECT_VERIFY,
+    ObjectVerified, Payload, Sha256Hex, VerifyFailure, VerifyRequest,
 };
 use serde_json::json;
 use storage_sqlite::{IncidentRecord, NewVerification, VerificationChange, VerificationRecord};
@@ -36,6 +38,8 @@ pub(super) struct Check {
     checked: u32,
     failed: u32,
     quarantined: u32,
+    /// Objetos que não passaram e que ainda não se conseguiu registar.
+    unrecorded: VecDeque<(Id, VerifyFailure)>,
     /// Quem a mandou parar, se alguém o fez.
     cancelled_by: Option<String>,
 }
@@ -74,6 +78,7 @@ impl Core {
             checked: 0,
             failed: 0,
             quarantined,
+            unrecorded: VecDeque::new(),
             cancelled_by: None,
         };
         // Uma linha que não se consegue ler foi alterada na base: não há com que comparar.
@@ -86,6 +91,11 @@ impl Core {
         });
         let expected = expected.collect::<Result<Vec<_>, protocol::InvalidValue>>();
         let expected = to_canonical(&expected.map_err(|_| CommandErrorCode::CaseUnreadable)?)?;
+        // ponytail: uma lista só. Verificar por importação se algum caso chegar às centenas de
+        // milhares de objetos; até lá, verificam-se um a um.
+        if expected.len() > MAX_PLAN {
+            return Err(CommandErrorCode::TooManyObjects.into());
+        }
 
         let running = Running {
             session_id: new_id()?,
@@ -162,26 +172,63 @@ impl Core {
         };
         // Conta mesmo que não se consiga registar: o resultado nunca diz que correu bem.
         check.failed = check.failed.saturating_add(1);
-        let [verification_id, object_id] = [verification_id, object.object_id].map(String::from);
-        let reason_code = failure.as_str();
-        let detail = json!({
-            "verificationId": verification_id,
-            "objectId": object_id,
-            "reasonCode": reason_code,
-        });
-        let event = self.custody_event(running, None, action::INTEGRITY_INCIDENT, detail)?;
-        let change = VerificationChange::Incident {
-            id: &Uuid::now_v7().to_string(),
-            verification_id: &verification_id,
-            object_id: &object_id,
-            reason_code,
-        };
-        let recorded = running.file.record_verification(&change, &event);
-        recorded.map_err(change_error)
+        check.unrecorded.push_back((object.object_id, failure));
+        self.record_incidents(running)
     }
 
-    /// Regista como acabou. Só está completa se chegou a todos os objetos.
-    pub(super) fn verification_ended(&self, running: &mut Running) -> Result<(), CommandError> {
+    /// Regista os incidentes em falta. O que não se conseguir fica para a próxima vez.
+    fn record_incidents(&self, running: &mut Running) -> Result<(), CommandError> {
+        let verification_id = String::from(running.session_id);
+        while let Job::Verification(check) = &running.job
+            && let Some((object_id, failure)) = check.unrecorded.front()
+        {
+            let object_id = String::from(*object_id);
+            let reason_code = failure.as_str();
+            let detail = json!({
+                "verificationId": verification_id,
+                "objectId": object_id,
+                "reasonCode": reason_code,
+            });
+            let event = self.custody_event(running, None, action::INTEGRITY_INCIDENT, detail)?;
+            let change = VerificationChange::Incident {
+                id: &Uuid::now_v7().to_string(),
+                verification_id: &verification_id,
+                object_id: &object_id,
+                reason_code,
+            };
+            let recorded = running.file.record_verification(&change, &event);
+            recorded.map_err(change_error)?;
+            if let Job::Verification(check) = &mut running.job {
+                check.unrecorded.pop_front();
+            }
+        }
+        Ok(())
+    }
+
+    /// Regista como acabou. Se não se conseguir, o caso avisa: a verificação anterior não pode
+    /// passar por esta.
+    pub(super) fn verification_ended(
+        &self,
+        work: &mut Work,
+        running: &mut Running,
+    ) -> Result<(), CommandError> {
+        // Sem todos os incidentes, não se regista um fim: diria que faltam objetos sem dizer quais.
+        let recorded = self
+            .record_incidents(running)
+            .and_then(|()| self.record_end(running));
+        if let Job::Verification(check) = &running.job {
+            if recorded.is_err() {
+                let failed = work.unrecorded.entry(running.case_id).or_default();
+                *failed = check.failed.max(*failed);
+            } else if check.object_id.is_none() && check.checked == check.total {
+                work.unrecorded.remove(&running.case_id);
+            }
+        }
+        recorded
+    }
+
+    /// Só está completa se chegou a todos os objetos.
+    fn record_end(&self, running: &mut Running) -> Result<(), CommandError> {
         let Job::Verification(check) = &running.job else {
             return Ok(());
         };
