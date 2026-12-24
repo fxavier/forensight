@@ -19,7 +19,10 @@ use storage_sqlite::{
 use uuid::Uuid;
 
 use super::{
-    Core, Work, action, report,
+    Core, Work, action,
+    imports::parse_id,
+    recovery::{RecoveryCopy, RecoveryVersion},
+    report,
     verifications::{SHOWN, verification_view},
 };
 use crate::{
@@ -35,15 +38,15 @@ use crate::{
 /// Versão da chave de um caso novo. Só há outra depois de uma rotação.
 const FIRST_KEY: u32 = 1;
 /// A chave de recuperação ainda não tem versões: uma testada não se substitui.
-const RECOVERY_KEY_VERSION: u32 = 1;
+pub(super) const RECOVERY_KEY_VERSION: u32 = 1;
 
 /// Eventos de cada vez no ecrã.
 const CUSTODY_PAGE: usize = 100;
 
 /// Uma pessoa e a sua chave verificada, prontas a receber um caso.
-struct Founder<'a> {
-    user: &'a UserRecord,
-    key: &'a StoredPublicKey,
+pub(super) struct Founder<'a> {
+    pub(super) user: &'a UserRecord,
+    pub(super) key: &'a StoredPublicKey,
 }
 
 /// Um caso aberto por um dos seus membros.
@@ -58,7 +61,7 @@ impl Core {
     /// Cria um caso com quem o pede e um segundo membro, que não precisa de estar presente.
     ///
     /// A ordem importa: a `case.db` fica completa antes de a `app.db` a conhecer. Uma falha pelo
-    /// meio deixa, no máximo, uma pasta cuja chave ninguém tem, e nunca um caso por abrir.
+    /// meio deixa, no máximo, uma pasta que só a chave de recuperação abre.
     pub(super) fn create_case(
         &self,
         work: &mut Work,
@@ -121,6 +124,15 @@ impl Core {
                 },
             }),
         );
+        let [first_key, second_key, recovery_key] = created.wrapped_keys;
+        let recovery_copy = serde_json::to_string(&RecoveryCopy {
+            recovery_version: RecoveryVersion::V1,
+            case_id: parse_id(&id)?,
+            case_number: number.clone(),
+            case_key_version: FIRST_KEY,
+            recovery_key: recipient(&recovery.id, RECOVERY_KEY_VERSION, &recovery.public_key)?,
+            wrapped_key: recovery_key.clone(),
+        });
         CaseDb::create(
             &self.folder,
             created.database_key.expose(),
@@ -129,11 +141,11 @@ impl Core {
                 number: &number,
                 details: &details,
                 members: &member_ids,
+                recovery: &recovery_copy.map_err(|_| CommandErrorCode::InternalError)?,
             },
             &custody,
         )?;
 
-        let [first_key, second_key, recovery_key] = created.wrapped_keys;
         let copy = |recipient, id: &str, version, wrapped_key| NewCaseCopy {
             recipient,
             recipient_id: id.to_owned(),
@@ -593,7 +605,7 @@ fn follow(db: &mut AppDb, case_id: &str, change: &CaseChange<'_>, event: &AuditE
 }
 
 /// Um caso danificado não é a instalação danificada.
-fn case_error(error: StorageError) -> CommandError {
+pub(super) fn case_error(error: StorageError) -> CommandError {
     match error {
         StorageError::Unreadable => CommandErrorCode::CaseUnreadable.into(),
         error => error.into(),
@@ -601,7 +613,7 @@ fn case_error(error: StorageError) -> CommandError {
 }
 
 /// As duas primeiras pessoas de um caso, se o puderem começar (CASE-002, KEY-006).
-fn founders<'a>(
+pub(super) fn founders<'a>(
     users: &'a [UserRecord],
     creator: &str,
     second: &str,
@@ -641,7 +653,7 @@ pub(super) fn change_error(error: StorageError) -> CommandError {
 }
 
 /// Se um membro consegue abrir o caso com a chave que usa agora.
-fn access(user: &UserRecord, copies: &[(String, u32)]) -> MemberAccess {
+pub(super) fn access(user: &UserRecord, copies: &[(String, u32)]) -> MemberAccess {
     let has_copy = |key: &StoredPublicKey| {
         copies
             .iter()
@@ -666,7 +678,7 @@ fn member(user: &UserRecord) -> Value {
 }
 
 /// Uma pessoa e a chave para que se cifrou a do caso.
-fn with_key(user: &UserRecord, key: &StoredPublicKey) -> Value {
+pub(super) fn with_key(user: &UserRecord, key: &StoredPublicKey) -> Value {
     let mut member = member(user);
     member["keyVersion"] = json!(key.version);
     member["keyCode"] = json!(key_code(&user.id, key.version, &key.public_key));
@@ -725,7 +737,7 @@ pub(super) fn person(user: &UserRecord) -> String {
     format!("{} ({})", user.display_name, user.username)
 }
 
-fn recipient(
+pub(super) fn recipient(
     id: &str,
     key_version: u32,
     public_key: &str,

@@ -17,7 +17,7 @@
 |---|---|
 | Session | `get_app_status`, `bootstrap`, `login`, `set_password`, `logout`, `lock`, `reauthenticate` |
 | Users | `list_users`, `create_user`, `set_user_role`, `disable_user`, `reset_user`, `verify_user_key` |
-| Recovery | `get_recovery_key`, `create_recovery_key`, `test_recovery_key`, `recover_case_access` |
+| Recovery | `get_recovery_key`, `create_recovery_key`, `test_recovery_key`, `list_recoverable_cases`, `recover_case_access` |
 | Cases | `list_cases`, `create_case`, `get_case`, `close_case`, `reopen_case`, `archive_case`, `set_case_member`, `restore_case_member` |
 | Import | `select_import_source`, `prepare_import`, `start_import`, `cancel_import`, `void_import`, `restore_voided_import` |
 | Devices | `discover_devices`, `get_device_capabilities` |
@@ -30,6 +30,7 @@
 Rules:
 - The UI cannot supply filesystem paths, shell commands or URLs. `select_import_source` and `export_package` open a native dialog in the host and return an opaque reference. `save_checkpoint` and `verify_custody` also open one, and return only the name of the file written and the result of the comparison. The plan shown for confirmation includes the path, which the host already holds.
 - `get_case` also settles what an interruption left in the vault (section 7). `unresolved` counts the objects it could not settle, or is `null` if it could not ask, which includes any time another import, reconciliation or verification is running. It also gives the last verifications, how many objects ever failed one, and `unrecorded` when the last one could not be written to `case.db`: that warning lives in memory until a whole check is recorded. A failure the broker reported just before it died or the application closed may not reach the case, whose verification then ends as interrupted.
+- `list_recoverable_cases` gives the cases in the data folder that nobody can open in this installation, and the path of that folder, only to be shown, and `unreadable`, how many more have a missing or damaged copy of the key: on another machine the user puts the folder of the case there, with the application closed. `recover_case_access` takes the code and a second member, under the same rules as `create_case`. A wrong code is `RECOVERY_CODE_WRONG` and is audited; a damaged copy is `CASE_UNREADABLE`; a case that someone can still open is `CASE_CHANGED`. That includes a case that went to another machine and came back: whoever still holds a copy of its key here opens it and adds the others. Members without an account here leave the case, and custody records their identifiers.
 - `prepare_import` returns the plan and its hash. `start_import` confirms that hash: a plan prepared again, by someone else, for another case or already used is `PLAN_CHANGED`.
 - A case cannot be closed or archived while it receives an import: `IMPORT_RUNNING`.
 - `void_import` marks an import that is no longer running, with a reason, in a case in any status; `restore_voided_import` removes the mark. The outcome, the objects and the custody stay, and the evidence can still be verified. `list_evidence` gives the mark in `voided`. No command opens content yet: `get_evidence`, `search_artifacts`, `get_timeline` and `export_package` (except a `CASE_BACKUP`) must refuse or leave out what comes from a voided import.
@@ -63,6 +64,7 @@ Lifecycle:
 | `vault.check` | Checks another user's password without changing the open key. Used by the person who verifies a key in its owner's session |
 | `user.issue_password`, `user.check_password` | Generates a temporary password with its Argon2id verifier; checks one. Neither opens nor creates a key |
 | `recovery.create_key`, `recovery.check_key` | Generates the recovery key and returns its public key and code; checks a code against the public key. The broker keeps neither |
+| `recovery.open_case` | Opens the recovery copy of a case with the code and wraps the case key for other people. Answers like `case.create_key`, needs no open session and keeps nothing. A wrong code is `NOT_AUTHENTICATED`; a copy that is not of this case and version, `INTEGRITY_CHECK_FAILED` |
 | `case.create_key` | Generates a case key and wraps one copy per recipient, members and recovery key, with HPKE. Returns the copies, in the same order, and the key of `case.db`; the case key never leaves the broker |
 | `case.open` | Unwraps the session user's copy and returns the key of `case.db`. `NOT_AUTHENTICATED` without an open session key; `INTEGRITY_CHECK_FAILED` if the copy is for another case, version or person, or was changed |
 | `case.grant` | Unwraps the session user's copy and wraps the case key for one more person. Same errors as `case.open`. Whether that person may receive it is the app's decision. Restoring a colleague uses the same request; revoking a copy needs no broker |

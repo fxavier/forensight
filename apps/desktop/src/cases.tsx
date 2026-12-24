@@ -15,6 +15,7 @@ import type {
   CaseView,
   CustodyView,
   ImportView,
+  RecoverableCases,
   Role,
   SessionStatus,
   UserSummary,
@@ -44,13 +45,13 @@ function candidatesFor(session: SessionStatus, users: UserSummary[]) {
   );
 }
 
-/** Escolha de uma pessoa, sem ninguém já escolhido: um descuido daria o caso à pessoa errada. */
-function PersonField(props: {
+/** Uma escolha, sem nada já escolhido: um descuido daria o caso à pessoa errada. */
+function ChoiceField(props: {
   name: string;
   label: string;
   choose: string;
   hint: string;
-  people: { id: string; name: string; role: Role }[];
+  options: { id: string; label: string }[];
 }) {
   const id = useId();
   return (
@@ -58,15 +59,32 @@ function PersonField(props: {
       <label htmlFor={id}>{props.label}</label>
       <select id={id} name={props.name} aria-describedby={`${id}-hint`}>
         <option value="">{props.choose}</option>
-        {props.people.map((person) => (
-          <option key={person.id} value={person.id}>
-            {`${person.name}, ${messages.roles[person.role]}`}
+        {props.options.map((option) => (
+          <option key={option.id} value={option.id}>
+            {option.label}
           </option>
         ))}
       </select>
       <small id={`${id}-hint`}>{props.hint}</small>
     </div>
   );
+}
+
+function PersonField({
+  people,
+  ...props
+}: {
+  name: string;
+  label: string;
+  choose: string;
+  hint: string;
+  people: { id: string; name: string; role: Role }[];
+}) {
+  const options = people.map((person) => ({
+    id: person.id,
+    label: `${person.name}, ${messages.roles[person.role]}`,
+  }));
+  return <ChoiceField {...props} options={options} />;
 }
 
 const named = (user: UserSummary) => ({
@@ -111,6 +129,92 @@ function CreateCaseForm(props: {
       <button type="button" onClick={props.onCancel}>
         {messages.users.cancel}
       </button>
+    </CredentialsForm>
+  );
+}
+
+/** Voltar a abrir um caso com a chave de recuperação. */
+function RecoverCase(props: {
+  found: RecoverableCases;
+  candidates: UserSummary[];
+  run: Run;
+  onCancel: () => void;
+  onRecovered: (caseId: string) => Promise<void>;
+}) {
+  const { found, candidates, run } = props;
+  const possible = found.cases.length > 0 && candidates.length > 0;
+  const folder = (
+    <>
+      {found.unreadable > 0 && <p>{text.unreadableCopies(found.unreadable)}</p>}
+      <p className="free">{text.recoverFolder(found.folder)}</p>
+    </>
+  );
+  const cancel = (
+    <button type="button" onClick={props.onCancel}>
+      {messages.users.cancel}
+    </button>
+  );
+  if (!possible) {
+    return (
+      <>
+        <p role="status" tabIndex={-1} ref={focus}>
+          {found.cases.length === 0 ? text.noneRecoverable : text.noCandidates}
+        </p>
+        {folder}
+        {cancel}
+      </>
+    );
+  }
+  return (
+    <CredentialsForm
+      title={text.recover}
+      submit={text.recover}
+      onValues={async (values) => {
+        const value = (name: string) => values.get(name) ?? "";
+        const caseId = value("caseId");
+        if (caseId === "") return text.chooseCase;
+        if (value("secondMemberId") === "") return text.choose;
+        // O código abre o caso sozinho: confirma-se antes quem está ao teclado.
+        const failure =
+          (await run("reauthenticate", { password: value("password") })) ??
+          (await run("recover_case_access", {
+            caseId,
+            code: value("code"),
+            secondMemberId: value("secondMemberId"),
+          }));
+        if (failure === null) await props.onRecovered(caseId);
+        return failure;
+      }}
+    >
+      <p tabIndex={-1} ref={focus}>
+        {text.recoverIntro}
+      </p>
+      <ChoiceField
+        name="caseId"
+        label={text.caseToRecover}
+        choose={text.chooseCase}
+        hint={text.caseToRecoverHint}
+        options={found.cases.map(({ id, number }) => ({ id, label: number }))}
+      />
+      <PersonField
+        name="secondMemberId"
+        label={text.secondMember}
+        choose={text.choose}
+        hint={text.secondMemberHint}
+        people={candidates.map(named)}
+      />
+      <TextField
+        name="code"
+        label={messages.recovery.code}
+        hint={messages.recovery.testHint}
+      />
+      <TextField
+        name="password"
+        label={messages.password}
+        password="current-password"
+      />
+      {folder}
+      {cancel}
     </CredentialsForm>
   );
 }
@@ -247,6 +351,8 @@ function ManageCase(props: CaseActions & { users: UserSummary[] }) {
 
 function CaseDetails(props: {
   view: CaseView;
+  /** O número na lista, que num caso recuperado pode ser outro. */
+  listed: string;
   custody: CustodyView;
   onEarlier: () => void;
   evidence: ReactNode;
@@ -276,7 +382,7 @@ function CaseDetails(props: {
   return (
     <section className="panel">
       <h4 tabIndex={-1} ref={focus}>
-        {text.title(view.number)}
+        {text.title(view.number, props.listed)}
       </h4>
       <dl>
         {facts.map(([name, value]) => (
@@ -294,6 +400,9 @@ function CaseDetails(props: {
         </p>
       ) : (
         <p>{text.intact(custody.total)}</p>
+      )}
+      {custody.events.some((event) => event.action === "CASE_RECOVERED") && (
+        <p>{text.recovered}</p>
       )}
       {props.checkpoints}
       <h5>{text.events}</h5>
@@ -359,6 +468,10 @@ export function CasesPanel({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [preparation, setPreparation] = useState<Preparation | null>(null);
+  const [recovering, setRecovering] = useState<{
+    found: RecoverableCases;
+    candidates: UserSummary[];
+  } | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [left, setLeft] = useState(false);
   const isAdmin = session.role === "ADMIN";
@@ -522,6 +635,25 @@ export function CasesPanel({
     return failure;
   };
 
+  const findRecoverable = async () => {
+    let candidates: UserSummary[] = [];
+    return (
+      (await run("list_users", undefined, (users) => {
+        candidates = candidatesFor(session, users);
+      })) ??
+      (await run("list_recoverable_cases", undefined, (found) => {
+        setRecovering({ found, candidates });
+      }))
+    );
+  };
+
+  /** Já está recuperado: o que falhar a partir daqui não pode parecer o contrário. */
+  const recovered = async (caseId: string) => {
+    setRecovering(null);
+    setLeft(false);
+    setError((await load()) ?? (await open(caseId)));
+  };
+
   const create = async (values: Map<string, string>) => {
     const value = (name: string) => values.get(name) ?? "";
     if (value("secondMemberId") === "") return text.choose;
@@ -615,6 +747,10 @@ export function CasesPanel({
           // Outro caso, ou o mesmo depois de mudar, volta a receber o foco.
           key={opened.shown}
           view={opened.view}
+          listed={
+            cases?.find((item) => item.id === opened.view.id)?.number ??
+            opened.view.number
+          }
           custody={opened.custody}
           onEarlier={() => {
             void execute(() => showEarlier(opened));
@@ -727,6 +863,28 @@ export function CasesPanel({
               {text.create}
             </button>
           </>
+        ))}
+      {session.role === "LAB_MANAGER" &&
+        session.key?.verified &&
+        (recovering ? (
+          <RecoverCase
+            {...recovering}
+            run={run}
+            onCancel={() => {
+              setRecovering(null);
+            }}
+            onRecovered={recovered}
+          />
+        ) : (
+          <button
+            type="button"
+            aria-disabled={busy}
+            onClick={() => {
+              void execute(findRecoverable);
+            }}
+          >
+            {text.findRecoverable}
+          </button>
         ))}
     </section>
   );

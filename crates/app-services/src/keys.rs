@@ -5,14 +5,18 @@ use protocol::{
     CheckRecoveryKeyRequest, CreateCaseKeyRequest, CreateCaseKeyResponse, CreateKeyRequest,
     CreateRecoveryKeyResponse, ErrorCode, GrantCaseRequest, GrantCaseResponse, Id,
     IssuePasswordRequest, IssuePasswordResponse, OpenCaseRequest, OpenCaseResponse, Payload,
-    RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, STORAGE_UNLOCK, Secret, StorageUnlockRequest,
-    StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey,
-    VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
+    RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, RECOVERY_OPEN_CASE, RecoverCaseRequest,
+    STORAGE_UNLOCK, Secret, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
+    USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK,
+    VaultUnlockRequest, from_payload, to_payload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use storage_sqlite::StoredKey;
 
-use crate::broker::{Channel, RequestError};
+use crate::{
+    broker::{Channel, RequestError},
+    command::{CommandError, CommandErrorCode},
+};
 
 pub(crate) fn ask<T: DeserializeOwned>(
     broker: &dyn Channel,
@@ -148,6 +152,27 @@ pub(crate) fn create_case<const N: usize>(
         database_key: created.database_key,
         wrapped_keys: wrapped_keys.map_err(|_| RequestError::Malformed)?,
     })
+}
+
+/// A chave de um caso, com o código de recuperação. `None` se o código estiver errado.
+pub(crate) fn recover_case<const N: usize>(
+    broker: &dyn Channel,
+    request: &RecoverCaseRequest,
+) -> Result<Option<NewCaseKey<N>>, CommandError> {
+    let opened: CreateCaseKeyResponse = match ask(broker, RECOVERY_OPEN_CASE, request) {
+        Ok(opened) => opened,
+        Err(RequestError::Refused(ErrorCode::NotAuthenticated)) => return Ok(None),
+        // O que está no disco é que está estragado, e não o código.
+        Err(RequestError::Refused(
+            ErrorCode::IntegrityCheckFailed | ErrorCode::ProtocolViolation,
+        )) => return Err(CommandErrorCode::CaseUnreadable.into()),
+        Err(error) => return Err(error.into()),
+    };
+    let wrapped_keys = opened.wrapped_keys.try_into();
+    Ok(Some(NewCaseKey {
+        database_key: opened.database_key,
+        wrapped_keys: wrapped_keys.map_err(|_| RequestError::Malformed)?,
+    }))
 }
 
 /// Chave da base de um caso, com a cópia do dono da sessão.

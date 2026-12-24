@@ -56,6 +56,8 @@ pub enum Command {
     VerifyCustody(CaseInput, PathBuf),
     VoidImport(VoidImportInput),
     RestoreVoidedImport(ImportInput),
+    ListRecoverableCases,
+    RecoverCaseAccess(RecoverCaseInput),
 }
 
 /// Primeira conta, sempre de administrador.
@@ -254,6 +256,17 @@ pub struct RestoreCaseMemberInput {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RecoverCaseInput {
+    pub case_id: String,
+    #[cfg_attr(test, ts(type = "string"))]
+    pub code: Secret,
+    /// Como num caso novo: quem recupera nunca fica sozinho com ele.
+    pub second_member_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ReopenCaseInput {
     pub case_id: String,
     pub reason: String,
@@ -324,6 +337,8 @@ impl Command {
             | Self::ReopenCase(_)
             | Self::ArchiveCase(_)
             | Self::VoidImport(_)
+            | Self::ListRecoverableCases
+            | Self::RecoverCaseAccess(_)
             | Self::RestoreVoidedImport(_) => only(&[Role::LabManager])?,
             Self::CreateCase(_)
             | Self::SelectImportSource(_)
@@ -373,6 +388,7 @@ pub enum Reply {
     RecoveryKeyCreated(RecoveryKeyCreated),
     Cases(Vec<CaseSummary>),
     CaseCreated(CaseCreated),
+    RecoverableCases(RecoverableCases),
     Case(CaseView),
     Custody(CustodyView),
     ImportSource(ImportSource),
@@ -526,6 +542,24 @@ pub struct RecoveryKeyStatus {
 pub struct RecoveryKeyCreated {
     #[cfg_attr(test, ts(type = "string"))]
     pub code: Secret,
+}
+
+/// Casos cuja pasta está cá, mas que ninguém consegue abrir nesta instalação.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RecoverableCases {
+    /// Onde se põe a cópia da pasta dos casos de outra máquina. Só para mostrar.
+    pub folder: String,
+    pub cases: Vec<RecoverableCase>,
+    /// Outros que também ninguém abre, mas cuja cópia da chave falta ou não se percebe.
+    pub unreadable: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RecoverableCase {
+    pub id: String,
+    pub number: String,
 }
 
 /// Um caso na lista.

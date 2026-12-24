@@ -526,6 +526,84 @@ impl AppDb {
         })
     }
 
+    /// O número com que um caso recuperado fica na lista. O que ele traz pode já ser de outro caso
+    /// daqui, e não muda, porque está na custódia: só na lista leva `-R2`, `-R3`, e por aí fora.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn listed_number(&self, case_id: &str, number: &str) -> Result<String, StorageError> {
+        let listed = |query: &str, value: &str| {
+            self.connection
+                .query_row(query, [value], |row| row.get::<_, String>(0))
+                .optional()
+        };
+        let by_id = "SELECT case_number FROM case_directory WHERE id = ?1";
+        if let Some(known) = listed(by_id, case_id)? {
+            return Ok(known);
+        }
+        let by_number = "SELECT case_number FROM case_directory WHERE case_number = ?1";
+        let mut free = number.to_owned();
+        let mut copy = 1;
+        while listed(by_number, &free)?.is_some() {
+            copy += 1;
+            free = format!("{number}-R{copy}");
+        }
+        Ok(free)
+    }
+
+    /// A cópia da chave de um caso daqui para esta chave de recuperação.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn recovery_copy(
+        &self,
+        case_id: &str,
+        recovery_id: &str,
+    ) -> Result<Option<CaseCopy>, StorageError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT id, case_number, status, key_version, wrapped_key
+                 FROM case_directory JOIN wrapped_case_key ON case_id = id
+                 WHERE id = ?1 AND recipient_id = ?2 AND recipient_kind = 'RECOVERY'
+                   AND revoked_at IS NULL",
+                [case_id, recovery_id],
+                read_copy,
+            )
+            .optional()?)
+    }
+
+    /// Regista um caso recuperado, que pode vir de outra instalação, e as cópias da chave que o
+    /// voltam a abrir. O número é o de [`Self::listed_number`].
+    ///
+    /// # Errors
+    /// Se a escrita falhar.
+    pub fn recover_case(
+        &mut self,
+        case: &NewCase<'_>,
+        status: &str,
+        event: &AuditEvent,
+    ) -> Result<(), StorageError> {
+        self.write(|transaction| {
+            transaction.execute(
+                "INSERT INTO case_directory (id, case_number, status, created_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (id) DO UPDATE SET status = excluded.status",
+                [case.id, case.number, status, &event.occurred_at],
+            )?;
+            for copy in case.copies {
+                replace_copy(
+                    transaction,
+                    case.id,
+                    case.key_version,
+                    copy,
+                    &event.occurred_at,
+                )?;
+            }
+            append(transaction, event)
+        })
+    }
+
     /// Muda o que a `app.db` sabe de um caso.
     ///
     /// # Errors
@@ -545,13 +623,7 @@ impl AppDb {
                     [case_id, status],
                 )?)?,
                 CaseChange::Grant(copy, key_version) => {
-                    // Quem foi retirado e volta a entrar já tem uma linha.
-                    transaction.execute(
-                        "DELETE FROM wrapped_case_key
-                         WHERE case_id = ?1 AND recipient_id = ?2 AND key_version = ?3",
-                        params![case_id, copy.recipient_id, key_version],
-                    )?;
-                    insert_copy(transaction, case_id, *key_version, copy, at)?;
+                    replace_copy(transaction, case_id, *key_version, copy, at)?;
                 }
                 CaseChange::Revoke(user_id) => {
                     let revoked = transaction.execute(
@@ -654,13 +726,7 @@ impl AppDb {
              ORDER BY created_at DESC, id DESC",
         )?;
         let copies = query
-            .query_map(params![user_id, key_version], |row| {
-                Ok(CaseCopy {
-                    case: read_case(row)?,
-                    key_version: row.get(3)?,
-                    wrapped_key: row.get(4)?,
-                })
-            })?
+            .query_map(params![user_id, key_version], read_copy)?
             .collect::<Result<_, _>>()?;
         Ok(copies)
     }
@@ -955,6 +1021,22 @@ fn insert_key(
         .map(|_| ())
 }
 
+/// Quem foi retirado e volta a entrar já tem uma linha.
+fn replace_copy(
+    transaction: &Transaction<'_>,
+    case_id: &str,
+    key_version: u32,
+    copy: &NewCaseCopy,
+    granted_at: &str,
+) -> rusqlite::Result<()> {
+    transaction.execute(
+        "DELETE FROM wrapped_case_key
+         WHERE case_id = ?1 AND recipient_id = ?2 AND key_version = ?3",
+        params![case_id, copy.recipient_id, key_version],
+    )?;
+    insert_copy(transaction, case_id, key_version, copy, granted_at)
+}
+
 fn insert_copy(
     transaction: &Transaction<'_>,
     case_id: &str,
@@ -978,6 +1060,14 @@ fn insert_copy(
             ],
         )
         .map(|_| ())
+}
+
+fn read_copy(row: &Row<'_>) -> rusqlite::Result<CaseCopy> {
+    Ok(CaseCopy {
+        case: read_case(row)?,
+        key_version: row.get(3)?,
+        wrapped_key: row.get(4)?,
+    })
 }
 
 fn read_role(row: &Row<'_>, column: usize) -> rusqlite::Result<Role> {

@@ -11,9 +11,10 @@ use protocol::{
     CreateCaseKeyRequest, CreateCaseKeyResponse, CreateKeyRequest, CreateRecoveryKeyResponse,
     DecodeError, ErrorCode, GrantCaseRequest, GrantCaseResponse, Id, IssuePasswordRequest,
     IssuePasswordResponse, OpenCaseRequest, OpenCaseResponse, Payload, RECOVERY_CHECK_KEY,
-    RECOVERY_CREATE_KEY, STORAGE_UNLOCK, StorageUnlockRequest, StorageUnlockResponse,
-    USER_CHECK_PASSWORD, USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK,
-    VAULT_UNLOCK, VaultUnlockRequest, from_payload, to_payload,
+    RECOVERY_CREATE_KEY, RECOVERY_OPEN_CASE, RecoverCaseRequest, STORAGE_UNLOCK,
+    StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY,
+    USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest,
+    from_payload, to_payload,
 };
 
 /// Chave da `app.db`.
@@ -67,6 +68,7 @@ impl<S: KeyStore> Identities<S> {
             CASE_GRANT => self.grant_case(&parse(payload)?),
             RECOVERY_CREATE_KEY if payload.is_empty() => create_recovery_key(),
             RECOVERY_CHECK_KEY => check_recovery_key(&parse(payload)?),
+            RECOVERY_OPEN_CASE => recover_case(&parse(payload)?),
             _ => Err(ErrorCode::ProtocolViolation),
         }
     }
@@ -193,11 +195,7 @@ impl<S: KeyStore> Identities<S> {
             recipient_id: &String::from(unlocked.user_id),
             recipient_key_version: unlocked.key_version,
         };
-        let wrapped = from_hex(wrapped)?;
-        CaseKey::unwrap(&unlocked.private_key, copy, &wrapped).map_err(|error| match error {
-            KeyError::Rejected => ErrorCode::IntegrityCheckFailed,
-            other => code(other),
-        })
+        unwrap(&unlocked.private_key, copy, wrapped)
     }
 
     /// Criada da primeira vez que faz falta. Se se perder, os checkpoints antigos continuam a
@@ -245,14 +243,52 @@ fn wrap_case_key(
 fn create_case_key(request: &CreateCaseKeyRequest) -> Result<Payload, ErrorCode> {
     let case_id = String::from(request.case_id);
     let key = CaseKey::generate().map_err(code)?;
-    let wrap = |recipient| wrap_case_key(&key, &case_id, FIRST_CASE_KEY, recipient);
+    share(&key, &case_id, FIRST_CASE_KEY, &request.recipients)
+}
+
+/// Sem sessão nem keystore: numa máquina nova, o código é tudo o que há. Se o pode fazer decide-o
+/// a aplicação.
+fn recover_case(request: &RecoverCaseRequest) -> Result<Payload, ErrorCode> {
+    let case_id = String::from(request.case_id);
+    let public_key = public_key(&request.recovery_key.public_key)?;
+    let private_key = keys::open_recovery_key(request.code.expose(), &public_key).map_err(code)?;
+    let copy = CaseCopy {
+        case_id: &case_id,
+        case_key_version: request.case_key_version,
+        recipient_id: &String::from(request.recovery_key.id),
+        recipient_key_version: request.recovery_key.key_version,
+    };
+    let key = unwrap(&private_key, copy, &request.wrapped_key)?;
+    share(
+        &key,
+        &case_id,
+        request.case_key_version,
+        &request.recipients,
+    )
+}
+
+fn unwrap(
+    private_key: &PrivateKey,
+    copy: CaseCopy<'_>,
+    wrapped: &str,
+) -> Result<CaseKey, ErrorCode> {
+    CaseKey::unwrap(private_key, copy, &from_hex(wrapped)?).map_err(|error| match error {
+        KeyError::Rejected => ErrorCode::IntegrityCheckFailed,
+        other => code(other),
+    })
+}
+
+/// A chave da base e uma cópia da do caso por destinatário, pela mesma ordem.
+fn share(
+    key: &CaseKey,
+    case_id: &str,
+    version: u32,
+    recipients: &[protocol::CaseKeyRecipient],
+) -> Result<Payload, ErrorCode> {
+    let wrap = |recipient| wrap_case_key(key, case_id, version, recipient);
     reply(&CreateCaseKeyResponse {
-        database_key: database_key(&key, &case_id)?,
-        wrapped_keys: request
-            .recipients
-            .iter()
-            .map(wrap)
-            .collect::<Result<_, _>>()?,
+        database_key: database_key(key, case_id)?,
+        wrapped_keys: recipients.iter().map(wrap).collect::<Result<_, _>>()?,
     })
 }
 
@@ -563,6 +599,60 @@ mod tests {
         let refused = Err(ErrorCode::NotAuthenticated);
         assert_eq!(check(&first, &second["code"]), refused);
         assert_eq!(check(&first, &json!("")), refused);
+    }
+
+    /// KEY-002, no broker: outra máquina, com outro keystore, só com o código e a cópia.
+    #[test]
+    fn the_recovery_code_opens_a_case_on_another_machine() {
+        const CASE: &str = "0194f2c0-7a8a-7b00-a000-0000000000aa";
+        const KEY: &str = "0194f2c0-7a8a-7b00-a000-0000000000bb";
+        let mut old = installed();
+        let recovery = ask(&mut old, RECOVERY_CREATE_KEY, json!({})).unwrap();
+        let to = |id: &str, key: &Value| json!({"id": id, "keyVersion": 1, "publicKey": key["publicKey"]});
+        let request = json!({"caseId": CASE, "recipients": [to(KEY, &recovery)]});
+        let created = ask(&mut old, CASE_CREATE_KEY, request).unwrap();
+
+        let mut new = installed();
+        let rui = create(&mut new, RUI, "two");
+        let request = json!({"caseId": CASE, "caseKeyVersion": 1, "recoveryKey": to(KEY, &recovery),
+            "code": recovery["code"], "wrappedKey": created["wrappedKeys"][0],
+            "recipients": [to(RUI, &rui)]});
+        let changed = |field: &str, value: Value| {
+            let mut request = request.clone();
+            request[field] = value;
+            request
+        };
+        let recovered = ask(&mut new, RECOVERY_OPEN_CASE, request.clone()).unwrap();
+        assert_eq!(recovered["databaseKey"], created["databaseKey"]);
+        assert_eq!(unlocked(&new), None);
+
+        unlock(&mut new, RUI, "two", &rui).unwrap();
+        let open = json!({"caseId": CASE, "caseKeyVersion": 1,
+            "wrappedKey": recovered["wrappedKeys"][0]});
+        let key = json!({"databaseKey": created["databaseKey"]});
+        assert_eq!(ask(&mut new, CASE_OPEN, open), Ok(key));
+
+        let other = ask(&mut new, RECOVERY_CREATE_KEY, json!({})).unwrap();
+        for (request, code) in [
+            (
+                changed("code", other["code"].clone()),
+                ErrorCode::NotAuthenticated,
+            ),
+            (
+                changed("caseId", json!(ANA)),
+                ErrorCode::IntegrityCheckFailed,
+            ),
+            (
+                changed("caseKeyVersion", json!(2)),
+                ErrorCode::IntegrityCheckFailed,
+            ),
+            (
+                changed("wrappedKey", json!("00")),
+                ErrorCode::IntegrityCheckFailed,
+            ),
+        ] {
+            assert_eq!(ask(&mut new, RECOVERY_OPEN_CASE, request), Err(code));
+        }
     }
 
     /// KEY-001, no broker: só quem recebeu uma cópia, e com a sua sessão aberta, abre o caso.

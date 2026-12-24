@@ -77,6 +77,9 @@ mod action {
     pub const CASE_ARCHIVED: &str = "CASE_ARCHIVED";
     /// Só na auditoria: a `app.db` foi acertada pelo que está no caso, depois de uma interrupção.
     pub const CASE_RECONCILED: &str = "CASE_RECONCILED";
+    /// Voltou a abrir-se com a chave de recuperação.
+    pub const CASE_RECOVERED: &str = "CASE_RECOVERED";
+    pub const CASE_RECOVERY_FAILED: &str = "CASE_RECOVERY_FAILED";
     /// Os seguintes, só na custódia.
     pub const IMPORT_CONFIRMED: &str = "IMPORT_CONFIRMED";
     pub const IMPORT_STARTED: &str = "IMPORT_STARTED";
@@ -102,6 +105,7 @@ mod action {
 mod cases;
 mod checkpoints;
 mod imports;
+mod recovery;
 mod scan;
 mod verifications;
 
@@ -364,6 +368,10 @@ impl Core {
                 let compared = self.verify_custody(&mut work, &input.case_id, &checkpoint)?;
                 return Ok(Reply::CustodyComparison(compared));
             }
+            Command::ListRecoverableCases => {
+                return Ok(Reply::RecoverableCases(self.recoverable_cases(&mut work)?));
+            }
+            Command::RecoverCaseAccess(input) => self.recover_case_access(&mut work, input)?,
             Command::VoidImport(input) => {
                 let reason = reason(&input.reason).ok_or(CommandErrorCode::InvalidReason)?;
                 let VoidImportInput {

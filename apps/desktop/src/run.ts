@@ -27,6 +27,8 @@ import type {
   ReauthenticateInput,
   RecoveryKeyCreated,
   RecoveryKeyStatus,
+  RecoverCaseInput,
+  RecoverableCases,
   ReopenCaseInput,
   RestoreCaseMemberInput,
   SavedCheckpoint,
@@ -87,6 +89,8 @@ export interface Commands {
   verify_custody: [CaseInput, CustodyComparison | null];
   void_import: [VoidImportInput, null];
   restore_voided_import: [ImportInput, null];
+  list_recoverable_cases: [undefined, RecoverableCases];
+  recover_case_access: [RecoverCaseInput, null];
 }
 
 /**

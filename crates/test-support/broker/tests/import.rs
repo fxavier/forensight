@@ -12,9 +12,10 @@ use std::{
 use app_services::{
     BootstrapInput, Broker, CaseInput, CheckpointInput, Command, CommandErrorCode,
     ComparisonResult, CreateCaseInput, CreateUserInput, CustodyInput, CustodyView, Dispatcher,
-    ImportPlanView, ImportStatus, ImportView, LoginInput, PrepareImportInput, Reply, Role,
-    SetPasswordInput, SignedStanding, StartImportInput, StorageState, TestRecoveryKeyInput,
-    Timeouts, VerificationResult, VerificationView, VerifyEvidenceInput, VerifyUserKeyInput,
+    ImportPlanView, ImportStatus, ImportView, LoginInput, PrepareImportInput, RecoverCaseInput,
+    Reply, Role, SetPasswordInput, SignedStanding, StartImportInput, StorageState,
+    TestRecoveryKeyInput, Timeouts, VerificationResult, VerificationView, VerifyEvidenceInput,
+    VerifyUserKeyInput,
 };
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -33,6 +34,8 @@ fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
 struct Lab {
     app: Dispatcher,
     case_id: String,
+    /// O que está em papel.
+    recovery_code: String,
     folder: PathBuf,
     // Por último: a pasta só se apaga depois de a aplicação fechar.
     temporary: Option<TempDir>,
@@ -50,6 +53,7 @@ impl Lab {
         let mut lab = Self {
             app,
             case_id: String::new(),
+            recovery_code: String::new(),
             folder,
             temporary: Some(temporary),
         };
@@ -62,6 +66,7 @@ impl Lab {
         let Self {
             app,
             case_id,
+            recovery_code,
             folder,
             temporary,
         } = self;
@@ -72,6 +77,7 @@ impl Lab {
         let lab = Self {
             app: Self::open(&folder, StorageState::Ready),
             case_id,
+            recovery_code,
             folder,
             temporary,
         };
@@ -143,6 +149,7 @@ impl Lab {
             panic!("no recovery key");
         };
         let code = created.code;
+        code.expose().clone_into(&mut self.recovery_code);
         self.run(Command::TestRecoveryKey(TestRecoveryKeyInput { code }))
             .unwrap();
         let Reply::Users(users) = self.app.dispatch(Command::ListUsers).unwrap() else {
@@ -739,6 +746,7 @@ fn helper_import() {
     let lab = Lab {
         app: Lab::open(&folder, StorageState::Ready),
         case_id: std::env::var("HELPER_CASE").unwrap(),
+        recovery_code: String::new(),
         folder,
         temporary: None,
     };
@@ -1098,4 +1106,86 @@ fn an_old_copy_of_the_case_does_not_pass_for_the_current_one() {
     assert_eq!(compare(&lab), ComparisonResult::Truncated);
     let sign = Command::CreateCheckpoint(lab.input());
     assert_eq!(lab.run(sign), Err(CommandErrorCode::CustodyRegressed));
+}
+
+fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_folder(&entry.path(), &to);
+        } else {
+            fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
+/// KEY-002: outra instalação, com outro keystore e outras contas, só com a pasta dos casos e o papel.
+#[test]
+fn a_case_and_its_evidence_are_recovered_on_another_machine() {
+    let old = Lab::new();
+    let content = vec![42; 3 * 1024 * 1024];
+    let file = old.source("grande.bin", &content);
+    old.start(&old.plan(&file)).unwrap();
+    old.wait();
+    let before = old.custody().total;
+    let outside = tempfile::tempdir().unwrap();
+    let old = old.reopened_after(|closed| {
+        copy_folder(&closed.case_folder(), outside.path());
+    });
+
+    let mut new = Lab::new().reopened_after(|closed| {
+        let folder = closed.folder.join("data/cases").join(&old.case_id);
+        copy_folder(outside.path(), &folder);
+    });
+    let own_code = std::mem::take(&mut new.recovery_code);
+    new.case_id.clone_from(&old.case_id);
+    let Reply::Users(users) = new.app.dispatch(Command::ListUsers).unwrap() else {
+        panic!("no users");
+    };
+    let eva = users.into_iter().find(|user| user.username == "eva");
+    let eva = eva.unwrap().id;
+    new.enter("rui", &phrase("rui"));
+    let recover = |code: &str| {
+        new.run(Command::RecoverCaseAccess(RecoverCaseInput {
+            case_id: new.case_id.clone(),
+            code: code.to_owned().into(),
+            second_member_id: eva.clone(),
+        }))
+    };
+    // O da instalação nova também é um código verdadeiro, mas não o deste caso.
+    assert_eq!(recover(&own_code), Err(CommandErrorCode::RecoveryCodeWrong));
+    // Como se copia à mão.
+    assert_eq!(
+        recover(&old.recovery_code.to_uppercase().replace('-', " ")),
+        Ok(())
+    );
+
+    for username in ["rui", "eva"] {
+        new.enter(username, &phrase(username));
+        assert_eq!(new.settle(), Some(0));
+    }
+    let [import] = &new.evidence()[..] else {
+        panic!("one import expected");
+    };
+    let evidence = import.items[0].evidence.as_ref().unwrap();
+    assert_eq!(evidence.sha256.as_deref(), Some(&*sha256(&content)));
+    let custody = new.custody();
+    assert_eq!((custody.total, custody.broken), (before + 1, None));
+    assert_eq!(custody.anchoring.signed, SignedStanding::Consistent);
+    new.verify(None);
+    new.wait();
+    let (verification, incidents) = new.last_verification();
+    assert_eq!(verification.result, VerificationResult::Completed);
+    assert_eq!(
+        (verification.checked, verification.failed, incidents),
+        (1, 0, 0)
+    );
+
+    // E o caso continua a receber evidência.
+    let file = new.source("outra.txt", b"outra");
+    new.start(&new.plan(&file)).unwrap();
+    new.wait();
+    assert_eq!(new.evidence()[0].status, ImportStatus::Completed);
 }

@@ -26,6 +26,8 @@ pub const USER_CHECK_PASSWORD: &str = "user.check_password";
 pub const RECOVERY_CREATE_KEY: &str = "recovery.create_key";
 /// Confirma que um código é o da chave de recuperação.
 pub const RECOVERY_CHECK_KEY: &str = "recovery.check_key";
+/// Cifra a chave de um caso para outras pessoas, com o código de recuperação.
+pub const RECOVERY_OPEN_CASE: &str = "recovery.open_case";
 /// Gera a chave de um caso, cifrada para cada destinatário.
 pub const CASE_CREATE_KEY: &str = "case.create_key";
 /// Abre a cópia do utilizador com a sessão aberta, para ler a `case.db`.
@@ -46,6 +48,7 @@ pub fn carries_secrets(message_type: &str) -> bool {
             | VAULT_CHECK
             | RECOVERY_CREATE_KEY
             | RECOVERY_CHECK_KEY
+            | RECOVERY_OPEN_CASE
             | CASE_CREATE_KEY
             | CASE_OPEN
     )
@@ -193,6 +196,20 @@ pub struct CreateCaseKeyResponse {
     pub database_key: Secret,
     /// Uma cópia cifrada por destinatário, pela mesma ordem. Opacas para a aplicação.
     pub wrapped_keys: Vec<String>,
+}
+
+/// Responde como [`CreateCaseKeyRequest`]. Um código errado tem a resposta `NOT_AUTHENTICATED`; uma
+/// cópia alterada, ou de outro caso, `INTEGRITY_CHECK_FAILED`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RecoverCaseRequest {
+    pub case_id: Id,
+    pub case_key_version: u32,
+    /// Para quem a cópia foi cifrada.
+    pub recovery_key: CaseKeyRecipient,
+    pub code: Secret,
+    pub wrapped_key: String,
+    pub recipients: Vec<CaseKeyRecipient>,
 }
 
 /// Uma cópia para mais um membro, feita a partir da do utilizador da sessão. Recusa como
