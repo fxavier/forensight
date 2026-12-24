@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 
 import { CredentialsForm, TextField, focus } from "./form";
-import type { ImportPlanView, ImportSource, ImportView } from "./generated";
+import type {
+  Activity,
+  CaseView,
+  ImportPlanView,
+  ImportSource,
+  ImportView,
+} from "./generated";
 import { messages } from "./messages";
 import type { Run } from "./run";
 
@@ -20,11 +26,87 @@ function Facts({ facts }: { facts: [string, string][] }) {
   );
 }
 
+function Progress({ activity }: { activity: Activity }) {
+  const { name, running } = text.activities[activity.kind];
+  return (
+    <p>
+      <progress max={100} value={activity.percent} aria-label={name} />{" "}
+      {running(activity.percent)} {text.keepOpen}
+    </p>
+  );
+}
+
+/** Verificar a evidência do caso, e o que as verificações encontraram. */
+export function VerificationPanel(props: {
+  view: CaseView;
+  /** Há evidência selada para verificar. */
+  sealed: boolean;
+  activity: Activity | null;
+  run: Run;
+  onStarted: () => Promise<void>;
+  onCancelled: () => Promise<void>;
+}) {
+  const { view, activity, run } = props;
+  const [last, ...earlier] = view.verifications;
+  return (
+    <>
+      <h5>{text.verification}</h5>
+      {view.unrecorded !== null && (
+        <p role="alert">{text.unrecorded(view.unrecorded)}</p>
+      )}
+      {view.incidents > 0 && <p role="alert">{text.incidents(view.incidents)}</p>}
+      <p role="status" className="free">
+        {last ? text.verified(last) : text.neverVerified}
+      </p>
+      {earlier.length > 0 && (
+        <details>
+          <summary>{text.earlierVerifications}</summary>
+          <ul className="free">
+            {earlier.map((item) => (
+              <li key={item.startedAt}>{text.verified(item)}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {activity?.kind === "VERIFICATION" && <Progress activity={activity} />}
+      {activity !== null && view.verifying && (
+        <CredentialsForm
+          title={text.cancelVerification}
+          submit={text.cancelVerification}
+          onValues={async () => {
+            const failure = await run("cancel_verification", {
+              caseId: view.id,
+            });
+            if (failure === null) await props.onCancelled();
+            return failure;
+          }}
+        >
+          <p>{text.cancelVerificationHint}</p>
+        </CredentialsForm>
+      )}
+      {activity === null && props.sealed && (
+        <CredentialsForm
+          title={text.verifyCase}
+          submit={text.verifyCase}
+          onValues={async () => {
+            const input = { caseId: view.id, objectId: null };
+            const failure = await run("verify_evidence", input);
+            if (failure === null) await props.onStarted();
+            return failure;
+          }}
+        >
+          <p>{text.verifyHint}</p>
+        </CredentialsForm>
+      )}
+    </>
+  );
+}
+
 /** Escolher um ficheiro ou uma pasta, descrevê-los, ver o plano e confirmá-lo. */
 export function ImportSourceForm(props: {
   caseId: string;
-  /** Percentagem da importação a correr, em qualquer caso. */
-  importing: number | null;
+  /** O que está a correr, em qualquer caso. */
+  activity: Activity | null;
   /** A que está a correr neste caso. */
   current: ImportView | undefined;
   run: Run;
@@ -52,13 +134,13 @@ export function ImportSourceForm(props: {
   );
 
   // Só uma de cada vez, em qualquer caso. Só se cancela no caso a que pertence.
-  if (props.importing !== null) {
+  if (props.activity !== null) {
     return (
       <>
-        <p>
-          <progress max={100} value={props.importing} aria-label={text.statuses.RUNNING} />{" "}
-          {text.importing(props.importing)}
-        </p>
+        {/* O progresso de uma verificação já se vê no seu sítio. */}
+        {props.activity.kind !== "VERIFICATION" && (
+          <Progress activity={props.activity} />
+        )}
         {props.current?.status === "CANCELLING" && (
           <p role="status">{text.cancelling}</p>
         )}
@@ -204,29 +286,36 @@ export function EvidenceList(props: {
   imports: ImportView[];
   /** Objetos do cofre que não se conseguiram apurar. `null` se não se sabe. */
   unresolved: number | null;
-  importing: number | null;
-  /** Já não há nenhuma a correr. */
+  activity: Activity | null;
+  /** Este caso estava a ser verificado quando se abriu. */
+  verifying: boolean;
+  /** Já não há nada a correr. */
   onSettled: () => Promise<void>;
   /** Mostrar mais ficheiros desta. */
   onMore: (item: ImportView) => void;
+  /** Verificar só este objeto. */
+  onVerify: (objectId: string) => void;
 }) {
   const { imports, onSettled } = props;
-  const importing = props.importing !== null;
+  const active = props.activity !== null;
+  const moving = (item: ImportView) =>
+    isRunning(item) || (active && props.verifying);
   // Pode ter acabado enquanto se abria o caso: a lista ainda diz que corre.
   const was = useRef(
-    importing ||
+    active ||
+      props.verifying ||
       imports.some((item) => isRunning(item) || item.status === "INTERRUPTED"),
   );
   useEffect(() => {
-    if (was.current && !importing) void onSettled();
-    was.current = importing;
-  }, [importing, onSettled]);
+    if (was.current && !active) void onSettled();
+    was.current = active;
+  }, [active, onSettled]);
 
   return (
     <>
       <h5>{text.heading}</h5>
-      {/* Com uma importação a correr não se vê; quando acaba, volta-se a ler. */}
-      {props.unresolved !== 0 && (props.unresolved !== null || !importing) && (
+      {/* Com outro trabalho a correr não se vê; quando acaba, volta-se a ler. */}
+      {props.unresolved !== 0 && (props.unresolved !== null || !active) && (
         <p role="alert">{text.unresolved(props.unresolved)}</p>
       )}
       {imports.length === 0 && <p>{text.empty}</p>}
@@ -265,16 +354,30 @@ export function EvidenceList(props: {
                         <code className="hash">{file.evidence.sha256}</code>
                       </p>
                     )}
+                    {file.evidence?.incident && (
+                      <p>{text.incident(file.evidence.incident)}</p>
+                    )}
+                    {file.evidence && !file.evidence.quarantined && !active && (
+                      <button
+                        type="button"
+                        aria-label={`${text.verify} ${file.path}`}
+                        onClick={() => {
+                          if (file.evidence) props.onVerify(file.evidence.objectId);
+                        }}
+                      >
+                        {text.verify}
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
           {/* A correr, a ordem muda a cada resultado: juntar páginas repetiria uns e esconderia outros. */}
-          {item.items.length < item.total && isRunning(item) && (
+          {item.items.length < item.total && moving(item) && (
             <p>{text.moreLater(item.total - item.items.length)}</p>
           )}
-          {item.items.length < item.total && !isRunning(item) && (
+          {item.items.length < item.total && !moving(item) && (
             <button
               type="button"
               onClick={() => {

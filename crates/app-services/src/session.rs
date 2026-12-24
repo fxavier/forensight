@@ -25,11 +25,11 @@ use crate::{
     broker::{BrokerState, Channel, RequestError},
     clock::{Clock, Moment},
     command::{
-        AppStatus, BootstrapInput, Command, CommandError, CommandErrorCode, CreateUserInput,
-        KeyStatus, KeyVerification, LoginInput, PasswordIssued, ReauthenticateInput,
-        RecoveryKeyCreated, RecoveryKeyStatus, Reply, SessionState, SessionStatus,
-        SetPasswordInput, SetUserRoleInput, StorageState, TestRecoveryKeyInput, UserDisabled,
-        UserInput, UserSummary, VerifyUserKeyInput,
+        Activity, AppStatus, BootstrapInput, Command, CommandError, CommandErrorCode,
+        CreateUserInput, KeyStatus, KeyVerification, LoginInput, PasswordIssued,
+        ReauthenticateInput, RecoveryKeyCreated, RecoveryKeyStatus, Reply, SessionState,
+        SessionStatus, SetPasswordInput, SetUserRoleInput, StorageState, TestRecoveryKeyInput,
+        UserDisabled, UserInput, UserSummary, VerifyUserKeyInput,
     },
     keys,
 };
@@ -87,11 +87,18 @@ mod action {
     pub const IMPORT_INTERRUPTED: &str = "IMPORT_INTERRUPTED";
     /// Já se apurou o que ficou no cofre de uma importação interrompida.
     pub const IMPORT_RECONCILED: &str = "IMPORT_RECONCILED";
+    /// Um objeto selado não passou numa verificação. Um evento por objeto.
+    pub const INTEGRITY_INCIDENT: &str = "INTEGRITY_INCIDENT";
+    pub const VERIFICATION_PASSED: &str = "VERIFICATION_PASSED";
+    pub const VERIFICATION_FAILED: &str = "VERIFICATION_FAILED";
+    pub const VERIFICATION_CANCELLED: &str = "VERIFICATION_CANCELLED";
+    pub const VERIFICATION_INTERRUPTED: &str = "VERIFICATION_INTERRUPTED";
 }
 
 mod cases;
 mod imports;
 mod scan;
+mod verifications;
 
 /// Para que se está a confirmar uma palavra-passe. Decide o que fica na auditoria se falhar.
 #[derive(Clone, Copy)]
@@ -148,8 +155,7 @@ impl Issued {
 struct View {
     storage: StorageState,
     session: Option<Session>,
-    /// Percentagem.
-    importing: Option<u8>,
+    activity: Option<Activity>,
 }
 
 impl Access {
@@ -194,6 +200,9 @@ struct Work {
     running: Option<imports::Running>,
     /// Objetos que já se tentou apurar desde que o broker arrancou.
     attempted: HashSet<Id>,
+    /// Casos cuja última verificação não se conseguiu registar, e os objetos que não passaram.
+    // Só em memória: se o disco deixasse escrever, estaria no caso.
+    unrecorded: HashMap<Id, u32>,
 }
 
 pub(crate) struct Core {
@@ -231,11 +240,12 @@ impl Core {
                 draft: None,
                 running: None,
                 attempted: HashSet::new(),
+                unrecorded: HashMap::new(),
             }),
             view: Mutex::new(View {
                 storage: StorageState::Starting,
                 session: None,
-                importing: None,
+                activity: None,
             }),
         }
     }
@@ -322,6 +332,10 @@ impl Core {
             }
             Command::StartImport(input) => self.start_import(&mut work, &input)?,
             Command::CancelImport(input) => self.cancel_import(&mut work, &input.case_id)?,
+            Command::VerifyEvidence(input) => self.verify_evidence(&mut work, &input)?,
+            Command::CancelVerification(input) => {
+                self.cancel_verification(&mut work, &input.case_id)?;
+            }
             Command::ListImportItems(input) => {
                 return Ok(Reply::ImportItems(self.import_items(&mut work, &input)?));
             }
@@ -407,7 +421,7 @@ impl Core {
             version: env!("CARGO_PKG_VERSION"),
             broker: self.broker.state(),
             storage: view.storage,
-            importing: view.importing,
+            activity: view.activity,
             session: view.session.as_ref().map(|session| SessionStatus {
                 display_name: session.display_name.clone(),
                 role: session.role,

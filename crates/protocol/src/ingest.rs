@@ -24,6 +24,11 @@ pub const INGEST_CANCEL: &str = "ingest.cancel";
 /// A aplicação já registou o resultado de um objeto na `case.db`.
 pub const OBJECT_COMMIT: &str = "object.commit";
 
+/// Relê objetos selados e compara-os com o que o caso diz deles. A lista já foi enviada com
+/// [`INGEST_PLAN_PART`], com `verifyId` no lugar da sessão. Responde logo; pára-se com
+/// [`INGEST_CANCEL`], e `ingest.finished` leva o `verifyId`.
+pub const OBJECT_VERIFY: &str = "object.verify";
+
 /// O que ficou por confirmar no cofre de um caso, depois de uma interrupção.
 pub const JOURNAL_PENDING: &str = "journal.pending";
 /// Acaba e confirma objetos completos que ficaram por registar. Responde logo; cada resultado chega
@@ -34,6 +39,8 @@ pub const JOURNAL_RESUME: &str = "journal.resume";
 pub const INGEST_OBJECT_READY: &str = "ingest.object_ready";
 /// Evento: um item acabou sem dar um objeto selado.
 pub const INGEST_ITEM_FINISHED: &str = "ingest.item_finished";
+/// Evento: um objeto foi relido, e como estava. Um por cada objeto a que se chegou.
+pub const OBJECT_VERIFIED: &str = "object.verified";
 /// Evento: quanto já se fez. No máximo quatro por segundo.
 pub const INGEST_PROGRESS: &str = "ingest.progress";
 /// Evento: não há mais nada a esperar desta sessão.
@@ -125,6 +132,59 @@ pub struct CommitObjectRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VerifyRequest {
+    pub verify_id: Id,
+    pub case_id: Id,
+    pub case_key_version: u32,
+    /// Cópia do utilizador da sessão.
+    pub wrapped_key: String,
+}
+
+/// Um elemento da lista de [`OBJECT_VERIFY`]: um objeto selado, como o caso o registou.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExpectedObject {
+    pub object_id: Id,
+    /// Do conteúdo em claro.
+    pub sha256: Sha256Hex,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ObjectVerified {
+    pub verify_id: Id,
+    pub object_id: Id,
+    /// `null` se é exatamente o que foi selado.
+    pub failure: Option<VerifyFailure>,
+}
+
+/// Porque um objeto selado não passou na verificação.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum VerifyFailure {
+    /// Foi alterado, cortado ou trocado: não é o que o caso registou.
+    Altered,
+    /// Não está no cofre.
+    Missing,
+    /// O disco não o deixou ler até ao fim: não se sabe se foi alterado.
+    Unreadable,
+}
+
+impl VerifyFailure {
+    /// O texto do contrato, o mesmo do JSON.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Altered => "ALTERED",
+            Self::Missing => "MISSING",
+            Self::Unreadable => "UNREADABLE",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PendingRequest {
     pub case_id: Id,
 }
@@ -188,7 +248,7 @@ pub struct IngestFinished {
     pub session_id: Id,
 }
 
-/// Cada byte conta duas vezes: ao ser lido da origem e ao ser confirmado no cofre.
+/// Numa importação, cada byte conta duas vezes: ao ser lido da origem e ao ser confirmado no cofre.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IngestProgress {
@@ -333,6 +393,10 @@ mod tests {
             R::WorkerFailed,
         ] {
             assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_str());
+        }
+        use VerifyFailure as V;
+        for failure in [V::Altered, V::Missing, V::Unreadable] {
+            assert_eq!(serde_json::to_value(failure).unwrap(), failure.as_str());
         }
     }
 }

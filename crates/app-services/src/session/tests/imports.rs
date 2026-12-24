@@ -31,7 +31,7 @@ fn start(case_id: &str, plan_hash: &str) -> Command {
 
 impl App {
     /// Com `rui` lá dentro, membro de um caso com `ivo`, operador.
-    fn with_case() -> (Self, String) {
+    pub(super) fn with_case() -> (Self, String) {
         let app = Self::with_team();
         let id = app.create_case("ivo").id;
         (app, id)
@@ -77,7 +77,7 @@ impl App {
         (request.grant.clone(), plan, jcs.clone())
     }
 
-    fn event(&self, kind: &str, payload: &impl Serialize) {
+    pub(super) fn event(&self, kind: &str, payload: &impl Serialize) {
         self.core.ingest_event(Event {
             protocol_version: ProtocolVersion::current(),
             kind: EventKind::Event,
@@ -89,7 +89,7 @@ impl App {
         });
     }
 
-    fn evidence(&self, case_id: &str) -> Vec<ImportView> {
+    pub(super) fn evidence(&self, case_id: &str) -> Vec<ImportView> {
         let command = Command::ListEvidence(super::case(case_id));
         match self.core.dispatch(command).unwrap() {
             Reply::Evidence(imports) => imports,
@@ -102,7 +102,7 @@ impl App {
     }
 
     fn importing(&self) -> bool {
-        self.core.status().importing.is_some()
+        self.core.status().activity.is_some()
     }
 }
 
@@ -417,7 +417,7 @@ fn a_result_that_cannot_be_recorded_is_not_a_success() {
 
 impl App {
     /// Uma pasta com `count` ficheiros, já a ser importada.
-    fn import_folder(&self, case_id: &str, count: usize) -> ImportPlan {
+    pub(super) fn import_folder(&self, case_id: &str, count: usize) -> ImportPlan {
         let folder = self.folder.path().join("origem");
         fs::create_dir(&folder).unwrap();
         for index in 0..count {
@@ -892,10 +892,14 @@ fn a_choice_belongs_to_who_made_it() {
     assert!(work.selection.is_none());
 }
 
+fn percent(app: &App) -> Option<u8> {
+    app.core.status().activity.map(|activity| activity.percent)
+}
+
 #[test]
 fn progress_is_a_percentage_of_the_running_import() {
     let (app, id) = App::with_case();
-    assert_eq!(app.core.status().importing, None);
+    assert_eq!(percent(&app), None);
     assert_eq!(app.import(&id), None);
     let (_, plan, _) = app.received();
     let progress = |session_id, done_bytes, total_bytes| {
@@ -905,15 +909,15 @@ fn progress_is_a_percentage_of_the_running_import() {
             total_bytes,
         };
         app.event(INGEST_PROGRESS, &progress);
-        app.core.status().importing
+        percent(&app)
     };
-    assert_eq!(app.core.status().importing, Some(0));
+    assert_eq!(percent(&app), Some(0));
     assert_eq!(progress(plan.session_id, 1, 3), Some(33));
     assert_eq!(progress(Id::random(), 1, 1), Some(33));
     assert_eq!(progress(plan.session_id, u64::MAX, 1), Some(100));
     assert_eq!(progress(plan.session_id, 0, 0), Some(0));
     app.event(INGEST_FINISHED, &finished(&plan));
-    assert_eq!(app.core.status().importing, None);
+    assert_eq!(percent(&app), None);
 }
 
 #[test]

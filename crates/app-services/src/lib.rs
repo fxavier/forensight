@@ -11,15 +11,16 @@ mod session;
 
 pub use broker::{Broker, BrokerState, Timeouts};
 pub use command::{
-    AppStatus, BootstrapInput, BreakKind, CaseCreated, CaseHeader, CaseInput, CaseMember,
-    CaseSummary, CaseView, Command, CommandError, CommandErrorCode, CreateCaseInput,
-    CreateUserInput, CustodyBreak, CustodyEntry, CustodyInput, CustodyView, EvidenceView,
-    ImportItemView, ImportItemsInput, ImportPlanView, ImportSource, ImportStatus, ImportView,
-    KeyStatus, KeyVerification, LoginInput, MemberAccess, PasswordIssued, PrepareImportInput,
-    ReauthenticateInput, RecoveryKeyCreated, RecoveryKeyStatus, RejectedItem, ReopenCaseInput,
-    Reply, RestoreCaseMemberInput, SelectSourceInput, SessionStatus, SetCaseMemberInput,
-    SetPasswordInput, SetUserRoleInput, StartImportInput, StorageState, TestRecoveryKeyInput,
-    UserDisabled, UserInput, UserSummary, VerifyUserKeyInput,
+    Activity, ActivityKind, AppStatus, BootstrapInput, BreakKind, CaseCreated, CaseHeader,
+    CaseInput, CaseMember, CaseSummary, CaseView, Command, CommandError, CommandErrorCode,
+    Coverage, CreateCaseInput, CreateUserInput, CustodyBreak, CustodyEntry, CustodyInput,
+    CustodyView, EvidenceView, ImportItemView, ImportItemsInput, ImportPlanView, ImportSource,
+    ImportStatus, ImportView, IncidentView, KeyStatus, KeyVerification, LoginInput, MemberAccess,
+    PasswordIssued, PrepareImportInput, ReauthenticateInput, RecoveryKeyCreated, RecoveryKeyStatus,
+    RejectedItem, ReopenCaseInput, Reply, RestoreCaseMemberInput, SelectSourceInput, SessionStatus,
+    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput, StorageState,
+    TestRecoveryKeyInput, UserDisabled, UserInput, UserSummary, VerificationResult,
+    VerificationView, VerifyEvidenceInput, VerifyUserKeyInput,
 };
 pub use dispatcher::Dispatcher;
 pub use domain_identity::Role;

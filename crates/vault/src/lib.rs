@@ -27,6 +27,8 @@ pub enum VaultError {
     Integrity,
     /// O objeto excede o que o formato suporta.
     TooLarge,
+    /// Quem lia pediu para parar.
+    Stopped,
     Internal,
 }
 
@@ -36,6 +38,7 @@ impl fmt::Display for VaultError {
             Self::Io(error) => write!(f, "vault storage error: {error}"),
             Self::Integrity => f.write_str("vault object failed verification"),
             Self::TooLarge => f.write_str("object too large for the vault"),
+            Self::Stopped => f.write_str("vault operation stopped"),
             Self::Internal => f.write_str("vault internal error"),
         }
     }

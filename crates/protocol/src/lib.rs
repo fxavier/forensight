@@ -36,12 +36,13 @@ pub use framing::{
 };
 pub use grant::ExecutionGrant;
 pub use ingest::{
-    CancelIngestRequest, CommitObjectRequest, IMPORT_PROVIDER, INGEST_CANCEL, INGEST_FINISHED,
-    INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PLAN_PART, INGEST_PROGRESS, INGEST_START,
-    ITEM_READ, ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemRead, JOURNAL_PENDING,
-    JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT, ObjectReady, PendingObject, PendingObjects,
-    PendingRequest, PlanItem, PlanPartRequest, PlanVersion, ReasonCode, ResumeRequest,
-    StartIngestRequest, unix_ms,
+    CancelIngestRequest, CommitObjectRequest, ExpectedObject, IMPORT_PROVIDER, INGEST_CANCEL,
+    INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PLAN_PART, INGEST_PROGRESS,
+    INGEST_START, ITEM_READ, ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemRead,
+    JOURNAL_PENDING, JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT, OBJECT_VERIFIED, OBJECT_VERIFY,
+    ObjectReady, ObjectVerified, PendingObject, PendingObjects, PendingRequest, PlanItem,
+    PlanPartRequest, PlanVersion, ReasonCode, ResumeRequest, StartIngestRequest, VerifyFailure,
+    VerifyRequest, unix_ms,
 };
 pub use manifest::{
     Acquisition, AcquisitionOutcome, EvidenceManifest, HashAlgorithm, HashOrigin, ManifestVersion,

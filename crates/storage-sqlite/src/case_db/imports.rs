@@ -2,7 +2,7 @@
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
-use super::{CaseDb, CustodyEvent};
+use super::{CaseDb, CustodyEvent, IncidentRecord};
 use crate::connection::StorageError;
 
 /// Uma importação que o operador acabou de confirmar.
@@ -133,6 +133,8 @@ pub struct EvidenceRecord {
     pub state: String,
     pub sha256: Option<String>,
     pub acquired_at: String,
+    /// O último.
+    pub incident: Option<IncidentRecord>,
 }
 
 impl CaseDb {
@@ -274,9 +276,10 @@ impl CaseDb {
         )?)
     }
 
-    /// Itens de uma importação: primeiro os que falharam, depois os que ficaram por tentar e só
-    /// então os adquiridos, para que um problema nunca fique escondido no meio de milhares. A ordem
-    /// muda enquanto a importação corre: só depois de ela acabar é que as páginas se podem juntar.
+    /// Itens de uma importação: primeiro os que falharam, ou cuja evidência já não passou numa
+    /// verificação, depois os que ficaram por tentar e só então os outros adquiridos, para que um
+    /// problema nunca fique escondido no meio de milhares. A ordem muda enquanto corre uma importação
+    /// ou uma verificação: só depois de acabarem é que as páginas se podem juntar.
     ///
     /// # Errors
     /// Se a leitura falhar.
@@ -287,15 +290,27 @@ impl CaseDb {
         limit: u32,
     ) -> Result<Vec<ImportItemRecord>, StorageError> {
         let mut items = self.connection.prepare(
-            "SELECT json_extract(descriptor_json, '$.path'),
+            // Primeiro a página, só com o que a ordena: o resto só se lê para esses itens.
+            "WITH page AS (
+               SELECT plan_item.id AS item_id, position,
+                      CASE WHEN EXISTS (SELECT 1 FROM integrity_incident WHERE object_id = e.id)
+                        THEN 0 WHEN outcome = 'ACQUIRED' THEN 2
+                        WHEN outcome = 'NOT_ATTEMPTED' THEN 1 ELSE 0 END AS rank
+               FROM plan_item JOIN plan ON plan.id = plan_id
+               LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id
+               WHERE plan.session_id = ?1
+               ORDER BY rank, position
+               LIMIT ?3 OFFSET ?2)
+             SELECT json_extract(descriptor_json, '$.path'),
                     json_extract(descriptor_json, '$.sizeBytes'),
-                    outcome, reason_code, e.id, e.state, e.hash_value, e.acquired_at
-             FROM plan_item JOIN plan ON plan.id = plan_id
+                    outcome, plan_item.reason_code, e.id, e.state, e.hash_value, e.acquired_at,
+                    i.reason_code, detected_by_name, detected_at
+             FROM page JOIN plan_item ON plan_item.id = item_id
              LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id
-             WHERE plan.session_id = ?1
-             ORDER BY CASE outcome WHEN 'ACQUIRED' THEN 2 WHEN 'NOT_ATTEMPTED' THEN 1 ELSE 0 END,
-                      position
-             LIMIT ?3 OFFSET ?2",
+             LEFT JOIN integrity_incident AS i ON i.id =
+               (SELECT id FROM integrity_incident WHERE object_id = e.id
+                ORDER BY detected_at DESC, id DESC LIMIT 1)
+             ORDER BY rank, page.position",
         )?;
         let items = items.query_map(params![session_id, offset, limit], |row| {
             let evidence = match row.get::<_, Option<String>>(4)? {
@@ -304,6 +319,14 @@ impl CaseDb {
                     state: row.get(5)?,
                     sha256: row.get(6)?,
                     acquired_at: row.get(7)?,
+                    incident: match row.get(8)? {
+                        Some(reason_code) => Some(IncidentRecord {
+                            reason_code,
+                            detected_by: row.get(9)?,
+                            detected_at: row.get(10)?,
+                        }),
+                        None => None,
+                    },
                 }),
                 None => None,
             };
@@ -463,7 +486,7 @@ fn add_evidence(
     )?)
 }
 
-fn one(changed: usize) -> Result<(), StorageError> {
+pub(super) fn one(changed: usize) -> Result<(), StorageError> {
     if changed == 1 {
         Ok(())
     } else {
@@ -472,7 +495,7 @@ fn one(changed: usize) -> Result<(), StorageError> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{
         super::tests::{database, event},
         *,
@@ -586,6 +609,23 @@ mod tests {
         assert!(db.change_import(&import(&items), &event("7")).is_err());
         let (events, intact) = db.custody().unwrap();
         assert_eq!((events.len(), intact), (6, Ok(())));
+    }
+
+    /// Um caso com `o1` selado e `o2` em quarentena, e cinco eventos.
+    pub(in super::super) fn with_evidence() -> (tempfile::TempDir, CaseDb) {
+        let (folder, mut db) = database();
+        db.change_import(&import(&items()), &event("2")).unwrap();
+        db.change_import(&STARTED, &event("3")).unwrap();
+        let sealed = ImportChange::Sealed(evidence("i1", true));
+        db.change_import(&sealed, &event("4")).unwrap();
+        let failed = ImportChange::ItemFailed {
+            plan_item_id: "i2",
+            outcome: "FAILED",
+            reason_code: "INTEGRITY_CHECK_FAILED",
+            quarantined: Some(evidence("i2", false)),
+        };
+        db.change_import(&failed, &event("5")).unwrap();
+        (folder, db)
     }
 
     #[test]

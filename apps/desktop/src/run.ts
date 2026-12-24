@@ -33,6 +33,7 @@ import type {
   PasswordIssued,
   UserDisabled,
   UserSummary,
+  VerifyEvidenceInput,
   VerifyUserKeyInput,
 } from "./generated";
 import { messages } from "./messages";
@@ -70,6 +71,8 @@ export interface Commands {
   cancel_import: [CaseInput, null];
   list_evidence: [CaseInput, ImportView[]];
   list_import_items: [ImportItemsInput, ImportItemView[]];
+  verify_evidence: [VerifyEvidenceInput, null];
+  cancel_verification: [CaseInput, null];
 }
 
 /**

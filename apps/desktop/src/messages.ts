@@ -1,12 +1,16 @@
 import type {
+  ActivityKind,
   BreakKind,
   CaseStatus,
   CommandErrorCode,
+  CustodyEntry,
   ImportItemView,
   ImportStatus,
   ImportView,
+  IncidentView,
   Role,
   StorageState,
+  VerificationView,
 } from "./generated";
 
 const retry = (seconds: number | null) => {
@@ -96,7 +100,11 @@ const errors: Record<
   PLAN_CHANGED:
     "Este plano já não serve, e nada foi importado. Cancele, escolha outra vez o que quer importar e reveja o plano novo.",
   IMPORT_RUNNING:
-    "Já há uma importação a correr. Espere que acabe e tente de novo.",
+    "Já há uma importação ou uma verificação a correr. Espere que acabe e tente de novo.",
+  NOTHING_TO_VERIFY:
+    "Não há aqui evidência selada para verificar. Volte a abrir o caso e tente de novo.",
+  TOO_MANY_OBJECTS:
+    "Este caso tem mais objetos do que cabem numa verificação. Verifique-os um a um, na lista de evidência.",
   BROKER_UNAVAILABLE:
     "O serviço de evidência não respondeu. Aguarde uns segundos e tente de novo.",
   KEY_UNAVAILABLE: keyUnavailable,
@@ -165,10 +173,15 @@ const custodyActions = new Map([
   ["IMPORT_FINISHED", "Importação terminada"],
   ["IMPORT_INTERRUPTED", "Importação interrompida"],
   ["IMPORT_RECONCILED", "Apurado o que ficou da importação interrompida"],
+  ["INTEGRITY_INCIDENT", "Incidente de integridade"],
+  ["VERIFICATION_PASSED", "Verificação terminada, sem incidentes"],
+  ["VERIFICATION_FAILED", "Verificação terminada, com incidentes"],
+  ["VERIFICATION_CANCELLED", "Verificação cancelada antes do fim"],
+  ["VERIFICATION_INTERRUPTED", "Verificação interrompida antes do fim"],
 ]);
 
 /** Porque um ficheiro não foi importado (`ReasonCode`, em `crates/protocol`). */
-const importReasons = new Map([
+const reasons = new Map([
   ["SOURCE_NOT_FOUND", "o ficheiro já não existe"],
   [
     "SOURCE_NOT_A_FILE",
@@ -190,6 +203,13 @@ const importReasons = new Map([
     "o que ficou gravado não é igual ao que foi lido. A cópia ficou em quarentena",
   ],
   ["WORKER_FAILED", "o processo que lê os ficheiros falhou"],
+  // Porque um objeto selado não passou na verificação (`VerifyFailure`).
+  ["ALTERED", "o que está no cofre já não é o que foi selado"],
+  ["MISSING", "o objeto já não está no cofre"],
+  [
+    "UNREADABLE",
+    "o disco não deixou ler o objeto até ao fim, e não se sabe se mudou",
+  ],
 ]);
 
 const number = new Intl.NumberFormat("pt-PT");
@@ -360,11 +380,20 @@ export const messages = {
     what: "O quê",
     unknown: "Ilegível",
     earlier: "Mostrar eventos anteriores",
-    action: (action: string | null, detail: string | null) => {
+    action: ({ action, detail, objectId, coverage }: CustodyEntry) => {
       if (action === null) return "Ilegível";
       const name = custodyActions.get(action) ?? action;
+      if (coverage !== null) {
+        const { checked, total, quarantined } = coverage;
+        const scope = objectId === null ? "todo o caso" : `só o objeto ${objectId}`;
+        return `${name}: ${scope}, ${String(checked)} de ${String(total)} verificados${quarantined > 0 ? `; ${String(quarantined)} em quarentena de fora` : ""}`;
+      }
       if (detail === null) return name;
-      return `${name}: ${importReasons.get(detail) ?? detail}`;
+      const object =
+        action === "INTEGRITY_INCIDENT" && objectId !== null
+          ? `, no objeto ${objectId}`
+          : "";
+      return `${name}: ${reasons.get(detail) ?? detail}${object}`;
     },
   },
   evidence: {
@@ -392,7 +421,7 @@ export const messages = {
         : `Atenção: ${number.format(count)} itens não vão ser importados`,
     rejectedMore: (count: number) =>
       `E mais ${number.format(count)}. No fim da importação, veem-se todos na lista de evidência.`,
-    reason: (code: string) => importReasons.get(code) ?? code,
+    reason: (code: string) => reasons.get(code) ?? code,
     source: "Origem",
     sourceHint: "De onde vem isto. Fica na cadeia de custódia.",
     purpose: "Finalidade",
@@ -408,8 +437,61 @@ export const messages = {
       "Confirme que é isto que quer importar e que os dados estão certos: depois não se podem corrigir. Os ficheiros originais só são lidos, nunca alterados. Fica registado que foi você quem confirmou, e não que outra pessoa aprovou.",
     planHash: "Código do plano",
     confirm: "Confirmar e importar",
-    importing: (percent: number) =>
-      `Há uma importação a correr, ou a ser apurada: ${String(percent)}%. Pode continuar a trabalhar, bloquear a sessão ou sair dela, mas não feche a aplicação.`,
+    activities: {
+      IMPORT: {
+        name: "A importar",
+        running: (percent) => `Há uma importação a correr: ${String(percent)}%.`,
+      },
+      RECOVERY: {
+        name: "A apurar uma importação",
+        running: (percent) =>
+          `Está a ser apurado o que ficou de uma importação interrompida: ${String(percent)}%.`,
+      },
+      VERIFICATION: {
+        name: "A verificar",
+        running: (percent) =>
+          `Há uma verificação a correr: ${String(percent)}%. Só depois se pode importar ou verificar outra vez.`,
+      },
+    } satisfies Record<
+      ActivityKind,
+      { name: string; running: (percent: number) => string }
+    >,
+    keepOpen:
+      "Pode continuar a trabalhar, bloquear a sessão ou sair dela, mas não feche a aplicação.",
+    verification: "Integridade da evidência",
+    neverVerified: "Ainda não foi feita nenhuma verificação.",
+    verifyCase: "Verificar todo o caso",
+    verifyHint:
+      "Volta a ler do disco cada objeto selado e compara-o com o que ficou registado. Pode demorar.",
+    verify: "Verificar",
+    cancelVerification: "Cancelar a verificação",
+    cancelVerificationHint:
+      "O que já se encontrou fica registado, e a verificação fica como incompleta.",
+    earlierVerifications: "Verificações anteriores",
+    unrecorded: (failed: number) =>
+      `Atenção: a última verificação não ficou registada no caso, e os resultados abaixo são de verificações anteriores. ${failed === 0 ? "Não encontrou problemas até onde chegou" : `${number.format(failed)} ${failed === 1 ? "objeto não estava" : "objetos não estavam"} como ${failed === 1 ? "foi selado" : "foram selados"}`}. Veja se há espaço no disco e verifique outra vez todo o caso antes de fechar a aplicação, que esquece este aviso.`,
+    incidents: (count: number) =>
+      `Atenção: ${number.format(count)} ${count === 1 ? "objeto selado não passou" : "objetos selados não passaram"} numa verificação. ${count === 1 ? "Está marcado" : "Estão marcados"} na lista, antes dos outros. Este aviso fica mesmo que uma verificação posterior corra bem.`,
+    incident: (incident: IncidentView) =>
+      `Incidente de integridade em ${dateTime.format(new Date(incident.detectedAt))}, numa verificação de ${incident.detectedBy}: ${reasons.get(incident.reasonCode) ?? incident.reasonCode}.`,
+    verified: (item: VerificationView) => {
+      const objects = (count: number) =>
+        `${number.format(count)} ${count === 1 ? "objeto" : "objetos"}`;
+      const reached = {
+        COMPLETED: `${objects(item.checked)} de ${number.format(item.total)}`,
+        CANCELLED: `cancelada, só chegou a ${objects(item.checked)} de ${number.format(item.total)}`,
+        INTERRUPTED: `interrompida, só chegou a ${objects(item.checked)} de ${number.format(item.total)}`,
+      }[item.result];
+      const failed =
+        item.failed > 0
+          ? `${number.format(item.failed)} com incidente`
+          : item.checked > 0 && "sem incidentes";
+      const left =
+        item.quarantined > 0 &&
+        `${number.format(item.quarantined)} em quarentena não ${item.quarantined === 1 ? "foi verificado" : "foram verificados"}`;
+      const result = [reached, failed, left].filter(Boolean).join("; ");
+      return `${item.path ?? "Todo o caso"}, em ${dateTime.format(new Date(item.finishedAt))}, por ${item.verifiedBy}: ${result}.`;
+    },
     cancel: "Cancelar a importação",
     cancelHint:
       "O que já está selado fica no caso. O resto não é importado, e a lista mostra o que faltou.",
@@ -445,9 +527,10 @@ export const messages = {
     title: (source: string, at: string) => `${source}, ${dateTime.format(new Date(at))}`,
     operator: "Importado por",
     outcome: (status: ImportStatus, item: ImportItemView) => {
+      if (item.evidence?.incident) return "Selada, com um incidente";
       if (item.evidence && !item.evidence.quarantined) return "Selada";
       if (item.reasonCode !== null) {
-        const reason = importReasons.get(item.reasonCode) ?? item.reasonCode;
+        const reason = reasons.get(item.reasonCode) ?? item.reasonCode;
         return `Não importado: ${reason}.`;
       }
       if (status === "RUNNING") return "À espera…";

@@ -98,6 +98,8 @@ erDiagram
   PLAN_ITEM |o--o{ EVIDENCE_OBJECT : yields
   EVIDENCE_OBJECT |o--o{ EVIDENCE_OBJECT : derived_from
   EVIDENCE_OBJECT ||--o{ ARTIFACT : parsed_into
+  EVIDENCE_OBJECT ||--o{ INTEGRITY_INCIDENT : failed_in
+  EVIDENCE_OBJECT |o--o{ VERIFICATION : checked_by
   PROCESSING_JOB ||--o{ JOB_INPUT : reads
   EVIDENCE_OBJECT ||--o{ JOB_INPUT : used_by
   PROCESSING_JOB ||--o{ ARTIFACT : creates
@@ -206,6 +208,27 @@ erDiagram
     int key_version
     string state
     datetime acquired_at
+  }
+  VERIFICATION {
+    string id PK
+    string object_id FK
+    string result
+    int total
+    int checked
+    int failed
+    int quarantined
+    string verified_by
+    string verified_by_name
+    datetime started_at
+    datetime finished_at
+  }
+  INTEGRITY_INCIDENT {
+    string id PK
+    string verification_id
+    string object_id FK
+    string reason_code
+    string detected_by_name
+    datetime detected_at
   }
   PROCESSING_JOB {
     string id PK
@@ -318,6 +341,8 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 | `PLAN_ITEM.outcome` | `ACQUIRED`, `PARTIAL`, `NOT_AVAILABLE`, `PERMISSION_DENIED`, `FAILED`, `CANCELLED`, `NOT_ATTEMPTED` |
 | `EVIDENCE_OBJECT.state` | `SEALED`, `QUARANTINED`. `STAGING`, `HASHED` and `MOVED` exist only in the vault journal |
 | `EVIDENCE_OBJECT.hash_origin` | `DEVICE_AND_HOST`, `HOST_ONLY` |
+| `VERIFICATION.result` | `COMPLETED` (reached every object, whether they passed or not), `CANCELLED`, `INTERRUPTED` |
+| `INTEGRITY_INCIDENT.reason_code` | `ALTERED`, `MISSING`, `UNREADABLE` |
 | `ARTIFACT.origin` | `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED`, `RECOVERED` |
 | `EXPORT.kind` | `REPORT`, `EVIDENCE_PACKAGE`, `CASE_BACKUP` |
 
@@ -327,7 +352,8 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - Vault path: `cases/<caseId>/objects/<aa>/<objectId>`. The hash lives only in the encrypted database. No deduplication across cases.
 - An `EVIDENCE_OBJECT` row is inserted once, as `SEALED`, only after the ciphertext is durable, reread, decrypted and its hash confirmed, or as `QUARANTINED` if that check failed. The insert and its custody event share one transaction. Triggers reject any later change, as they do for a cleared plan and for a used clearance. A quarantined object may have no hash or size: what was read back is not trusted.
 - `INGEST_SESSION.operator_name`, like the names in custody, is readable without `app.db`.
-- Migration 002 of `case.db` creates the import tables without `device_id`, the void columns, `parent_object_id`, `object_group_id` and `object_type`, which arrive with the stories that fill them. Migration 003 adds `object_group_id`.
+- Migration 002 of `case.db` creates the import tables without `device_id`, the void columns, `parent_object_id`, `object_group_id` and `object_type`, which arrive with the stories that fill them. Migration 003 adds `object_group_id`; migration 004, `VERIFICATION` and `INTEGRITY_INCIDENT`.
+- `VERIFICATION` gets one row when a verification ends, however it ends; `object_id` is `NULL` for the whole case. While it runs it exists only in the memory of the app: if the app is killed there is no row, and the incidents already found stay. `INTEGRITY_INCIDENT` gets a row as soon as an object fails. Both are append-only and share a transaction with their custody event. An incident stays visible even if a later verification passes; the evidence keeps its state.
 - `object_group_id` ties files that are only meaningful together, such as `db`, `-wal`, `-shm` and `-journal`. It comes from the `groupId` of the plan item, so the hash of the plan covers it. Files are grouped by folder and exact name; `NULL` means no companion was in the same import.
 - `CUSTODY_EVENT` and `AUDIT_EVENT`: `seq` starts at 1 without gaps; triggers reject `UPDATE`, `DELETE` and inserts that break `seq` or `prev_hash`. Triggers prevent mistakes; proof comes from the chain plus an external checkpoint.
 - `event_hash = SHA-256("forensight/custody/v1\0" || JCS([caseId, seq, payload, prevHash]))`, with JCS as in [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785).

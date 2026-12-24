@@ -46,6 +46,8 @@ pub enum Command {
     CancelImport(CaseInput),
     ListEvidence(CaseInput),
     ListImportItems(ImportItemsInput),
+    VerifyEvidence(VerifyEvidenceInput),
+    CancelVerification(CaseInput),
 }
 
 /// Primeira conta, sempre de administrador.
@@ -171,6 +173,15 @@ pub struct ImportItemsInput {
     pub offset: u32,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct VerifyEvidenceInput {
+    pub case_id: String,
+    /// `null` para todo o caso.
+    pub object_id: Option<String>,
+}
+
 /// O que o diálogo nativo deixa escolher.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -279,6 +290,8 @@ impl Command {
             | Self::ListCustody(_)
             | Self::ListEvidence(_)
             | Self::ListImportItems(_)
+            | Self::VerifyEvidence(_)
+            | Self::CancelVerification(_)
             | Self::RestoreCaseMember(_) => only(&[
                 Role::Operator,
                 Role::Examiner,
@@ -329,8 +342,26 @@ pub struct AppStatus {
     pub broker: BrokerState,
     pub storage: StorageState,
     pub session: Option<SessionStatus>,
-    /// Percentagem da importação que está a correr. `null` se não houver nenhuma.
-    pub importing: Option<u8>,
+    /// O que está a correr no cofre, em qualquer caso. `null` se não houver nada.
+    pub activity: Option<Activity>,
+}
+
+/// Um trabalho demorado. Só corre um de cada vez.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Activity {
+    pub kind: ActivityKind,
+    pub percent: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum ActivityKind {
+    Import,
+    /// Apurar o que uma importação interrompida deixou.
+    Recovery,
+    Verification,
 }
 
 /// Estado da `app.db`.
@@ -491,8 +522,66 @@ pub struct CaseView {
     pub created_at: String,
     pub members: Vec<CaseMember>,
     /// Objetos no cofre que não se conseguiram apurar depois de uma interrupção. `null` se nem se
-    /// conseguiu ver se os há, ou se há uma importação a correr.
+    /// conseguiu ver se os há, ou se há uma importação ou uma verificação a correr.
     pub unresolved: Option<u32>,
+    /// Objetos selados que já falharam alguma verificação, mesmo que depois tenham passado.
+    pub incidents: u32,
+    /// Se há uma verificação deste caso a correr.
+    pub verifying: bool,
+    /// Objetos que não passaram numa verificação que não se conseguiu registar. `null` se todas o
+    /// ficaram.
+    pub unrecorded: Option<u32>,
+    /// As últimas, da mais recente para a mais antiga.
+    pub verifications: Vec<VerificationView>,
+}
+
+/// Uma verificação que acabou, seja como for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct VerificationView {
+    /// De onde veio o único objeto verificado. `null` se foi todo o caso.
+    pub path: Option<String>,
+    pub result: VerificationResult,
+    /// Objetos a verificar.
+    pub total: u32,
+    pub checked: u32,
+    /// Dos verificados, os que não estavam como foram selados.
+    pub failed: u32,
+    /// Os que ficaram de fora por estarem em quarentena.
+    pub quarantined: u32,
+    pub verified_by: String,
+    /// RFC 3339, em UTC.
+    pub started_at: String,
+    pub finished_at: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum VerificationResult {
+    /// Chegou a todos os objetos. Não diz se passaram: ver `failed`.
+    Completed,
+    Cancelled,
+    /// A aplicação ou o broker pararam antes do fim.
+    Interrupted,
+}
+
+impl VerificationResult {
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "COMPLETED",
+            Self::Cancelled => "CANCELLED",
+            Self::Interrupted => "INTERRUPTED",
+        }
+    }
+
+    /// O inverso de [`VerificationResult::as_str`].
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        [Self::Completed, Self::Cancelled, Self::Interrupted]
+            .into_iter()
+            .find(|result| result.as_str() == text)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -544,6 +633,20 @@ pub struct CustodyEntry {
     pub occurred_at: Option<String>,
     /// A pessoa incluída, retirada ou restaurada, ou o motivo de reabrir.
     pub detail: Option<String>,
+    /// O objeto a que diz respeito, se for só um.
+    pub object_id: Option<String>,
+    /// Só no fim de uma verificação.
+    pub coverage: Option<Coverage>,
+}
+
+/// Quanto uma verificação chegou a ver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Coverage {
+    pub checked: u32,
+    pub total: u32,
+    /// Os que ficaram de fora por estarem em quarentena.
+    pub quarantined: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -696,6 +799,19 @@ pub struct EvidenceView {
     pub sha256: Option<String>,
     /// RFC 3339, em UTC.
     pub acquired_at: String,
+    /// A última vez que não passou numa verificação.
+    pub incident: Option<IncidentView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct IncidentView {
+    /// `ALTERED`, `MISSING` ou `UNREADABLE`.
+    pub reason_code: String,
+    pub detected_by: String,
+    /// RFC 3339, em UTC.
+    pub detected_at: String,
 }
 
 /// Porque um comando falhou. A interface traduz o código; nunca há texto livre.
@@ -781,8 +897,12 @@ pub enum CommandErrorCode {
     InvalidImportDetails,
     /// O plano já não é o que foi mostrado: tem de ser preparado outra vez.
     PlanChanged,
-    /// Já há uma importação a correr.
+    /// Já há uma importação, ou uma verificação, a correr.
     ImportRunning,
+    /// O caso não tem evidência selada, ou o objeto não é evidência selada deste caso.
+    NothingToVerify,
+    /// O caso tem mais objetos do que cabem numa verificação.
+    TooManyObjects,
     BrokerUnavailable,
     KeyUnavailable,
     AppInUse,

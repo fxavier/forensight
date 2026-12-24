@@ -13,7 +13,8 @@ use app_services::{
     BootstrapInput, Broker, CaseInput, Command, CommandErrorCode, CreateCaseInput, CreateUserInput,
     CustodyInput, CustodyView, Dispatcher, ImportPlanView, ImportStatus, ImportView, LoginInput,
     PrepareImportInput, Reply, Role, SetPasswordInput, StartImportInput, StorageState,
-    TestRecoveryKeyInput, Timeouts, VerifyUserKeyInput,
+    TestRecoveryKeyInput, Timeouts, VerificationResult, VerificationView, VerifyEvidenceInput,
+    VerifyUserKeyInput,
 };
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
@@ -216,7 +217,7 @@ impl Lab {
 
     fn importing(&self) -> bool {
         match self.app.dispatch(Command::GetAppStatus) {
-            Ok(Reply::AppStatus(status)) => status.importing.is_some(),
+            Ok(Reply::AppStatus(status)) => status.activity.is_some(),
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -253,6 +254,26 @@ impl Lab {
 
     fn case_folder(&self) -> PathBuf {
         self.folder.join("data/cases").join(&self.case_id)
+    }
+
+    /// Onde está um objeto.
+    fn object(&self, id: &str) -> PathBuf {
+        self.case_folder().join("objects").join(&id[..2]).join(id)
+    }
+
+    fn verify(&self, object_id: Option<String>) {
+        self.run(Command::VerifyEvidence(VerifyEvidenceInput {
+            case_id: self.case_id.clone(),
+            object_id,
+        }))
+        .unwrap();
+    }
+
+    fn last_verification(&self) -> (VerificationView, u32) {
+        match self.app.dispatch(Command::GetCase(self.input())) {
+            Ok(Reply::Case(mut case)) => (case.verifications.remove(0), case.incidents),
+            other => panic!("unexpected {other:?}"),
+        }
     }
 }
 
@@ -312,6 +333,133 @@ fn files(folder: &Path) -> Vec<PathBuf> {
         }
     }
     found
+}
+
+/// EVD-003: cada maneira de mexer num objeto do cofre é encontrada, e só nos que foram mexidos.
+#[test]
+fn verification_finds_every_object_that_was_touched() {
+    const HEADER: usize = 40;
+    const SEGMENT: usize = 1024 * 1024 + 16;
+    type Damage = fn(&Path, &Path);
+    fn rewrite(path: &Path, change: impl FnOnce(&mut Vec<u8>)) {
+        let mut bytes = fs::read(path).unwrap();
+        change(&mut bytes);
+        fs::write(path, bytes).unwrap();
+    }
+    let damages: [(&str, Option<&str>, Damage); 8] = [
+        ("0-intacto", None, |_, _| {}),
+        ("1-alterado", Some("ALTERED"), |path, _| {
+            rewrite(path, |bytes| bytes[HEADER + SEGMENT + 9] ^= 1);
+        }),
+        ("2-truncado", Some("ALTERED"), |path, _| {
+            rewrite(path, |bytes| bytes.truncate(HEADER + 2 * SEGMENT));
+        }),
+        ("3-acrescentado", Some("ALTERED"), |path, _| {
+            rewrite(path, |bytes| bytes.push(0));
+        }),
+        ("4-reordenado", Some("ALTERED"), |path, _| {
+            rewrite(path, |bytes| {
+                let (first, second) = bytes[HEADER..].split_at_mut(SEGMENT);
+                first.swap_with_slice(&mut second[..SEGMENT]);
+            });
+        }),
+        ("5-segmento de outro", Some("ALTERED"), |path, intact| {
+            let other = fs::read(intact).unwrap();
+            rewrite(path, |bytes| {
+                bytes[HEADER..HEADER + SEGMENT].copy_from_slice(&other[HEADER..HEADER + SEGMENT]);
+            });
+        }),
+        ("6-trocado por outro", Some("ALTERED"), |path, intact| {
+            fs::copy(intact, path).unwrap();
+        }),
+        ("7-apagado", Some("MISSING"), |path, _| {
+            fs::remove_file(path).unwrap()
+        }),
+    ];
+    let lab = Lab::new();
+    // Todos com o mesmo conteúdo: não é por serem diferentes que se dá pela troca.
+    let content: Vec<u8> = MARK.iter().copied().cycle().take(2_100_000).collect();
+    for (name, ..) in &damages {
+        lab.source(name, &content);
+    }
+    lab.start(&lab.plan(&lab.folder.join("origem"))).unwrap();
+    lab.wait();
+    lab.verify(None);
+    lab.wait();
+    let (all, incidents) = lab.last_verification();
+    assert_eq!(
+        (all.total, all.checked, all.failed, incidents),
+        (8, 8, 0, 0)
+    );
+
+    let object_of = |name: &str| {
+        let items = lab.evidence().remove(0).items;
+        let item = items.into_iter().find(|item| item.path.ends_with(name));
+        item.unwrap().evidence.unwrap()
+    };
+    let intact = lab.object(&object_of(damages[0].0).object_id);
+    for (name, _, damage) in &damages {
+        damage(&lab.object(&object_of(name).object_id), &intact);
+    }
+    // Não é quem importou.
+    lab.enter("rui", &phrase("rui"));
+    lab.verify(None);
+    lab.wait();
+    let (all, incidents) = lab.last_verification();
+    assert_eq!(all.result, VerificationResult::Completed);
+    assert_eq!(
+        (all.total, all.checked, all.failed, incidents),
+        (8, 8, 7, 7)
+    );
+    for (name, expected, _) in &damages {
+        let reason =
+            |found: Option<app_services::IncidentView>| found.map(|found| found.reason_code);
+        let object = object_of(name);
+        assert_eq!(reason(object.incident).as_deref(), *expected, "{name}");
+        // Um de cada vez, o resultado é o mesmo.
+        lab.verify(Some(object.object_id));
+        lab.wait();
+        let (one, _) = lab.last_verification();
+        assert!(one.path.unwrap().ends_with(name));
+        let failed = u32::from(expected.is_some());
+        assert_eq!(
+            (one.total, one.checked, one.failed),
+            (1, 1, failed),
+            "{name}"
+        );
+    }
+    let actions = lab.actions();
+    let times = |name: &str| actions.iter().filter(|action| *action == name).count();
+    assert_eq!(times("INTEGRITY_INCIDENT"), 14);
+    assert_eq!(times("VERIFICATION_PASSED"), 2);
+    assert_eq!(times("VERIFICATION_FAILED"), 8);
+}
+
+/// Parar a meio de um ficheiro grande não o dá como verificado.
+#[test]
+fn a_verification_can_be_stopped_in_the_middle_of_a_file() {
+    let lab = Lab::new();
+    let path = lab.folder.join("origem").join("grande");
+    let file = fs::File::create(&path).unwrap();
+    file.set_len(15_000_000).unwrap();
+    drop(file);
+    lab.start(&lab.plan(&path)).unwrap();
+    lab.wait();
+    lab.verify(None);
+    lab.run(Command::CancelVerification(lab.input())).unwrap();
+    lab.wait();
+    let (last, incidents) = lab.last_verification();
+    assert_eq!(last.result, VerificationResult::Cancelled);
+    assert_eq!(
+        (last.total, last.checked, last.failed, incidents),
+        (1, 0, 0, 0)
+    );
+    lab.verify(None);
+    lab.wait();
+    assert_eq!(
+        lab.last_verification().0.result,
+        VerificationResult::Completed
+    );
 }
 
 /// EVD-001, com um ficheiro de vários segmentos.

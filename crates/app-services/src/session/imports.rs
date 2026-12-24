@@ -11,9 +11,9 @@ use protocol::{
     CancelIngestRequest, CommitObjectRequest, Event, ExecutionGrant, IMPORT_PROVIDER,
     INGEST_CANCEL, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PLAN_PART,
     INGEST_PROGRESS, INGEST_START, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished,
-    JOURNAL_PENDING, JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT, ObjectReady, Payload, PendingObjects,
-    PendingRequest, PlanItem, PlanPartRequest, PlanVersion, ProviderId, ReasonCode, ResumeRequest,
-    Sha256, StartIngestRequest, Timestamp, from_payload,
+    JOURNAL_PENDING, JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT, OBJECT_VERIFIED, ObjectReady,
+    Payload, PendingObjects, PendingRequest, PlanItem, PlanPartRequest, PlanVersion, ProviderId,
+    ReasonCode, ResumeRequest, Sha256, StartIngestRequest, Timestamp, from_payload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -28,13 +28,14 @@ use super::{
     cases::{change_error, person},
     lock, report,
     scan::Source,
+    verifications::{Check, incident_view},
 };
 use crate::{
     broker::RequestError,
     command::{
-        CommandError, CommandErrorCode, EvidenceView, ImportItemView, ImportItemsInput,
-        ImportPlanView, ImportSource, ImportView, PrepareImportInput, RejectedItem,
-        StartImportInput,
+        Activity, ActivityKind, CommandError, CommandErrorCode, EvidenceView, ImportItemView,
+        ImportItemsInput, ImportPlanView, ImportSource, ImportView, PrepareImportInput,
+        RejectedItem, StartImportInput,
     },
     keys::ask,
 };
@@ -64,31 +65,63 @@ pub(super) struct Draft {
     hash: Sha256,
 }
 
-/// Uma importação em curso. Mantém a base do caso aberta: a sessão da pessoa pode bloquear ou
+/// O que se está a fazer no cofre. Uma coisa de cada vez.
+pub(super) enum Job {
+    /// `session_id` é o da importação.
+    Import {
+        /// Alguém pediu para parar.
+        cancelled: bool,
+        /// E o pedido ficou na custódia.
+        cancel_recorded: bool,
+    },
+    /// Apurar o que uma interrupção deixou: `session_id` é o deste trabalho, e os objetos podem ser
+    /// de várias importações.
+    Recovery,
+    Verification(Check),
+}
+
+/// Um trabalho em curso. Mantém a base do caso aberta: a sessão da pessoa pode bloquear ou
 /// acabar, e o que já foi confirmado prossegue.
 pub(super) struct Running {
-    session_id: Id,
-    case_id: Id,
-    key_version: u32,
-    operator_id: String,
-    operator_name: String,
-    /// Só se está a apurar o que ficou no cofre: `session_id` é o deste trabalho, e os objetos podem
-    /// ser de várias importações.
-    recovering: bool,
-    /// Alguém pediu para parar.
-    cancelled: bool,
-    /// E o pedido ficou na custódia.
-    cancel_recorded: bool,
-    file: CaseDb,
+    pub(super) session_id: Id,
+    pub(super) case_id: Id,
+    pub(super) key_version: u32,
+    pub(super) operator_id: String,
+    pub(super) operator_name: String,
+    pub(super) job: Job,
+    pub(super) file: CaseDb,
 }
 
 impl Running {
-    pub(super) fn is_for(&self, case_id: &str) -> bool {
+    fn is_for(&self, case_id: &str) -> bool {
         String::from(self.case_id) == case_id
     }
 
+    /// Se o caso está a receber evidência.
+    pub(super) fn seals_in(&self, case_id: &str) -> bool {
+        self.is_for(case_id) && !matches!(self.job, Job::Verification(_))
+    }
+
+    /// Se é este caso que se está a verificar.
+    pub(super) fn verifies(&self, case_id: &str) -> bool {
+        self.is_for(case_id) && matches!(self.job, Job::Verification(_))
+    }
+
+    /// Se um resultado desta importação é deste trabalho.
     fn expects(&self, session_id: Id) -> bool {
-        self.recovering || self.session_id == session_id
+        match self.job {
+            Job::Import { .. } => self.session_id == session_id,
+            Job::Recovery => true,
+            Job::Verification(_) => false,
+        }
+    }
+
+    const fn kind(&self) -> ActivityKind {
+        match self.job {
+            Job::Import { .. } => ActivityKind::Import,
+            Job::Recovery => ActivityKind::Recovery,
+            Job::Verification(_) => ActivityKind::Verification,
+        }
     }
 }
 
@@ -237,9 +270,10 @@ impl Core {
             key_version: case.copy.key_version,
             operator_id: user_id,
             operator_name: person(operator),
-            recovering: false,
-            cancelled: false,
-            cancel_recorded: false,
+            job: Job::Import {
+                cancelled: false,
+                cancel_recorded: false,
+            },
             file: case.file,
         };
         self.confirm(&mut running, &draft, &grant_hash, &expires_at)?;
@@ -275,13 +309,20 @@ impl Core {
         if let Err(error) = recorded {
             report("import start not recorded", &error);
         }
-        work.running = Some(running);
-        lock(&self.view).importing = Some(0);
+        self.begin(work, running);
         Ok(())
     }
 
+    pub(super) fn begin(&self, work: &mut Work, running: Running) {
+        lock(&self.view).activity = Some(Activity {
+            kind: running.kind(),
+            percent: 0,
+        });
+        work.running = Some(running);
+    }
+
     /// Em partes: por inteiro, o plano de uma pasta não cabe numa mensagem.
-    fn send_plan(&self, session_id: Id, jcs: &str) -> Result<(), RequestError> {
+    pub(super) fn send_plan(&self, session_id: Id, jcs: &str) -> Result<(), RequestError> {
         let mut offset = 0;
         while let Some(rest) = jcs.get(offset..).filter(|rest| !rest.is_empty()) {
             let (text, _) = rest.split_at(rest.floor_char_boundary(PLAN_PART));
@@ -307,16 +348,20 @@ impl Core {
         let user = users.iter().find(|user| user.id == user_id);
         let user = user.ok_or(CommandErrorCode::AccountChanged)?;
         let running = work.running.as_mut();
-        let Some(running) = running.filter(|running| running.is_for(case_id)) else {
+        let Some(running) = running.filter(|running| running.seals_in(case_id)) else {
             return Ok(());
         };
         // Apurar não se cancela: só confirma o que já está selado.
-        if running.recovering {
+        let Job::Import {
+            cancelled,
+            cancel_recorded,
+        } = &mut running.job
+        else {
             return Err(CommandErrorCode::ImportRunning.into());
-        }
-        running.cancelled = true;
+        };
+        *cancelled = true;
         let mut recorded = Ok(());
-        if !running.cancel_recorded {
+        if !*cancel_recorded {
             let session_id = String::from(running.session_id);
             let change = ImportChange::Cancelling {
                 session_id: &session_id,
@@ -327,7 +372,12 @@ impl Core {
             let action = action::IMPORT_CANCEL_REQUESTED;
             // Se não se conseguir registar, pára-se na mesma, e diz-se. O pedido seguinte regista-se.
             recorded = self.record(running, actor, action, &change, detail);
-            running.cancel_recorded = recorded.is_ok();
+            if let Job::Import {
+                cancel_recorded, ..
+            } = &mut running.job
+            {
+                *cancel_recorded = recorded.is_ok();
+            }
         }
         let session_id = running.session_id;
         let request = CancelIngestRequest { session_id };
@@ -405,10 +455,14 @@ impl Core {
                     self.item_failed(running, &item)?;
                 }
             }
+            OBJECT_VERIFIED => self.object_verified(running, &parse(payload)?)?,
             INGEST_PROGRESS => {
                 let progress: IngestProgress = parse(payload)?;
                 if progress.session_id == running.session_id {
-                    lock(&self.view).importing = Some(percentage(&progress));
+                    lock(&self.view).activity = Some(Activity {
+                        kind: running.kind(),
+                        percent: percentage(&progress),
+                    });
                 }
             }
             INGEST_FINISHED => {
@@ -416,19 +470,21 @@ impl Core {
                 if session_id == running.session_id
                     && let Some(mut running) = work.running.take()
                 {
-                    lock(&self.view).importing = None;
-                    if running.recovering {
+                    lock(&self.view).activity = None;
+                    match running.job {
                         // Agora só sobra o que não se conseguiu ler.
-                        self.sweep(&mut running)?;
-                        return Ok(());
+                        Job::Recovery => self.sweep(&mut running).map(|_| ())?,
+                        Job::Verification(_) => self.verification_ended(work, &mut running)?,
+                        Job::Import { cancelled, .. } => {
+                            let counts = running.file.import_counts(&String::from(session_id));
+                            // Sem se saber o que ficou, não se diz que acabou.
+                            let status = counts.map_or(SessionStatus::Interrupted, |counts| {
+                                let cancelled = cancelled && counts.stopped > 0;
+                                SessionStatus::finished(counts.acquired, counts.total, cancelled)
+                            });
+                            self.finish(&mut running, status);
+                        }
                     }
-                    let counts = running.file.import_counts(&String::from(session_id));
-                    // Sem se saber o que ficou, não se diz que acabou.
-                    let status = counts.map_or(SessionStatus::Interrupted, |counts| {
-                        let cancelled = running.cancelled && counts.stopped > 0;
-                        SessionStatus::finished(counts.acquired, counts.total, cancelled)
-                    });
-                    self.finish(&mut running, status);
                 }
             }
             _ => return Err(CommandErrorCode::InternalError.into()),
@@ -505,13 +561,19 @@ impl Core {
             .is_ok()
     }
 
-    /// O broker morreu ou a aplicação vai fechar: o que faltava fica por apurar.
+    /// O broker morreu ou a aplicação vai fechar: o que faltava fica por apurar, ou por verificar.
     pub(super) fn interrupt_import(&self, work: &mut Work) {
         work.attempted.clear();
         if let Some(mut running) = work.running.take() {
-            lock(&self.view).importing = None;
-            if !running.recovering {
-                self.finish(&mut running, SessionStatus::Interrupted);
+            lock(&self.view).activity = None;
+            match running.job {
+                Job::Import { .. } => self.finish(&mut running, SessionStatus::Interrupted),
+                Job::Recovery => {}
+                Job::Verification(_) => {
+                    if let Err(error) = self.verification_ended(work, &mut running) {
+                        report("verification end not recorded", &error);
+                    }
+                }
             }
         }
     }
@@ -539,9 +601,7 @@ impl Core {
             key_version: copy.key_version,
             operator_id: opened_by.id.clone(),
             operator_name: person(opened_by),
-            recovering: true,
-            cancelled: false,
-            cancel_recorded: false,
+            job: Job::Recovery,
             file,
         };
         let Left {
@@ -569,8 +629,7 @@ impl Core {
             self.broker.replace();
         }
         started?;
-        work.running = Some(running);
-        lock(&self.view).importing = Some(0);
+        self.begin(work, running);
         Ok(Some(unresolved))
     }
 
@@ -705,21 +764,30 @@ impl Core {
         change: &ImportChange<'_>,
         detail: Value,
     ) -> Result<(), CommandError> {
+        let event = self.custody_event(running, actor, action, detail)?;
+        let changed = running.file.change_import(change, &event);
+        changed.map_err(change_error)
+    }
+
+    /// `actor` é quem o fez, se não for quem começou o trabalho.
+    pub(super) fn custody_event(
+        &self,
+        running: &Running,
+        actor: Option<(String, String)>,
+        action: &'static str,
+        detail: Value,
+    ) -> Result<CustodyEvent, CommandError> {
         let occurred_at = self.clock.now().text();
         let operator = || (running.operator_id.clone(), running.operator_name.clone());
         let (actor_id, actor_name) = actor.unwrap_or_else(operator);
-        let event = CustodyEvent {
+        Ok(CustodyEvent {
             id: Uuid::now_v7().to_string(),
             actor_id,
             actor_name,
             action,
             detail,
             occurred_at: occurred_at.ok_or(CommandErrorCode::InternalError)?,
-        };
-        running
-            .file
-            .change_import(change, &event)
-            .map_err(change_error)
+        })
     }
 
     pub(super) fn evidence(
@@ -766,7 +834,7 @@ struct Left {
 
 /// Na custódia vê-se que não foi durante a importação.
 fn recovered(running: &Running, mut detail: Value) -> Value {
-    if running.recovering
+    if matches!(running.job, Job::Recovery)
         && let Some(detail) = detail.as_object_mut()
     {
         detail.insert("recovered".to_owned(), true.into());
@@ -774,7 +842,7 @@ fn recovered(running: &Running, mut detail: Value) -> Value {
     detail
 }
 
-fn count(items: usize) -> u32 {
+pub(super) fn count(items: usize) -> u32 {
     u32::try_from(items).unwrap_or(u32::MAX)
 }
 
@@ -837,6 +905,7 @@ fn item_view(item: ImportItemRecord) -> ImportItemView {
             quarantined: evidence.state != "SEALED",
             sha256: evidence.sha256,
             acquired_at: evidence.acquired_at,
+            incident: evidence.incident.map(incident_view),
         }),
     }
 }
@@ -850,12 +919,12 @@ pub(super) fn new_id() -> Result<Id, CommandError> {
     parse_id(&Uuid::now_v7().to_string())
 }
 
-fn parse_id(text: &str) -> Result<Id, CommandError> {
+pub(super) fn parse_id(text: &str) -> Result<Id, CommandError> {
     // Um identificador que não o é não é de nenhum caso.
     Ok(Id::try_from(text.to_owned()).map_err(|_| CommandErrorCode::CaseNotFound)?)
 }
 
-fn to_canonical(value: &impl Serialize) -> Result<String, CommandError> {
+pub(super) fn to_canonical(value: &impl Serialize) -> Result<String, CommandError> {
     let value = serde_json::to_value(value).map_err(internal)?;
     Ok(canonical(&value).map_err(internal)?)
 }

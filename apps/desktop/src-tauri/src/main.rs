@@ -11,7 +11,7 @@ use app_services::{
     CreateUserInput, CustodyInput, Dispatcher, ImportItemsInput, LoginInput, PrepareImportInput,
     ReauthenticateInput, ReopenCaseInput, Reply, RestoreCaseMemberInput, SelectSourceInput,
     SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput, TestRecoveryKeyInput,
-    Timeouts, UserInput, VerifyUserKeyInput,
+    Timeouts, UserInput, VerifyEvidenceInput, VerifyUserKeyInput,
 };
 use tauri::{Manager, RunEvent, State, WebviewWindow};
 
@@ -206,6 +206,16 @@ fn list_evidence(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer 
     dispatcher.dispatch(Command::ListEvidence(input))
 }
 
+#[tauri::command(async)]
+fn verify_evidence(dispatcher: State<'_, Dispatcher>, input: VerifyEvidenceInput) -> Answer {
+    dispatcher.dispatch(Command::VerifyEvidence(input))
+}
+
+#[tauri::command(async)]
+fn cancel_verification(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
+    dispatcher.dispatch(Command::CancelVerification(input))
+}
+
 /// O broker está na pasta da aplicação. A DF-001.2 passa a confirmá-lo contra o manifesto assinado.
 fn runtime_path() -> io::Result<PathBuf> {
     let name = format!("forensight-runtime{}", env::consts::EXE_SUFFIX);
@@ -249,7 +259,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             start_import,
             cancel_import,
             list_evidence,
-            list_import_items
+            list_import_items,
+            verify_evidence,
+            cancel_verification
         ])
         .build(context())?;
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
@@ -325,7 +337,9 @@ mod tests {
                 "allow-start-import",
                 "allow-cancel-import",
                 "allow-list-evidence",
-                "allow-list-import-items"
+                "allow-list-import-items",
+                "allow-verify-evidence",
+                "allow-cancel-verification"
             ]
         );
         assert_eq!(capability.windows, ["main"]);

@@ -32,13 +32,17 @@ passwordRequired: boolean,
  */
 key: KeyStatus | null, };
 
+export type ActivityKind = "IMPORT" | "RECOVERY" | "VERIFICATION";
+
+export type Activity = { kind: ActivityKind, percent: number, };
+
 export type AppStatus = { version: string, broker: BrokerState, storage: StorageState, session: SessionStatus | null, 
 /**
- * Percentagem da importação que está a correr. `null` se não houver nenhuma.
+ * O que está a correr no cofre, em qualquer caso. `null` se não houver nada.
  */
-importing: number | null, };
+activity: Activity | null, };
 
-export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
+export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "NOTHING_TO_VERIFY" | "TOO_MANY_OBJECTS" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
 
 export type CommandError = { code: CommandErrorCode, 
 /**
@@ -124,6 +128,30 @@ export type CaseMember = { id: string,
  */
 name: string, role: Role, access: MemberAccess, };
 
+export type VerificationResult = "COMPLETED" | "CANCELLED" | "INTERRUPTED";
+
+export type VerificationView = { 
+/**
+ * De onde veio o único objeto verificado. `null` se foi todo o caso.
+ */
+path: string | null, result: VerificationResult, 
+/**
+ * Objetos a verificar.
+ */
+total: number, checked: number, 
+/**
+ * Dos verificados, os que não estavam como foram selados.
+ */
+failed: number, 
+/**
+ * Os que ficaram de fora por estarem em quarentena.
+ */
+quarantined: number, verifiedBy: string, 
+/**
+ * RFC 3339, em UTC.
+ */
+startedAt: string, finishedAt: string, };
+
 export type CaseView = { id: string, number: string, status: CaseStatus, reference: string, title: string, classification: string, processNumber: string | null, 
 /**
  * RFC 3339, em UTC.
@@ -131,9 +159,26 @@ export type CaseView = { id: string, number: string, status: CaseStatus, referen
 createdAt: string, members: Array<CaseMember>, 
 /**
  * Objetos no cofre que não se conseguiram apurar depois de uma interrupção. `null` se nem se
- * conseguiu ver se os há, ou se há uma importação a correr.
+ * conseguiu ver se os há, ou se há uma importação ou uma verificação a correr.
  */
-unresolved: number | null, };
+unresolved: number | null, 
+/**
+ * Objetos selados que já falharam alguma verificação, mesmo que depois tenham passado.
+ */
+incidents: number, 
+/**
+ * Se há uma verificação deste caso a correr.
+ */
+verifying: boolean, 
+/**
+ * Objetos que não passaram numa verificação que não se conseguiu registar. `null` se todas o
+ * ficaram.
+ */
+unrecorded: number | null, 
+/**
+ * As últimas, da mais recente para a mais antiga.
+ */
+verifications: Array<VerificationView>, };
 
 export type CustodyInput = { caseId: string, 
 /**
@@ -141,11 +186,25 @@ export type CustodyInput = { caseId: string,
  */
 before: number | null, };
 
+export type Coverage = { checked: number, total: number, 
+/**
+ * Os que ficaram de fora por estarem em quarentena.
+ */
+quarantined: number, };
+
 export type CustodyEntry = { seq: number, action: string | null, actor: string | null, occurredAt: string | null, 
 /**
  * A pessoa incluída, retirada ou restaurada, ou o motivo de reabrir.
  */
-detail: string | null, };
+detail: string | null, 
+/**
+ * O objeto a que diz respeito, se for só um.
+ */
+objectId: string | null, 
+/**
+ * Só no fim de uma verificação.
+ */
+coverage: Coverage | null, };
 
 export type BreakKind = "MISSING" | "INSERTED" | "ALTERED" | "UNLINKED";
 
@@ -231,6 +290,16 @@ export type StartImportInput = { caseId: string, planHash: string, };
 
 export type ImportStatus = "RUNNING" | "COMPLETED" | "PARTIAL" | "FAILED" | "CANCELLING" | "CANCELLED" | "INTERRUPTED";
 
+export type IncidentView = { 
+/**
+ * `ALTERED`, `MISSING` ou `UNREADABLE`.
+ */
+reasonCode: string, detectedBy: string, 
+/**
+ * RFC 3339, em UTC.
+ */
+detectedAt: string, };
+
 export type EvidenceView = { objectId: string, 
 /**
  * Falhou a verificação: não é evidência selada.
@@ -239,7 +308,11 @@ quarantined: boolean, sha256: string | null,
 /**
  * RFC 3339, em UTC.
  */
-acquiredAt: string, };
+acquiredAt: string, 
+/**
+ * A última vez que não passou numa verificação.
+ */
+incident: IncidentView | null, };
 
 export type ImportItemView = { path: string, sizeBytes: number, 
 /**
@@ -274,3 +347,9 @@ export type ImportItemsInput = { caseId: string, sessionId: string,
  * Quantos já se têm.
  */
 offset: number, };
+
+export type VerifyEvidenceInput = { caseId: string, 
+/**
+ * `null` para todo o caso.
+ */
+objectId: string | null, };
