@@ -40,29 +40,16 @@ const SELECT: &str = "SELECT c.id, custody_seq, event_hash, public_key, signatur
   FROM checkpoint AS c LEFT JOIN checkpoint_anchor ON checkpoint_id = c.id";
 
 impl CaseDb {
-    /// Número e hash do último evento da custódia.
-    ///
-    /// # Errors
-    /// Se a leitura falhar, ou se não houver nenhum.
-    pub fn custody_head(&self) -> Result<(i64, String), StorageError> {
-        Ok(self.connection.query_row(
-            "SELECT seq, event_hash FROM custody_event ORDER BY seq DESC LIMIT 1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?)
-    }
-
-    /// Hash do evento `seq`. `None` se a custódia não chega lá.
+    /// Se algum checkpoint deste caso foi assinado com esta chave.
     ///
     /// # Errors
     /// Se a leitura falhar.
-    pub fn event_hash(&self, seq: i64) -> Result<Option<String>, StorageError> {
-        let hash = self.connection.query_row(
-            "SELECT event_hash FROM custody_event WHERE seq = ?1",
-            [seq],
+    pub fn knows_signer(&self, public_key: &str) -> Result<bool, StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM checkpoint WHERE public_key = ?1)",
+            [public_key],
             |row| row.get(0),
-        );
-        Ok(hash.optional()?)
+        )?)
     }
 
     /// Guarda um checkpoint. Não altera o caso nem a custódia.
@@ -124,7 +111,8 @@ impl CaseDb {
             .optional()?)
     }
 
-    /// Os últimos checkpoints, do mais avançado para o mais antigo. O último ancorado vem sempre.
+    /// Os últimos checkpoints, do mais avançado para o mais antigo. O último ancorado e todos os que
+    /// vieram depois vêm sempre: alguém pode já ter guardado um deles e ainda não o ter declarado.
     ///
     /// # Errors
     /// Se a leitura falhar.
@@ -133,8 +121,8 @@ impl CaseDb {
             "{SELECT}
              WHERE custody_seq IN (SELECT custody_seq FROM checkpoint
                                    ORDER BY custody_seq DESC LIMIT ?1)
-                OR custody_seq = (SELECT MAX(custody_seq) FROM checkpoint
-                                  WHERE id IN (SELECT checkpoint_id FROM checkpoint_anchor))
+                OR custody_seq >= (SELECT COALESCE(MAX(custody_seq), 0) FROM checkpoint
+                                   WHERE id IN (SELECT checkpoint_id FROM checkpoint_anchor))
              ORDER BY custody_seq DESC"
         ))?;
         let checkpoints = checkpoints.query_map([limit], read_checkpoint)?;
@@ -171,7 +159,8 @@ mod tests {
     use crate::case_db::CaseFileChange;
 
     fn sign(db: &mut CaseDb, id: &str) -> Result<i64, StorageError> {
-        let (seq, event_hash) = db.custody_head()?;
+        let head = db.custody()?.0.pop().unwrap();
+        let (seq, event_hash) = (head.seq, head.event_hash);
         db.record_checkpoint(&NewCheckpoint {
             id,
             seq,
@@ -207,8 +196,7 @@ mod tests {
         assert_eq!(db.custody().unwrap().0.len(), 2);
 
         // Só o que a custódia tem mesmo.
-        let hash = db.event_hash(1).unwrap().unwrap();
-        assert_eq!(db.event_hash(3), Ok(None));
+        let hash = db.custody().unwrap().0.remove(0).event_hash;
         for (id, seq) in [("c2", 1), ("c2", 2), ("c2", 3)] {
             let wrong = NewCheckpoint {
                 id,
@@ -231,12 +219,15 @@ mod tests {
             sign(&mut db, id).unwrap();
             grow(&mut db, id);
         }
-        let ids = |limit| {
+        let ids = |db: &CaseDb, limit| {
             let checkpoints = db.checkpoints(limit).unwrap().into_iter();
             checkpoints.map(|item| item.id).collect::<Vec<_>>()
         };
-        assert_eq!(ids(2), ["c4", "c3", "c1"]);
-        assert_eq!(ids(9), ["c4", "c3", "c2", "c1"]);
+        // Os que ainda se podem declarar não desaparecem.
+        assert_eq!(ids(&db, 1), ["c4", "c3", "c2", "c1"]);
+        db.anchor_checkpoint("c3", "Cofre", &event("6")).unwrap();
+        assert_eq!(ids(&db, 1), ["c4", "c3"]);
+        assert_eq!(ids(&db, 3), ["c4", "c3", "c2"]);
     }
 
     #[test]

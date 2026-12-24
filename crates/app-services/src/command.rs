@@ -696,7 +696,7 @@ pub enum SignedStanding {
     Consistent,
     /// Já não tem: perdeu eventos, ou tem outros no lugar deles.
     Regressed,
-    /// O registo do broker está danificado.
+    /// O registo do broker está danificado, ou falta-lhe um que o caso tem.
     Damaged,
     /// Não se conseguiu perguntar.
     Unknown,
@@ -747,6 +747,9 @@ pub struct CustodyComparison {
     pub seq: i64,
     /// Eventos que a custódia tem agora.
     pub total: u32,
+    /// Se o caso tem algum checkpoint assinado com a mesma chave. Sem isso, qualquer pessoa pode ter
+    /// feito o ficheiro, e o resultado não prova nada por si.
+    pub known_signer: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1054,6 +1057,8 @@ pub enum CommandErrorCode {
     NothingToVerify,
     /// A custódia já não tem o que o broker assinou: não se assina por cima.
     CustodyRegressed,
+    /// A cadeia de custódia está partida: não se assina.
+    CustodyBroken,
     /// O registo do que o broker assinou está danificado.
     CheckpointsDamaged,
     /// Falta dizer onde ficou guardado, ou o texto não serve.

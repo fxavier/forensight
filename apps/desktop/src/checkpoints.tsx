@@ -12,6 +12,9 @@ import type { Run } from "./run";
 
 const text = messages.checkpoints;
 
+/** Quantos se veem sem pedir. */
+const SHOWN = 5;
+
 /** O que está por ancorar, os pontos de controlo assinados e o que se pode fazer com eles. */
 export function CheckpointPanel(props: {
   caseId: string;
@@ -96,6 +99,19 @@ export function CheckpointPanel(props: {
     </>
   );
 
+  const list = (checkpoints: CheckpointView[]) => (
+    <ul className="free">
+      {checkpoints.map((checkpoint) => (
+        <li key={checkpoint.id}>
+          {text.checkpoint(checkpoint)}
+          {props.canAnchor && actions(checkpoint)}
+        </li>
+      ))}
+    </ul>
+  );
+  const recent = anchoring.checkpoints.slice(0, SHOWN);
+  const earlier = anchoring.checkpoints.slice(SHOWN);
+
   return (
     <>
       <h5>{text.heading}</h5>
@@ -103,15 +119,12 @@ export function CheckpointPanel(props: {
         <p role="alert">{text.standing[anchoring.signed]}</p>
       )}
       <p>{text.unanchored(anchoring.unanchored, anchoring.since)}</p>
-      {anchoring.checkpoints.length > 0 && (
-        <ul className="free">
-          {anchoring.checkpoints.map((checkpoint) => (
-            <li key={checkpoint.id}>
-              {text.checkpoint(checkpoint)}
-              {props.canAnchor && actions(checkpoint)}
-            </li>
-          ))}
-        </ul>
+      {recent.length > 0 && list(recent)}
+      {earlier.length > 0 && (
+        <details>
+          <summary>{text.earlier}</summary>
+          {list(earlier)}
+        </details>
       )}
       {error !== null && <p role="alert">{error}</p>}
       {saved && <p role="status">{text.saved(saved.file)}</p>}
@@ -119,6 +132,9 @@ export function CheckpointPanel(props: {
         <p role={compared.result === "MATCHES" ? "status" : "alert"}>
           {text.compared[compared.result](compared.seq, compared.total)}
         </p>
+      )}
+      {compared && !compared.knownSigner && (
+        <p role="alert">{text.unknownSigner}</p>
       )}
       {props.canAnchor &&
         anchoring.checkpoints[0]?.seq !== props.total &&

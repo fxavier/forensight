@@ -1096,13 +1096,14 @@ it("warns when the custody is not the one that was signed", async () => {
   // Quem revê compara, mas não assina nem declara.
   expect(document.body.textContent).not.toContain("Assinar um ponto");
   const compare = "Comparar com um ponto de controlo guardado";
-  comparison = { result: "TRUNCATED", seq: 5, total: 1 };
+  comparison = { result: "TRUNCATED", seq: 5, total: 1, knownSigner: false };
   await press(compare);
   expect(alerts()[1]).toContain("cobre 5 eventos e a custódia só tem 1");
-  comparison = { result: "DIFFERENT", seq: 5, total: 9 };
+  expect(alerts()[2]).toContain("uma chave que o caso não conhece");
+  comparison = { result: "DIFFERENT", seq: 5, total: 9, knownSigner: true };
   await press(compare);
   expect(alerts()[1]).toContain("Foi alterada ou substituída");
-  comparison = { result: "MATCHES", seq: 5, total: 9 };
+  comparison = { result: "MATCHES", seq: 5, total: 9, knownSigner: true };
   await press(compare);
   expect(alerts()).toHaveLength(1);
   expect(document.body.textContent).toContain("não cobre os que vieram depois");
