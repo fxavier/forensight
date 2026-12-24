@@ -11,7 +11,7 @@ ForenSight is an offline desktop platform for authorised acquisition and forensi
 Decisions and gates (see `backlog/README.md`):
 - Spike 001 is **approved**, including C10 on a GitHub Windows Server runner (`.github/workflows/spike-001.yml`). That does not certify the product: installer, USB and DPAPI still need Windows 10/11.
 - ADR-014 to ADR-018 are *Accepted* (process split, key recovery, ADB transport, no Android agent in the MVP, time model). ADR-016 is conditional on spike 002.
-- ADR-019 (Windows 10/11 x64 as the first certified platform) and ADR-022 (a keyless worker reads imported files) are *Accepted*. ADR-023 (who may verify a key) is *Proposed*; the code already applies its rule. Items marked † in `docs/02-C4.md` still depend on spike 002; do not treat them as settled.
+- ADR-019 (Windows 10/11 x64 as the first certified platform), ADR-022 (a keyless worker reads imported files) and ADR-023 (who may verify a key) are *Accepted*. Items marked † in `docs/02-C4.md` still depend on spike 002; do not treat them as settled.
 - The estimate for slice 0.1 is frozen in `backlog/ESTIMATIVA-0.1.md` (ADR-013, condition 2). Record actual days per story, whose type says whether they count as domain or rest; never edit the estimate.
 
 **Git:** this folder has its own repository (`fxavier/forensight`). The user's home directory is also a repository, with an unrelated `origin`: if `.git` is ever missing here, git would silently use that one. Check that `git rev-parse --show-toplevel` ends in `/forensight` before any git operation.

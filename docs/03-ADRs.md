@@ -263,11 +263,11 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 
 ## ADR-023 — Quem pode verificar chaves
 
-**Status:** Proposed (2026-12-23)
+**Status:** Accepted (2026-12-24)
 
 **Contexto.** O ADR-021 impede quem criou ou repôs uma conta de verificar a sua chave, para que um administrador não possa entrar no lugar de outra pessoa. Mas o sistema só conhece contas, não pessoas: um administrador pode criar uma segunda conta para si e verificar com ela.
 
-**Decisão proposta.**
+**Decisão.**
 - Não pode verificar uma chave ninguém da cadeia que criou ou repôs a conta: quem a criou, quem criou a conta dessa pessoa, e assim por diante.
 - Quem verifica tem de ter a própria chave verificada, exceto se não houver outra conta ativa, com chave verificada e fora dessa cadeia, que o possa fazer.
 - Repor uma conta junta quem a repôs a essa cadeia, e nunca tira ninguém. Senão, quem a criou passava a poder verificar a chave nova assim que outro administrador a repusesse.
@@ -292,4 +292,4 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 - A primeira conta está na cadeia de todas as outras e por isso não verifica nenhuma. Numa equipa pequena, deve ser ela a criar todas as contas: se a segunda pessoa criar a da terceira, só uma quarta a pode verificar.
 - Se a única pessoa verificada que pode verificar uma chave estiver ausente, espera-se por ela, repõe-se a sua conta, ou desativa-se, o que hoje não se pode desfazer.
 - Cada administrador que repõe contas deixa de as poder verificar, para sempre. Numa equipa pequena, convém que seja sempre o mesmo a repor. Quem repuser a primeira conta entra na cadeia de todas as que ela criou, e deixa também de as poder verificar.
-- A regra é mais restritiva do que o ADR-021 e não o contradiz. O código já a aplica; se for recusada, retiram-se duas condições de `verify_key`, a da cadeia e a do verificador verificado, e a recusa em `set_user_role`.
+- A regra é mais restritiva do que o ADR-021 e não o contradiz. O código aplica-a em `verify_key` (a cadeia e o verificador verificado) e em `set_user_role`.
