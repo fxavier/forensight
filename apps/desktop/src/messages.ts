@@ -280,6 +280,8 @@ export const messages = {
     active: "Serviço de evidência: ativo",
     unavailable:
       "Serviço de evidência: indisponível. A aplicação volta a tentar dentro de um minuto. Se continuar, feche-a e volte a abri-la.",
+    altered:
+      "Serviço de evidência: não arrancou. Um ficheiro do programa falta ou não é o original. Não use este computador para evidência até o programa ser reinstalado. Os casos não se perdem.",
   },
   statusError:
     "Não foi possível obter a versão da aplicação. Feche a aplicação e volte a abri-la.",

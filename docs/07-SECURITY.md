@@ -22,6 +22,7 @@ Confidentiality, integrity, provenance, availability and accountability of evide
 | Lost OS profile or hardware | Loss of evidence | Offline recovery key, tested; case backup | Loss of both |
 | Power loss | Corrupted or falsely complete evidence | Seal journal, durable flush, reconciliation | Session may end `PARTIAL` |
 | Remote wipe of device | Loss of source | Network isolation checklist before connection | Command already received |
+| Program files replaced or mixed between versions | Runtime compromise | The installer refuses any folder outside `Program Files`, where only an administrator writes; signed component manifest checked before each broker start | An administrator can also replace the app, which holds the key and does the check |
 | Supply-chain compromise | Runtime compromise | Locked dependencies, advisories, SBOM, signed builds | Compromised upstream release |
 | Accidental cloud sync | Exfiltration | Warning when vault is in a synced folder | User override |
 
@@ -147,7 +148,7 @@ Neither vault nor disk encryption protects data while a session is unlocked on a
 ## 8. Network and telemetry
 
 - No outbound calls and no listening ports. The official `adb` server is not used, because it listens on TCP 5037 ([Android documentation](https://developer.android.com/tools/adb)).
-- Updates and parser modules are signed offline packages.
+- Updates and parser modules are signed offline packages. In 0.1 an update is the signed installer, run over the old one; Windows shows who signed it, and the product does not check it by itself.
 - Egress and open-port tests run in CI and in the lab.
 
 ## 9. Secure development lifecycle
@@ -155,6 +156,7 @@ Neither vault nor disk encryption protects data while a session is unlocked on a
 - Threat model reviewed for each provider and parser.
 - `unsafe` only in `platform/*` and the parser guest binding, with a documented justification.
 - Safe Rust does not prevent logic errors or denial of service: spike 001 found both. Fuzzing, budgets and ground-truth comparison are mandatory for every parser.
+- The component manifest key and the code-signing certificate never enter the repository or CI, which uses throwaway ones. Whoever holds the manifest key can make a broker that the app accepts: `docs/10-RELEASE.md` says how to keep it.
 - `cargo-deny`, secret scanning, `npm audit`, SBOM, signed artifacts, provenance attestations.
 - Vulnerability handling process and declared support period.
 - External penetration test before 1.0.

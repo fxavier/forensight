@@ -11,6 +11,10 @@ use std::{
     net::TcpListener,
     path::PathBuf,
     process::{self, Child, Command, Output, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -430,4 +434,32 @@ fn a_busy_worker_ends_when_its_channel_closes() {
         }
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// INST-001: confirma-se antes de cada arranque, e um programa que não confere nunca corre.
+#[test]
+fn a_program_that_is_not_the_signed_one_is_never_started() {
+    let checks = Arc::new(AtomicUsize::new(0));
+    let broker = {
+        let checks = Arc::clone(&checks);
+        let program = PathBuf::from(RUNTIME);
+        Broker::start_checked(program, &env::temp_dir(), Timeouts::default(), move || {
+            // Trocado depois do primeiro arranque.
+            match checks.fetch_add(1, Ordering::Relaxed) {
+                // Ocupado, por exemplo por um antivírus: tenta-se de novo.
+                0 => Err(std::io::Error::other("ocupado").into()),
+                1 => Ok(Some(fs::File::open(RUNTIME)?)),
+                _ => Err("trocado".into()),
+            }
+        })
+        .unwrap()
+    };
+    let pid = active_pid(&broker);
+    kill(pid);
+    wait_until("the refusal", || broker.state() == BrokerState::Altered);
+    assert_eq!(broker.pid(), None);
+    // Não volta a tentar, e a aplicação fecha na mesma.
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(checks.load(Ordering::Relaxed), 3);
+    broker.shutdown();
 }

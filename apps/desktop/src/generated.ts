@@ -2,7 +2,7 @@
 
 export type Role = "ADMIN" | "LAB_MANAGER" | "OPERATOR" | "EXAMINER" | "REVIEWER";
 
-export type BrokerState = "starting" | "active" | "unavailable";
+export type BrokerState = "starting" | "active" | "unavailable" | "altered";
 
 export type StorageState = "starting" | "inUse" | "setupRequired" | "ready" | "keyUnavailable" | "unreadable" | "newer" | "unavailable";
 

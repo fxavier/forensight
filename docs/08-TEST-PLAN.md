@@ -86,7 +86,7 @@ Wine results do not count as Windows certification. Windows 10 is supported only
 - `OFFLINE-001`: complete workflow with network disabled; no egress and no listening TCP port.
 - `IPC-001`: malformed, oversized, out-of-order and wrong-version messages are rejected without state change.
 - `BACKUP-001`: case backup restores and verifies on another machine.
-- `INST-001`: install, upgrade, offline update with invalid signature rejected, uninstall preserves cases.
+- `INST-001`: install, upgrade, offline update with invalid signature rejected, uninstall preserves cases. `scripts/test-installer.ps1` covers install, reinstall, an altered broker and uninstall on the Windows Server of CI, with a throwaway certificate. Missing: Windows 10/11, a clean machine with no network, the final certificate, and an upgrade between two versions.
 - `I18N-001`: no untranslated user-facing text in pt-MZ.
 
 ## 4. Device lab
@@ -128,6 +128,6 @@ Reference from spike 001: 60–80 MiB/s (warm cache) and 30 MiB of RAM on a synt
 | Item | Status |
 |---|---|
 | Spike 001 | Approved: all 11 criteria; Linux, macOS (Intel) and Windows Server x64 |
-| Windows 10/11: installer, USB, DPAPI | Not started |
+| Windows 10/11: installer, USB, DPAPI | Installer tested only on the Windows Server of CI; the rest not started |
 | Spike 002, ADB over USB | Not started |
 | Everything else in this document | Not implemented |

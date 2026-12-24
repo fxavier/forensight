@@ -138,6 +138,45 @@ jobs:
       - name: Aplicação sem instalador
         run: npm run tauri -- build --no-bundle
 
+  # INST-001. A chave e o certificado são feitos aqui e deitados fora: isto prova o processo, e o que
+  # sai não se entrega a ninguém. O WebView2 já existe no runner; a máquina limpa fica para a DF-001.2.
+  instalador:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Rust de rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Perl para o OpenSSL
+        run: echo "OPENSSL_SRC_PERL=C:/Strawberry/perl/bin/perl.exe" >> "$GITHUB_ENV"
+      - run: cargo install cargo-cyclonedx --version 0.5.10 --locked
+      - run: npm ci
+      - name: Chave e certificado descartáveis
+        shell: pwsh
+        run: |
+          $given = @{ Type = 'CodeSigningCert'; Subject = 'CN=ForenSight CI, descartavel'; CertStoreLocation = 'Cert:\CurrentUser\My' }
+          $cert = New-SelfSignedCertificate @given
+          Export-Certificate -Cert $cert -FilePath "$env:RUNNER_TEMP\ci.cer" | Out-Null
+          foreach ($store in 'Root', 'TrustedPublisher') {
+            Import-Certificate "$env:RUNNER_TEMP\ci.cer" -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null
+          }
+          cargo run --release --locked -p components -- nova-chave "$env:RUNNER_TEMP\ci.key"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "FORENSIGHT_CERT_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
+          "FORENSIGHT_COMPONENT_KEY_FILE=$env:RUNNER_TEMP\ci.key" >> $env:GITHUB_ENV
+      - run: node scripts/build-installer.mjs
+      - name: Instalar, adulterar, reparar e desinstalar
+        shell: pwsh
+        run: ./scripts/test-installer.ps1 -Installer (Get-Item target/installer/*-setup.exe).FullName
+
   # Só compila, e só em master ou a pedido: os minutos de macOS são os mais caros.
   macos:
     if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'

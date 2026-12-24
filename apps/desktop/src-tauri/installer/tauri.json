@@ -1,0 +1,22 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "publisher": "ForenSight",
+    "icon": ["icons/icon.ico"],
+    "resources": {
+      "../../../target/installer/files/": ""
+    },
+    "windows": {
+      "digestAlgorithm": "sha256",
+      "allowDowngrades": false,
+      "webviewInstallMode": { "type": "offlineInstaller", "silent": true },
+      "nsis": {
+        "installMode": "perMachine",
+        "languages": ["Portuguese"],
+        "customLanguageFiles": { "Portuguese": "installer/Portuguese.nsh" },
+        "installerHooks": "installer/hooks.nsh"
+      }
+    }
+  }
+}

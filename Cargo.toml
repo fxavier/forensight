@@ -5,6 +5,7 @@ members = [
     "apps/runtime",
     "apps/verify",
     "crates/app-services",
+    "crates/components",
     "crates/domain/*",
     "crates/keys",
     "crates/package-format",

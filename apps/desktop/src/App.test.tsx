@@ -56,6 +56,7 @@ describe("StatusView", () => {
     ["starting", "a arrancar"],
     ["active", "ativo"],
     ["unavailable", "indisponível"],
+    ["altered", "não arrancou. Um ficheiro do programa falta"],
   ] as const)("announces the broker as %s", (broker, text) => {
     expect(view({ broker })).toMatch(
       new RegExp(`role="status"[^>]*>Serviço de evidência: ${text}`),

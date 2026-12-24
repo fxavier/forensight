@@ -27,6 +27,7 @@ forensight/
 │   ├── vault/                    # segmented AEAD, seal journal
 │   ├── keys/                     # key hierarchy, recovery
 │   ├── package-format/           # export package, shared with verify
+│   ├── components/               # signed component manifest: check, and the tool that signs it
 │   ├── providers/
 │   │   ├── provider-api/
 │   │   └── android/
@@ -96,12 +97,13 @@ forensight/
 ## Build and versioning
 
 - `VERSION` is the product version. `rust-toolchain.toml` pins the compiler.
-- Every IPC message carries `protocolVersion`. App and runtime versions are pinned together in a signed component manifest.
+- Every IPC message carries `protocolVersion`. App and runtime versions are pinned together in a signed component manifest (`components.json`), checked against a key built into the app.
 - Parser modules are identified by the SHA-256 of their `.wasm`, recorded in each job.
 - Wasmtime follows its LTS line.
 - Migrations are forward-only; rollback is restore from backup.
 - Locked dependencies: `Cargo.lock`, npm lockfile. `cargo-deny` checks licences and advisories; `cargo-vet` or equivalent for new crates.
-- SBOM and signed binaries from 0.1.
+- SBOM and signed binaries from 0.1. `scripts/build-installer.mjs` makes the Windows installer, from the configuration in `apps/desktop/src-tauri/installer/`; `docs/10-RELEASE.md` says how to publish.
+- Never ship `test-broker` or `forensight-components`.
 
 ## Conventions
 
