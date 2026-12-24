@@ -10,9 +10,10 @@ use std::{
     env, fs,
     io::{self, ErrorKind, Write},
     path::{Path, PathBuf},
-    process::ExitCode,
+    process::{Command, ExitCode},
 };
 
+use forensight_runtime::Vault;
 use platform_keystore::{KeyStore, Secret, Unavailable};
 use zeroize::Zeroizing;
 
@@ -53,6 +54,43 @@ impl KeyStore for FileKeyStore {
     }
 }
 
+/// Se houver um ficheiro `stop-at` ao lado do executável com `<quem> <passo> <pid da aplicação>`,
+/// mata ali um dos processos, ou os dois, sem lhes dar tempo para nada. Só uma vez.
+fn stop_here(step: &'static str) {
+    let Ok(path) = env::current_exe().map(|path| path.with_file_name("stop-at")) else {
+        return;
+    };
+    let Ok(text) = fs::read_to_string(&path) else {
+        return;
+    };
+    let mut words = text.split_whitespace();
+    let (Some(who), Some(at), Some(app)) = (words.next(), words.next(), words.next()) else {
+        return;
+    };
+    if at != step {
+        return;
+    }
+    let _ = fs::remove_file(path);
+    if who != "broker" {
+        kill(app);
+    }
+    if who != "app" {
+        kill(&std::process::id().to_string());
+        // Até o sinal chegar.
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+}
+
+fn kill(pid: &str) {
+    let command = if cfg!(windows) {
+        Command::new("taskkill").args(["/F", "/PID", pid]).status()
+    } else {
+        Command::new("kill").args(["-KILL", pid]).status()
+    };
+    // Vai para o stderr: o stdout é do protocolo.
+    eprintln!("test-broker: killed {pid}: {command:?}");
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
     // A aplicação só dá ao broker o modo: os testes dela copiam o executável para a sua pasta.
@@ -61,7 +99,8 @@ fn main() -> ExitCode {
         .or_else(|| Some(env::current_exe().ok()?.with_file_name("keystore")));
     match (arguments.as_slice(), folder) {
         ([mode, data], Some(folder)) if mode == "broker" => {
-            forensight_runtime::run(FileKeyStore(folder), Path::new(data))
+            let vault = Vault::observed(Path::new(data).join("cases"), stop_here);
+            forensight_runtime::run(FileKeyStore(folder), vault)
         }
         ([mode], _) if mode == "acquire" => forensight_runtime::acquire(),
         _ => {

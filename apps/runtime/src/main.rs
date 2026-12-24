@@ -4,6 +4,7 @@
 
 use std::{env, path::Path, process::ExitCode};
 
+use forensight_runtime::Vault;
 use platform_keystore::NativeKeyStore;
 
 /// Nome dos segredos do produto no keystore do SO. Mudá-lo perde-os.
@@ -13,7 +14,8 @@ fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
     match arguments.as_slice() {
         [mode, folder] if mode == "broker" => {
-            forensight_runtime::run(NativeKeyStore::new(KEYSTORE_SERVICE), Path::new(folder))
+            let vault = Vault::new(Path::new(folder).join("cases"));
+            forensight_runtime::run(NativeKeyStore::new(KEYSTORE_SERVICE), vault)
         }
         [mode] if mode == "acquire" => forensight_runtime::acquire(),
         // Falha sempre: sucesso sem trabalho feito seria um falso positivo.

@@ -79,12 +79,21 @@ pub enum Pending {
 #[derive(Debug, Clone)]
 pub struct Vault {
     cases: PathBuf,
+    /// Recebe o nome de cada passo concluído. Só os testes o usam, para pararem os processos ali.
+    step: fn(&'static str),
 }
 
 impl Vault {
     #[must_use]
     pub const fn new(cases: PathBuf) -> Self {
-        Self { cases }
+        Self::observed(cases, |_| {})
+    }
+
+    /// Com `step` avisado de cada passo, por esta ordem: `JOURNAL`, `STAGING`, `WRITTEN`, `HASHED`,
+    /// `PLACED`, `MOVED`, `VERIFIED`, `COMMITTING` e `COMMITTED`.
+    #[must_use]
+    pub const fn observed(cases: PathBuf, step: fn(&'static str)) -> Self {
+        Self { cases, step }
     }
 
     /// Começa um objeto. Depois disto há sempre rasto dele no journal.
@@ -104,15 +113,26 @@ impl Vault {
         journal.write_all(first.as_bytes())?;
         journal.sync_all()?;
         sync_parent(&paths.journal)?;
+        (self.step)("JOURNAL");
         let staging = File::create_new(&paths.staging)?;
+        let writer = match ObjectWriter::new(staging, vault_key, entry.object_id) {
+            Ok(writer) => writer,
+            Err(error) => {
+                paths.abandon()?;
+                return Err(error);
+            }
+        };
+        (self.step)("STAGING");
         Ok(Staged {
-            writer: ObjectWriter::new(staging, vault_key, entry.object_id)?,
+            writer,
             entry,
             paths,
+            step: self.step,
         })
     }
 
-    /// Objetos de um caso com o journal aberto. O segundo valor conta os registos ilegíveis.
+    /// Objetos de um caso com o journal aberto. O segundo valor conta os registos ilegíveis. Um
+    /// cortado antes do fim da primeira linha não conta: o objeto ainda não tinha começado.
     ///
     /// # Errors
     /// Se a pasta não puder ser lida.
@@ -126,6 +146,10 @@ impl Vault {
         for file in files {
             let file = file?;
             let text = fs::read(file.path())?;
+            if !text.contains(&b'\n') {
+                close(&file.path())?;
+                continue;
+            }
             match read_journal(&text) {
                 // O nome e o conteúdo têm de concordar, ou os caminhos seriam de outro objeto.
                 Some((entry, state))
@@ -195,7 +219,18 @@ impl Vault {
     /// # Errors
     /// Se o disco falhar.
     pub fn commit(&self, case_id: Id, object_id: Id) -> Result<(), VaultError> {
-        close(&journal_path(&self.case(case_id), object_id))
+        (self.step)("COMMITTING");
+        close(&journal_path(&self.case(case_id), object_id))?;
+        (self.step)("COMMITTED");
+        Ok(())
+    }
+
+    /// Bytes que um objeto ocupa, onde quer que esteja. Zero se não existir.
+    #[must_use]
+    pub fn stored_size(&self, entry: &Entry) -> u64 {
+        let paths = self.paths(entry);
+        let found = fs::metadata(paths.object).or_else(|_| fs::metadata(paths.staging));
+        found.map_or(0, |found| found.len())
     }
 
     fn case(&self, case_id: Id) -> PathBuf {
@@ -219,6 +254,13 @@ struct Paths {
 }
 
 impl Paths {
+    /// Apaga o que se escreveu de um objeto que não chegou a estar completo, e o seu journal.
+    fn abandon(&self) -> Result<(), VaultError> {
+        remove(&self.staging)?;
+        sync_parent(&self.staging)?;
+        close(&self.journal)
+    }
+
     fn move_to_objects(&self) -> Result<(), VaultError> {
         create_dir_all(self.object.parent().ok_or(VaultError::Internal)?)?;
         Ok(move_new(&self.staging, &self.object)?)
@@ -240,6 +282,7 @@ pub struct Staged {
     writer: ObjectWriter<File>,
     entry: Entry,
     paths: Paths,
+    step: fn(&'static str),
 }
 
 impl Staged {
@@ -254,24 +297,46 @@ impl Staged {
     ///
     /// # Errors
     /// [`VaultError::Integrity`] se o que está no disco não for o que foi escrito: o objeto fica
-    /// em quarentena. Com outro erro, o journal continua aberto e [`Vault::resume`] prossegue.
+    /// em quarentena. Se o conteúdo não coube no disco, não fica nada. Com outro erro, o journal
+    /// continua aberto e [`Vault::resume`] prossegue.
     pub fn seal(
         self,
         vault_key: &[u8; 32],
         read: &mut dyn FnMut(u64),
     ) -> Result<Digest, VaultError> {
-        let (written, file) = self.writer.finish()?;
-        file.sync_all()?;
-        // No Windows, um ficheiro aberto não muda de pasta.
-        drop(file);
-        record(&self.paths.journal, State::Hashed)?;
-        self.paths.move_to_objects()?;
-        record(&self.paths.journal, State::Moved)?;
-        match verify(&self.paths.object, self.entry.object_id, vault_key, read) {
-            Ok(digest) if digest == written => Ok(digest),
+        let Self {
+            writer,
+            entry,
+            paths,
+            step,
+        } = self;
+        // Fecha o ficheiro: no Windows, um ficheiro aberto não muda de pasta.
+        let finished = writer.finish().and_then(|(written, file)| {
+            file.sync_all()?;
+            Ok(written)
+        });
+        let written = match finished {
+            Ok(written) => written,
+            Err(error) => {
+                paths.abandon()?;
+                return Err(error);
+            }
+        };
+        step("WRITTEN");
+        record(&paths.journal, State::Hashed)?;
+        step("HASHED");
+        paths.move_to_objects()?;
+        step("PLACED");
+        record(&paths.journal, State::Moved)?;
+        step("MOVED");
+        match verify(&paths.object, entry.object_id, vault_key, read) {
+            Ok(digest) if digest == written => {
+                step("VERIFIED");
+                Ok(digest)
+            }
             Err(error) if !is_loss(&error) => Err(error),
             _ => {
-                record(&self.paths.journal, State::Quarantined)?;
+                record(&paths.journal, State::Quarantined)?;
                 Err(VaultError::Integrity)
             }
         }
@@ -284,9 +349,7 @@ impl Staged {
     /// Se o disco falhar.
     pub fn discard(self) -> Result<(), VaultError> {
         drop(self.writer);
-        remove(&self.paths.staging)?;
-        sync_parent(&self.paths.staging)?;
-        close(&self.paths.journal)
+        self.paths.abandon()
     }
 }
 
@@ -334,7 +397,8 @@ fn record(journal: &Path, state: State) -> Result<(), VaultError> {
 
 /// A entrada e o último passo. `None` se a entrada não se ler.
 fn read_journal(text: &[u8]) -> Option<(Entry, State)> {
-    let text = std::str::from_utf8(text).ok()?;
+    // Depois de uma falha de energia, o fim pode ser lixo: uma linha que não se lê não conta.
+    let text = String::from_utf8_lossy(text);
     let (first, steps) = text.split_once('\n')?;
     let entry = serde_json::from_str(first).ok()?;
     // Uma linha cortada é um passo que não chegou a concluir-se: vale o anterior.
@@ -564,7 +628,7 @@ mod tests {
     fn an_unreadable_journal_is_reported_and_kept() {
         let case = fixture();
         case.sealed();
-        fs::write(&case.paths.journal, "{").unwrap();
+        fs::write(&case.paths.journal, "{\n").unwrap();
         let (entries, unreadable) = case.vault.open_entries(case.entry.case_id).unwrap();
         assert_eq!((entries.len(), unreadable), (0, 1));
         assert!(case.paths.journal.exists());
@@ -577,5 +641,25 @@ mod tests {
         fs::write(&case.paths.journal, text).unwrap();
         let (entries, unreadable) = case.vault.open_entries(case.entry.case_id).unwrap();
         assert_eq!((entries.len(), unreadable), (0, 1));
+    }
+
+    #[test]
+    fn a_journal_cut_by_a_power_loss_still_says_where_it_was() {
+        let case = fixture();
+        let digest = case.sealed();
+        let first = fs::read(&case.paths.journal).unwrap();
+        let end = first.iter().position(|byte| *byte == b'\n').unwrap();
+        for tail in [
+            &b"\nSTAGING\nHASHED\n\0\0\0"[..],
+            b"\nSTAGING\nHASHED\nMO\xff\xfe",
+        ] {
+            fs::write(&case.paths.journal, [&first[..end], tail].concat()).unwrap();
+            assert_eq!(case.state(), Some(State::Hashed));
+            assert_eq!(case.resume(), Pending::Ready(digest));
+        }
+        // Nem a primeira linha ficou completa: ainda não havia objeto.
+        fs::write(&case.paths.journal, &first[..9]).unwrap();
+        assert_eq!(case.state(), None);
+        assert!(!case.paths.journal.exists());
     }
 }

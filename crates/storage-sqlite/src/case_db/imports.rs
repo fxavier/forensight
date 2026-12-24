@@ -1,6 +1,6 @@
 //! Importações e evidência de um caso.
 
-use rusqlite::{Transaction, params};
+use rusqlite::{OptionalExtension as _, Transaction, params};
 
 use super::{CaseDb, CustodyEvent};
 use crate::connection::StorageError;
@@ -58,6 +58,33 @@ pub enum ImportChange<'a> {
         session_id: &'a str,
         status: &'a str,
     },
+    /// Uma importação interrompida, já com tudo o que ficou no cofre apurado; ou uma falhada, de
+    /// que afinal havia um objeto selado.
+    Reconciled {
+        session_id: &'a str,
+        status: &'a str,
+    },
+}
+
+/// O que o caso sabe de um objeto que ficou por confirmar no cofre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectRecord {
+    /// Já está registado: só falta dizê-lo ao cofre.
+    Recorded,
+    /// O item ainda não tem resultado.
+    Open,
+    /// O item falhou por causa do disco, e o objeto pode afinal estar completo.
+    StorageFailed,
+    /// O caso não tem este item, ou já lhe deu outro resultado.
+    Unknown,
+}
+
+/// Importações por fechar: as que ficaram a meio, e as falhadas que afinal têm objetos selados.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsettledImport {
+    pub session_id: String,
+    pub status: String,
+    pub acquired: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,7 +184,71 @@ impl CaseDb {
                  WHERE id = ?1 AND status IN ('READY', 'RUNNING', 'CANCELLING')",
                 [session_id, status, event.occurred_at.as_str()],
             )?),
+            ImportChange::Reconciled { session_id, status } => one(transaction.execute(
+                "UPDATE ingest_session SET status = ?2, finished_at = ?3
+                 WHERE id = ?1 AND status IN ('INTERRUPTED', 'FAILED')",
+                [session_id, status, event.occurred_at.as_str()],
+            )?),
         })
+    }
+
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn object_record(
+        &self,
+        session_id: &str,
+        plan_item_id: &str,
+        object_id: &str,
+    ) -> Result<ObjectRecord, StorageError> {
+        let found = self
+            .connection
+            .query_row(
+                "SELECT e.id, outcome, reason_code
+                 FROM plan_item JOIN plan ON plan.id = plan_id
+                 LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id
+                 WHERE plan_item.id = ?1 AND plan.session_id = ?2",
+                [plan_item_id, session_id],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        Ok(match found {
+            Some((Some(id), ..)) if id == object_id => ObjectRecord::Recorded,
+            Some((None, outcome, _)) if outcome == "NOT_ATTEMPTED" => ObjectRecord::Open,
+            Some((None, _, Some(reason)))
+                if matches!(&*reason, "STORAGE_FULL" | "STORAGE_UNAVAILABLE") =>
+            {
+                ObjectRecord::StorageFailed
+            }
+            _ => ObjectRecord::Unknown,
+        })
+    }
+
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn unsettled_imports(&self) -> Result<Vec<UnsettledImport>, StorageError> {
+        let mut found = self.connection.prepare(
+            "SELECT * FROM (
+               SELECT s.id, s.status, s.created_at,
+                      (SELECT COUNT(*) FROM plan_item JOIN plan ON plan.id = plan_id
+                       WHERE plan.session_id = s.id AND outcome = 'ACQUIRED') AS acquired
+               FROM ingest_session AS s
+               WHERE status IN ('READY', 'RUNNING', 'CANCELLING', 'INTERRUPTED', 'FAILED'))
+             WHERE status <> 'FAILED' OR acquired > 0 ORDER BY created_at, id",
+        )?;
+        let found = found.query_map([], |row| {
+            Ok(UnsettledImport {
+                session_id: row.get(0)?,
+                status: row.get(1)?,
+                acquired: row.get(3)?,
+            })
+        })?;
+        Ok(found.collect::<Result<_, _>>()?)
     }
 
     /// # Errors
@@ -332,7 +423,8 @@ fn finish_item(
 ) -> Result<(), StorageError> {
     one(transaction.execute(
         "UPDATE plan_item SET outcome = ?2, reason_code = ?3
-         WHERE id = ?1 AND outcome = 'NOT_ATTEMPTED'",
+         WHERE id = ?1 AND (outcome = 'NOT_ATTEMPTED'
+           OR reason_code IN ('STORAGE_FULL', 'STORAGE_UNAVAILABLE'))",
         params![id, outcome, reason_code],
     )?)
 }
@@ -582,6 +674,69 @@ mod tests {
                 .unwrap()
         };
         assert_eq!((group("o1").as_deref(), group("o2")), (Some("g"), None));
+    }
+
+    #[test]
+    fn an_interrupted_import_is_settled_by_what_the_vault_kept() {
+        let (_folder, mut db) = database();
+        db.change_import(&import(&items()), &event("2")).unwrap();
+        db.change_import(&STARTED, &event("3")).unwrap();
+        let record = |db: &CaseDb, item: &str, object: &str| db.object_record("s", item, object);
+        assert_eq!(record(&db, "i1", "o1"), Ok(ObjectRecord::Open));
+        assert_eq!(record(&db, "i9", "o1"), Ok(ObjectRecord::Unknown));
+        assert_eq!(
+            db.object_record("outra", "i1", "o1"),
+            Ok(ObjectRecord::Unknown)
+        );
+        let failed = |reason_code| ImportChange::ItemFailed {
+            plan_item_id: "i1",
+            outcome: "FAILED",
+            reason_code,
+            quarantined: None,
+        };
+        let full = failed("STORAGE_FULL");
+        db.change_import(&full, &event("4")).unwrap();
+        assert_eq!(record(&db, "i1", "o1"), Ok(ObjectRecord::StorageFailed));
+
+        let settle = |status| ImportChange::Reconciled {
+            session_id: "s",
+            status,
+        };
+        // Primeiro tem de se saber que parou.
+        assert!(db.change_import(&settle("FAILED"), &event("5")).is_err());
+        let interrupted = ImportChange::Finished {
+            session_id: "s",
+            status: "INTERRUPTED",
+        };
+        db.change_import(&interrupted, &event("5")).unwrap();
+        db.change_import(&settle("FAILED"), &event("6")).unwrap();
+        assert_eq!(db.unsettled_imports(), Ok(vec![]));
+
+        // Afinal o objeto estava inteiro.
+        let sealed = ImportChange::Sealed(evidence("i1", true));
+        db.change_import(&sealed, &event("7")).unwrap();
+        assert_eq!(record(&db, "i1", "o1"), Ok(ObjectRecord::Recorded));
+        assert_eq!(record(&db, "i1", "o2"), Ok(ObjectRecord::Unknown));
+        let expected = UnsettledImport {
+            session_id: "s".to_owned(),
+            status: "FAILED".to_owned(),
+            acquired: 1,
+        };
+        assert_eq!(db.unsettled_imports(), Ok(vec![expected]));
+        db.change_import(&settle("PARTIAL"), &event("8")).unwrap();
+        assert_eq!(db.unsettled_imports(), Ok(vec![]));
+        assert!(db.change_import(&settle("FAILED"), &event("9")).is_err());
+
+        // Outro motivo é definitivo.
+        let changed = ImportChange::ItemFailed {
+            plan_item_id: "i2",
+            outcome: "FAILED",
+            reason_code: "SOURCE_CHANGED",
+            quarantined: None,
+        };
+        db.change_import(&changed, &event("9")).unwrap();
+        assert_eq!(record(&db, "i2", "o2"), Ok(ObjectRecord::Unknown));
+        assert!(db.change_import(&full, &event("9")).is_err());
     }
 
     #[test]

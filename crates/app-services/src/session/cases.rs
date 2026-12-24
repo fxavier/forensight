@@ -210,10 +210,23 @@ impl Core {
     pub(super) fn case(&self, work: &mut Work, case_id: &str) -> Result<CaseView, CommandError> {
         let db = self.db(&mut work.db)?;
         let case = self.open_case(db, case_id)?;
-        let info = case.info;
+        let OpenCase {
+            info,
+            members,
+            file,
+            copy,
+        } = case;
         let users = db.users()?;
         let copies = db.case_users(case_id)?;
-        let members = case.members.iter().map(|id| {
+        let user_id = self.session()?.user_id;
+        let opened_by = users.iter().find(|user| user.id == user_id);
+        let opened_by = opened_by.ok_or(CommandErrorCode::AccountChanged)?;
+        // Falhar aqui não impede de ver o caso, mas diz-se.
+        let unresolved = self
+            .recover_imports(work, case_id, file, &copy, opened_by)
+            .inspect_err(|error| report("vault not reconciled", error))
+            .ok();
+        let members = members.iter().map(|id| {
             // As contas nunca são apagadas: um membro desconhecido não se esconde.
             let user = users.iter().find(|user| user.id == *id);
             user.map(|user| CaseMember {
@@ -234,6 +247,7 @@ impl Core {
             process_number: info.details.process_number,
             created_at: info.created_at,
             members: members.collect::<Result<_, _>>()?,
+            unresolved,
         })
     }
 

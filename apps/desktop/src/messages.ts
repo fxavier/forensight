@@ -164,6 +164,7 @@ const custodyActions = new Map([
   ["IMPORT_ITEM_FAILED", "Ficheiro não importado"],
   ["IMPORT_FINISHED", "Importação terminada"],
   ["IMPORT_INTERRUPTED", "Importação interrompida"],
+  ["IMPORT_RECONCILED", "Apurado o que ficou da importação interrompida"],
 ]);
 
 /** Porque um ficheiro não foi importado (`ReasonCode`, em `crates/protocol`). */
@@ -181,6 +182,7 @@ const importReasons = new Map([
     "o nome tem caracteres que não se conseguem guardar tal como estão",
   ],
   ["CANCELLED", "a importação foi cancelada a meio deste ficheiro"],
+  ["INTERRUPTED", "a aplicação ou o computador pararam a meio deste ficheiro"],
   ["STORAGE_FULL", "o disco está cheio"],
   ["STORAGE_UNAVAILABLE", "não foi possível escrever no disco"],
   [
@@ -421,6 +423,14 @@ export const messages = {
       CANCELLED: "Cancelada",
       INTERRUPTED: "Interrompida antes de acabar",
     } satisfies Record<ImportStatus, string>,
+    statusOf: (item: ImportView): string =>
+      item.status === "PARTIAL" && item.acquired === item.total
+        ? "Parcial: foi interrompida, mas todos os ficheiros ficaram selados"
+        : messages.evidence.statuses[item.status],
+    unresolved: (count: number | null) =>
+      count === null
+        ? "Não se conseguiu ver se ficou alguma coisa por apurar no cofre deste caso. Volte a abri-lo daqui a pouco."
+        : `${number.format(count)} ${count === 1 ? "objeto do cofre está" : "objetos do cofre estão"} por apurar neste caso, e não ${count === 1 ? "conta" : "contam"} como evidência. Nada foi apagado. Reinicie a aplicação e volte a abrir o caso; se o aviso continuar, peça apoio antes de repetir a importação.`,
     status: "Estado",
     counts: (item: ImportView) =>
       [

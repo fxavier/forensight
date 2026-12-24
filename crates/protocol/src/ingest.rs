@@ -24,6 +24,12 @@ pub const INGEST_CANCEL: &str = "ingest.cancel";
 /// A aplicação já registou o resultado de um objeto na `case.db`.
 pub const OBJECT_COMMIT: &str = "object.commit";
 
+/// O que ficou por confirmar no cofre de um caso, depois de uma interrupção.
+pub const JOURNAL_PENDING: &str = "journal.pending";
+/// Acaba e confirma objetos completos que ficaram por registar. Responde logo; cada resultado chega
+/// como numa importação, e `ingest.finished` leva o identificador deste pedido.
+pub const JOURNAL_RESUME: &str = "journal.resume";
+
 /// Evento: um objeto está no cofre, relido e com o hash confirmado.
 pub const INGEST_OBJECT_READY: &str = "ingest.object_ready";
 /// Evento: um item acabou sem dar um objeto selado.
@@ -118,6 +124,44 @@ pub struct CommitObjectRequest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PendingRequest {
+    pub case_id: Id,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingObjects {
+    pub objects: Vec<PendingObject>,
+    /// Há mais: pedem-se depois de tratar destes.
+    pub more: bool,
+    /// Registos do cofre que não se conseguem ler.
+    pub unreadable: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingObject {
+    pub session_id: Id,
+    pub plan_item_id: Id,
+    pub object_id: Id,
+    /// `false` se a escrita não chegou ao fim: não há nada a aproveitar.
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ResumeRequest {
+    /// Volta em `ingest.finished`, no lugar da sessão.
+    pub resume_id: Id,
+    pub case_id: Id,
+    pub case_key_version: u32,
+    /// Cópia do utilizador da sessão.
+    pub wrapped_key: String,
+    pub object_ids: Vec<Id>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ObjectReady {
     pub session_id: Id,
@@ -168,6 +212,8 @@ pub enum ReasonCode {
     InvalidPath,
     /// O operador cancelou a meio deste ficheiro.
     Cancelled,
+    /// A aplicação, o broker ou a máquina pararam a meio deste ficheiro.
+    Interrupted,
     StorageFull,
     StorageUnavailable,
     /// O que ficou no disco não é o que foi escrito.
@@ -188,6 +234,7 @@ impl ReasonCode {
             Self::PermissionDenied => "PERMISSION_DENIED",
             Self::InvalidPath => "INVALID_PATH",
             Self::Cancelled => "CANCELLED",
+            Self::Interrupted => "INTERRUPTED",
             Self::StorageFull => "STORAGE_FULL",
             Self::StorageUnavailable => "STORAGE_UNAVAILABLE",
             Self::IntegrityCheckFailed => "INTEGRITY_CHECK_FAILED",
@@ -279,6 +326,7 @@ mod tests {
             R::PermissionDenied,
             R::InvalidPath,
             R::Cancelled,
+            R::Interrupted,
             R::StorageFull,
             R::StorageUnavailable,
             R::IntegrityCheckFailed,

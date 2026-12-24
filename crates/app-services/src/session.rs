@@ -1,7 +1,7 @@
 //! Conta, sessão e auditoria: tudo o que os comandos fazem.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs::{self, File},
     hash::{BuildHasher, RandomState},
     io::{self, Write},
@@ -85,6 +85,8 @@ mod action {
     pub const IMPORT_ITEM_FAILED: &str = "IMPORT_ITEM_FAILED";
     pub const IMPORT_FINISHED: &str = "IMPORT_FINISHED";
     pub const IMPORT_INTERRUPTED: &str = "IMPORT_INTERRUPTED";
+    /// Já se apurou o que ficou no cofre de uma importação interrompida.
+    pub const IMPORT_RECONCILED: &str = "IMPORT_RECONCILED";
 }
 
 mod cases;
@@ -190,6 +192,8 @@ struct Work {
     selection: Option<imports::Selection>,
     draft: Option<imports::Draft>,
     running: Option<imports::Running>,
+    /// Objetos que já se tentou apurar desde que o broker arrancou.
+    attempted: HashSet<Id>,
 }
 
 pub(crate) struct Core {
@@ -226,6 +230,7 @@ impl Core {
                 selection: None,
                 draft: None,
                 running: None,
+                attempted: HashSet::new(),
             }),
             view: Mutex::new(View {
                 storage: StorageState::Starting,

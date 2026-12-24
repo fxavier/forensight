@@ -40,6 +40,7 @@ let moreItems: ImportView["items"] = [];
 let importing: number | null = null;
 let imports: ImportView[] = [];
 let chosen = true;
+let unresolved: number | null = 0;
 let root: Root;
 
 const status = (): AppStatus => ({
@@ -113,6 +114,7 @@ beforeEach(async () => {
   importing = null;
   rejected = [];
   moreItems = [];
+  unresolved = 0;
   imports = [];
   chosen = true;
   custody = {
@@ -189,6 +191,7 @@ beforeEach(async () => {
         processNumber: null,
         createdAt: "2026-12-23T09:30:00Z",
         members,
+        unresolved,
       });
     }
     if (command === "list_custody") return Promise.resolve(custody);
@@ -936,6 +939,31 @@ it("shows the end of an import that ended while the case was being opened", asyn
   // Uma vez só, e não a cada desenho.
   await wait(6000);
   expect(reads()).toBe(2);
+});
+
+it("says what an interruption left, and what could not be settled", async () => {
+  const [item] = imported("PARTIAL").items;
+  if (!item) throw new Error("no file");
+  imports = [
+    { ...imported("PARTIAL"), total: 1, acquired: 1, failed: 0 },
+    {
+      ...imported("FAILED"),
+      sessionId: "i2",
+      items: [{ ...item, outcome: "FAILED", reasonCode: "INTERRUPTED", evidence: null }],
+    },
+  ];
+  unresolved = 2;
+  await openCase("REVIEWER");
+  const seen = () => document.body.textContent;
+  expect(seen()).toContain("foi interrompida, mas todos os ficheiros ficaram selados");
+  expect(seen()).toContain("pararam a meio deste ficheiro");
+  expect(seen()).toContain("2 objetos do cofre estão por apurar");
+  unresolved = null;
+  await press("Abrir");
+  expect(seen()).toContain("Não se conseguiu ver se ficou alguma coisa por apurar");
+  unresolved = 0;
+  await press("Abrir");
+  expect(seen()).not.toContain("por apurar");
 });
 
 it("reads long lists in pages, without losing what is on the screen", async () => {

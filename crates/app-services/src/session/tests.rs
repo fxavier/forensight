@@ -5,8 +5,9 @@ use protocol::{
     CheckPasswordRequest, CheckRecoveryKeyRequest, CommitObjectRequest, CreateCaseKeyRequest,
     CreateCaseKeyResponse, CreateKeyRequest, CreateRecoveryKeyResponse, ErrorCode,
     GrantCaseRequest, GrantCaseResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START,
-    IssuePasswordRequest, IssuePasswordResponse, OBJECT_COMMIT, OpenCaseRequest, OpenCaseResponse,
-    Payload, PlanPartRequest, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, STORAGE_UNLOCK,
+    IssuePasswordRequest, IssuePasswordResponse, JOURNAL_PENDING, JOURNAL_RESUME, OBJECT_COMMIT,
+    OpenCaseRequest, OpenCaseResponse, Payload, PendingObject, PendingObjects, PendingRequest,
+    PlanPartRequest, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, ResumeRequest, STORAGE_UNLOCK,
     StartIngestRequest, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
     USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK,
     VaultUnlockRequest, from_payload, to_payload,
@@ -57,6 +58,9 @@ struct FakeBroker {
     ingests: Vec<(StartIngestRequest, String)>,
     cancelled: Vec<Id>,
     committed: Vec<Id>,
+    /// O journal do cofre.
+    pending: Vec<PendingObject>,
+    resumed: Vec<ResumeRequest>,
     /// Falha de todos os pedidos deste tipo.
     failure: Option<(&'static str, RequestError)>,
     /// Corre durante cada pedido, com o broker ocupado.
@@ -264,6 +268,21 @@ impl Channel for Mutex<FakeBroker> {
             OBJECT_COMMIT => {
                 let request: CommitObjectRequest = from_payload(payload).unwrap();
                 fake.committed.push(request.object_id);
+                fake.pending
+                    .retain(|object| object.object_id != request.object_id);
+                Ok(Payload::new())
+            }
+            JOURNAL_PENDING => {
+                let _: PendingRequest = from_payload(payload).unwrap();
+                let pending = PendingObjects {
+                    more: fake.pending.len() > 3,
+                    objects: fake.pending.iter().take(3).cloned().collect(),
+                    unreadable: 0,
+                };
+                Ok(to_payload(&pending).unwrap())
+            }
+            JOURNAL_RESUME => {
+                fake.resumed.push(from_payload(payload).unwrap());
                 Ok(Payload::new())
             }
             VAULT_LOCK => {
