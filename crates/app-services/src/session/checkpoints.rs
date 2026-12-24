@@ -162,9 +162,8 @@ impl Core {
         if !checkpoint.is_authentic() {
             return Err(CommandErrorCode::CaseUnreadable.into());
         }
-        let content = serde_json::to_string_pretty(&checkpoint);
-        let content = content.map_err(|_| CommandErrorCode::InternalError)?;
-        Ok((name, content + "\n"))
+        let content = checkpoint.to_file();
+        Ok((name, content.map_err(|_| CommandErrorCode::InternalError)?))
     }
 
     /// Compara a custódia com um checkpoint que se tinha guardado.

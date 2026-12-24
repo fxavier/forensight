@@ -1,0 +1,530 @@
+//! EXPORT-002: um pacote válido é aceite, e nenhuma variante o é.
+
+use std::{
+    io::{Cursor, Write as _},
+    process::{Command, Stdio},
+};
+
+use domain_custody::{Chain, Checkpoint, GENESIS};
+use forensight_verify::{Options, Refusal, Verified, verify};
+use package_format::{
+    CHECKPOINT, CUSTODY, Counts, ExcludedImport, Exclusion, ImportMethod, Limitation, MANIFEST,
+    Manifest, ManifestVersion, PackageWriter, PackagedFile, README, README_TEXT, REPORT, Report,
+    ReportAnchoring, ReportCase, ReportCustody, ReportEvent, ReportImport, ReportItem,
+    ReportObject, ReportVersion, Software, object_name,
+};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+
+const CASE: &str = "0194f2c0-7a8a-7b00-a000-000000000001";
+const OBJECTS: [(&str, &[u8]); 2] = [
+    ("0194f2c0-7a8a-4b00-a000-0000000000a1", b"conte\xc3\xbado"),
+    ("0194f2c0-7a8a-4b00-a000-0000000000a2", b""),
+];
+const SEED: [u8; 32] = [7; 32];
+
+type Files = Vec<(String, Vec<u8>)>;
+
+fn sha256(content: &[u8]) -> String {
+    let digest = Sha256::digest(content);
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn text(value: &str) -> String {
+    value.to_owned()
+}
+
+/// Junta um evento à cadeia. Com `withheld`, o hash é o do detalhe que não se mostra.
+fn add(events: &mut Vec<ReportEvent>, action: &str, detail: Value, withheld: bool) {
+    let last = events.last();
+    let (seq, prev_hash) = last.map_or((1, text(GENESIS)), |last| {
+        (last.seq + 1, last.event_hash.clone())
+    });
+    let mut payload = json!({"id": seq.to_string(), "action": action, "detail": detail});
+    let event_hash = Chain::custody(CASE)
+        .hash(seq, &payload, &prev_hash)
+        .unwrap();
+    if withheld {
+        payload.as_object_mut().unwrap().remove("detail");
+    }
+    events.push(ReportEvent {
+        event_hash,
+        payload,
+        prev_hash,
+        seq,
+        withheld,
+    });
+}
+
+fn report(events: Vec<ReportEvent>) -> Report {
+    let item = |(id, content): (&str, &[u8])| ReportItem {
+        group_id: None,
+        modified_at_ms: None,
+        object: Some(ReportObject {
+            acquired_at: text("2026-12-24T09:00:00Z"),
+            hash_origin: text("HOST_ONLY"),
+            incidents: vec![],
+            object_id: text(id),
+            sha256: Some(sha256(content)),
+            size_bytes: Some(content.len() as u64),
+            state: text("SEALED"),
+        }),
+        outcome: text("ACQUIRED"),
+        path: text("/x"),
+        plan_item_id: text(id),
+        reason_code: None,
+        size_bytes: 1,
+    };
+    Report {
+        anchoring: ReportAnchoring {
+            last_anchor: None,
+            signed: text("CONSISTENT"),
+            unanchored: 1,
+            unanchored_since: None,
+        },
+        case: ReportCase {
+            classification: text("a"),
+            created_at: text("b"),
+            id: text(CASE),
+            number: text("FS-2026-0001"),
+            process_number: None,
+            reference: text("Praia\u{1b}[2J"),
+            status: text("OPEN"),
+            title: text("c"),
+        },
+        custody: ReportCustody {
+            broken: None,
+            events,
+        },
+        excluded: vec![ExcludedImport {
+            created_at: text("a"),
+            reason: Exclusion::NotSelected,
+            session_id: text("s2"),
+            source_description: text("b"),
+            total: 1,
+            voided: None,
+        }],
+        imports: vec![ReportImport {
+            authorization_reference: None,
+            clearance: text("CONFIRMED"),
+            counts: Counts {
+                acquired: 2,
+                failed: 0,
+                total: 2,
+            },
+            created_at: text("a"),
+            finished_at: None,
+            items: OBJECTS.map(item).into(),
+            method: ImportMethod {
+                provider_id: text("a"),
+                provider_version: text("b"),
+                source_type: text("IMPORT"),
+            },
+            operator: text("a"),
+            plan_hash: text("b"),
+            purpose: None,
+            session_id: text("s1"),
+            source_description: text("c"),
+            status: text("COMPLETED"),
+        }],
+        limitations: vec![Limitation {
+            code: text("a"),
+            text: text("b"),
+        }],
+        report_version: ReportVersion::V1,
+        software: Software {
+            product: text("ForenSight"),
+            version: text("0.1.0"),
+        },
+        verifications: vec![],
+    }
+}
+
+fn manifest(files: &Files) -> String {
+    let listed = files.iter().map(|(name, content)| PackagedFile {
+        name: name.clone(),
+        sha256: sha256(content),
+        size_bytes: content.len() as u64,
+    });
+    let manifest = Manifest {
+        case_id: text(CASE),
+        files: listed.collect(),
+        manifest_version: ManifestVersion::V1,
+    };
+    manifest.to_json().unwrap()
+}
+
+/// Como o produto o faz: o manifesto entra na custódia, e o ponto de controlo assina-a.
+fn package(change: impl FnOnce(&mut Report, &mut Files)) -> Files {
+    let mut events = Vec::new();
+    add(&mut events, "CASE_CREATED", json!({"a": 1}), false);
+    for (id, content) in OBJECTS {
+        let detail = json!({"objectId": id, "sha256": sha256(content), "sizeBytes": content.len()});
+        add(&mut events, "EVIDENCE_SEALED", detail, false);
+    }
+    let detail = json!({"sessionId": "s2", "sha256": "segredo"});
+    add(&mut events, "EVIDENCE_SEALED", detail, true);
+
+    let mut report = report(events);
+    let mut rest: Files = OBJECTS
+        .iter()
+        .map(|(id, content)| (object_name(id).unwrap(), content.to_vec()))
+        .collect();
+    change(&mut report, &mut rest);
+    let mut events = report.custody.events.clone();
+    let mut listed = vec![
+        (text(REPORT), report.to_json().unwrap().into_bytes()),
+        (text(README), README_TEXT.into()),
+    ];
+    listed.append(&mut rest);
+    let manifest = manifest(&listed);
+    let detail = json!({"manifestSha256": sha256(manifest.as_bytes())});
+    add(&mut events, "PACKAGE_EXPORT_STARTED", detail, false);
+    signed(&SEED, events, manifest, listed)
+}
+
+fn signed(seed: &[u8; 32], events: Vec<ReportEvent>, manifest: String, listed: Files) -> Files {
+    let last = events.last().unwrap();
+    let checkpoint = Checkpoint::sign(seed, CASE, last.seq, &last.event_hash);
+    let lines = events
+        .iter()
+        .map(|event| serde_json::to_string(event).unwrap() + "\n");
+    let mut files = vec![
+        (text(MANIFEST), manifest.into_bytes()),
+        (text(CHECKPOINT), checkpoint.to_file().unwrap().into_bytes()),
+        (text(CUSTODY), lines.collect::<String>().into_bytes()),
+    ];
+    files.extend(listed);
+    files
+}
+
+fn write(mut writer: PackageWriter<Cursor<Vec<u8>>>, files: &Files) -> Vec<u8> {
+    for (name, content) in files {
+        writer.start(name, content.len() as u64).unwrap();
+        writer.write(content).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+fn clear(files: &Files) -> Vec<u8> {
+    write(PackageWriter::clear(Cursor::default()), files)
+}
+
+fn check(bytes: &[u8]) -> Result<Verified, Refusal> {
+    verify(bytes, &Options::default())
+}
+
+/// Porque este pacote, com os CRC certos, é rejeitado.
+fn refusal(files: &Files) -> Refusal {
+    check(&clear(files)).unwrap_err()
+}
+
+fn content<'a>(files: &'a mut Files, name: &str) -> &'a mut Vec<u8> {
+    let found = files.iter_mut().find(|(found, _)| found == name);
+    &mut found.unwrap().1
+}
+
+#[test]
+fn a_valid_package_is_accepted_and_described() {
+    let files = package(|_, _| {});
+    let found = check(&clear(&files)).unwrap();
+    let checkpoint: Checkpoint = serde_json::from_slice(&files[1].1).unwrap();
+    let expected = Verified {
+        case_number: text("FS-2026-0001"),
+        reference: text("Praia\u{1b}[2J"),
+        product_version: text("0.1.0"),
+        objects: 2,
+        object_bytes: 9,
+        events: 5,
+        withheld: 1,
+        excluded: 1,
+        sealed: false,
+        public_key: checkpoint.public_key.clone(),
+        checkpoint: None,
+    };
+    assert_eq!(found, expected);
+
+    let (writer, code) = PackageWriter::sealed(Cursor::default()).unwrap();
+    let sealed = write(writer, &files);
+    assert!(matches!(check(&sealed), Err(Refusal::CodeNeeded)));
+    let open = |code| {
+        let code = Some(code);
+        verify(
+            &*sealed,
+            &Options {
+                code,
+                ..Options::default()
+            },
+        )
+    };
+    assert!(matches!(open("0000"), Err(Refusal::NotOpened)));
+    let found = open(&code).unwrap();
+    assert_eq!(
+        found,
+        Verified {
+            sealed: true,
+            ..expected
+        }
+    );
+}
+
+/// Todos os bytes contam: não há nenhum que se possa mudar.
+#[test]
+fn no_byte_of_a_package_can_change() {
+    let good = clear(&package(|_, _| {}));
+    for at in 0..good.len() {
+        let mut changed = good.clone();
+        changed[at] ^= 1 << (at % 8);
+        assert!(check(&changed).is_err(), "byte {at}");
+        assert!(check(&good[..at]).is_err(), "cut at {at}");
+    }
+    assert!(check(&[&*good, b"\0"].concat()).is_err());
+    assert!(check(&[b"\0", &*good].concat()).is_err());
+}
+
+/// O mesmo, por quem saiba voltar a fazer o ZIP.
+#[test]
+fn no_byte_of_a_file_can_change_even_with_the_container_rebuilt() {
+    let good = package(|_, _| {});
+    for file in 0..good.len() {
+        for at in 0..good[file].1.len() {
+            let mut files = good.clone();
+            files[file].1[at] ^= 1;
+            assert!(check(&clear(&files)).is_err(), "{} {at}", good[file].0);
+        }
+        // Espaços que não mudam o JSON, e ficheiros a menos, a mais ou trocados.
+        let mut files = good.clone();
+        files[file].1.push(b' ');
+        assert!(check(&clear(&files)).is_err(), "{}", good[file].0);
+        let mut files = good.clone();
+        files.remove(file);
+        assert!(check(&clear(&files)).is_err(), "{}", good[file].0);
+        let mut files = good.clone();
+        files.insert(file, good[file].clone());
+        assert!(check(&clear(&files)).is_err(), "{}", good[file].0);
+        let mut files = good.clone();
+        files.swap(file, (file + 1) % good.len());
+        assert!(check(&clear(&files)).is_err(), "{}", good[file].0);
+    }
+}
+
+/// Quem mude tudo o que depende do que mudou, mas não possa assinar, é apanhado onde acaba.
+#[test]
+fn each_link_from_the_signature_to_the_content_is_checked() {
+    let object = object_name(OBJECTS[0].0).unwrap();
+    let good = package(|_, _| {});
+
+    let mut files = good.clone();
+    content(&mut files, &object)[0] ^= 1;
+    assert!(matches!(refusal(&files), Refusal::Content(name) if name == object));
+    // Com o manifesto acertado.
+    let listed = files.split_off(3);
+    files[0].1 = manifest(&listed).into_bytes();
+    files.extend(listed);
+    assert!(matches!(refusal(&files), Refusal::Manifest));
+
+    let mut files = good.clone();
+    let checkpoint = String::from_utf8(files[1].1.clone()).unwrap();
+    files[1].1 = checkpoint.replace("\"seq\": 5", "\"seq\": 4").into_bytes();
+    assert!(matches!(refusal(&files), Refusal::Signature));
+
+    let mut files = good.clone();
+    let custody = String::from_utf8(files[2].1.clone()).unwrap();
+    files[2].1 = custody.replace("CASE_CREATED", "CASE_CLOSED").into_bytes();
+    assert!(matches!(refusal(&files), Refusal::Custody(1)));
+    // Um evento sem detalhe não se recalcula, mas o relatório também o tem.
+    let withheld = custody.rfind("EVIDENCE_SEALED").unwrap();
+    files[2].1 = custody.clone().into_bytes();
+    files[2].1[withheld] = b'X';
+    assert!(matches!(refusal(&files), Refusal::ReportCustody));
+    // Sem o último evento.
+    let end = custody.trim_end().rfind('\n').unwrap();
+    files[2].1 = custody[..=end].as_bytes().to_vec();
+    assert!(matches!(refusal(&files), Refusal::NotCovered));
+
+    // Assinado por quem o fez, mas a dizer coisas que não batem certo.
+    let files = package(|_, rest| rest[0].1 = b"outro".to_vec());
+    assert!(matches!(refusal(&files), Refusal::Object(name) if name == object));
+    let files = package(|_, rest| rest[0].0 = text("../fora"));
+    assert!(matches!(refusal(&files), Refusal::Object(name) if name == "../fora"));
+    let files = package(|report, _| {
+        report.imports.clear();
+    });
+    assert!(matches!(refusal(&files), Refusal::Object(_)));
+    let files = package(|report, _| report.case.id = text("outro"));
+    assert!(matches!(refusal(&files), Refusal::AnotherCase));
+}
+
+/// Quem refaz tudo com a sua própria chave só é apanhado com o que veio por outra via.
+#[test]
+fn a_checkpoint_from_elsewhere_tells_a_forged_history() {
+    let good = package(|_, _| {});
+    let custody = String::from_utf8(good[2].1.clone()).unwrap();
+    let events: Vec<ReportEvent> = custody
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let kept = Checkpoint::sign(&SEED, CASE, 2, &events[1].event_hash);
+    let with = |files: &Files, given: &Checkpoint| {
+        let options = Options {
+            checkpoint: Some(given),
+            ..Options::default()
+        };
+        verify(&*clear(files), &options)
+    };
+    assert_eq!(with(&good, &kept).unwrap().checkpoint, Some((2, true)));
+
+    let manifest = String::from_utf8(good[0].1.clone()).unwrap();
+    let other_key = signed(&[8; 32], events, manifest, good[3..].to_vec());
+    assert!(check(&clear(&other_key)).is_ok());
+    assert_eq!(
+        with(&other_key, &kept).unwrap().checkpoint,
+        Some((2, false))
+    );
+
+    let other = |seq, case: &str, hash: &str| Checkpoint::sign(&SEED, case, seq, hash);
+    let mut unsigned = kept.clone();
+    unsigned.seq = 1;
+    for given in [
+        other(2, CASE, GENESIS),
+        other(3, CASE, &kept.event_hash),
+        other(9, CASE, &kept.event_hash),
+        other(2, "outro", &kept.event_hash),
+        unsigned,
+    ] {
+        assert!(matches!(with(&good, &given), Err(Refusal::Checkpoint)));
+    }
+}
+
+/// Alterações ao acaso, sempre as mesmas: nunca aceita nem rebenta. `FUZZ_PACKAGES` faz mais.
+#[test]
+fn random_damage_is_never_accepted() {
+    let rounds = std::env::var("FUZZ_PACKAGES");
+    let rounds: u32 = rounds.map_or(3000, |count| count.parse().unwrap());
+    let good = package(|_, _| {});
+    let zip = clear(&good);
+    let (writer, code) = PackageWriter::sealed(Cursor::default()).unwrap();
+    let sealed = write(writer, &good);
+    let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut random = |limit: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % limit as u64) as usize
+    };
+    let mut damage = |bytes: &mut Vec<u8>| {
+        for _ in 0..=random(3) {
+            let at = random(bytes.len().max(1)).min(bytes.len());
+            let end = (at + random(64)).min(bytes.len());
+            match random(5) {
+                0 if at < bytes.len() => bytes[at] = random(256) as u8,
+                1 => drop(bytes.drain(at..end)),
+                2 => {
+                    let piece = bytes[at..end].to_vec();
+                    let to = random(bytes.len() + 1);
+                    bytes.splice(to..to, piece);
+                }
+                3 => bytes[at..end].fill([0, 0xff][random(2)]),
+                _ => bytes.truncate(at.max(1)),
+            }
+        }
+    };
+    for round in 0..rounds {
+        let mut changed = zip.clone();
+        damage(&mut changed);
+        assert!(changed == zip || check(&changed).is_err(), "zip {round}");
+
+        let mut changed = sealed.clone();
+        damage(&mut changed);
+        let options = Options {
+            code: Some(&code),
+            ..Options::default()
+        };
+        let found = verify(&*changed, &options);
+        assert!(changed == sealed || found.is_err(), "sealed {round}");
+
+        let mut files = good.clone();
+        let file = round as usize % files.len();
+        damage(&mut files[file].1);
+        assert!(
+            files == good || check(&clear(&files)).is_err(),
+            "file {round}"
+        );
+    }
+}
+
+#[test]
+fn the_program_explains_itself_in_portuguese() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name);
+    let files = package(|_, _| {});
+    std::fs::write(path("bom.zip"), clear(&files)).unwrap();
+    let mut bad = files.clone();
+    let object = object_name(OBJECTS[0].0).unwrap();
+    content(&mut bad, &object)[0] ^= 1;
+    std::fs::write(path("mau.zip"), clear(&bad)).unwrap();
+    let (writer, code) = PackageWriter::sealed(Cursor::default()).unwrap();
+    std::fs::write(path("cifrado.fsp"), write(writer, &files)).unwrap();
+    std::fs::write(path("checkpoint.json"), &files[1].1).unwrap();
+
+    let run = |arguments: &[&str], input: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_forensight-verify"))
+            .args(arguments)
+            .current_dir(folder.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Se não ler nada, o canal pode já estar fechado.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        let output = child.wait_with_output().unwrap();
+        let text = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        (output.status.code(), text)
+    };
+    let (status, said) = run(&["bom.zip"], "");
+    assert_eq!(status, Some(0), "{said}");
+    assert!(
+        said.contains("O PACOTE CONFERE") && said.contains("ATENÇÃO"),
+        "{said}"
+    );
+    // O que vem do pacote não controla o terminal.
+    assert!(!said.contains('\u{1b}'), "{said}");
+    let (status, said) = run(&["bom.zip", "--checkpoint", "checkpoint.json"], "");
+    assert_eq!(status, Some(0), "{said}");
+    assert!(said.contains("até ao evento 5"), "{said}");
+
+    let (status, said) = run(&["mau.zip", "--extrair", "saida"], "");
+    assert_eq!(status, Some(1), "{said}");
+    assert!(
+        said.contains("REJEITADO") && said.contains("foi alterado"),
+        "{said}"
+    );
+    assert!(!path("saida").exists());
+
+    let (status, said) = run(&["cifrado.fsp"], "0000\n");
+    assert_eq!(status, Some(1), "{said}");
+    assert!(said.contains("Confirme primeiro o código"), "{said}");
+    let arguments = ["cifrado.fsp", "--extrair", "saida"];
+    let (status, said) = run(&arguments, &format!("{}\r\n", code.to_uppercase()));
+    assert_eq!(status, Some(0), "{said}");
+    for (name, content) in &files {
+        assert_eq!(std::fs::read(path("saida").join(name)).unwrap(), *content);
+    }
+    // Nunca por cima do que já lá está.
+    let (status, _) = run(&arguments, &code);
+    assert_eq!(status, Some(2));
+
+    let wrong: [&[&str]; 6] = [
+        &[],
+        &["falta.zip"],
+        &["bom.zip", "mau.zip"],
+        &["bom.zip", "--outra"],
+        &["bom.zip", "--extrair"],
+        &["bom.zip", "--checkpoint", "bom.zip"],
+    ];
+    for arguments in wrong {
+        let (status, said) = run(arguments, "");
+        assert_eq!(status, Some(2), "{arguments:?} {said}");
+    }
+}

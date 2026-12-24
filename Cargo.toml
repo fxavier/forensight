@@ -34,3 +34,10 @@ opt-level = 3
 
 [profile.release]
 overflow-checks = true
+
+# O verificador confirma milhares de pacotes adulterados nos testes, e cada um é uma assinatura.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
