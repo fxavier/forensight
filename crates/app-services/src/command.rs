@@ -54,6 +54,9 @@ pub enum Command {
     SaveCheckpoint(CheckpointInput, PathBuf),
     /// O ficheiro vem do diálogo nativo, como em `SaveCheckpoint`.
     VerifyCustody(CaseInput, PathBuf),
+    PreviewExport(PreviewExportInput),
+    /// A pasta vem do diálogo nativo, como em `SaveCheckpoint`.
+    ExportPackage(ExportPackageInput, PathBuf),
     VoidImport(VoidImportInput),
     RestoreVoidedImport(ImportInput),
     ListRecoverableCases,
@@ -209,6 +212,37 @@ pub struct VoidImportInput {
     pub reason: String,
 }
 
+/// O que se exporta.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum ExportKind {
+    Report,
+}
+
+/// O que se escolheu exportar.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PreviewExportInput {
+    pub case_id: String,
+    pub kind: ExportKind,
+    /// As importações a incluir. Uma anulada fica sempre de fora.
+    pub session_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ExportPackageInput {
+    pub case_id: String,
+    pub kind: ExportKind,
+    pub session_ids: Vec<String>,
+    /// O da pré-visualização: se o caso mudou depois dela, tem de se ver outra vez.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub custody_seq: i64,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -345,9 +379,20 @@ impl Command {
             | Self::PrepareImport(_)
             | Self::StartImport(_)
             | Self::CancelImport(_) => only(&[Role::Operator, Role::LabManager])?,
-            Self::CreateCheckpoint(_) | Self::AnchorCheckpoint(_) | Self::SaveCheckpoint(..) => {
-                only(&[Role::Operator, Role::Examiner, Role::LabManager])?
-            }
+            Self::CreateCheckpoint(_)
+            | Self::AnchorCheckpoint(_)
+            | Self::SaveCheckpoint(..)
+            | Self::PreviewExport(PreviewExportInput {
+                kind: ExportKind::Report,
+                ..
+            })
+            | Self::ExportPackage(
+                ExportPackageInput {
+                    kind: ExportKind::Report,
+                    ..
+                },
+                _,
+            ) => only(&[Role::Operator, Role::Examiner, Role::LabManager])?,
             // A pertença ao caso é verificada a seguir, pela cópia da chave.
             Self::GetCase(_)
             | Self::ListCustody(_)
@@ -397,6 +442,8 @@ pub enum Reply {
     ImportItems(Vec<ImportItemView>),
     SavedCheckpoint(SavedCheckpoint),
     CustodyComparison(CustodyComparison),
+    ExportPreview(ExportPreview),
+    Exported(Exported),
     /// Feito, sem mais nada a dizer.
     Done,
 }
@@ -768,6 +815,54 @@ pub struct SavedCheckpoint {
     pub file: String,
 }
 
+/// O que sai e o que fica de fora, antes de sair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ExportPreview {
+    /// Último evento da custódia que se incluiu.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub custody_seq: i64,
+    pub included: Vec<ExportImport>,
+    pub excluded: Vec<ExportImport>,
+    /// Eventos que o relatório vai declarar por ancorar.
+    pub unanchored: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ExportImport {
+    pub session_id: String,
+    pub source_description: String,
+    /// RFC 3339, em UTC.
+    pub created_at: String,
+    pub total: u32,
+    pub acquired: u32,
+    /// Porque fica de fora. `null` se é incluída.
+    pub exclusion: Option<ExclusionReason>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum ExclusionReason {
+    NotSelected,
+    Running,
+    Voided,
+}
+
+/// O ficheiro que se escreveu na pasta escolhida.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Exported {
+    pub file: String,
+    pub sha256: String,
+    /// Se ficou assinado um checkpoint que cobre a exportação.
+    pub signed: bool,
+}
+
 /// A custódia comparada com um checkpoint guardado.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1099,7 +1194,7 @@ pub enum CommandErrorCode {
     InvalidCheckpoint,
     CheckpointOfAnotherCase,
     /// Não se conseguiu escrever na pasta escolhida, ou já lá está outro ficheiro com esse nome.
-    CheckpointNotSaved,
+    FileNotSaved,
     /// O caso tem mais objetos do que cabem numa verificação.
     TooManyObjects,
     BrokerUnavailable,

@@ -13,6 +13,7 @@ import type {
   CommandError,
   CustodyComparison,
   CustodyView,
+  ExportPreview,
   ImportPlanView,
   ImportView,
   IncidentView,
@@ -53,6 +54,8 @@ let verifications: CaseView["verifications"] = [];
 let imports: ImportView[] = [];
 let chosen = true;
 let unresolved: number | null = 0;
+let signed = true;
+let exportPreview: ExportPreview;
 let root: Root;
 
 const status = (): AppStatus => ({
@@ -133,6 +136,8 @@ beforeEach(async () => {
   rejected = [];
   moreItems = [];
   unresolved = 0;
+  signed = true;
+  exportPreview = { custodySeq: 7, included: [], excluded: [], unanchored: 3 };
   imports = [];
   chosen = true;
   comparison = null;
@@ -232,6 +237,12 @@ beforeEach(async () => {
     if (command === "list_custody") return Promise.resolve(custody);
     if (command === "save_checkpoint") {
       return Promise.resolve(chosen ? { file: "checkpoint-1.json" } : null);
+    }
+    if (command === "preview_export") return Promise.resolve(exportPreview);
+    if (command === "export_package") {
+      return Promise.resolve(
+        chosen ? { file: "relatorio.json", sha256: "ab12", signed } : null,
+      );
     }
     if (command === "verify_custody") return Promise.resolve(comparison);
     if (command === "create_checkpoint") {
@@ -1364,4 +1375,69 @@ it("does not join pages while the case is being verified", async () => {
   verifying = false;
   await wait(4000);
   expect(document.body.textContent).toContain("Mostrar mais");
+});
+
+it("shows what a report leaves out before asking for the password", async () => {
+  const done = { ...imported("COMPLETED", { outcome: "ACQUIRED" }), acquired: 1 };
+  const other = { ...done, sessionId: "i2", sourceDescription: "Pen" };
+  const voided = {
+    ...done,
+    sessionId: "i3",
+    sourceDescription: "Engano",
+    voided: { by: "rui", at: "2026-12-23T10:00:00Z", reason: "x" },
+  };
+  imports = [done, other, voided];
+  await openCase("REVIEWER");
+  expect(document.body.textContent).not.toContain("Ver o que sai");
+
+  await openCase("OPERATOR");
+  const boxes = document.querySelectorAll<HTMLInputElement>("[type=checkbox]");
+  expect([...boxes].map((box) => box.checked)).toEqual([true, true]);
+  await act(() => {
+    boxes[1]?.click();
+    return Promise.resolve();
+  });
+  const item = (sessionId: string, sourceDescription: string) => ({
+    sessionId,
+    sourceDescription,
+    createdAt: done.createdAt,
+    total: 1,
+    acquired: 1,
+  });
+  exportPreview = {
+    custodySeq: 7,
+    included: [{ ...item("i1", "Telemóvel"), exclusion: null }],
+    excluded: [
+      { ...item("i2", "Pen"), exclusion: "NOT_SELECTED" },
+      { ...item("i3", "Engano"), exclusion: "VOIDED" },
+    ],
+    unanchored: 3,
+  };
+  await press("Ver o que sai");
+  expect(invoke).toHaveBeenCalledWith("preview_export", {
+    input: { caseId: "c1", kind: "REPORT", sessionIds: ["i1"] },
+  });
+  expect(document.body.textContent).toContain("Foi anulada");
+  expect(document.body.textContent).toContain("Não foi escolhida");
+  expect(calls("export_package")).toBe(0);
+
+  // Fechar o diálogo sem escolher a pasta não é um erro nem uma exportação.
+  chosen = false;
+  fill("Escolher a pasta e exportar", "password", "frase");
+  await press("Escolher a pasta e exportar");
+  expect(invoke).toHaveBeenCalledWith("reauthenticate", {
+    input: { password: "frase" },
+  });
+  expect(document.body.textContent).not.toContain("guardado como");
+
+  chosen = true;
+  signed = false;
+  fill("Escolher a pasta e exportar", "password", "frase");
+  await press("Escolher a pasta e exportar");
+  expect(invoke).toHaveBeenCalledWith("export_package", {
+    input: { caseId: "c1", kind: "REPORT", sessionIds: ["i1"], custodySeq: 7 },
+  });
+  expect(document.body.textContent).toContain("guardado como relatorio.json");
+  expect(document.body.textContent).toContain("ab12");
+  expect(document.body.textContent).toContain("não se conseguiu assinar");
 });

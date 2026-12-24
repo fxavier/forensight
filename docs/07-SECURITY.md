@@ -120,6 +120,7 @@ Neither vault nor disk encryption protects data while a session is unlocked on a
 - After a custody lost what was signed, for instance because an old copy was restored, that case is never signed again. In 0.1 there is no way to accept the loss: the warning stays, and the checkpoints kept outside are the proof.
 - `verify_custody` compares the case with a checkpoint file chosen in a native dialog. The signature only shows that the file was not changed since it was signed, by whatever key it carries; the result says when the case has no checkpoint of that key, because anyone can then have made the file. It tells a shorter custody from one with other events in the place of those covered.
 - Anchoring never blocks work. The case always shows how many events are unanchored and since when, and reports state it. The system cannot verify that the copy exists, so reports say that the user *declared* it.
+- An export is recorded in custody after the file is written, with its SHA-256, and a checkpoint covers it. The report is in clear and holds the names of the people in the custody; the screen says so before it leaves.
 - Optional RFC 3161 timestamp through a request file carried to a connected machine.
 - Assurance statement for reports and marketing: *"tampering is detectable up to the last external checkpoint"*.
 - Checkpoint signatures prove which installation signed. They do not stop the owner of the machine from rewriting later events.

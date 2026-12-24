@@ -9,10 +9,11 @@ use std::{env, io, path::PathBuf, pin::Pin, sync::mpsc};
 use app_services::{
     AnchorCheckpointInput, BootstrapInput, Broker, CaseInput, CheckpointInput, Command,
     CommandError, CommandErrorCode, CreateCaseInput, CreateUserInput, CustodyInput, Dispatcher,
-    ImportInput, ImportItemsInput, LoginInput, PrepareImportInput, ReauthenticateInput,
-    RecoverCaseInput, ReopenCaseInput, Reply, RestoreCaseMemberInput, SelectSourceInput,
-    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput, TestRecoveryKeyInput,
-    Timeouts, UserInput, VerifyEvidenceInput, VerifyUserKeyInput, VoidImportInput,
+    ExportPackageInput, ImportInput, ImportItemsInput, LoginInput, PrepareImportInput,
+    PreviewExportInput, ReauthenticateInput, RecoverCaseInput, ReopenCaseInput, Reply,
+    RestoreCaseMemberInput, SelectSourceInput, SetCaseMemberInput, SetPasswordInput,
+    SetUserRoleInput, StartImportInput, TestRecoveryKeyInput, Timeouts, UserInput,
+    VerifyEvidenceInput, VerifyUserKeyInput, VoidImportInput,
 };
 use tauri::{Manager, RunEvent, State, WebviewWindow};
 
@@ -285,6 +286,24 @@ async fn verify_custody(
 }
 
 #[tauri::command(async)]
+fn preview_export(dispatcher: State<'_, Dispatcher>, input: PreviewExportInput) -> Answer {
+    dispatcher.dispatch(Command::PreviewExport(input))
+}
+
+/// Escreve o relatório na pasta que a pessoa escolher. `None` se fechar o diálogo sem escolher.
+#[tauri::command]
+async fn export_package(
+    window: WebviewWindow,
+    dispatcher: State<'_, Dispatcher>,
+    input: ExportPackageInput,
+) -> Result<Option<Reply>, CommandError> {
+    with_path(&window, &dispatcher, true, move |path| {
+        Command::ExportPackage(input.clone(), path)
+    })
+    .await
+}
+
+#[tauri::command(async)]
 fn cancel_verification(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
     dispatcher.dispatch(Command::CancelVerification(input))
 }
@@ -342,7 +361,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             void_import,
             restore_voided_import,
             list_recoverable_cases,
-            recover_case_access
+            recover_case_access,
+            preview_export,
+            export_package
         ])
         .build(context())?;
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
@@ -428,7 +449,9 @@ mod tests {
                 "allow-void-import",
                 "allow-restore-voided-import",
                 "allow-list-recoverable-cases",
-                "allow-recover-case-access"
+                "allow-recover-case-access",
+                "allow-preview-export",
+                "allow-export-package"
             ]
         );
         assert_eq!(capability.windows, ["main"]);

@@ -907,6 +907,19 @@ fn percentage(progress: &IngestProgress) -> u8 {
     u8::try_from(percent.min(100)).unwrap_or(100)
 }
 
+pub(super) fn status(text: &str, is_current: bool) -> Result<SessionStatus, CommandError> {
+    match SessionStatus::parse(text) {
+        // Ficou assim porque a aplicação foi morta: não está a correr.
+        Some(SessionStatus::Ready | SessionStatus::Running | SessionStatus::Cancelling)
+            if !is_current =>
+        {
+            Ok(SessionStatus::Interrupted)
+        }
+        Some(status) => Ok(status),
+        None => Err(CommandErrorCode::CaseUnreadable.into()),
+    }
+}
+
 fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandError> {
     let ImportCounts {
         acquired,
@@ -914,16 +927,7 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
         stopped: _,
         total,
     } = import.counts;
-    let status = match SessionStatus::parse(&import.status) {
-        // Ficou assim porque a aplicação foi morta: não está a correr.
-        Some(SessionStatus::Ready | SessionStatus::Running | SessionStatus::Cancelling)
-            if !is_current =>
-        {
-            SessionStatus::Interrupted
-        }
-        Some(status) => status,
-        None => return Err(CommandErrorCode::CaseUnreadable.into()),
-    };
+    let status = status(&import.status, is_current)?;
     Ok(ImportView {
         session_id: import.session_id,
         status: status.into(),

@@ -100,10 +100,12 @@ mod action {
     pub const IMPORT_RESTORED: &str = "IMPORT_RESTORED";
     /// Alguém declarou onde guardou um checkpoint, fora da máquina.
     pub const CHECKPOINT_ANCHORED: &str = "CHECKPOINT_ANCHORED";
+    pub const REPORT_EXPORTED: &str = "REPORT_EXPORTED";
 }
 
 mod cases;
 mod checkpoints;
+mod exports;
 mod imports;
 mod recovery;
 mod scan;
@@ -261,7 +263,12 @@ impl Core {
 
     /// Se `command` podia correr agora, sem o correr nem contar como atividade.
     pub fn check(&self, command: &Command) -> Result<(), CommandError> {
-        command.check(self.session_state())
+        command.check(self.session_state())?;
+        match command {
+            // Antes de escolher a pasta, e não depois.
+            Command::ExportPackage(..) => self.require_recent_authentication(),
+            _ => Ok(()),
+        }
     }
 
     pub fn dispatch(&self, command: Command) -> Result<Reply, CommandError> {
@@ -360,8 +367,19 @@ impl Core {
                 let (name, content) = self.checkpoint_file(&mut work, &input)?;
                 // Uma pen lenta não pode parar o resto.
                 drop(work);
-                let saved = checkpoints::save(&folder, name, &content)?;
-                return Ok(Reply::SavedCheckpoint(saved));
+                checkpoints::save(&folder.join(&name), &content)?;
+                return Ok(Reply::SavedCheckpoint(crate::command::SavedCheckpoint {
+                    file: name,
+                }));
+            }
+            Command::PreviewExport(input) => {
+                return Ok(Reply::ExportPreview(
+                    self.preview_export(&mut work, &input)?,
+                ));
+            }
+            Command::ExportPackage(input, folder) => {
+                self.require_recent_authentication()?;
+                return Ok(Reply::Exported(self.export_package(work, &input, &folder)?));
             }
             Command::VerifyCustody(input, _) => {
                 let checkpoint = checkpoint.ok_or(CommandErrorCode::InternalError)?;

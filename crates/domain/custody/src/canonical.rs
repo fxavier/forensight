@@ -24,44 +24,48 @@ impl std::error::Error for NotCanonical {}
 /// # Errors
 /// Se houver um número que não seja um inteiro até 2^53 - 1: a cadeia não precisa de outros.
 pub fn canonical(value: &Value) -> Result<String, NotCanonical> {
-    let mut out = String::new();
+    let mut out = Vec::new();
     write(value, &mut out)?;
-    Ok(out)
+    String::from_utf8(out).map_err(|_| NotCanonical)
 }
 
-fn write(value: &Value, out: &mut String) -> Result<(), NotCanonical> {
+fn write(value: &Value, out: &mut Vec<u8>) -> Result<(), NotCanonical> {
     match value {
         // O serde_json escapa o texto como o RFC 8785 exige; um teste confirma-o.
-        Value::Null | Value::Bool(_) | Value::String(_) => out.push_str(&value.to_string()),
-        Value::Number(number) if is_safe_integer(number) => out.push_str(&number.to_string()),
+        Value::Null | Value::Bool(_) | Value::String(_) => scalar(value, out)?,
+        Value::Number(number) if is_safe_integer(number) => scalar(value, out)?,
         Value::Number(_) => return Err(NotCanonical),
         Value::Array(items) => {
-            out.push('[');
+            out.push(b'[');
             for (index, item) in items.iter().enumerate() {
                 if index > 0 {
-                    out.push(',');
+                    out.push(b',');
                 }
                 write(item, out)?;
             }
-            out.push(']');
+            out.push(b']');
         }
         Value::Object(fields) => {
             // A ordem é a das unidades UTF-16, diferente da ordem dos bytes UTF-8.
             let mut fields: Vec<_> = fields.iter().collect();
             fields.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
-            out.push('{');
+            out.push(b'{');
             for (index, (name, item)) in fields.into_iter().enumerate() {
                 if index > 0 {
-                    out.push(',');
+                    out.push(b',');
                 }
-                out.push_str(&Value::from(name.as_str()).to_string());
-                out.push(':');
+                scalar(name, out)?;
+                out.push(b':');
                 write(item, out)?;
             }
-            out.push('}');
+            out.push(b'}');
         }
     }
     Ok(())
+}
+
+fn scalar(value: &impl serde::Serialize, out: &mut Vec<u8>) -> Result<(), NotCanonical> {
+    serde_json::to_writer(out, value).map_err(|_| NotCanonical)
 }
 
 fn is_safe_integer(number: &Number) -> bool {

@@ -21,12 +21,14 @@ use time::OffsetDateTime;
 use super::*;
 use crate::command::{
     AnchorCheckpointInput, CaseCreated, CaseInput, CheckpointInput, CreateCaseInput, CustodyInput,
-    ImportInput, ImportItemsInput, PrepareImportInput, RecoverCaseInput, ReopenCaseInput,
-    RestoreCaseMemberInput, SetCaseMemberInput, StartImportInput, VerifyEvidenceInput,
+    ExportKind, ExportPackageInput, ImportInput, ImportItemsInput, PrepareImportInput,
+    PreviewExportInput, RecoverCaseInput, ReopenCaseInput, RestoreCaseMemberInput,
+    SetCaseMemberInput, StartImportInput, VerifyEvidenceInput,
 };
 
 mod cases;
 mod checkpoints;
+mod exports;
 mod imports;
 mod recovery;
 mod verifications;
@@ -767,7 +769,21 @@ fn every_command() -> Vec<Command> {
             code: "x".to_owned().into(),
             second_member_id: "x".to_owned(),
         })),
-        Command::RecoverCaseAccess(_) => None,
+        Command::RecoverCaseAccess(_) => Some(Command::PreviewExport(PreviewExportInput {
+            case_id: "x".to_owned(),
+            kind: ExportKind::Report,
+            session_ids: Vec::new(),
+        })),
+        Command::PreviewExport(_) => Some(Command::ExportPackage(
+            ExportPackageInput {
+                case_id: "x".to_owned(),
+                kind: ExportKind::Report,
+                session_ids: Vec::new(),
+                custody_seq: 1,
+            },
+            "x".into(),
+        )),
+        Command::ExportPackage(..) => None,
     };
     let mut commands = vec![Command::GetAppStatus];
     while let Some(next) = after(commands.last().unwrap()) {
@@ -811,7 +827,7 @@ fn each_state_only_runs_its_commands() {
     // select_import_source, prepare_import, start_import, list_evidence, list_import_items,
     // cancel_import, verify_evidence, cancel_verification, create_checkpoint, anchor_checkpoint,
     // save_checkpoint, verify_custody, void_import, restore_voided_import,
-    // list_recoverable_cases, recover_case_access.
+    // list_recoverable_cases, recover_case_access, preview_export, export_package.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
     assert_eq!(
@@ -857,6 +873,8 @@ fn each_state_only_runs_its_commands() {
             no,
             no,
             no,
+            no,
+            no,
             no
         ]
     );
@@ -865,7 +883,8 @@ fn each_state_only_runs_its_commands() {
         run(locked),
         [
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
+            no
         ]
     );
     let no = Some(SessionActive);
@@ -878,7 +897,7 @@ fn each_state_only_runs_its_commands() {
             None, no, no, None, None, None, no, None, None, missing, missing, unknown, None, never,
             never, None, never, never, never, never, never, never, never, missing, never, never,
             never, never, never, never, never, never, never, never, never, never, never, never,
-            never, never, never
+            never, never, never, never, never
         ]
     );
     let own = Some(VerifierNotAllowed);
@@ -926,7 +945,9 @@ fn each_state_only_runs_its_commands() {
             never,
             never,
             never,
-            never
+            never,
+            absent,
+            absent
         ]
     );
     let manager = || {
@@ -970,7 +991,9 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             None,
-            unverified
+            unverified,
+            absent,
+            absent
         ]
     );
     let no = Some(PasswordRequired);
@@ -978,7 +1001,8 @@ fn each_state_only_runs_its_commands() {
         run(temporary),
         [
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
+            no
         ]
     );
 }

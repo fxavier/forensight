@@ -70,7 +70,7 @@ impl App {
     }
 
     /// O que o broker recebeu para a última importação.
-    fn received(&self) -> (ExecutionGrant, ImportPlan, String) {
+    pub(super) fn received(&self) -> (ExecutionGrant, ImportPlan, String) {
         let broker = lock(&self.broker);
         let (request, jcs) = broker.ingests.last().unwrap();
         let plan = serde_json::from_str(jcs).unwrap();

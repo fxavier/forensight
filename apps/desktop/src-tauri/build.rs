@@ -44,6 +44,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "restore_voided_import",
         "list_recoverable_cases",
         "recover_case_access",
+        "preview_export",
+        "export_package",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())

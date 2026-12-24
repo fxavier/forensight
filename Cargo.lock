@@ -92,6 +92,7 @@ dependencies = [
  "domain-cases",
  "domain-custody",
  "domain-identity",
+ "package-format",
  "platform-durability",
  "protocol",
  "rusqlite",
@@ -2536,6 +2537,11 @@ dependencies = [
 [[package]]
 name = "package-format"
 version = "0.1.0"
+dependencies = [
+ "domain-custody",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "pango"

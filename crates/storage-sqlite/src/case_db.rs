@@ -22,8 +22,8 @@ mod verifications;
 
 pub use checkpoints::{AnchorRecord, CheckpointRecord, NewCheckpoint};
 pub use imports::{
-    EvidenceRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord, NewEvidence,
-    NewImport, ObjectRecord, UnsettledImport,
+    EvidenceRecord, FullItemRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord,
+    NewEvidence, NewImport, ObjectDetails, ObjectRecord, UnsettledImport,
 };
 pub use verifications::{
     IncidentRecord, NewVerification, SealedRecord, VerificationChange, VerificationRecord,
@@ -92,6 +92,8 @@ pub enum CaseFileChange<'a> {
     RestoreMember(&'a str),
     /// Com a chave de recuperação. Só estes ficam a constar como membros.
     Recover(&'a [&'a str]),
+    /// Só fica o evento: o que saiu não muda o caso.
+    Exported,
 }
 
 pub struct CaseDb {
@@ -238,7 +240,7 @@ impl CaseDb {
                 kind: BreakKind::Missing,
             })
         } else {
-            self.chain.verify(events.iter().cloned())
+            self.chain.verify(&events)
         };
         Ok((events, intact))
     }
@@ -281,6 +283,7 @@ impl CaseDb {
                     }
                     1
                 }
+                CaseFileChange::Exported => 1,
             };
             if changed == 1 {
                 Ok(())

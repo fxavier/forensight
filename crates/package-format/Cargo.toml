@@ -3,3 +3,10 @@ name = "package-format"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[dev-dependencies]
+domain-custody = { path = "../domain/custody" }
