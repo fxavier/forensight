@@ -389,7 +389,6 @@ fn an_altered_custody_shows_nothing_of_what_was_left_out() {
 }
 
 /// REPORT-001: uma importação que parou a meio diz o que falta e porquê.
-#[cfg(unix)]
 #[test]
 fn a_report_says_why_each_file_is_missing() {
     let (app, id) = App::with_case();
@@ -398,6 +397,7 @@ fn a_report_says_why_each_file_is_missing() {
     for name in ["a", "b", "c"] {
         fs::write(folder.join(name), name).unwrap();
     }
+    #[cfg(unix)]
     std::os::unix::fs::symlink(folder.join("b"), folder.join("d")).unwrap();
     let source = app.select(&folder).unwrap();
     let plan = app.prepare(&id, &source, "Pasta");
@@ -417,14 +417,15 @@ fn a_report_says_why_each_file_is_missing() {
     let reasons: Vec<_> = items
         .map(|item| (item.object.is_some(), item.reason_code.as_deref()))
         .collect();
-    // O último já tinha sido recusado no plano, e o terceiro nem se tentou.
+    // O terceiro nem se tentou. O último, um atalho, já tinha sido recusado no plano; no Windows,
+    // criá-lo pede privilégios.
     let expected = [
         (true, None),
         (false, Some("SOURCE_CHANGED")),
         (false, None),
         (false, Some("SOURCE_NOT_A_FILE")),
     ];
-    assert_eq!(reasons, expected);
+    assert_eq!(reasons, expected[..if cfg!(unix) { 4 } else { 3 }]);
     let codes = codes(&report);
     assert!(codes.contains(&"IMPORT_INTERRUPTED") && codes.contains(&"ITEMS_NOT_ACQUIRED"));
 }
