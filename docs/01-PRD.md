@@ -188,7 +188,7 @@ Valores propostos, a confirmar com o hardware do cliente. Hardware mínimo: 16 G
 
 ## 10. Critérios de aceitação do MVP
 
-1. Instalação limpa e execução offline em Windows 10/11 x64.
+1. Instalação limpa e execução offline em Windows 11 x64.
 2. Criar utilizadores e caso; um não-membro não decifra o caso, mesmo com acesso ao disco.
 3. Recuperar o acesso a um caso numa máquina nova com a chave offline.
 4. Importar ficheiro, selar, verificar e exportar; o verificador independente confirma o pacote.

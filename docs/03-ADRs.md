@@ -188,7 +188,8 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 **Contexto.** Certificar três sistemas em paralelo multiplica drivers, assinatura, keystore e laboratório.
 **Proposta.** Certificar apenas Windows 10/11 x64 até à 0.3. macOS e Linux compilam na CI desde o início e são certificados na 0.4.
 **Pressuposto a confirmar.** O cliente usa workstations Windows.
-**Confirmado em 2026-12-23** por Xavier: Windows 10 e 11 de 64 bits, com pelo menos 16 GB de RAM e 1 TB de disco.
+**Confirmado em 2026-12-23** por Xavier: Windows 10 e 11 de 64 bits, com pelo menos 16 GB de RAM e 1 TB de disco.  
+**Amended 2026-12-24:** por decisão de Xavier, até à 0.3 certifica-se só o Windows 11 x64. O Windows 10 deixa de ser uma plataforma suportada: não se testa, e nada se afirma sobre ele. O instalador não ganha uma verificação que o recuse. Uma máquina do cliente com Windows 10 tem de passar a Windows 11 antes de usar o produto. Os requisitos de RAM e de disco não mudam.
 
 ## ADR-020 — O sistema não aplica leis
 

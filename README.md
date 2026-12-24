@@ -8,7 +8,7 @@ Plataforma desktop, offline, de aquisição autorizada e análise forense de dis
 ## Decisões de produto
 
 - Desktop standalone, offline-first, sem dependência de cloud.
-- Plataforma certificada até à 0.3: **Windows 10/11 x64**. macOS e Linux compilam na CI e são certificados na 0.4 (ADR-019).
+- Plataforma certificada até à 0.3: **Windows 11 x64**. macOS e Linux compilam na CI e são certificados na 0.4 (ADR-019).
 - UI: Tauri 2 + React + TypeScript.
 - Backend local: **Rust**, num workspace modular. Sem JVM; Python fora do MVP.
 - Chaves e vault num processo separado (*broker*); parsers em WebAssembly.
