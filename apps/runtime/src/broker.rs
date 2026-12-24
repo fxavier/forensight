@@ -18,10 +18,11 @@ use std::{
 
 use platform_keystore::KeyStore;
 use protocol::{
-    CommitObjectRequest, ErrorCode, Event, EventKind, FramingError, HEARTBEAT, HELLO, HelloRequest,
-    HelloResponse, INGEST_START, Id, Lookup, Message, MessageType, OBJECT_COMMIT, Outcome, Payload,
-    ProtocolVersion, Request, Response, ResponseCache, StartIngestRequest, Timestamp,
-    carries_secrets, from_payload, read_line, to_payload, write_message,
+    CancelIngestRequest, CommitObjectRequest, ErrorCode, Event, EventKind, FramingError, HEARTBEAT,
+    HELLO, HelloRequest, HelloResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START, Id, Lookup,
+    Message, MessageType, OBJECT_COMMIT, Outcome, Payload, ProtocolVersion, Request, Response,
+    ResponseCache, StartIngestRequest, Timestamp, carries_secrets, from_payload, read_line,
+    to_payload, write_message,
 };
 use vault::Vault;
 
@@ -143,6 +144,13 @@ fn answer(
 ) -> Response {
     let answer = match request.message_type.as_str() {
         INGEST_START => start_ingest(identities, ingests, request.correlation_id, payload),
+        INGEST_PLAN_PART => parse(payload)
+            .and_then(|part| ingests.add_plan_part(&part))
+            .map(|()| Payload::new()),
+        INGEST_CANCEL => parse(payload).map(|CancelIngestRequest { session_id }| {
+            ingests.cancel(session_id);
+            Payload::new()
+        }),
         OBJECT_COMMIT => parse(payload)
             .and_then(|CommitObjectRequest { case_id, object_id }| {
                 ingests.commit(case_id, object_id)

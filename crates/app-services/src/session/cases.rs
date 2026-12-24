@@ -23,7 +23,7 @@ use crate::{
     broker::RequestError,
     command::{
         CaseCreated, CaseHeader, CaseMember, CaseSummary, CaseView, CommandError, CommandErrorCode,
-        CreateCaseInput, CustodyBreak, CustodyEntry, CustodyView, MemberAccess,
+        CreateCaseInput, CustodyBreak, CustodyEntry, CustodyInput, CustodyView, MemberAccess,
         RestoreCaseMemberInput, SetCaseMemberInput,
     },
     keys,
@@ -33,6 +33,9 @@ use crate::{
 const FIRST_KEY: u32 = 1;
 /// A chave de recuperação ainda não tem versões: uma testada não se substitui.
 const RECOVERY_KEY_VERSION: u32 = 1;
+
+/// Eventos de cada vez no ecrã.
+const CUSTODY_PAGE: usize = 100;
 
 /// Uma pessoa e a sua chave verificada, prontas a receber um caso.
 struct Founder<'a> {
@@ -237,15 +240,22 @@ impl Core {
     pub(super) fn custody(
         &self,
         work: &mut Work,
-        case_id: &str,
+        input: &CustodyInput,
     ) -> Result<CustodyView, CommandError> {
         let db = self.db(&mut work.db)?;
         let (events, intact) = self
-            .open_case(db, case_id)?
+            .open_case(db, &input.case_id)?
             .file
             .custody()
             .map_err(case_error)?;
-        let events = events.into_iter().map(|event| {
+        // ponytail: lê e verifica a cadeia inteira por página. Só pesa com centenas de milhares de
+        // eventos; nessa altura, verificar uma vez e ler as páginas da base.
+        let end = input.before.map_or(events.len(), |before| {
+            events.partition_point(|event| event.seq < before)
+        });
+        let start = end.saturating_sub(CUSTODY_PAGE);
+        let page = events.get(start..end).unwrap_or_default();
+        let entries = page.iter().map(|event| {
             // Num evento alterado pode faltar qualquer campo.
             let text = |name: &str| {
                 let value = event.payload.get(name).and_then(Value::as_str);
@@ -260,7 +270,9 @@ impl Core {
             }
         });
         Ok(CustodyView {
-            events: events.collect(),
+            events: entries.collect(),
+            total: u32::try_from(events.len()).unwrap_or(u32::MAX),
+            earlier: start > 0,
             broken: intact.err().map(|found| CustodyBreak {
                 seq: found.seq,
                 kind: found.kind.into(),

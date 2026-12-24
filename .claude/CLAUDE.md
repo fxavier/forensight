@@ -6,7 +6,7 @@ ForenSight is an offline desktop platform for authorised acquisition and forensi
 
 ## Current state
 
-**DF-001.1, DF-002, DF-005.1, the recovery key of DF-003.1, cases with their members, status and custody (part of DF-004, and DF-005.2), and the import of one file (part of DF-003.2 and DF-007.1): the workspace, CI, the IPC protocol, a supervised broker, the encrypted `app.db`, the session, the accounts, the recovery key, one encrypted `case.db` per case with its members and custody chain, the vault with its seal journal, and the acquisition worker.** There are no folders, cancellation or reconciliation of an interrupted import yet, and no checkpoints or parsers. Crates follow `docs/05-MONOREPO.md` but, except for `protocol`, `keys`, `vault`, `platform/keystore`, `platform/durability`, `platform/process`, `storage-sqlite`, `app-services`, `domain/identity`, `domain/cases`, `domain/custody`, `domain/acquisition`, `test-support/broker`, `apps/runtime` and `apps/desktop`, are empty placeholders. `forensight-runtime parse` and `forensight-verify` exit with an error on purpose until they are implemented. The spike in `spikes/` has its own Cargo workspace.
+**DF-001.1, DF-002, DF-005.1, the recovery key of DF-003.1, cases with their members, status and custody (part of DF-004, and DF-005.2), and the import of files and folders (part of DF-003.2 and DF-007.1): the workspace, CI, the IPC protocol, a supervised broker, the encrypted `app.db`, the session, the accounts, the recovery key, one encrypted `case.db` per case with its members and custody chain, the vault with its seal journal, and the acquisition worker.** There is no reconciliation of an interrupted import yet, and no checkpoints or parsers. Crates follow `docs/05-MONOREPO.md` but, except for `protocol`, `keys`, `vault`, `platform/keystore`, `platform/durability`, `platform/process`, `storage-sqlite`, `app-services`, `domain/identity`, `domain/cases`, `domain/custody`, `domain/acquisition`, `test-support/broker`, `apps/runtime` and `apps/desktop`, are empty placeholders. `forensight-runtime parse` and `forensight-verify` exit with an error on purpose until they are implemented. The spike in `spikes/` has its own Cargo workspace.
 
 Decisions and gates (see `backlog/README.md`):
 - Spike 001 is **approved**, including C10 on a GitHub Windows Server runner (`.github/workflows/spike-001.yml`). That does not certify the product: installer, USB and DPAPI still need Windows 10/11.
@@ -32,7 +32,7 @@ npm run tauri -- dev                              # run the app
 npm run tauri -- build --no-bundle                # release binary, no installer
 ```
 
-To measure an import with a large file: `FORENSIGHT_LARGE_FILE=<path> cargo test --release -p test-broker --test import -- --ignored --nocapture measure_a_large_file`.
+To measure an import with a large file or a folder: `FORENSIGHT_LARGE_FILE=<path> cargo test --release -p test-broker --test import -- --ignored --nocapture measure_a_large_file`.
 
 **Never let a test or a manual run ask the shipped `forensight-runtime` for keys:** it uses the OS key store of whoever runs it. `crates/test-support/broker` is the same broker over a fake key store; tests that use the dispatcher belong there.
 

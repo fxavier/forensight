@@ -283,21 +283,45 @@ fn an_expired_repeated_or_altered_grant_is_refused() {
 
     let source = folder.0.join("nada");
     let plan = json!({"planVersion": "1.0", "caseId": CASE, "sessionId": ANA,
-        "providerId": "import.local", "providerVersion": "0.1.0", "sourceDescription": "x",
+        "providerId": "import.local", "providerVersion": "0.1.0", "sourcePath": source, "sourceDescription": "x",
         "purpose": null, "authorizationReference": null,
-        "items": [{"planItemId": ANA, "path": source, "sizeBytes": 1, "modifiedAtMs": null}]})
+        "items": [{"planItemId": ANA, "path": source, "sizeBytes": 1, "modifiedAtMs": null,
+            "groupId": null, "rejected": null}]})
     .to_string();
     let request = json!({
         "grant": {"grantId": OTHER, "sessionId": ANA, "caseId": CASE,
             "planHash": String::from(Sha256::of(plan.as_bytes())), "providerId": "import.local",
             "expiresAt": "2999-01-01T00:00:00Z"},
-        "plan": plan, "caseKeyVersion": 1, "wrappedKey": case["wrappedKeys"][0]});
+        "caseKeyVersion": 1, "wrappedKey": case["wrappedKeys"][0]});
     let with = |pointer: &str, value: Value| {
         let mut changed = request.clone();
         let (parent, field) = pointer.rsplit_once('/').unwrap();
         changed.pointer_mut(parent).unwrap()[field] = value;
         changed
     };
+
+    let part =
+        |offset: usize, text: &str| json!({"sessionId": ANA, "offset": offset, "text": text});
+    // Sem plano não há o que autorizar; uma parte fora do sítio deita fora as anteriores.
+    let (start, end) = plan.split_at(9);
+    let without = broker.ask("ingest.start", request.clone());
+    assert_eq!(without, failure("PlanChanged"));
+    assert!(broker.ask("ingest.plan_part", part(0, start)).is_ok());
+    let misplaced = broker.ask("ingest.plan_part", part(8, end));
+    assert_eq!(misplaced, failure("ProtocolViolation"));
+    let missing = broker.ask("ingest.plan_part", part(9, end));
+    assert_eq!(missing, failure("ProtocolViolation"));
+    let mut stranger = part(9, end);
+    stranger["sessionId"] = json!(OTHER);
+    assert!(broker.ask("ingest.plan_part", part(0, start)).is_ok());
+    let stranger = broker.ask("ingest.plan_part", stranger);
+    assert_eq!(stranger, failure("ProtocolViolation"));
+    let send = |broker: &mut Broker, plan: &str| {
+        let (start, end) = plan.split_at(9);
+        assert!(broker.ask("ingest.plan_part", part(0, start)).is_ok());
+        assert!(broker.ask("ingest.plan_part", part(9, end)).is_ok());
+    };
+    send(&mut broker, &plan);
 
     // Sem sessão no cofre ninguém importa, e a autorização não se gasta.
     let closed = broker.ask("ingest.start", request.clone());
@@ -310,28 +334,31 @@ fn an_expired_repeated_or_altered_grant_is_refused() {
             with("/grant/expiresAt", json!("2020-01-01T00:00:00Z")),
             "GrantInvalid",
         ),
-        (with("/plan", json!(altered)), "PlanChanged"),
         (with("/grant/caseId", json!(OTHER)), "GrantInvalid"),
-        (with("/grant/sessionId", json!(OTHER)), "GrantInvalid"),
+        (with("/grant/sessionId", json!(OTHER)), "PlanChanged"),
         (with("/grant/deviceRef", json!("x")), "UnsupportedMethod"),
         (with("/wrappedKey", json!("00")), "IntegrityCheckFailed"),
     ] {
         assert_eq!(broker.ask("ingest.start", changed), failure(code));
     }
+    send(&mut broker, &altered);
+    let changed = broker.ask("ingest.start", request.clone());
+    assert_eq!(changed, failure("PlanChanged"));
     // Grande o bastante para ainda estar a correr quando chega o pedido seguinte.
     let mut second = request.clone();
     let large = folder.0.join("grande.bin");
     fs::write(&large, vec![7; 64 << 20]).unwrap();
     let metadata = fs::metadata(&large).unwrap();
-    let mut plan: Value = serde_json::from_str(&plan).unwrap();
-    plan["items"][0]["path"] = json!(large);
-    plan["items"][0]["sizeBytes"] = json!(metadata.len());
-    plan["items"][0]["modifiedAtMs"] = json!(protocol::unix_ms(metadata.modified().unwrap()));
-    let plan = plan.to_string();
+    let mut other: Value = serde_json::from_str(&plan).unwrap();
+    other["items"][0]["path"] = json!(large);
+    other["items"][0]["sizeBytes"] = json!(metadata.len());
+    other["items"][0]["modifiedAtMs"] = json!(protocol::unix_ms(metadata.modified().unwrap()));
+    let other = other.to_string();
     second["grant"]["grantId"] = json!(CASE);
-    second["grant"]["planHash"] = json!(String::from(Sha256::of(plan.as_bytes())));
-    second["plan"] = json!(plan);
+    second["grant"]["planHash"] = json!(String::from(Sha256::of(other.as_bytes())));
+    send(&mut broker, &other);
     assert_eq!(broker.ask("ingest.start", second), Ok(json!({})));
+    send(&mut broker, &plan);
     let busy = broker.ask("ingest.start", request.clone());
     assert_eq!(busy, failure("ProtocolViolation"));
     broker.wait_for("ingest.finished");

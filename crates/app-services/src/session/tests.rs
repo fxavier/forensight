@@ -1,11 +1,12 @@
 use std::{sync::mpsc, thread};
 
 use protocol::{
-    CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN, CaseKeyRecipient, CheckPasswordRequest,
-    CheckRecoveryKeyRequest, CommitObjectRequest, CreateCaseKeyRequest, CreateCaseKeyResponse,
-    CreateKeyRequest, CreateRecoveryKeyResponse, ErrorCode, GrantCaseRequest, GrantCaseResponse,
-    INGEST_START, IssuePasswordRequest, IssuePasswordResponse, OBJECT_COMMIT, OpenCaseRequest,
-    OpenCaseResponse, Payload, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, STORAGE_UNLOCK,
+    CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN, CancelIngestRequest, CaseKeyRecipient,
+    CheckPasswordRequest, CheckRecoveryKeyRequest, CommitObjectRequest, CreateCaseKeyRequest,
+    CreateCaseKeyResponse, CreateKeyRequest, CreateRecoveryKeyResponse, ErrorCode,
+    GrantCaseRequest, GrantCaseResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START,
+    IssuePasswordRequest, IssuePasswordResponse, OBJECT_COMMIT, OpenCaseRequest, OpenCaseResponse,
+    Payload, PlanPartRequest, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, STORAGE_UNLOCK,
     StartIngestRequest, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
     USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK,
     VaultUnlockRequest, from_payload, to_payload,
@@ -15,8 +16,8 @@ use time::OffsetDateTime;
 
 use super::*;
 use crate::command::{
-    CaseCreated, CaseInput, CreateCaseInput, PrepareImportInput, ReopenCaseInput,
-    RestoreCaseMemberInput, SetCaseMemberInput, StartImportInput,
+    CaseCreated, CaseInput, CreateCaseInput, CustodyInput, ImportItemsInput, PrepareImportInput,
+    ReopenCaseInput, RestoreCaseMemberInput, SetCaseMemberInput, StartImportInput,
 };
 
 mod cases;
@@ -51,7 +52,10 @@ struct FakeBroker {
     /// Responde com uma cópia a menos do que as pedidas.
     loses_a_copy: bool,
     vault_open: Option<Id>,
-    ingests: Vec<StartIngestRequest>,
+    /// Partes do plano, e a sessão a que pertencem.
+    plan: (Option<Id>, String),
+    ingests: Vec<(StartIngestRequest, String)>,
+    cancelled: Vec<Id>,
     committed: Vec<Id>,
     /// Falha de todos os pedidos deste tipo.
     failure: Option<(&'static str, RequestError)>,
@@ -237,7 +241,24 @@ impl Channel for Mutex<FakeBroker> {
             }
             INGEST_START => {
                 let request: StartIngestRequest = from_payload(payload).unwrap();
-                fake.ingests.push(request);
+                let (session, plan) = std::mem::take(&mut fake.plan);
+                assert_eq!(session, Some(request.grant.session_id));
+                fake.ingests.push((request, plan));
+                Ok(Payload::new())
+            }
+            INGEST_PLAN_PART => {
+                let part: PlanPartRequest = from_payload(payload).unwrap();
+                if part.offset == 0 {
+                    fake.plan = (Some(part.session_id), String::new());
+                }
+                assert_eq!(fake.plan.0, Some(part.session_id));
+                assert_eq!(fake.plan.1.len(), part.offset);
+                fake.plan.1 += &part.text;
+                Ok(Payload::new())
+            }
+            INGEST_CANCEL => {
+                let request: CancelIngestRequest = from_payload(payload).unwrap();
+                fake.cancelled.push(request.session_id);
                 Ok(Payload::new())
             }
             OBJECT_COMMIT => {
@@ -546,6 +567,13 @@ fn reopen(case_id: &str, reason: &str) -> Command {
     })
 }
 
+fn custody(case_id: &str, before: Option<i64>) -> CustodyInput {
+    CustodyInput {
+        case_id: case_id.to_owned(),
+        before,
+    }
+}
+
 fn case(case_id: &str) -> CaseInput {
     CaseInput {
         case_id: case_id.to_owned(),
@@ -572,7 +600,7 @@ fn every_command() -> Vec<Command> {
         Command::TestRecoveryKey(_) => Some(Command::ListCases),
         Command::ListCases => Some(create_case()),
         Command::CreateCase(_) => Some(Command::GetCase(case("x"))),
-        Command::GetCase(_) => Some(Command::ListCustody(case("x"))),
+        Command::GetCase(_) => Some(Command::ListCustody(custody("x", None))),
         Command::ListCustody(_) => Some(set_member("x", "x", true)),
         Command::SetCaseMember(_) => Some(Command::CloseCase(case("x"))),
         Command::CloseCase(_) => Some(reopen("x", "x")),
@@ -592,7 +620,13 @@ fn every_command() -> Vec<Command> {
             plan_hash: "x".to_owned(),
         })),
         Command::StartImport(_) => Some(Command::ListEvidence(case("x"))),
-        Command::ListEvidence(_) => None,
+        Command::ListEvidence(_) => Some(Command::ListImportItems(ImportItemsInput {
+            case_id: "x".to_owned(),
+            session_id: "x".to_owned(),
+            offset: 0,
+        })),
+        Command::ListImportItems(_) => Some(Command::CancelImport(case("x"))),
+        Command::CancelImport(_) => None,
     };
     let mut commands = vec![Command::GetAppStatus];
     while let Some(next) = after(commands.last().unwrap()) {
@@ -633,7 +667,7 @@ fn each_state_only_runs_its_commands() {
     // list_users, create_user, set_user_role, disable_user, verify_user_key, get_recovery_key,
     // create_recovery_key, test_recovery_key, list_cases, create_case, get_case, list_custody,
     // set_case_member, close_case, reopen_case, archive_case, reset_user, restore_case_member,
-    // select_import_source, prepare_import, start_import, list_evidence.
+    // select_import_source, prepare_import, start_import, list_evidence, list_import_items, cancel_import.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
     assert_eq!(
@@ -667,6 +701,8 @@ fn each_state_only_runs_its_commands() {
             no,
             no,
             no,
+            no,
+            no,
             no
         ]
     );
@@ -675,7 +711,7 @@ fn each_state_only_runs_its_commands() {
         run(locked),
         [
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no
         ]
     );
     let no = Some(SessionActive);
@@ -687,7 +723,7 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, no, None, None, None, no, None, None, missing, missing, unknown, None, never,
             never, None, never, never, never, never, never, never, never, missing, never, never,
-            never, never, never
+            never, never, never, never, never
         ]
     );
     let own = Some(VerifierNotAllowed);
@@ -697,7 +733,7 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, no, None, None, None, no, None, never, never, never, own, None, never, never,
             None, never, absent, absent, never, never, never, never, never, absent, never, never,
-            never, absent
+            never, absent, absent, never
         ]
     );
     let manager = || {
@@ -729,6 +765,8 @@ fn each_state_only_runs_its_commands() {
             Some(CommandErrorCode::SourceNotUsable),
             Some(CommandErrorCode::PlanChanged),
             absent,
+            absent,
+            absent,
             absent
         ]
     );
@@ -737,7 +775,7 @@ fn each_state_only_runs_its_commands() {
         run(temporary),
         [
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no
         ]
     );
 }

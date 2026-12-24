@@ -146,7 +146,7 @@ export function SessionView({
   run,
 }: {
   session: SessionStatus;
-  importing: boolean;
+  importing: number | null;
   run: Run;
 }) {
   if (session.passwordRequired) {

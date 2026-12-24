@@ -20,13 +20,18 @@ function Facts({ facts }: { facts: [string, string][] }) {
   );
 }
 
-/** Escolher um ficheiro, descrevê-lo, ver o plano e confirmá-lo. */
-export function ImportFile(props: {
+/** Escolher um ficheiro ou uma pasta, descrevê-los, ver o plano e confirmá-lo. */
+export function ImportSourceForm(props: {
   caseId: string;
-  importing: boolean;
+  /** Percentagem da importação a correr, em qualquer caso. */
+  importing: number | null;
+  /** A que está a correr neste caso. */
+  current: ImportView | undefined;
   run: Run;
   /** A importação começou. */
   onStarted: () => Promise<void>;
+  /** Pediu-se para a parar. */
+  onCancelled: () => Promise<void>;
 }) {
   const { caseId, run } = props;
   const [source, setSource] = useState<ImportSource | null>(null);
@@ -46,8 +51,33 @@ export function ImportFile(props: {
     </button>
   );
 
-  // Só uma de cada vez, em qualquer caso. O aviso de que está a correr está na lista.
-  if (props.importing) return <p role="status">{text.importing}</p>;
+  // Só uma de cada vez, em qualquer caso. Só se cancela no caso a que pertence.
+  if (props.importing !== null) {
+    return (
+      <>
+        <p>
+          <progress max={100} value={props.importing} aria-label={text.statuses.RUNNING} />{" "}
+          {text.importing(props.importing)}
+        </p>
+        {props.current?.status === "CANCELLING" && (
+          <p role="status">{text.cancelling}</p>
+        )}
+        {props.current?.status === "RUNNING" && (
+          <CredentialsForm
+            title={text.cancel}
+            submit={text.cancel}
+            onValues={async () => {
+              const failure = await run("cancel_import", { caseId });
+              if (failure === null) await props.onCancelled();
+              return failure;
+            }}
+          >
+            <p>{text.cancelHint}</p>
+          </CredentialsForm>
+        )}
+      </>
+    );
+  }
 
   if (plan) {
     return (
@@ -66,14 +96,35 @@ export function ImportFile(props: {
         </p>
         <Facts
           facts={[
-            [text.file, plan.path],
-            [text.size, text.bytes(plan.sizeBytes)],
+            [text.path, plan.path],
+            [
+              text.content,
+              `${text.files(plan.files)}, ${text.bytes(plan.sizeBytes)}`,
+            ],
             [text.source, plan.sourceDescription],
             [text.purpose, plan.purpose ?? text.notGiven],
             [text.reference, plan.authorizationReference ?? text.notGiven],
             [text.planHash, plan.planHash],
           ]}
         />
+        {plan.groups > 0 && <p>{text.groups(plan.groups)}</p>}
+        {plan.rejected > 0 && (
+          <div role="alert">
+            <p>{text.rejected(plan.rejected)}</p>
+            <ul className="free">
+              {plan.rejectedItems.map((item, index) => (
+                <li key={index}>
+                  {`${item.path}: ${text.reason(item.reasonCode)}`}
+                </li>
+              ))}
+            </ul>
+            {plan.rejected > plan.rejectedItems.length && (
+              <p>
+                {text.rejectedMore(plan.rejected - plan.rejectedItems.length)}
+              </p>
+            )}
+          </div>
+        )}
         {cancel}
       </CredentialsForm>
     );
@@ -99,7 +150,7 @@ export function ImportFile(props: {
           );
         }}
       >
-        <p>{text.chosen(source.name, source.sizeBytes)}</p>
+        <p>{text.chosen(source.name, source.files, source.sizeBytes)}</p>
         <TextField
           name="sourceDescription"
           label={text.source}
@@ -117,39 +168,50 @@ export function ImportFile(props: {
     );
   }
 
-  const choose = async () => {
+  const choose = async (folder: boolean) => {
     if (busy) return;
     setError(null);
     setBusy(true);
-    const failure = await run("select_import_source", undefined, setSource);
+    const failure = await run("select_import_source", { folder }, setSource);
     setBusy(false);
     setError(failure);
   };
   return (
     <>
       {error !== null && <p role="alert">{error}</p>}
-      <button
-        type="button"
-        aria-disabled={busy}
-        onClick={() => {
-          void choose();
-        }}
-      >
-        {text.choose}
-      </button>
+      {busy && <p role="status">{text.choosing}</p>}
+      {[false, true].map((folder) => (
+        <button
+          key={String(folder)}
+          type="button"
+          aria-disabled={busy}
+          onClick={() => {
+            void choose(folder);
+          }}
+        >
+          {folder ? text.chooseFolder : text.choose}
+        </button>
+      ))}
     </>
   );
 }
 
-/** As importações do caso, uma linha por ficheiro. */
+const isRunning = ({ status }: ImportView) =>
+  status === "RUNNING" || status === "CANCELLING";
+
+/** As importações do caso, com o resultado de cada ficheiro. */
 export function EvidenceList(props: {
   imports: ImportView[];
-  importing: boolean;
+  importing: number | null;
   /** Já não há nenhuma a correr. */
   onSettled: () => Promise<void>;
+  /** Mostrar mais ficheiros desta. */
+  onMore: (item: ImportView) => void;
 }) {
-  const { imports, importing, onSettled } = props;
-  const was = useRef(importing);
+  const { imports, onSettled } = props;
+  const importing = props.importing !== null;
+  // Pode ter acabado enquanto se abria o caso: a lista ainda diz que corre.
+  const was = useRef(importing || imports.some(isRunning));
   useEffect(() => {
     if (was.current && !importing) void onSettled();
     was.current = importing;
@@ -158,41 +220,34 @@ export function EvidenceList(props: {
   return (
     <>
       <h5>{text.heading}</h5>
-      {imports.length === 0 ? (
-        <p>{text.empty}</p>
-      ) : (
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">{text.file}</th>
-              <th scope="col">{text.source}</th>
-              <th scope="col">{text.who}</th>
-              <th scope="col">{text.result}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {imports.flatMap((item) =>
-              item.items.map((file, index) => (
-                <tr key={`${item.sessionId} ${String(index)}`}>
+      {imports.length === 0 && <p>{text.empty}</p>}
+      {imports.map((item) => (
+        <section key={item.sessionId}>
+          <h6>{text.title(item.sourceDescription, item.createdAt)}</h6>
+          <Facts
+            facts={[
+              [text.status, text.statuses[item.status]],
+              [text.content, text.counts(item)],
+              [text.operator, item.operator],
+              [text.purpose, item.purpose ?? text.notGiven],
+              [text.reference, item.authorizationReference ?? text.notGiven],
+            ]}
+          />
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">{text.file}</th>
+                <th scope="col">{text.result}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {item.items.map((file, index) => (
+                <tr key={index}>
                   <th scope="row" className="free">
                     {file.path}
                     <br />
                     <small>{text.bytes(file.sizeBytes)}</small>
                   </th>
-                  <td className="free">
-                    {item.sourceDescription}
-                    {item.purpose !== null && (
-                      <p>{`${text.purpose}: ${item.purpose}`}</p>
-                    )}
-                    {item.authorizationReference !== null && (
-                      <p>{`${text.reference}: ${item.authorizationReference}`}</p>
-                    )}
-                  </td>
-                  <td>
-                    {item.operator}
-                    <br />
-                    <small>{messages.dateTime(item.createdAt)}</small>
-                  </td>
                   <td className="free">
                     {text.outcome(item.status, file)}
                     {file.evidence?.sha256 && (
@@ -203,11 +258,25 @@ export function EvidenceList(props: {
                     )}
                   </td>
                 </tr>
-              )),
-            )}
-          </tbody>
-        </table>
-      )}
+              ))}
+            </tbody>
+          </table>
+          {/* A correr, a ordem muda a cada resultado: juntar páginas repetiria uns e esconderia outros. */}
+          {item.items.length < item.total && isRunning(item) && (
+            <p>{text.moreLater(item.total - item.items.length)}</p>
+          )}
+          {item.items.length < item.total && !isRunning(item) && (
+            <button
+              type="button"
+              onClick={() => {
+                props.onMore(item);
+              }}
+            >
+              {text.more(item.total - item.items.length)}
+            </button>
+          )}
+        </section>
+      ))}
     </>
   );
 }

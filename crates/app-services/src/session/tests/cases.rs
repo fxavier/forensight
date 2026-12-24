@@ -71,8 +71,7 @@ impl App {
     }
 
     fn custody(&self, case_id: &str) -> Result<CustodyView, CommandErrorCode> {
-        let case_id = case_id.to_owned();
-        let command = Command::ListCustody(CaseInput { case_id });
+        let command = Command::ListCustody(super::custody(case_id, None));
         match self.core.dispatch(command) {
             Ok(Reply::Custody(custody)) => Ok(custody),
             Ok(other) => panic!("unexpected {other:?}"),
@@ -132,6 +131,8 @@ fn both_members_open_a_new_case_and_see_its_custody() {
             occurred_at: Some("2027-01-15T08:00:00Z".to_owned()),
         };
         let custody = CustodyView {
+            total: 1,
+            earlier: false,
             events: vec![entry],
             broken: None,
         };

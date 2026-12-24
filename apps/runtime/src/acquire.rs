@@ -84,13 +84,13 @@ impl From<ReasonCode> for Stop {
 
 fn send_file(item: &PlanItem, output: &mut impl Write) -> Result<(), Stop> {
     // Antes de abrir: um link não se segue, e abrir um pipe com nome ficaria à espera de alguém.
-    let found = fs::symlink_metadata(&item.path).map_err(|error| reason(&error))?;
+    let found = fs::symlink_metadata(&item.path).map_err(|error| ReasonCode::from(&error))?;
     if !found.is_file() {
         return Err(ReasonCode::SourceNotAFile.into());
     }
-    let mut file = File::open(&item.path).map_err(|error| reason(&error))?;
+    let mut file = File::open(&item.path).map_err(|error| ReasonCode::from(&error))?;
     let is_confirmed = |file: &File| -> Result<(), Stop> {
-        let now = file.metadata().map_err(|error| reason(&error))?;
+        let now = file.metadata().map_err(|error| ReasonCode::from(&error))?;
         if now.is_file()
             && now.len() == item.size_bytes
             && modified_at_ms(&now) == item.modified_at_ms
@@ -108,7 +108,7 @@ fn send_file(item: &PlanItem, output: &mut impl Write) -> Result<(), Stop> {
             Ok(0) => break,
             Ok(read) => read,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
-            Err(error) => return Err(reason(&error).into()),
+            Err(error) => return Err(ReasonCode::from(&error).into()),
         };
         total = total.saturating_add(read as u64);
         if total > item.size_bytes {
@@ -121,14 +121,6 @@ fn send_file(item: &PlanItem, output: &mut impl Write) -> Result<(), Stop> {
         return Err(ReasonCode::SourceChanged.into());
     }
     is_confirmed(&file)
-}
-
-fn reason(error: &io::Error) -> ReasonCode {
-    match error.kind() {
-        ErrorKind::NotFound => ReasonCode::SourceNotFound,
-        ErrorKind::PermissionDenied => ReasonCode::PermissionDenied,
-        _ => ReasonCode::SourceUnreadable,
-    }
 }
 
 /// Data de alteração, em milissegundos desde 1970. `None` se o sistema não a souber.
@@ -151,6 +143,8 @@ mod tests {
     fn item(path: &Path) -> PlanItem {
         let metadata = fs::metadata(path).unwrap();
         PlanItem {
+            group_id: None,
+            rejected: None,
             plan_item_id: Id::random(),
             path: path.to_str().unwrap().to_owned(),
             size_bytes: metadata.len(),

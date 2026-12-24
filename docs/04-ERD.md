@@ -290,14 +290,17 @@ stateDiagram-v2
   RUNNING --> PARTIAL
   RUNNING --> FAILED
   RUNNING --> CANCELLING
-  CANCELLING --> CANCELLED
+  CANCELLING --> CANCELLED: some item left undone
+  CANCELLING --> COMPLETED: every item was already sealed
+  CANCELLING --> PARTIAL: every item was already attempted
+  CANCELLING --> FAILED: every item was already attempted, nothing sealed
   RUNNING --> INTERRUPTED: crash, power loss, worker death
   CANCELLING --> INTERRUPTED
   INTERRUPTED --> PARTIAL: reconciled, sealed objects exist
   INTERRUPTED --> FAILED: reconciled, nothing sealed
 ```
 
-An `IMPORT` session uses the same machine with a plan generated from the user's file selection. The operator's confirmation makes it `READY`: no approver is needed, the different-approver policy does not apply, and custody records that there was no third-party approval.
+An `IMPORT` session uses the same machine with a plan generated from the file or folder the user chose. The operator's confirmation makes it `READY`: no approver is needed, the different-approver policy does not apply, and custody records that there was no third-party approval.
 
 `DRAFT` and `PLANNED` exist only in the memory of the app: `case.db` gets the session, its single plan and its items when the plan is approved or confirmed. Preparing a plan again creates another session. A confirmed import whose grant was not used does not go back to `PLANNED`: it ends as `FAILED` or `INTERRUPTED` and the operator prepares another.
 
@@ -323,8 +326,8 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - Vault path: `cases/<caseId>/objects/<aa>/<objectId>`. The hash lives only in the encrypted database. No deduplication across cases.
 - An `EVIDENCE_OBJECT` row is inserted once, as `SEALED`, only after the ciphertext is durable, reread, decrypted and its hash confirmed, or as `QUARANTINED` if that check failed. The insert and its custody event share one transaction. Triggers reject any later change, as they do for a cleared plan and for a used clearance. A quarantined object may have no hash or size: what was read back is not trusted.
 - `INGEST_SESSION.operator_name`, like the names in custody, is readable without `app.db`.
-- Migration 002 of `case.db` creates the import tables without `device_id`, the void columns, `parent_object_id`, `object_group_id` and `object_type`, which arrive with the stories that fill them.
-- `object_group_id` ties files that are only meaningful together, such as `db`, `-wal`, `-shm` and `-journal`.
+- Migration 002 of `case.db` creates the import tables without `device_id`, the void columns, `parent_object_id`, `object_group_id` and `object_type`, which arrive with the stories that fill them. Migration 003 adds `object_group_id`.
+- `object_group_id` ties files that are only meaningful together, such as `db`, `-wal`, `-shm` and `-journal`. It comes from the `groupId` of the plan item, so the hash of the plan covers it. Files are grouped by folder and exact name; `NULL` means no companion was in the same import.
 - `CUSTODY_EVENT` and `AUDIT_EVENT`: `seq` starts at 1 without gaps; triggers reject `UPDATE`, `DELETE` and inserts that break `seq` or `prev_hash`. Triggers prevent mistakes; proof comes from the chain plus an external checkpoint.
 - `event_hash = SHA-256("forensight/custody/v1\0" || JCS([caseId, seq, payload, prevHash]))`, with JCS as in [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785).
 - `AUDIT_EVENT` uses the same construction with its own domain: `SHA-256("forensight/audit/v1\0" || JCS(["app.db", seq, content, prevHash]))`, where `content` holds every other column. The first `prev_hash` is `sha256:` followed by 64 zeros.
@@ -341,7 +344,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 ## Indexes
 
 - `INGEST_SESSION(created_at)`.
-- `EVIDENCE_OBJECT(session_id, acquired_at)`, `EVIDENCE_OBJECT(hash_value)` non-unique.
+- `EVIDENCE_OBJECT(session_id, acquired_at)`, `EVIDENCE_OBJECT(hash_value)` non-unique, `EVIDENCE_OBJECT(object_group_id)`.
 - `ARTIFACT(evidence_object_id, artifact_type)`, `ARTIFACT(time_utc)`.
 - FTS5 over artifact content. Allowed because `case.db` is encrypted; index tables stay inside it.
 

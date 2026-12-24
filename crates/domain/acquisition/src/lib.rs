@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::path::is_separator;
+
 use domain_identity::visible_text;
 use serde::Serialize;
 
@@ -15,17 +17,22 @@ pub enum SessionStatus {
     Completed,
     Partial,
     Failed,
+    /// Alguém pediu para parar: falta o broker acabar o que tem em mãos.
+    Cancelling,
+    Cancelled,
     /// O processo acabou a meio: falta apurar o que ficou.
     Interrupted,
 }
 
 impl SessionStatus {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Ready,
         Self::Running,
         Self::Completed,
         Self::Partial,
         Self::Failed,
+        Self::Cancelling,
+        Self::Cancelled,
         Self::Interrupted,
     ];
 
@@ -37,6 +44,8 @@ impl SessionStatus {
             Self::Completed => "COMPLETED",
             Self::Partial => "PARTIAL",
             Self::Failed => "FAILED",
+            Self::Cancelling => "CANCELLING",
+            Self::Cancelled => "CANCELLED",
             Self::Interrupted => "INTERRUPTED",
         }
     }
@@ -47,15 +56,33 @@ impl SessionStatus {
         Self::ALL.into_iter().find(|status| status.as_str() == text)
     }
 
-    /// Como acaba uma sessão que correu até ao fim, pelo número de itens adquiridos.
+    /// Como acaba uma sessão, pelo número de itens adquiridos. `cancelled` diz se um cancelamento
+    /// deixou algum por fazer: um que chegou depois de se tentar tudo não cancelou nada.
     #[must_use]
-    pub const fn finished(acquired: u64, total: u64) -> Self {
+    pub const fn finished(acquired: u64, total: u64, cancelled: bool) -> Self {
         match acquired {
+            _ if acquired == total && total > 0 => Self::Completed,
+            _ if cancelled => Self::Cancelled,
             0 => Self::Failed,
-            _ if acquired == total => Self::Completed,
             _ => Self::Partial,
         }
     }
+}
+
+/// O nome da base SQLite a que este ficheiro pertence, ou o próprio nome se não for auxiliar de
+/// nenhuma.
+#[must_use]
+pub fn database_name(name: &str) -> &str {
+    ["-wal", "-shm", "-journal"]
+        .into_iter()
+        .find_map(|suffix| name.strip_suffix(suffix))
+        // Também recebe caminhos: um ficheiro chamado só `-wal` não é auxiliar de nada.
+        .filter(|base| {
+            base.chars()
+                .next_back()
+                .is_some_and(|last| !is_separator(last))
+        })
+        .unwrap_or(name)
 }
 
 /// O que o operador escreve sobre uma importação.
@@ -98,14 +125,27 @@ mod tests {
     #[test]
     fn a_session_is_complete_only_with_every_item() {
         let finished = SessionStatus::finished;
-        assert_eq!(finished(3, 3), SessionStatus::Completed);
-        assert_eq!(finished(1, 3), SessionStatus::Partial);
-        assert_eq!(finished(0, 3), SessionStatus::Failed);
-        assert_eq!(finished(0, 0), SessionStatus::Failed);
+        assert_eq!(finished(3, 3, false), SessionStatus::Completed);
+        assert_eq!(finished(1, 3, false), SessionStatus::Partial);
+        assert_eq!(finished(0, 3, false), SessionStatus::Failed);
+        assert_eq!(finished(0, 0, false), SessionStatus::Failed);
+        assert_eq!(finished(3, 3, true), SessionStatus::Completed);
+        assert_eq!(finished(1, 3, true), SessionStatus::Cancelled);
+        assert_eq!(finished(0, 3, true), SessionStatus::Cancelled);
         for status in SessionStatus::ALL {
             assert_eq!(SessionStatus::parse(status.as_str()), Some(status));
         }
         assert_eq!(SessionStatus::parse("OUTRO"), None);
+    }
+
+    #[test]
+    fn a_database_and_its_helpers_share_a_name() {
+        for name in ["a.db", "a.db-wal", "a.db-shm", "a.db-journal"] {
+            assert_eq!(database_name(name), "a.db");
+        }
+        for name in ["-wal", "wal", "a.db-wal2", "a-walk", "/x/-wal", "/x/-shm"] {
+            assert_eq!(database_name(name), name);
+        }
     }
 
     #[test]

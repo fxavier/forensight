@@ -19,10 +19,10 @@
 | Users | `list_users`, `create_user`, `set_user_role`, `disable_user`, `reset_user`, `verify_user_key` |
 | Recovery | `get_recovery_key`, `create_recovery_key`, `test_recovery_key`, `recover_case_access` |
 | Cases | `list_cases`, `create_case`, `get_case`, `close_case`, `reopen_case`, `archive_case`, `set_case_member`, `restore_case_member` |
-| Import | `select_import_source`, `prepare_import`, `start_import`, `void_import`, `restore_voided_import` |
+| Import | `select_import_source`, `prepare_import`, `start_import`, `cancel_import`, `void_import`, `restore_voided_import` |
 | Devices | `discover_devices`, `get_device_capabilities` |
 | Acquisition | `create_plan`, `approve_plan`, `start_session`, `cancel_session`, `get_session` |
-| Evidence | `list_evidence`, `get_evidence`, `verify_evidence` |
+| Evidence | `list_evidence`, `list_import_items`, `get_evidence`, `verify_evidence` |
 | Custody | `list_custody`, `verify_custody`, `create_checkpoint`, `anchor_checkpoint` |
 | Processing | `start_processing`, `get_job`, `cancel_job`, `search_artifacts`, `get_timeline` |
 | Export | `preview_export`, `export_package` |
@@ -31,10 +31,13 @@ Rules:
 - The UI cannot supply filesystem paths, shell commands or URLs. `select_import_source` and `export_package` open a native dialog in the host and return an opaque reference. The plan shown for confirmation includes the path, which the host already holds.
 - `prepare_import` returns the plan and its hash. `start_import` confirms that hash: a plan prepared again, by someone else, for another case or already used is `PLAN_CHANGED`.
 - A case cannot be closed or archived while it receives an import: `IMPORT_RUNNING`.
-- `get_app_status` says whether an import is running. It is the only command that does not count as activity, so the screen can wait for the end without defeating the automatic lock.
+- `select_import_source` takes a file or a folder, up to 100 000 items, and does not follow links. What cannot be imported (a link, a special file, a folder that cannot be listed, a name that is not Unicode or that Windows would change) stays in the plan with its reason, in `rejected`: the hash covers it, the operator sees it before confirming, and it makes the session `PARTIAL`. An empty subfolder leaves no trace.
+- `cancel_import` answers once the request is in custody, with who made it. If that cannot be recorded, the import stops anyway and the answer is the error. An import that already ended is not an error.
+- `list_evidence` gives each import with its totals and first items, those not acquired before the others; `list_import_items` gives the rest in pages. That order changes with each result, so the screen only asks for more pages after the import ends. `list_custody` gives pages too, the latest first, and verifies the whole chain each time.
+- `get_app_status` gives the percentage of the running import, or `null`. It is the only command that does not count as activity, so the screen can wait for the end without defeating the automatic lock.
 - All commands require a session except `get_app_status`, `bootstrap` and `login`.
 - `approve_plan`, `export_package`, `create_recovery_key` and `recover_case_access` require recent reauthentication.
-- Progress reaches the UI through Tauri events, at most 4 per second per session.
+- Progress reaches the UI through `get_app_status`, which the screen polls every 2 seconds: the window has no permission to listen to events. The broker sends it to the app at most 4 times per second. It counts each byte twice, once read from the source and once reread from the vault.
 
 ## 3. App process ↔ broker
 
@@ -59,7 +62,9 @@ Lifecycle:
 | `case.create_key` | Generates a case key and wraps one copy per recipient, members and recovery key, with HPKE. Returns the copies, in the same order, and the key of `case.db`; the case key never leaves the broker |
 | `case.open` | Unwraps the session user's copy and returns the key of `case.db`. `NOT_AUTHENTICATED` without an open session key; `INTEGRITY_CHECK_FAILED` if the copy is for another case, version or person, or was changed |
 | `case.grant` | Unwraps the session user's copy and wraps the case key for one more person. Same errors as `case.open`. Whether that person may receive it is the app's decision. Restoring a colleague uses the same request; revoking a copy needs no broker |
-| `ingest.start`, `ingest.cancel` | Import or acquisition, with a grant, the canonical plan and the session user's copy of the case key. Answers at once; the rest arrives as events with the same `correlationId`. One at a time |
+| `ingest.plan_part` | `{sessionId, offset, text}`: a piece of the canonical plan, which may not fit in one message. Offset 0 starts again; a piece out of place discards the others. At most 64 MiB in total |
+| `ingest.cancel` | Stops the session. The item being read is discarded and ends as `CANCELLED`; one already being confirmed is finished; the rest stays `NOT_ATTEMPTED`. Items the plan already rejects are reported first, so they keep their reason. It takes effect when the next block arrives: a source disk that stops answering delays it |
+| `ingest.start` | Import or acquisition, with a grant, for the plan already sent, and the session user's copy of the case key. Answers at once; the rest arrives as events with the same `correlationId`. One at a time |
 | `object.verify`, `object.commit` | Rehash; confirm that `case.db` recorded the seal |
 | `parse.start`, `parse.cancel` | Parser job |
 | `derived.read` | Bounded pages of parser output, for import into `case.db` |
@@ -71,11 +76,12 @@ Lifecycle:
 |---|---|
 | `ingest.object_ready` | An object is in the vault, reread, with its hash confirmed: `{sessionId, planItemId, objectId, sha256, sizeBytes}` |
 | `ingest.item_finished` | An item ended without a sealed object: `{sessionId, planItemId, reasonCode, quarantinedObjectId}` |
+| `ingest.progress` | `{sessionId, doneBytes, totalBytes}`, at most 4 per second |
 | `ingest.finished` | Nothing more to expect from this session. The app computes its outcome from what it recorded |
 
 The app sends the `ack` of an event after recording its result in `case.db`.
 
-**Backpressure:** each stream has a window of 64 unacknowledged events; the sender blocks when it is full. The receiver answers with `ack`, which confirms every event of that `correlationId` up to `sequence`. Heartbeats need no `ack` and do not count. Progress events may be coalesced, outcomes may not.
+**Backpressure:** each stream has a window of 64 unacknowledged events; the sender blocks when it is full. The receiver answers with `ack`, which confirms every event of that `correlationId` up to `sequence`. Heartbeats need no `ack` and do not count. Progress events may be coalesced, outcomes may not: progress is only sent while less than half of the window is used, so it never delays an outcome.
 
 **Idempotency:** repeating a `requestId` with the same content returns the original response; with other content it is a protocol violation. The broker remembers the last 256 responses, up to 8 MiB in total. Requests that carry secrets (`storage.unlock`, every `recovery.*`, `user.*` and `vault.*` except `vault.lock`) are never remembered: a repetition is executed again. `user.create_key` and `user.issue_password` then give another result, but change no state in the broker, so the app simply keeps the last answer.
 
@@ -96,7 +102,7 @@ Created by the app after checking session, permission and plan approval (for an 
 ```
 
 - Single use. The broker rejects a repeated `grantId`, an expired grant or a plan whose hash differs. It remembers used grants while it runs; after a restart, a grant lasts at most until its expiry, 5 minutes for an import, and the app never sends one twice.
-- `ingest.start` carries the grant and the canonical plan. There is no separate `scope`: the plan is the only source.
+- `ingest.start` carries the grant; the hash is checked over the whole plan received in parts. There is no separate `scope`: the plan is the only source.
 - An import uses the reserved `providerId` `import.local` and no `deviceRef`. Its plan holds the absolute paths chosen in the native dialog; the UI shows them but only sends back an opaque reference. The acquisition worker opens the files and streams their bytes to the broker (ADR-022).
 
 ## 5. Message envelopes
@@ -144,7 +150,7 @@ Workers move bytes, so they use length-prefixed binary frames: 1 byte type (1 co
 
 A worker never receives a vault path or key.
 
-For an import the broker sends one `item.read` request per file, with the plan item. The worker answers with data frames and then a response whose `failure` is a reason code or `null`. The worker refuses links and anything that is not a regular file, and a file whose size or modification time is not the confirmed one, before and after reading. The broker refuses more bytes than the plan says, and believes the worker only about the file: a reason code about storage or integrity counts as `WORKER_FAILED`.
+For an import the broker sends one `item.read` request per file, with the plan item. An item the plan already rejects is never sent. The worker answers with data frames and then a response whose `failure` is a reason code or `null`. The worker refuses links and anything that is not a regular file, and a file whose size or modification time is not the confirmed one, before and after reading. The broker refuses more bytes than the plan says, and believes the worker only about the file: a reason code about storage or integrity counts as `WORKER_FAILED`.
 
 A worker ends when its stdin closes, even in the middle of a read. On Windows a Job Object also ends it with the broker.
 
@@ -158,6 +164,8 @@ The journal is one append-only file per object, `cases/<caseId>/journal/<objectI
 4. Broker rereads from disk, decrypts, rehashes and emits `ingest.object_ready`. If the check fails the object is `QUARANTINED` and never offered as evidence.
 5. App writes the evidence row as `SEALED` and the custody event in one transaction.
 6. App sends `object.commit`; the broker closes the journal entry.
+
+Every step waits for the disk, except the `MOVED` line and the removal of the journal: if a power cut loses either, reconciliation finds the object in its place and repeats the step. A sealed object still costs several flushes, so with small files the time is per file and not per byte.
 
 On startup, `journal.pending` is reconciled: an object present in both sides is committed; one missing in `case.db` is offered again from step 4; one failing verification becomes `QUARANTINED`. Nothing is deleted automatically.
 
@@ -186,7 +194,7 @@ pub trait AcquisitionProvider: Send + Sync {
 
 **Item outcome:** see `PLAN_ITEM.outcome` in `04-ERD.md`.
 
-**Session outcome:** `COMPLETED` when every item is `ACQUIRED`; `PARTIAL` when at least one object was sealed and some item was not acquired; `FAILED` when nothing was sealed; `CANCELLED` when cancellation was acknowledged. Sealed objects are always kept.
+**Session outcome:** `COMPLETED` when every item is `ACQUIRED`; `PARTIAL` when at least one object was sealed and some item was not acquired; `FAILED` when nothing was sealed; `CANCELLED` when cancellation was acknowledged and left some item `CANCELLED` or `NOT_ATTEMPTED`: a cancellation that arrives after every item was attempted changes nothing. Sealed objects are always kept.
 
 ## 9. Parser host interface
 

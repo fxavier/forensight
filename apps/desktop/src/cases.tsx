@@ -6,7 +6,7 @@ import {
   useState,
 } from "react";
 
-import { EvidenceList, ImportFile } from "./evidence";
+import { EvidenceList, ImportSourceForm } from "./evidence";
 import { CredentialsForm, TextField, focus } from "./form";
 import type {
   CaseSummary,
@@ -246,6 +246,7 @@ function ManageCase(props: CaseActions & { users: UserSummary[] }) {
 function CaseDetails(props: {
   view: CaseView;
   custody: CustodyView;
+  onEarlier: () => void;
   evidence: ReactNode;
   /** O que se pode fazer ao caso. */
   children: ReactNode;
@@ -289,7 +290,12 @@ function CaseDetails(props: {
           {text.broken[custody.broken.kind](custody.broken.seq)}
         </p>
       ) : (
-        <p>{text.intact(custody.events.length)}</p>
+        <p>{text.intact(custody.total)}</p>
+      )}
+      {custody.earlier && (
+        <button type="button" onClick={props.onEarlier}>
+          {text.earlier}
+        </button>
       )}
       <table>
         <thead>
@@ -341,7 +347,7 @@ export function CasesPanel({
   run,
 }: {
   session: SessionStatus;
-  importing: boolean;
+  importing: number | null;
   run: Run;
 }) {
   const [cases, setCases] = useState<CaseSummary[] | null>(null);
@@ -391,7 +397,7 @@ export function CasesPanel({
       (await run("list_evidence", { caseId }, (reply) => {
         imports = reply;
       })) ??
-      (await run("list_custody", { caseId }, (custody) => {
+      (await run("list_custody", { caseId, before: null }, (custody) => {
         if (view) onRead({ view, custody, users, imports });
       }))
     );
@@ -401,6 +407,52 @@ export function CasesPanel({
     read(caseId, (next) => {
       setOpened((last) => ({ ...next, shown: (last?.shown ?? 0) + 1 }));
     });
+
+  /** Junta uma página ao que está à vista, se ainda for o mesmo. */
+  const extend = (from: Opened, change: (last: Opened) => Opened) => {
+    setOpened((last) =>
+      last?.shown === from.shown && last.custody.total === from.custody.total
+        ? change(last)
+        : last,
+    );
+  };
+
+  const showEarlier = (from: Opened) =>
+    run(
+      "list_custody",
+      { caseId: from.view.id, before: from.custody.events[0]?.seq ?? null },
+      (page) => {
+        extend(from, (last) => ({
+          ...last,
+          custody: {
+            ...last.custody,
+            broken: page.broken,
+            earlier: page.earlier,
+            events: [...page.events, ...last.custody.events],
+          },
+        }));
+      },
+    );
+
+  const showItems = (from: Opened, item: ImportView) =>
+    run(
+      "list_import_items",
+      {
+        caseId: from.view.id,
+        sessionId: item.sessionId,
+        offset: item.items.length,
+      },
+      (page) => {
+        extend(from, (last) => ({
+          ...last,
+          imports: last.imports.map((other) =>
+            other.sessionId === item.sessionId
+              ? { ...other, items: [...item.items, ...page] }
+              : other,
+          ),
+        }));
+      },
+    );
 
   /** O fim de uma importação não tira o foco nem apaga o que se está a escrever. */
   const update = async (caseId: string) => {
@@ -547,20 +599,32 @@ export function CasesPanel({
           key={opened.shown}
           view={opened.view}
           custody={opened.custody}
+          onEarlier={() => {
+            void execute(() => showEarlier(opened));
+          }}
           evidence={
             <>
               <EvidenceList
                 imports={opened.imports}
                 importing={importing}
                 onSettled={() => update(opened.view.id)}
+                onMore={(item) => {
+                  void execute(() => showItems(opened, item));
+                }}
               />
               {CREATORS.includes(session.role) &&
                 opened.view.status === "OPEN" && (
-                  <ImportFile
+                  <ImportSourceForm
                     caseId={opened.view.id}
+                    current={opened.imports.find(
+                      (item) =>
+                        item.status === "RUNNING" ||
+                        item.status === "CANCELLING",
+                    )}
                     importing={importing}
                     run={run}
                     onStarted={() => reopen(opened.view.id)}
+                    onCancelled={() => update(opened.view.id)}
                   />
                 )}
             </>

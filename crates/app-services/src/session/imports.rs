@@ -1,22 +1,24 @@
-//! Importar um ficheiro: escolher, planear, confirmar e registar o que o broker selou.
+//! Importar um ficheiro ou uma pasta: escolher, planear, confirmar e registar o que o broker selou.
 //!
 //! O plano fica em memória até ser confirmado. O que o operador confirma é o hash do plano, que
 //! cobre tudo o que o ecrã mostra: qualquer mudança dá outro hash, e o anterior deixa de servir.
 
-use std::{fs, path::Path};
+use std::collections::HashSet;
 
 use domain_acquisition::{ImportDetails, SessionStatus};
 use domain_custody::canonical;
 use protocol::{
-    CommitObjectRequest, Event, ExecutionGrant, IMPORT_PROVIDER, INGEST_FINISHED,
-    INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_START, Id, ImportPlan, IngestFinished,
-    ItemFinished, OBJECT_COMMIT, ObjectReady, Payload, PlanItem, PlanVersion, ProviderId,
-    ReasonCode, Sha256, StartIngestRequest, Timestamp, from_payload, unix_ms,
+    CancelIngestRequest, CommitObjectRequest, Event, ExecutionGrant, IMPORT_PROVIDER,
+    INGEST_CANCEL, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PLAN_PART,
+    INGEST_PROGRESS, INGEST_START, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished,
+    MAX_PLAN, OBJECT_COMMIT, ObjectReady, Payload, PlanItem, PlanPartRequest, PlanVersion,
+    ProviderId, ReasonCode, Sha256, StartIngestRequest, Timestamp, from_payload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use storage_sqlite::{
-    CaseDb, CustodyEvent, ImportChange, ImportItemRecord, ImportRecord, NewEvidence, NewImport,
+    CaseDb, CustodyEvent, ImportChange, ImportCounts, ImportItemRecord, ImportRecord, NewEvidence,
+    NewImport,
 };
 use uuid::Uuid;
 
@@ -24,12 +26,14 @@ use super::{
     Core, Work, action,
     cases::{change_error, person},
     lock, report,
+    scan::Source,
 };
 use crate::{
     broker::RequestError,
     command::{
-        CommandError, CommandErrorCode, EvidenceView, ImportItemView, ImportPlanView, ImportSource,
-        ImportView, PrepareImportInput, StartImportInput,
+        CommandError, CommandErrorCode, EvidenceView, ImportItemView, ImportItemsInput,
+        ImportPlanView, ImportSource, ImportView, PrepareImportInput, RejectedItem,
+        StartImportInput,
     },
     keys::ask,
 };
@@ -37,13 +41,18 @@ use crate::{
 /// Prazo entre a confirmação e o arranque, que são imediatos.
 const GRANT_LIFETIME: time::Duration = time::Duration::minutes(5);
 
-/// Um ficheiro escolhido no diálogo nativo. A interface só conhece o `id`.
+/// Bytes de plano em cada mensagem. Num JSON dentro de outro, cada carácter ocupa no máximo o dobro.
+const PLAN_PART: usize = 256 * 1024;
+/// Itens de cada vez no ecrã.
+const ITEMS_PAGE: u32 = 50;
+/// Recusas que o plano mostra. Todas ficam nele e, depois, na lista de evidência.
+const REJECTED_SHOWN: usize = 100;
+
+/// O que se escolheu no diálogo nativo. A interface só conhece o `id`.
 pub(super) struct Selection {
     id: String,
     user_id: String,
-    path: String,
-    size_bytes: u64,
-    modified_at_ms: Option<i64>,
+    source: Source,
 }
 
 /// Um plano por confirmar.
@@ -62,6 +71,10 @@ pub(super) struct Running {
     key_version: u32,
     operator_id: String,
     operator_name: String,
+    /// Alguém pediu para parar.
+    cancelled: bool,
+    /// E o pedido ficou na custódia.
+    cancel_recorded: bool,
     file: CaseDb,
 }
 
@@ -72,30 +85,28 @@ impl Running {
 }
 
 impl Core {
-    /// Regista o ficheiro que a pessoa escolheu. Só lhe lê os atributos: quem o abre é o worker.
+    /// Guarda o que a pessoa escolheu.
     pub(super) fn select_import_source(
         &self,
         work: &mut Work,
-        path: &Path,
+        user_id: String,
+        source: Source,
     ) -> Result<ImportSource, CommandError> {
-        let unusable = CommandErrorCode::SourceNotUsable;
-        let metadata = fs::symlink_metadata(path).map_err(|_| unusable)?;
-        let text = path.to_str().ok_or(unusable)?;
-        let name = path.file_name().and_then(|name| name.to_str());
-        if !path.is_absolute() || !metadata.is_file() {
-            return Err(unusable.into());
+        // Percorrer uma pasta demora: entretanto pode ter entrado outra pessoa.
+        if self.session()?.user_id != user_id {
+            return Err(CommandErrorCode::NotAuthenticated.into());
         }
         let selection = Selection {
             id: Uuid::new_v4().to_string(),
-            user_id: self.session()?.user_id,
-            path: text.to_owned(),
-            size_bytes: metadata.len(),
-            modified_at_ms: metadata.modified().ok().and_then(unix_ms),
+            user_id,
+            source,
         };
+        let (files, size_bytes) = readable(&selection.source.items);
         let source = ImportSource {
             selection_id: selection.id.clone(),
-            name: name.ok_or(unusable)?.to_owned(),
-            size_bytes: selection.size_bytes,
+            name: selection.source.name.clone(),
+            files,
+            size_bytes,
         };
         // Um plano feito com outra escolha deixa de poder ser confirmado.
         work.draft = None;
@@ -121,12 +132,6 @@ impl Core {
             .as_ref()
             .filter(|chosen| chosen.id == input.selection_id && chosen.user_id == user_id)
             .ok_or(CommandErrorCode::PlanChanged)?;
-        let item = PlanItem {
-            plan_item_id: new_id()?,
-            path: selection.path.clone(),
-            size_bytes: selection.size_bytes,
-            modified_at_ms: selection.modified_at_ms,
-        };
         let db = self.db(&mut work.db)?;
         // Confirma que é membro; se o caso está aberto decide-se ao confirmar.
         self.open_case(db, &input.case_id)?;
@@ -136,17 +141,33 @@ impl Core {
             session_id: new_id()?,
             provider_id: ProviderId::try_from(IMPORT_PROVIDER.to_owned()).map_err(internal)?,
             provider_version: env!("CARGO_PKG_VERSION").to_owned(),
+            source_path: selection.source.path.clone(),
             source_description: details.source_description,
             purpose: details.purpose,
             authorization_reference: details.authorization_reference,
-            items: vec![item],
+            items: selection.source.items.clone(),
         };
         let jcs = to_canonical(&plan)?;
+        if jcs.len() > MAX_PLAN {
+            return Err(CommandErrorCode::TooManyFiles.into());
+        }
         let hash = Sha256::of(jcs.as_bytes());
+        let (files, size_bytes) = readable(&plan.items);
+        let groups: HashSet<Id> = plan.items.iter().filter_map(|item| item.group_id).collect();
+        let rejected = plan.items.iter().filter_map(|item| {
+            Some(RejectedItem {
+                path: item.path.clone(),
+                reason_code: item.rejected?.as_str(),
+            })
+        });
         let view = ImportPlanView {
             plan_hash: hash.as_str().to_owned(),
-            path: selection.path.clone(),
-            size_bytes: selection.size_bytes,
+            path: plan.source_path.clone(),
+            files,
+            size_bytes,
+            groups: count(groups.len()),
+            rejected: count(plan.items.len()).saturating_sub(files),
+            rejected_items: rejected.take(REJECTED_SHOWN).collect(),
             source_description: plan.source_description.clone(),
             purpose: plan.purpose.clone(),
             authorization_reference: plan.authorization_reference.clone(),
@@ -180,6 +201,8 @@ impl Core {
                     && draft.plan.case_id == case_id
             })
             .ok_or(CommandErrorCode::PlanChanged)?;
+        // Os identificadores dos itens são da escolha, e não se repetem noutra sessão.
+        work.selection = None;
         let db = self.db(&mut work.db)?;
         let case = self.open_case(db, &input.case_id)?;
         let users = db.users()?;
@@ -206,18 +229,21 @@ impl Core {
             key_version: case.copy.key_version,
             operator_id: user_id,
             operator_name: person(operator),
+            cancelled: false,
+            cancel_recorded: false,
             file: case.file,
         };
         self.confirm(&mut running, &draft, &grant_hash, &expires_at)?;
 
         let request = StartIngestRequest {
             grant,
-            plan: draft.jcs,
             case_key_version: case.copy.key_version,
             wrapped_key: case.copy.wrapped_key,
         };
         let session_id = String::from(running.session_id);
-        let started = ask(&*self.broker, INGEST_START, &request).map(|_: Payload| ());
+        let started = self
+            .send_plan(running.session_id, &draft.jcs)
+            .and_then(|()| ask(&*self.broker, INGEST_START, &request).map(|_: Payload| ()));
         if let Err(error) = started {
             // Uma recusa é um resultado; sem resposta, não se sabe o que o broker fez.
             let status = match error {
@@ -236,12 +262,64 @@ impl Core {
         let change = ImportChange::Started {
             session_id: &session_id,
         };
-        if let Err(error) = self.record(&mut running, action::IMPORT_STARTED, &change, detail) {
+        let recorded = self.record(&mut running, None, action::IMPORT_STARTED, &change, detail);
+        if let Err(error) = recorded {
             report("import start not recorded", &error);
         }
         work.running = Some(running);
-        lock(&self.view).importing = true;
+        lock(&self.view).importing = Some(0);
         Ok(())
+    }
+
+    /// Em partes: por inteiro, o plano de uma pasta não cabe numa mensagem.
+    fn send_plan(&self, session_id: Id, jcs: &str) -> Result<(), RequestError> {
+        let mut offset = 0;
+        while let Some(rest) = jcs.get(offset..).filter(|rest| !rest.is_empty()) {
+            let (text, _) = rest.split_at(rest.floor_char_boundary(PLAN_PART));
+            let part = PlanPartRequest {
+                session_id,
+                offset,
+                text: text.to_owned(),
+            };
+            let _: Payload = ask(&*self.broker, INGEST_PLAN_PART, &part)?;
+            offset += text.len();
+        }
+        Ok(())
+    }
+
+    /// Manda parar a importação deste caso. O que já está selado fica, e o que falta fica por
+    /// tentar. Se já acabou, não há nada a fazer.
+    pub(super) fn cancel_import(&self, work: &mut Work, case_id: &str) -> Result<(), CommandError> {
+        let user_id = self.session()?.user_id;
+        let db = self.db(&mut work.db)?;
+        // Confirma que é membro.
+        self.open_case(db, case_id)?;
+        let users = db.users()?;
+        let user = users.iter().find(|user| user.id == user_id);
+        let user = user.ok_or(CommandErrorCode::AccountChanged)?;
+        let running = work.running.as_mut();
+        let Some(running) = running.filter(|running| running.is_for(case_id)) else {
+            return Ok(());
+        };
+        running.cancelled = true;
+        let mut recorded = Ok(());
+        if !running.cancel_recorded {
+            let session_id = String::from(running.session_id);
+            let change = ImportChange::Cancelling {
+                session_id: &session_id,
+            };
+            let detail = json!({"sessionId": session_id});
+            // Pode não ser quem a começou.
+            let actor = Some((user_id, person(user)));
+            let action = action::IMPORT_CANCEL_REQUESTED;
+            // Se não se conseguir registar, pára-se na mesma, e diz-se. O pedido seguinte regista-se.
+            recorded = self.record(running, actor, action, &change, detail);
+            running.cancel_recorded = recorded.is_ok();
+        }
+        let session_id = running.session_id;
+        let request = CancelIngestRequest { session_id };
+        let _: Payload = ask(&*self.broker, INGEST_CANCEL, &request)?;
+        recorded
     }
 
     fn confirm(
@@ -283,7 +361,7 @@ impl Core {
             grant_hash: grant_hash.as_str(),
             expires_at,
         });
-        self.record(running, action::IMPORT_CONFIRMED, &change, detail)
+        self.record(running, None, action::IMPORT_CONFIRMED, &change, detail)
     }
 
     /// Regista o que o broker diz de uma importação. Devolve depois de estar no disco.
@@ -314,18 +392,24 @@ impl Core {
                     self.item_failed(running, &item)?;
                 }
             }
+            INGEST_PROGRESS => {
+                let progress: IngestProgress = parse(payload)?;
+                if progress.session_id == running.session_id {
+                    lock(&self.view).importing = Some(percentage(&progress));
+                }
+            }
             INGEST_FINISHED => {
                 let IngestFinished { session_id } = parse(payload)?;
                 if session_id == running.session_id
                     && let Some(mut running) = work.running.take()
                 {
-                    lock(&self.view).importing = false;
-                    let progress = running.file.import_progress(&String::from(session_id));
+                    lock(&self.view).importing = None;
+                    let counts = running.file.import_counts(&String::from(session_id));
                     // Sem se saber o que ficou, não se diz que acabou.
-                    let status = progress
-                        .map_or(SessionStatus::Interrupted, |(acquired, total)| {
-                            SessionStatus::finished(acquired, total)
-                        });
+                    let status = counts.map_or(SessionStatus::Interrupted, |counts| {
+                        let cancelled = running.cancelled && counts.stopped > 0;
+                        SessionStatus::finished(counts.acquired, counts.total, cancelled)
+                    });
                     self.finish(&mut running, status);
                 }
             }
@@ -353,7 +437,7 @@ impl Core {
             "keyVersion": running.key_version,
         });
         let change = ImportChange::Sealed(evidence);
-        self.record(running, action::EVIDENCE_SEALED, &change, detail)?;
+        self.record(running, None, action::EVIDENCE_SEALED, &change, detail)?;
         self.commit(running.case_id, ready.object_id);
         Ok(())
     }
@@ -373,6 +457,7 @@ impl Core {
             outcome: match item.reason_code {
                 ReasonCode::PermissionDenied => "PERMISSION_DENIED",
                 ReasonCode::SourceNotFound => "NOT_AVAILABLE",
+                ReasonCode::Cancelled => "CANCELLED",
                 _ => "FAILED",
             },
             reason_code: reason,
@@ -384,7 +469,7 @@ impl Core {
                 sealed: None,
             }),
         };
-        self.record(running, action::IMPORT_ITEM_FAILED, &change, detail)?;
+        self.record(running, None, action::IMPORT_ITEM_FAILED, &change, detail)?;
         if let Some(object) = item.quarantined_object_id {
             self.commit(running.case_id, object);
         }
@@ -404,7 +489,7 @@ impl Core {
     /// O broker morreu ou a aplicação vai fechar: o que faltava fica por apurar.
     pub(super) fn interrupt_import(&self, work: &mut Work) {
         if let Some(mut running) = work.running.take() {
-            lock(&self.view).importing = false;
+            lock(&self.view).importing = None;
             self.finish(&mut running, SessionStatus::Interrupted);
         }
     }
@@ -420,24 +505,28 @@ impl Core {
             SessionStatus::Interrupted => action::IMPORT_INTERRUPTED,
             _ => action::IMPORT_FINISHED,
         };
-        if let Err(error) = self.record(running, action, &change, detail) {
+        if let Err(error) = self.record(running, None, action, &change, detail) {
             // Fica como estava, e a lista mostra-a como interrompida.
             report("import end not recorded", &error);
         }
     }
 
+    /// `actor` é quem o fez, se não for quem confirmou a importação.
     fn record(
         &self,
         running: &mut Running,
+        actor: Option<(String, String)>,
         action: &'static str,
         change: &ImportChange<'_>,
         detail: Value,
     ) -> Result<(), CommandError> {
         let occurred_at = self.clock.now().text();
+        let operator = || (running.operator_id.clone(), running.operator_name.clone());
+        let (actor_id, actor_name) = actor.unwrap_or_else(operator);
         let event = CustodyEvent {
             id: Uuid::now_v7().to_string(),
-            actor_id: running.operator_id.clone(),
-            actor_name: running.operator_name.clone(),
+            actor_id,
+            actor_name,
             action,
             detail,
             occurred_at: occurred_at.ok_or(CommandErrorCode::InternalError)?,
@@ -457,19 +546,60 @@ impl Core {
         let current = current.map(|running| String::from(running.session_id));
         let db = self.db(&mut work.db)?;
         let case = self.open_case(db, case_id)?;
-        let imports = case.file.imports().map_err(change_error)?;
+        let imports = case.file.imports(ITEMS_PAGE).map_err(change_error)?;
         let views = imports.into_iter().map(|import| {
             let is_current = current.as_ref() == Some(&import.session_id);
             view(import, is_current)
         });
         views.collect()
     }
+
+    /// Mais itens de uma importação, pela ordem em que [`Core::evidence`] deu os primeiros.
+    pub(super) fn import_items(
+        &self,
+        work: &mut Work,
+        input: &ImportItemsInput,
+    ) -> Result<Vec<ImportItemView>, CommandError> {
+        let db = self.db(&mut work.db)?;
+        let case = self.open_case(db, &input.case_id)?;
+        let items = case
+            .file
+            .import_items(&input.session_id, input.offset, ITEMS_PAGE)
+            .map_err(change_error)?;
+        Ok(items.into_iter().map(item_view).collect())
+    }
+}
+
+fn count(items: usize) -> u32 {
+    u32::try_from(items).unwrap_or(u32::MAX)
+}
+
+/// Quantos se vão tentar ler, e os bytes que têm.
+fn readable(items: &[PlanItem]) -> (u32, u64) {
+    let items = items.iter().filter(|item| item.rejected.is_none());
+    items.fold((0, 0), |(files, bytes), item| {
+        (files + 1, bytes.saturating_add(item.size_bytes))
+    })
+}
+
+fn percentage(progress: &IngestProgress) -> u8 {
+    let done = u128::from(progress.done_bytes) * 100;
+    let percent = done.checked_div(progress.total_bytes.into()).unwrap_or(0);
+    u8::try_from(percent.min(100)).unwrap_or(100)
 }
 
 fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandError> {
+    let ImportCounts {
+        acquired,
+        failed,
+        stopped: _,
+        total,
+    } = import.counts;
     let status = match SessionStatus::parse(&import.status) {
         // Ficou assim porque a aplicação foi morta: não está a correr.
-        Some(SessionStatus::Ready | SessionStatus::Running) if !is_current => {
+        Some(SessionStatus::Ready | SessionStatus::Running | SessionStatus::Cancelling)
+            if !is_current =>
+        {
             SessionStatus::Interrupted
         }
         Some(status) => status,
@@ -485,6 +615,9 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
         created_at: import.created_at,
         finished_at: import.finished_at,
         plan_hash: import.plan_hash,
+        total: u32::try_from(total).unwrap_or(u32::MAX),
+        acquired: u32::try_from(acquired).unwrap_or(u32::MAX),
+        failed: u32::try_from(failed).unwrap_or(u32::MAX),
         items: import.items.into_iter().map(item_view).collect(),
     })
 }
@@ -509,7 +642,7 @@ fn internal<E>(_: E) -> CommandErrorCode {
 }
 
 /// UUIDv7, como os outros identificadores da base.
-fn new_id() -> Result<Id, CommandError> {
+pub(super) fn new_id() -> Result<Id, CommandError> {
     parse_id(&Uuid::now_v7().to_string())
 }
 

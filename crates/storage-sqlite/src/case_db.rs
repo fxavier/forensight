@@ -18,12 +18,14 @@ use crate::{
 mod imports;
 
 pub use imports::{
-    EvidenceRecord, ImportChange, ImportItemRecord, ImportRecord, NewEvidence, NewImport,
+    EvidenceRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord, NewEvidence,
+    NewImport,
 };
 
 const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/case/001.sql"),
     include_str!("../migrations/case/002.sql"),
+    include_str!("../migrations/case/003.sql"),
 ];
 
 /// Pasta com uma pasta por caso.

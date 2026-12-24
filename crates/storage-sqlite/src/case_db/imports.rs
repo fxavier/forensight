@@ -43,6 +43,9 @@ pub enum ImportChange<'a> {
     Started {
         session_id: &'a str,
     },
+    Cancelling {
+        session_id: &'a str,
+    },
     Sealed(NewEvidence<'a>),
     /// Um item que não foi adquirido, com o objeto em quarentena se o houver.
     ItemFailed {
@@ -70,7 +73,20 @@ pub struct ImportRecord {
     pub plan_hash: String,
     /// `CONFIRMED` ou `APPROVED`.
     pub clearance: String,
+    pub counts: ImportCounts,
+    /// Os primeiros.
     pub items: Vec<ImportItemRecord>,
+}
+
+/// Itens de uma importação.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportCounts {
+    pub acquired: u64,
+    /// Tentados, ou recusados, sem serem adquiridos.
+    pub failed: u64,
+    /// Os que um cancelamento, ou uma interrupção, deixou por fazer.
+    pub stopped: u64,
+    pub total: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,6 +131,11 @@ impl CaseDb {
                     [session_id, event.occurred_at.as_str()],
                 )?)
             }
+            ImportChange::Cancelling { session_id } => one(transaction.execute(
+                "UPDATE ingest_session SET status = 'CANCELLING'
+                 WHERE id = ?1 AND status = 'RUNNING'",
+                [session_id],
+            )?),
             ImportChange::Sealed(evidence) => {
                 finish_item(transaction, evidence.plan_item_id, "ACQUIRED", None)?;
                 add_evidence(transaction, evidence, event)
@@ -133,31 +154,82 @@ impl CaseDb {
             }
             ImportChange::Finished { session_id, status } => one(transaction.execute(
                 "UPDATE ingest_session SET status = ?2, finished_at = ?3
-                 WHERE id = ?1 AND status IN ('READY', 'RUNNING')",
+                 WHERE id = ?1 AND status IN ('READY', 'RUNNING', 'CANCELLING')",
                 [session_id, status, event.occurred_at.as_str()],
             )?),
         })
     }
 
-    /// Itens adquiridos e itens do plano de uma sessão.
-    ///
     /// # Errors
     /// Se a leitura falhar.
-    pub fn import_progress(&self, session_id: &str) -> Result<(u64, u64), StorageError> {
+    pub fn import_counts(&self, session_id: &str) -> Result<ImportCounts, StorageError> {
         Ok(self.connection.query_row(
-            "SELECT COUNT(*) FILTER (WHERE outcome = 'ACQUIRED'), COUNT(*)
+            "SELECT COUNT(*) FILTER (WHERE outcome = 'ACQUIRED'),
+                    COUNT(*) FILTER (WHERE outcome NOT IN ('ACQUIRED', 'NOT_ATTEMPTED')),
+                    COUNT(*) FILTER (WHERE outcome IN ('CANCELLED', 'NOT_ATTEMPTED')), COUNT(*)
              FROM plan_item JOIN plan ON plan.id = plan_id WHERE session_id = ?1",
             [session_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| {
+                Ok(ImportCounts {
+                    acquired: row.get(0)?,
+                    failed: row.get(1)?,
+                    stopped: row.get(2)?,
+                    total: row.get(3)?,
+                })
+            },
         )?)
     }
 
-    /// As importações do caso, da mais recente para a mais antiga.
+    /// Itens de uma importação: primeiro os que falharam, depois os que ficaram por tentar e só
+    /// então os adquiridos, para que um problema nunca fique escondido no meio de milhares. A ordem
+    /// muda enquanto a importação corre: só depois de ela acabar é que as páginas se podem juntar.
     ///
     /// # Errors
     /// Se a leitura falhar.
-    // ponytail: tudo de uma vez; ler por páginas quando houver pastas com muitos ficheiros (#13).
-    pub fn imports(&self) -> Result<Vec<ImportRecord>, StorageError> {
+    pub fn import_items(
+        &self,
+        session_id: &str,
+        offset: u32,
+        limit: u32,
+    ) -> Result<Vec<ImportItemRecord>, StorageError> {
+        let mut items = self.connection.prepare(
+            "SELECT json_extract(descriptor_json, '$.path'),
+                    json_extract(descriptor_json, '$.sizeBytes'),
+                    outcome, reason_code, e.id, e.state, e.hash_value, e.acquired_at
+             FROM plan_item JOIN plan ON plan.id = plan_id
+             LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id
+             WHERE plan.session_id = ?1
+             ORDER BY CASE outcome WHEN 'ACQUIRED' THEN 2 WHEN 'NOT_ATTEMPTED' THEN 1 ELSE 0 END,
+                      position
+             LIMIT ?3 OFFSET ?2",
+        )?;
+        let items = items.query_map(params![session_id, offset, limit], |row| {
+            let evidence = match row.get::<_, Option<String>>(4)? {
+                Some(object_id) => Some(EvidenceRecord {
+                    object_id,
+                    state: row.get(5)?,
+                    sha256: row.get(6)?,
+                    acquired_at: row.get(7)?,
+                }),
+                None => None,
+            };
+            Ok(ImportItemRecord {
+                path: row.get(0)?,
+                size_bytes: row.get(1)?,
+                outcome: row.get(2)?,
+                reason_code: row.get(3)?,
+                evidence,
+            })
+        })?;
+        Ok(items.collect::<Result<_, _>>()?)
+    }
+
+    /// As importações do caso, da mais recente para a mais antiga, com os primeiros `items` de cada
+    /// uma.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn imports(&self, items: u32) -> Result<Vec<ImportRecord>, StorageError> {
         let mut sessions = self.connection.prepare(
             "SELECT s.id, source_description, purpose, authorization_reference, operator_name,
                     status, created_at, finished_at, plan.plan_hash, kind
@@ -165,14 +237,6 @@ impl CaseDb {
              JOIN plan ON plan.session_id = s.id
              JOIN plan_clearance USING (plan_hash)
              ORDER BY created_at DESC, s.id DESC",
-        )?;
-        let mut items = self.connection.prepare(
-            "SELECT json_extract(descriptor_json, '$.path'),
-                    json_extract(descriptor_json, '$.sizeBytes'),
-                    outcome, reason_code, e.id, e.state, e.hash_value, e.acquired_at
-             FROM plan_item JOIN plan ON plan.id = plan_id
-             LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id
-             WHERE plan.session_id = ?1 ORDER BY position",
         )?;
         let mut records = sessions
             .query_map([], |row| {
@@ -187,31 +251,19 @@ impl CaseDb {
                     finished_at: row.get(7)?,
                     plan_hash: row.get(8)?,
                     clearance: row.get(9)?,
+                    counts: ImportCounts {
+                        acquired: 0,
+                        failed: 0,
+                        stopped: 0,
+                        total: 0,
+                    },
                     items: Vec::new(),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
         for record in &mut records {
-            record.items = items
-                .query_map([&record.session_id], |row| {
-                    let evidence = match row.get::<_, Option<String>>(4)? {
-                        Some(object_id) => Some(EvidenceRecord {
-                            object_id,
-                            state: row.get(5)?,
-                            sha256: row.get(6)?,
-                            acquired_at: row.get(7)?,
-                        }),
-                        None => None,
-                    };
-                    Ok(ImportItemRecord {
-                        path: row.get(0)?,
-                        size_bytes: row.get(1)?,
-                        outcome: row.get(2)?,
-                        reason_code: row.get(3)?,
-                        evidence,
-                    })
-                })?
-                .collect::<Result<_, _>>()?;
+            record.counts = self.import_counts(&record.session_id)?;
+            record.items = self.import_items(&record.session_id, 0, items)?;
         }
         Ok(records)
     }
@@ -294,9 +346,9 @@ fn add_evidence(
     // O item tem de ser desta sessão; o caminho é o do plano, e não o que alguém disser agora.
     one(transaction.execute(
         "INSERT INTO evidence_object (id, session_id, plan_item_id, source_path, hash_algorithm,
-           hash_value, hash_origin, size_bytes, key_version, state, acquired_at)
+           hash_value, hash_origin, size_bytes, key_version, state, acquired_at, object_group_id)
          SELECT ?1, plan.session_id, plan_item.id, json_extract(descriptor_json, '$.path'),
-           'SHA-256', ?4, 'HOST_ONLY', ?5, ?6, ?7, ?8
+           'SHA-256', ?4, 'HOST_ONLY', ?5, ?6, ?7, ?8, json_extract(descriptor_json, '$.groupId')
          FROM plan_item JOIN plan ON plan.id = plan_id
          WHERE plan_item.id = ?3 AND plan.session_id = ?2",
         params![
@@ -385,7 +437,13 @@ mod tests {
         db.change_import(&STARTED, &event("3")).unwrap();
         let sealed = ImportChange::Sealed(evidence("i1", true));
         db.change_import(&sealed, &event("4")).unwrap();
-        assert_eq!(db.import_progress("s"), Ok((1, 2)));
+        let counts = |acquired, failed| ImportCounts {
+            acquired,
+            failed,
+            stopped: 2 - acquired - failed,
+            total: 2,
+        };
+        assert_eq!(db.import_counts("s"), Ok(counts(1, 0)));
         let failed = ImportChange::ItemFailed {
             plan_item_id: "i2",
             outcome: "FAILED",
@@ -395,7 +453,8 @@ mod tests {
         db.change_import(&failed, &event("5")).unwrap();
         db.change_import(&PARTIAL, &event("6")).unwrap();
 
-        let [found] = &db.imports().unwrap()[..] else {
+        assert_eq!(db.import_counts("s"), Ok(counts(1, 1)));
+        let [found] = &db.imports(9).unwrap()[..] else {
             panic!("one import expected");
         };
         assert_eq!(
@@ -404,7 +463,8 @@ mod tests {
         );
         assert_eq!(found.operator_name, "Ana Sitoe");
         assert_eq!(found.authorization_reference.as_deref(), Some("ref"));
-        let [first, second] = &found.items[..] else {
+        // Primeiro o que falhou.
+        let [second, first] = &found.items[..] else {
             panic!("two items expected");
         };
         assert_eq!((first.path.as_str(), first.size_bytes), ("/origem/i1", 5));
@@ -443,7 +503,7 @@ mod tests {
         db.change(&close, &event("2")).unwrap();
         let refused = db.change_import(&import(&items()), &event("3"));
         assert_eq!(refused, Err(StorageError::Conflict));
-        assert!(db.imports().unwrap().is_empty());
+        assert!(db.imports(9).unwrap().is_empty());
     }
 
     /// EVD-002.
@@ -454,7 +514,7 @@ mod tests {
         db.change_import(&STARTED, &event("3")).unwrap();
         let sealed = ImportChange::Sealed(evidence("i1", true));
         db.change_import(&sealed, &event("4")).unwrap();
-        let before = db.imports().unwrap();
+        let before = db.imports(9).unwrap();
         for change in [
             "UPDATE evidence_object SET hash_value = 'x'",
             "UPDATE evidence_object SET state = 'QUARANTINED'",
@@ -462,7 +522,7 @@ mod tests {
             "DELETE FROM evidence_object",
             "INSERT OR REPLACE INTO evidence_object
                SELECT id, session_id, plan_item_id, 'x', hash_algorithm, hash_value, hash_origin,
-                 size_bytes, key_version, state, acquired_at FROM evidence_object",
+                 size_bytes, key_version, state, acquired_at, NULL FROM evidence_object",
             "UPDATE plan SET plan_jcs = 'x'",
             "DELETE FROM plan",
             "UPDATE plan_item SET descriptor_json = '{}'",
@@ -473,13 +533,13 @@ mod tests {
             "DELETE FROM plan_clearance",
             // Selado sem hash, ou com um estado que não existe aqui.
             "INSERT INTO evidence_object SELECT 'o9', 's', 'i2', 'x', 'SHA-256', NULL, 'HOST_ONLY',
-               5, 1, 'SEALED', 't'",
+               5, 1, 'SEALED', 't', NULL",
             "INSERT INTO evidence_object SELECT 'o9', 's', 'i2', 'x', 'SHA-256', 'h', 'HOST_ONLY',
-               5, 1, 'HASHED', 't'",
+               5, 1, 'HASHED', 't', NULL",
         ] {
             assert!(db.connection.execute_batch(change).is_err(), "{change}");
         }
-        assert_eq!(db.imports().unwrap(), before);
+        assert_eq!(db.imports(9).unwrap(), before);
     }
 
     #[test]
@@ -499,6 +559,57 @@ mod tests {
             let refused = db.change_import(&ImportChange::Sealed(wrong), &event("3"));
             assert_eq!(refused, Err(StorageError::Conflict), "{wrong:?}");
         }
-        assert_eq!(db.import_progress("s"), Ok((0, 2)));
+        assert_eq!(db.import_counts("s").unwrap().acquired, 0);
+    }
+
+    #[test]
+    fn evidence_keeps_the_group_of_its_plan_item() {
+        let (_folder, mut db) = database();
+        let mut items = items();
+        items[0].1 = r#"{"path":"/origem/a.db","sizeBytes":5,"groupId":"g"}"#.to_owned();
+        db.change_import(&import(&items), &event("2")).unwrap();
+        for item in ["i1", "i2"] {
+            let sealed = ImportChange::Sealed(evidence(item, true));
+            db.change_import(&sealed, &event(item)).unwrap();
+        }
+        let group = |object: &str| {
+            db.connection
+                .query_row(
+                    "SELECT object_group_id FROM evidence_object WHERE id = ?1",
+                    [object],
+                    |row| row.get::<_, Option<String>>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!((group("o1").as_deref(), group("o2")), (Some("g"), None));
+    }
+
+    #[test]
+    fn a_cancelled_import_passes_through_cancelling_and_items_come_in_pages() {
+        let (_folder, mut db) = database();
+        let cancelling = ImportChange::Cancelling { session_id: "s" };
+        db.change_import(&import(&items()), &event("2")).unwrap();
+        assert!(db.change_import(&cancelling, &event("3")).is_err());
+        db.change_import(&STARTED, &event("3")).unwrap();
+        let sealed = ImportChange::Sealed(evidence("i1", true));
+        db.change_import(&sealed, &event("4")).unwrap();
+        db.change_import(&cancelling, &event("5")).unwrap();
+        assert!(db.change_import(&cancelling, &event("6")).is_err());
+        assert_eq!(db.imports(1).unwrap()[0].status, "CANCELLING");
+        let cancelled = ImportChange::Finished {
+            session_id: "s",
+            status: "CANCELLED",
+        };
+        db.change_import(&cancelled, &event("6")).unwrap();
+
+        // Uma página de cada vez, e o que falta antes do que está selado.
+        assert_eq!(db.imports(1).unwrap()[0].items.len(), 1);
+        let page = |offset| {
+            let mut items = db.import_items("s", offset, 1).unwrap();
+            items.pop().map(|item| item.outcome)
+        };
+        assert_eq!(page(0).as_deref(), Some("NOT_ATTEMPTED"));
+        assert_eq!(page(1).as_deref(), Some("ACQUIRED"));
+        assert_eq!(page(2), None);
     }
 }

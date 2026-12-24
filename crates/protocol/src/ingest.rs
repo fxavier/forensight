@@ -3,6 +3,7 @@
 
 use std::{
     fmt::Write as _,
+    io::{self, ErrorKind},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -16,6 +17,10 @@ use crate::{
 
 /// Começa uma importação. Responde logo; o resto chega em eventos com a mesma correlação.
 pub const INGEST_START: &str = "ingest.start";
+/// Uma parte do plano: por inteiro não cabe numa mensagem.
+pub const INGEST_PLAN_PART: &str = "ingest.plan_part";
+/// Pára depois do que já está selado. Responde logo; a sessão acaba com `ingest.finished`.
+pub const INGEST_CANCEL: &str = "ingest.cancel";
 /// A aplicação já registou o resultado de um objeto na `case.db`.
 pub const OBJECT_COMMIT: &str = "object.commit";
 
@@ -23,6 +28,8 @@ pub const OBJECT_COMMIT: &str = "object.commit";
 pub const INGEST_OBJECT_READY: &str = "ingest.object_ready";
 /// Evento: um item acabou sem dar um objeto selado.
 pub const INGEST_ITEM_FINISHED: &str = "ingest.item_finished";
+/// Evento: quanto já se fez. No máximo quatro por segundo.
+pub const INGEST_PROGRESS: &str = "ingest.progress";
 /// Evento: não há mais nada a esperar desta sessão.
 pub const INGEST_FINISHED: &str = "ingest.finished";
 
@@ -31,6 +38,9 @@ pub const ITEM_READ: &str = "item.read";
 
 /// `providerId` reservado às importações (ADR-022).
 pub const IMPORT_PROVIDER: &str = "import.local";
+
+/// Tamanho máximo do texto de um plano. O broker não guarda mais do que isto.
+pub const MAX_PLAN: usize = 64 * 1024 * 1024;
 
 /// O que se vai importar e porquê. O seu hash é o que o operador confirma: mudar um campo dá outro
 /// plano.
@@ -42,6 +52,8 @@ pub struct ImportPlan {
     pub session_id: Id,
     pub provider_id: ProviderId,
     pub provider_version: String,
+    /// O ficheiro ou a pasta que o operador escolheu.
+    pub source_path: String,
     pub source_description: String,
     /// Texto livre, nunca interpretado (ADR-020). `null` se não foi indicado.
     pub purpose: Option<String>,
@@ -65,17 +77,37 @@ pub struct PlanItem {
     pub size_bytes: u64,
     /// Milissegundos desde 1970. `null` se o sistema de ficheiros não o souber.
     pub modified_at_ms: Option<i64>,
+    /// O mesmo nos ficheiros que só fazem sentido juntos: uma base SQLite e os seus `-wal`, `-shm`
+    /// e `-journal`.
+    pub group_id: Option<Id>,
+    /// Porque não vai ser lido, se já se sabe ao planear. Fica no plano para nunca ser omitido.
+    pub rejected: Option<ReasonCode>,
 }
 
+/// Um pedaço do [`ImportPlan`] em JSON canónico.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PlanPartRequest {
+    pub session_id: Id,
+    /// Bytes já enviados. Zero começa um plano novo.
+    pub offset: usize,
+    pub text: String,
+}
+
+/// O plano já foi enviado, em partes, com a mesma sessão: `planHash` é o SHA-256 dos seus bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StartIngestRequest {
     pub grant: ExecutionGrant,
-    /// O [`ImportPlan`] em JSON canónico: `planHash` é o SHA-256 destes bytes.
-    pub plan: String,
     pub case_key_version: u32,
     /// Cópia do utilizador da sessão.
     pub wrapped_key: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CancelIngestRequest {
+    pub session_id: Id,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -112,6 +144,15 @@ pub struct IngestFinished {
     pub session_id: Id,
 }
 
+/// Cada byte conta duas vezes: ao ser lido da origem e ao ser confirmado no cofre.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IngestProgress {
+    pub session_id: Id,
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+}
+
 /// Porque um item não foi adquirido.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -123,6 +164,10 @@ pub enum ReasonCode {
     SourceChanged,
     SourceUnreadable,
     PermissionDenied,
+    /// O nome não se consegue guardar sem o mudar.
+    InvalidPath,
+    /// O operador cancelou a meio deste ficheiro.
+    Cancelled,
     StorageFull,
     StorageUnavailable,
     /// O que ficou no disco não é o que foi escrito.
@@ -141,10 +186,23 @@ impl ReasonCode {
             Self::SourceChanged => "SOURCE_CHANGED",
             Self::SourceUnreadable => "SOURCE_UNREADABLE",
             Self::PermissionDenied => "PERMISSION_DENIED",
+            Self::InvalidPath => "INVALID_PATH",
+            Self::Cancelled => "CANCELLED",
             Self::StorageFull => "STORAGE_FULL",
             Self::StorageUnavailable => "STORAGE_UNAVAILABLE",
             Self::IntegrityCheckFailed => "INTEGRITY_CHECK_FAILED",
             Self::WorkerFailed => "WORKER_FAILED",
+        }
+    }
+}
+
+/// O que um erro ao ler a origem diz do item.
+impl From<&io::Error> for ReasonCode {
+    fn from(error: &io::Error) -> Self {
+        match error.kind() {
+            ErrorKind::NotFound => Self::SourceNotFound,
+            ErrorKind::PermissionDenied => Self::PermissionDenied,
+            _ => Self::SourceUnreadable,
         }
     }
 }
@@ -219,6 +277,8 @@ mod tests {
             R::SourceChanged,
             R::SourceUnreadable,
             R::PermissionDenied,
+            R::InvalidPath,
+            R::Cancelled,
             R::StorageFull,
             R::StorageUnavailable,
             R::IntegrityCheckFailed,

@@ -34,11 +34,11 @@ key: KeyStatus | null, };
 
 export type AppStatus = { version: string, broker: BrokerState, storage: StorageState, session: SessionStatus | null, 
 /**
- * Se há uma importação a correr.
+ * Percentagem da importação que está a correr. `null` se não houver nenhuma.
  */
-importing: boolean, };
+importing: number | null, };
 
-export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
+export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
 
 export type CommandError = { code: CommandErrorCode, 
 /**
@@ -130,6 +130,12 @@ export type CaseView = { id: string, number: string, status: CaseStatus, referen
  */
 createdAt: string, members: Array<CaseMember>, };
 
+export type CustodyInput = { caseId: string, 
+/**
+ * Só os eventos anteriores a este. `null` para os mais recentes.
+ */
+before: number | null, };
+
 export type CustodyEntry = { seq: number, action: string | null, actor: string | null, occurredAt: string | null, 
 /**
  * A pessoa incluída, retirada ou restaurada, ou o motivo de reabrir.
@@ -140,7 +146,19 @@ export type BreakKind = "MISSING" | "INSERTED" | "ALTERED" | "UNLINKED";
 
 export type CustodyBreak = { seq: number, kind: BreakKind, };
 
-export type CustodyView = { events: Array<CustodyEntry>, 
+export type CustodyView = { 
+/**
+ * Uma página, por ordem.
+ */
+events: Array<CustodyEntry>, 
+/**
+ * Eventos da cadeia inteira, que é toda verificada de cada vez.
+ */
+total: number, 
+/**
+ * Se há outros antes destes.
+ */
+earlier: boolean, 
 /**
  * Primeiro ponto em que a cadeia não bate certo. `None` não prova que não faltem os últimos.
  */
@@ -162,7 +180,13 @@ export type UserDisabled = {
  */
 casesWithoutManager: Array<string>, };
 
-export type ImportSource = { selectionId: string, name: string, sizeBytes: number, };
+export type SelectSourceInput = { folder: boolean, };
+
+export type ImportSource = { selectionId: string, name: string, 
+/**
+ * Ficheiros que se podem importar.
+ */
+files: number, sizeBytes: number, };
 
 export type PrepareImportInput = { caseId: string, 
 /**
@@ -178,11 +202,29 @@ purpose: string,
  */
 authorizationReference: string, };
 
-export type ImportPlanView = { planHash: string, path: string, sizeBytes: number, sourceDescription: string, purpose: string | null, authorizationReference: string | null, };
+export type RejectedItem = { path: string, reasonCode: string, };
+
+export type ImportPlanView = { planHash: string, path: string, 
+/**
+ * Ficheiros que se vão tentar ler.
+ */
+files: number, sizeBytes: number, 
+/**
+ * Bases SQLite com ficheiros auxiliares.
+ */
+groups: number, 
+/**
+ * Ficheiros e pastas que já se sabe que não vão ser importados.
+ */
+rejected: number, 
+/**
+ * Os primeiros desses. Os outros veem-se na lista de evidência.
+ */
+rejectedItems: Array<RejectedItem>, sourceDescription: string, purpose: string | null, authorizationReference: string | null, };
 
 export type StartImportInput = { caseId: string, planHash: string, };
 
-export type ImportStatus = "RUNNING" | "COMPLETED" | "PARTIAL" | "FAILED" | "INTERRUPTED";
+export type ImportStatus = "RUNNING" | "COMPLETED" | "PARTIAL" | "FAILED" | "CANCELLING" | "CANCELLED" | "INTERRUPTED";
 
 export type EvidenceView = { objectId: string, 
 /**
@@ -208,4 +250,22 @@ operator: string,
 /**
  * RFC 3339, em UTC.
  */
-createdAt: string, finishedAt: string | null, planHash: string, items: Array<ImportItemView>, };
+createdAt: string, finishedAt: string | null, planHash: string, 
+/**
+ * Itens do plano.
+ */
+total: number, acquired: number, 
+/**
+ * Itens que se tentaram, ou recusaram, e não foram adquiridos.
+ */
+failed: number, 
+/**
+ * Os primeiros itens: antes de todos, os que não foram adquiridos.
+ */
+items: Array<ImportItemView>, };
+
+export type ImportItemsInput = { caseId: string, sessionId: string, 
+/**
+ * Quantos já se têm.
+ */
+offset: number, };

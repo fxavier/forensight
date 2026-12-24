@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-import-items"
+description = "Enables the list_import_items command without any pre-configured scope."
+commands.allow = ["list_import_items"]
+
+[[permission]]
+identifier = "deny-list-import-items"
+description = "Denies the list_import_items command without any pre-configured scope."
+commands.deny = ["list_import_items"]

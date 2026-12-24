@@ -4,6 +4,7 @@ import type {
   CommandErrorCode,
   ImportItemView,
   ImportStatus,
+  ImportView,
   Role,
   StorageState,
 } from "./generated";
@@ -87,11 +88,13 @@ const errors: Record<
   CASE_UNREADABLE:
     "Não foi possível abrir este caso: os ficheiros estão danificados ou foram trocados. Nada foi apagado. Contacte o suporte e não apague a pasta de dados.",
   SOURCE_NOT_USABLE:
-    "Não é possível importar este ficheiro. Escolha um ficheiro normal, que não seja um atalho nem uma pasta, e confirme que o consegue abrir.",
+    "Não há aqui nada que se possa importar. Escolha um ficheiro normal, ou uma pasta que tenha algum, que não seja um atalho, e confirme que os consegue abrir.",
+  TOO_MANY_FILES:
+    "Esta pasta tem mais ficheiros do que cabem numa importação: o máximo é 100 000. Importe as subpastas, uma de cada vez.",
   INVALID_IMPORT_DETAILS:
     "Escreva a descrição da origem, com 500 caracteres no máximo. A finalidade e a referência podem ficar vazias, e têm no máximo 10 000 caracteres.",
   PLAN_CHANGED:
-    "Este plano já não serve, e nada foi importado. Cancele, escolha o ficheiro outra vez e reveja o plano novo.",
+    "Este plano já não serve, e nada foi importado. Cancele, escolha outra vez o que quer importar e reveja o plano novo.",
   IMPORT_RUNNING:
     "Já há uma importação a correr. Espere que acabe e tente de novo.",
   BROKER_UNAVAILABLE:
@@ -156,6 +159,7 @@ const custodyActions = new Map([
   ["CASE_ARCHIVED", "Caso arquivado"],
   ["IMPORT_CONFIRMED", "Importação confirmada por quem a fez"],
   ["IMPORT_STARTED", "Importação iniciada"],
+  ["IMPORT_CANCEL_REQUESTED", "Pedido para cancelar a importação"],
   ["EVIDENCE_SEALED", "Evidência selada, SHA-256"],
   ["IMPORT_ITEM_FAILED", "Ficheiro não importado"],
   ["IMPORT_FINISHED", "Importação terminada"],
@@ -165,10 +169,18 @@ const custodyActions = new Map([
 /** Porque um ficheiro não foi importado (`ReasonCode`, em `crates/protocol`). */
 const importReasons = new Map([
   ["SOURCE_NOT_FOUND", "o ficheiro já não existe"],
-  ["SOURCE_NOT_A_FILE", "já não é um ficheiro normal"],
+  [
+    "SOURCE_NOT_A_FILE",
+    "é um atalho, ou não é um ficheiro normal",
+  ],
   ["SOURCE_CHANGED", "o ficheiro mudou depois de escolhido ou durante a leitura"],
-  ["SOURCE_UNREADABLE", "não foi possível ler o ficheiro até ao fim"],
-  ["PERMISSION_DENIED", "sem permissão para ler o ficheiro"],
+  ["SOURCE_UNREADABLE", "não foi possível ler tudo"],
+  ["PERMISSION_DENIED", "sem permissão para ler"],
+  [
+    "INVALID_PATH",
+    "o nome tem caracteres que não se conseguem guardar tal como estão",
+  ],
+  ["CANCELLED", "a importação foi cancelada a meio deste ficheiro"],
   ["STORAGE_FULL", "o disco está cheio"],
   ["STORAGE_UNAVAILABLE", "não foi possível escrever no disco"],
   [
@@ -181,6 +193,11 @@ const importReasons = new Map([
 const number = new Intl.NumberFormat("pt-PT");
 const bytes = (size: number) =>
   size === 1 ? "1 byte" : `${number.format(size)} bytes`;
+
+const files = (count: number, one = "", many = "") =>
+  [number.format(count), count === 1 ? "ficheiro" : "ficheiros", count === 1 ? one : many]
+    .filter(Boolean)
+    .join(" ");
 
 /** Texto da interface em português (pt-MZ), num só lugar. */
 export const messages = {
@@ -340,6 +357,7 @@ export const messages = {
     who: "Quem",
     what: "O quê",
     unknown: "Ilegível",
+    earlier: "Mostrar eventos anteriores",
     action: (action: string | null, detail: string | null) => {
       if (action === null) return "Ilegível";
       const name = custodyActions.get(action) ?? action;
@@ -349,17 +367,32 @@ export const messages = {
   },
   evidence: {
     heading: "Evidência",
-    empty: "Ainda não foi importado nenhum ficheiro.",
+    empty: "Ainda não foi importado nada.",
     file: "Ficheiro",
-    size: "Tamanho",
-    who: "Quem",
     result: "Resultado",
     bytes,
     choose: "Importar ficheiro",
+    chooseFolder: "Importar pasta",
+    choosing: "A ver o que há para importar…",
     describe: "Descrever a origem",
-    chosen: (name: string, size: number) => `${name} (${bytes(size)})`,
+    files,
+    chosen: (name: string, count: number, size: number) =>
+      `${name} (${files(count)}, ${bytes(size)})`,
+    path: "Origem no computador",
+    content: "Conteúdo",
+    groups: (count: number) =>
+      count === 1
+        ? "1 base de dados com ficheiros auxiliares, que ficam ligados"
+        : `${number.format(count)} bases de dados com ficheiros auxiliares, que ficam ligados`,
+    rejected: (count: number) =>
+      count === 1
+        ? "Atenção: 1 item não vai ser importado"
+        : `Atenção: ${number.format(count)} itens não vão ser importados`,
+    rejectedMore: (count: number) =>
+      `E mais ${number.format(count)}. No fim da importação, veem-se todos na lista de evidência.`,
+    reason: (code: string) => importReasons.get(code) ?? code,
     source: "Origem",
-    sourceHint: "De onde vem este ficheiro. Fica na cadeia de custódia.",
+    sourceHint: "De onde vem isto. Fica na cadeia de custódia.",
     purpose: "Finalidade",
     purposeOptional: "Finalidade (opcional)",
     reference: "Referência da autorização",
@@ -370,21 +403,47 @@ export const messages = {
     review: "Rever o plano",
     plan: "Plano da importação",
     planHint:
-      "Confirme que é este o ficheiro e que os dados estão certos: depois não se podem corrigir. O ficheiro original só é lido, nunca alterado. Fica registado que foi você quem confirmou, e não que outra pessoa aprovou.",
+      "Confirme que é isto que quer importar e que os dados estão certos: depois não se podem corrigir. Os ficheiros originais só são lidos, nunca alterados. Fica registado que foi você quem confirmou, e não que outra pessoa aprovou.",
     planHash: "Código do plano",
     confirm: "Confirmar e importar",
-    importing:
-      "Há uma importação a correr. Pode continuar a trabalhar, bloquear a sessão ou sair dela, mas não feche a aplicação.",
+    importing: (percent: number) =>
+      `Há uma importação a correr: ${String(percent)}%. Pode continuar a trabalhar, bloquear a sessão ou sair dela, mas não feche a aplicação.`,
+    cancel: "Cancelar a importação",
+    cancelHint:
+      "O que já está selado fica no caso. O resto não é importado, e a lista mostra o que faltou.",
+    cancelling: "A cancelar. Espere que o ficheiro em curso acabe de ser tratado.",
+    statuses: {
+      RUNNING: "A importar",
+      COMPLETED: "Completa",
+      PARTIAL: "Parcial: nem tudo foi importado",
+      FAILED: "Falhou: nada foi importado",
+      CANCELLING: "A cancelar",
+      CANCELLED: "Cancelada",
+      INTERRUPTED: "Interrompida antes de acabar",
+    } satisfies Record<ImportStatus, string>,
+    status: "Estado",
+    counts: (item: ImportView) =>
+      [
+        `${files(item.acquired, "selado", "selados")} de ${number.format(item.total)}`,
+        item.failed > 0 && `${number.format(item.failed)} com problemas`,
+      ]
+        .filter(Boolean)
+        .join("; "),
+    more: (left: number) => `Mostrar mais (faltam ${number.format(left)})`,
+    moreLater: (left: number) =>
+      `Faltam ${number.format(left)}, que pode ver quando a importação acabar.`,
+    title: (source: string, at: string) => `${source}, ${dateTime.format(new Date(at))}`,
+    operator: "Importado por",
     outcome: (status: ImportStatus, item: ImportItemView) => {
       if (item.evidence && !item.evidence.quarantined) return "Selada";
       if (item.reasonCode !== null) {
         const reason = importReasons.get(item.reasonCode) ?? item.reasonCode;
         return `Não importado: ${reason}.`;
       }
-      if (status === "RUNNING") return "A importar…";
+      if (status === "RUNNING") return "À espera…";
       return status === "INTERRUPTED"
         ? "Interrompida antes de acabar. Este ficheiro não conta como evidência."
-        : "Não importado.";
+        : "Não importado: não se chegou a tentar.";
     },
   },
   users: {

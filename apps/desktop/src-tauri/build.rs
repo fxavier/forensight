@@ -31,7 +31,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "select_import_source",
         "prepare_import",
         "start_import",
+        "cancel_import",
         "list_evidence",
+        "list_import_items",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))?;
     Ok(())
