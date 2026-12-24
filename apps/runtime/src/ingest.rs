@@ -255,9 +255,12 @@ fn import(
         last: Instant::now(),
     };
     let mut before: u64 = 0;
-    for item in &plan.items {
+    // Primeiro o que o plano já recusa: assim o motivo fica no caso, mesmo que se pare a seguir.
+    let (rejected, readable): (Vec<_>, Vec<_>) =
+        plan.items.iter().partition(|item| item.rejected.is_some());
+    for item in rejected.into_iter().chain(readable) {
         // O que falta fica por tentar, e é assim que a aplicação o tem.
-        if cancelled.load(Ordering::Acquire) {
+        if item.rejected.is_none() && cancelled.load(Ordering::Acquire) {
             break;
         }
         let entry = Entry {
@@ -530,7 +533,8 @@ mod tests {
         assert!(sent >= 1 && sent as u128 <= most, "{sent} de {most}");
     }
 
-    /// Um plano pode dizer que não lê um ficheiro que existe: o seu nome não o identifica.
+    /// Um plano pode dizer que não lê um ficheiro que existe: o seu nome não o identifica. O motivo
+    /// chega à aplicação mesmo que se cancele antes de tudo.
     #[test]
     fn a_rejected_item_is_reported_and_never_opened() {
         let folder = tempfile::tempdir().unwrap();
@@ -540,15 +544,22 @@ mod tests {
             "planVersion": "1.0", "caseId": Id::random(), "sessionId": Id::random(),
             "providerId": IMPORT_PROVIDER, "providerVersion": "0.1.0", "sourcePath": path,
             "sourceDescription": "x", "purpose": null, "authorizationReference": null,
-            "items": [{"planItemId": Id::random(), "path": path, "sizeBytes": 1,
-                "modifiedAtMs": null, "groupId": null, "rejected": "INVALID_PATH"}]});
+            "items": [
+                {"planItemId": Id::random(), "path": path, "sizeBytes": 1,
+                    "modifiedAtMs": null, "groupId": null, "rejected": null},
+                {"planItemId": Id::random(), "path": path, "sizeBytes": 1,
+                    "modifiedAtMs": null, "groupId": null, "rejected": "INVALID_PATH"}]});
         let plan: ImportPlan = serde_json::from_value(plan).unwrap();
         let vault = Vault::new(folder.path().join("cases"));
         let key = Zeroizing::new([0; 32]);
         let events = events();
-        import(&plan, &vault, &key, &events, &AtomicBool::new(false)).unwrap();
+        import(&plan, &vault, &key, &events, &AtomicBool::new(true)).unwrap();
         let written = written(&events);
-        assert!(written.contains(INGEST_ITEM_FINISHED), "{written}");
+        assert_eq!(
+            written.matches(INGEST_ITEM_FINISHED).count(),
+            1,
+            "{written}"
+        );
         assert!(written.contains("INVALID_PATH"), "{written}");
         assert!(!folder.path().join("cases").exists());
     }

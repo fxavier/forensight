@@ -249,7 +249,7 @@ impl Core {
         let source = match &command {
             Command::SelectImportSource(path) => {
                 self.check(&command)?;
-                Some(scan::scan(path)?)
+                Some((self.session()?.user_id, scan::scan(path)?))
             }
             _ => None,
         };
@@ -308,8 +308,8 @@ impl Core {
                 self.set_case_status(&mut work, &input.case_id, CaseStatus::Open, Some(&reason))?;
             }
             Command::SelectImportSource(_) => {
-                let source = source.ok_or(CommandErrorCode::InternalError)?;
-                let source = self.select_import_source(&mut work, source)?;
+                let (user_id, source) = source.ok_or(CommandErrorCode::InternalError)?;
+                let source = self.select_import_source(&mut work, user_id, source)?;
                 return Ok(Reply::ImportSource(source));
             }
             Command::PrepareImport(input) => {

@@ -196,6 +196,9 @@ export function ImportSourceForm(props: {
   );
 }
 
+const isRunning = ({ status }: ImportView) =>
+  status === "RUNNING" || status === "CANCELLING";
+
 /** As importações do caso, com o resultado de cada ficheiro. */
 export function EvidenceList(props: {
   imports: ImportView[];
@@ -257,7 +260,11 @@ export function EvidenceList(props: {
               ))}
             </tbody>
           </table>
-          {item.items.length < item.total && (
+          {/* A correr, a ordem muda a cada resultado: juntar páginas repetiria uns e esconderia outros. */}
+          {item.items.length < item.total && isRunning(item) && (
+            <p>{text.moreLater(item.total - item.items.length)}</p>
+          )}
+          {item.items.length < item.total && !isRunning(item) && (
             <button
               type="button"
               onClick={() => {

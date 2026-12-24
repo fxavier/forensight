@@ -84,6 +84,8 @@ pub struct ImportCounts {
     pub acquired: u64,
     /// Tentados, ou recusados, sem serem adquiridos.
     pub failed: u64,
+    /// Os que um cancelamento, ou uma interrupção, deixou por fazer.
+    pub stopped: u64,
     pub total: u64,
 }
 
@@ -163,21 +165,24 @@ impl CaseDb {
     pub fn import_counts(&self, session_id: &str) -> Result<ImportCounts, StorageError> {
         Ok(self.connection.query_row(
             "SELECT COUNT(*) FILTER (WHERE outcome = 'ACQUIRED'),
-                    COUNT(*) FILTER (WHERE outcome NOT IN ('ACQUIRED', 'NOT_ATTEMPTED')), COUNT(*)
+                    COUNT(*) FILTER (WHERE outcome NOT IN ('ACQUIRED', 'NOT_ATTEMPTED')),
+                    COUNT(*) FILTER (WHERE outcome IN ('CANCELLED', 'NOT_ATTEMPTED')), COUNT(*)
              FROM plan_item JOIN plan ON plan.id = plan_id WHERE session_id = ?1",
             [session_id],
             |row| {
                 Ok(ImportCounts {
                     acquired: row.get(0)?,
                     failed: row.get(1)?,
-                    total: row.get(2)?,
+                    stopped: row.get(2)?,
+                    total: row.get(3)?,
                 })
             },
         )?)
     }
 
     /// Itens de uma importação: primeiro os que falharam, depois os que ficaram por tentar e só
-    /// então os adquiridos, para que um problema nunca fique escondido no meio de milhares.
+    /// então os adquiridos, para que um problema nunca fique escondido no meio de milhares. A ordem
+    /// muda enquanto a importação corre: só depois de ela acabar é que as páginas se podem juntar.
     ///
     /// # Errors
     /// Se a leitura falhar.
@@ -249,6 +254,7 @@ impl CaseDb {
                     counts: ImportCounts {
                         acquired: 0,
                         failed: 0,
+                        stopped: 0,
                         total: 0,
                     },
                     items: Vec::new(),
@@ -434,6 +440,7 @@ mod tests {
         let counts = |acquired, failed| ImportCounts {
             acquired,
             failed,
+            stopped: 2 - acquired - failed,
             total: 2,
         };
         assert_eq!(db.import_counts("s"), Ok(counts(1, 0)));

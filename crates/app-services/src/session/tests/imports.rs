@@ -591,12 +591,54 @@ fn a_cancellation_never_hides_what_happened() {
     app.event(INGEST_FINISHED, &finished(&plan));
     assert_eq!(app.import_status(&id), ImportStatus::Completed);
 
+    // Tentou-se tudo: não ficou nada por fazer por causa do cancelamento.
+    let plan = app.import_folder(&id, 2);
+    let cancel = Command::CancelImport(super::case(&id));
+    assert_eq!(app.code(cancel), None);
+    app.event(INGEST_OBJECT_READY, &ready(&plan));
+    let failed = item_failed(&plan, 1, ReasonCode::PermissionDenied);
+    app.event(INGEST_ITEM_FINISHED, &failed);
+    app.event(INGEST_FINISHED, &finished(&plan));
+    assert_eq!(app.import_status(&id), ImportStatus::Partial);
+
     assert_eq!(app.import(&id), None);
     let cancel = Command::CancelImport(super::case(&id));
     assert_eq!(app.code(cancel), None);
     app.core.broker_lost("morto");
     app.enter("rui", PASSWORD);
     assert_eq!(app.import_status(&id), ImportStatus::Interrupted);
+}
+
+/// Quem manda parar vê a importação parar, mesmo que o caso não aceite escritas.
+#[test]
+fn a_cancellation_that_cannot_be_recorded_still_stops_the_import() {
+    let (app, id) = App::with_case();
+    let plan = app.import_folder(&id, 2);
+    let now = lock(&app.clock.0).wall;
+    // Uma data que não se escreve: o registo falha.
+    lock(&app.clock.0).wall = now.replace_year(-1).unwrap();
+    let cancel = Command::CancelImport(super::case(&id));
+    assert_eq!(app.code(cancel), Some(CommandErrorCode::InternalError));
+    lock(&app.clock.0).wall = now;
+    // O salto do relógio bloqueou a sessão.
+    app.enter("rui", PASSWORD);
+    assert_eq!(lock(&app.broker).cancelled, [plan.session_id]);
+    app.event(INGEST_FINISHED, &finished(&plan));
+    assert_eq!(app.import_status(&id), ImportStatus::Cancelled);
+}
+
+/// Percorrer uma pasta demora: entretanto pode ter entrado outra pessoa.
+#[test]
+fn a_choice_belongs_to_who_made_it() {
+    let (app, _) = App::with_case();
+    let source = scan::scan(&app.source("a.db")).unwrap();
+    let mut work = lock(&app.core.work);
+    let refused = app
+        .core
+        .select_import_source(&mut work, "outra".to_owned(), source);
+    let refused = refused.err().map(|error| error.code);
+    assert_eq!(refused, Some(CommandErrorCode::NotAuthenticated));
+    assert!(work.selection.is_none());
 }
 
 #[test]

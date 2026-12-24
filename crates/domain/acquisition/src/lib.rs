@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::path::is_separator;
+
 use domain_identity::visible_text;
 use serde::Serialize;
 
@@ -54,8 +56,8 @@ impl SessionStatus {
         Self::ALL.into_iter().find(|status| status.as_str() == text)
     }
 
-    /// Como acaba uma sessão, pelo número de itens adquiridos. Um cancelamento que chegou depois de
-    /// tudo estar selado não cancelou nada.
+    /// Como acaba uma sessão, pelo número de itens adquiridos. `cancelled` diz se um cancelamento
+    /// deixou algum por fazer: um que chegou depois de se tentar tudo não cancelou nada.
     #[must_use]
     pub const fn finished(acquired: u64, total: u64, cancelled: bool) -> Self {
         match acquired {
@@ -74,7 +76,12 @@ pub fn database_name(name: &str) -> &str {
     ["-wal", "-shm", "-journal"]
         .into_iter()
         .find_map(|suffix| name.strip_suffix(suffix))
-        .filter(|base| !base.is_empty())
+        // Também recebe caminhos: um ficheiro chamado só `-wal` não é auxiliar de nada.
+        .filter(|base| {
+            base.chars()
+                .next_back()
+                .is_some_and(|last| !is_separator(last))
+        })
         .unwrap_or(name)
 }
 
@@ -136,7 +143,7 @@ mod tests {
         for name in ["a.db", "a.db-wal", "a.db-shm", "a.db-journal"] {
             assert_eq!(database_name(name), "a.db");
         }
-        for name in ["-wal", "wal", "a.db-wal2", "a-walk"] {
+        for name in ["-wal", "wal", "a.db-wal2", "a-walk", "/x/-wal", "/x/-shm"] {
             assert_eq!(database_name(name), name);
         }
     }

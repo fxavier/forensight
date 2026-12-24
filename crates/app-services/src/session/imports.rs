@@ -87,11 +87,16 @@ impl Core {
     pub(super) fn select_import_source(
         &self,
         work: &mut Work,
+        user_id: String,
         source: Source,
     ) -> Result<ImportSource, CommandError> {
+        // Percorrer uma pasta demora: entretanto pode ter entrado outra pessoa.
+        if self.session()?.user_id != user_id {
+            return Err(CommandErrorCode::NotAuthenticated.into());
+        }
         let selection = Selection {
             id: Uuid::new_v4().to_string(),
-            user_id: self.session()?.user_id,
+            user_id,
             source,
         };
         let (files, size_bytes) = readable(&selection.source.items);
@@ -293,6 +298,7 @@ impl Core {
         let Some(running) = running.filter(|running| running.is_for(case_id)) else {
             return Ok(());
         };
+        let mut recorded = Ok(());
         if !running.cancelled {
             let session_id = String::from(running.session_id);
             let change = ImportChange::Cancelling {
@@ -302,13 +308,14 @@ impl Core {
             // Pode não ser quem a começou.
             let actor = Some((user_id, person(user)));
             let action = action::IMPORT_CANCEL_REQUESTED;
-            self.record(running, actor, action, &change, detail)?;
+            // Se não se conseguir registar, pára-se na mesma, e diz-se.
+            recorded = self.record(running, actor, action, &change, detail);
             running.cancelled = true;
         }
         let session_id = running.session_id;
         let request = CancelIngestRequest { session_id };
         let _: Payload = ask(&*self.broker, INGEST_CANCEL, &request)?;
-        Ok(())
+        recorded
     }
 
     fn confirm(
@@ -396,7 +403,8 @@ impl Core {
                     let counts = running.file.import_counts(&String::from(session_id));
                     // Sem se saber o que ficou, não se diz que acabou.
                     let status = counts.map_or(SessionStatus::Interrupted, |counts| {
-                        SessionStatus::finished(counts.acquired, counts.total, running.cancelled)
+                        let cancelled = running.cancelled && counts.stopped > 0;
+                        SessionStatus::finished(counts.acquired, counts.total, cancelled)
                     });
                     self.finish(&mut running, status);
                 }
@@ -580,6 +588,7 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
     let ImportCounts {
         acquired,
         failed,
+        stopped: _,
         total,
     } = import.counts;
     let status = match SessionStatus::parse(&import.status) {

@@ -409,6 +409,8 @@ fn cancelling_keeps_the_sealed_files_and_discards_the_one_being_read() {
     lab.source("1", b"pequeno");
     lab.source("2", &vec![7; 300 << 20]);
     let last = lab.source("3", b"nunca");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&last, last.with_file_name("4")).unwrap();
     let plan = lab.plan(last.parent().unwrap());
     lab.start(&plan).unwrap();
     let staging = lab.case_folder().join("staging");
@@ -423,7 +425,15 @@ fn cancelling_keeps_the_sealed_files_and_discards_the_one_being_read() {
     let import = lab.evidence().remove(0);
     assert_eq!(import.status, ImportStatus::Cancelled);
     let outcomes: Vec<_> = import.items.iter().map(|item| &*item.outcome).collect();
-    assert_eq!(outcomes, ["CANCELLED", "NOT_ATTEMPTED", "ACQUIRED"]);
+    if cfg!(unix) {
+        // O link, que nem se tenta ler, mantém o seu motivo.
+        let expected = ["CANCELLED", "FAILED", "NOT_ATTEMPTED", "ACQUIRED"];
+        assert_eq!(outcomes, expected);
+        let reason = import.items[1].reason_code.as_deref();
+        assert_eq!(reason, Some("SOURCE_NOT_A_FILE"));
+    } else {
+        assert_eq!(outcomes, ["CANCELLED", "NOT_ATTEMPTED", "ACQUIRED"]);
+    }
     assert_eq!(files(&lab.case_folder().join("objects")).len(), 1);
     for folder in ["staging", "journal"] {
         let left = files(&lab.case_folder().join(folder));

@@ -290,7 +290,10 @@ stateDiagram-v2
   RUNNING --> PARTIAL
   RUNNING --> FAILED
   RUNNING --> CANCELLING
-  CANCELLING --> CANCELLED
+  CANCELLING --> CANCELLED: some item left undone
+  CANCELLING --> COMPLETED: every item was already sealed
+  CANCELLING --> PARTIAL: every item was already attempted
+  CANCELLING --> FAILED: every item was already attempted, nothing sealed
   RUNNING --> INTERRUPTED: crash, power loss, worker death
   CANCELLING --> INTERRUPTED
   INTERRUPTED --> PARTIAL: reconciled, sealed objects exist

@@ -32,8 +32,8 @@ Rules:
 - `prepare_import` returns the plan and its hash. `start_import` confirms that hash: a plan prepared again, by someone else, for another case or already used is `PLAN_CHANGED`.
 - A case cannot be closed or archived while it receives an import: `IMPORT_RUNNING`.
 - `select_import_source` takes a file or a folder, up to 100 000 items, and does not follow links. What cannot be imported (a link, a special file, a folder that cannot be listed, a name that is not Unicode or that Windows would change) stays in the plan with its reason, in `rejected`: the hash covers it, the operator sees it before confirming, and it makes the session `PARTIAL`. An empty subfolder leaves no trace.
-- `cancel_import` answers once the request is in custody, with who made it. An import that already ended is not an error.
-- `list_evidence` gives each import with its totals and first items, those not acquired before the others; `list_import_items` gives the rest in pages. `list_custody` gives pages too, the latest first, and verifies the whole chain each time.
+- `cancel_import` answers once the request is in custody, with who made it. If that cannot be recorded, the import stops anyway and the answer is the error. An import that already ended is not an error.
+- `list_evidence` gives each import with its totals and first items, those not acquired before the others; `list_import_items` gives the rest in pages. That order changes with each result, so the screen only asks for more pages after the import ends. `list_custody` gives pages too, the latest first, and verifies the whole chain each time.
 - `get_app_status` gives the percentage of the running import, or `null`. It is the only command that does not count as activity, so the screen can wait for the end without defeating the automatic lock.
 - All commands require a session except `get_app_status`, `bootstrap` and `login`.
 - `approve_plan`, `export_package`, `create_recovery_key` and `recover_case_access` require recent reauthentication.
@@ -63,7 +63,7 @@ Lifecycle:
 | `case.open` | Unwraps the session user's copy and returns the key of `case.db`. `NOT_AUTHENTICATED` without an open session key; `INTEGRITY_CHECK_FAILED` if the copy is for another case, version or person, or was changed |
 | `case.grant` | Unwraps the session user's copy and wraps the case key for one more person. Same errors as `case.open`. Whether that person may receive it is the app's decision. Restoring a colleague uses the same request; revoking a copy needs no broker |
 | `ingest.plan_part` | `{sessionId, offset, text}`: a piece of the canonical plan, which may not fit in one message. Offset 0 starts again; a piece out of place discards the others. At most 64 MiB in total |
-| `ingest.cancel` | Stops the session. The item being read is discarded and ends as `CANCELLED`; one already being confirmed is finished; the rest stays `NOT_ATTEMPTED` |
+| `ingest.cancel` | Stops the session. The item being read is discarded and ends as `CANCELLED`; one already being confirmed is finished; the rest stays `NOT_ATTEMPTED`. Items the plan already rejects are reported first, so they keep their reason. It takes effect when the next block arrives: a source disk that stops answering delays it |
 | `ingest.start` | Import or acquisition, with a grant, for the plan already sent, and the session user's copy of the case key. Answers at once; the rest arrives as events with the same `correlationId`. One at a time |
 | `object.verify`, `object.commit` | Rehash; confirm that `case.db` recorded the seal |
 | `parse.start`, `parse.cancel` | Parser job |
@@ -194,7 +194,7 @@ pub trait AcquisitionProvider: Send + Sync {
 
 **Item outcome:** see `PLAN_ITEM.outcome` in `04-ERD.md`.
 
-**Session outcome:** `COMPLETED` when every item is `ACQUIRED`; `PARTIAL` when at least one object was sealed and some item was not acquired; `FAILED` when nothing was sealed; `CANCELLED` when cancellation was acknowledged and some item was not acquired: a cancellation that arrives after everything is sealed changes nothing. Sealed objects are always kept.
+**Session outcome:** `COMPLETED` when every item is `ACQUIRED`; `PARTIAL` when at least one object was sealed and some item was not acquired; `FAILED` when nothing was sealed; `CANCELLED` when cancellation was acknowledged and left some item `CANCELLED` or `NOT_ATTEMPTED`: a cancellation that arrives after every item was attempted changes nothing. Sealed objects are always kept.
 
 ## 9. Parser host interface
 

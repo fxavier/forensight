@@ -938,7 +938,17 @@ it("reads long lists in pages, without losing what is on the screen", async () =
     total: 2,
     earlier: true,
   };
-  await openCase("REVIEWER");
+  // A correr, a ordem ainda muda.
+  const [ended] = imports;
+  if (!ended) throw new Error("no import");
+  for (const status of ["RUNNING", "CANCELLING"] as const) {
+    imports = [{ ...ended, status }];
+    await (status === "RUNNING" ? openCase("REVIEWER") : press("Abrir"));
+    expect(document.body.textContent).toContain("Faltam 2, que pode ver quando");
+    expect(document.body.textContent).not.toContain("Mostrar mais");
+  }
+  imports = [ended];
+  await press("Abrir");
   expect(document.body.textContent).toContain("1 ficheiro selado de 3; 2 com problemas");
   moreItems = [2, 3].map((name) => ({ ...file, path: `/origem/${String(name)}` }));
   await press("Mostrar mais (faltam 2)");

@@ -389,7 +389,7 @@ export const messages = {
         ? "Atenção: 1 item não vai ser importado"
         : `Atenção: ${number.format(count)} itens não vão ser importados`,
     rejectedMore: (count: number) =>
-      `E mais ${number.format(count)}. Depois de confirmar, veem-se todos na lista de evidência.`,
+      `E mais ${number.format(count)}. No fim da importação, veem-se todos na lista de evidência.`,
     reason: (code: string) => importReasons.get(code) ?? code,
     source: "Origem",
     sourceHint: "De onde vem isto. Fica na cadeia de custódia.",
@@ -430,6 +430,8 @@ export const messages = {
         .filter(Boolean)
         .join("; "),
     more: (left: number) => `Mostrar mais (faltam ${number.format(left)})`,
+    moreLater: (left: number) =>
+      `Faltam ${number.format(left)}, que pode ver quando a importação acabar.`,
     title: (source: string, at: string) => `${source}, ${dateTime.format(new Date(at))}`,
     operator: "Importado por",
     outcome: (status: ImportStatus, item: ImportItemView) => {

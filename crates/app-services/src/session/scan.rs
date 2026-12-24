@@ -54,7 +54,7 @@ fn scan_folder(root: &Path, max: usize) -> Result<Vec<PlanItem>, CommandError> {
     let mut items = Vec::new();
     let mut pending = vec![root.to_owned()];
     while let Some(folder) = pending.pop() {
-        let (mut paths, failure) = list(&folder);
+        let (mut paths, failure) = list(&folder, max);
         if let Some(error) = failure {
             items.push(rejected(&folder, true, ReasonCode::from(&error))?);
         }
@@ -80,14 +80,14 @@ fn scan_folder(root: &Path, max: usize) -> Result<Vec<PlanItem>, CommandError> {
     Ok(items)
 }
 
-/// O que se conseguiu listar, e o erro que impediu o resto.
-fn list(folder: &Path) -> (Vec<PathBuf>, Option<io::Error>) {
+/// O que se conseguiu listar, e o erro que impediu o resto. Pára logo que passe de `max`.
+fn list(folder: &Path, max: usize) -> (Vec<PathBuf>, Option<io::Error>) {
     let mut paths = Vec::new();
     let entries = match fs::read_dir(folder) {
         Ok(entries) => entries,
         Err(error) => return (paths, Some(error)),
     };
-    for entry in entries {
+    for entry in entries.take(max.saturating_add(1)) {
         match entry {
             Ok(entry) => paths.push(entry.path()),
             Err(error) => return (paths, Some(error)),
@@ -144,6 +144,10 @@ fn is_literal(path: &Path) -> bool {
 fn group(items: &mut [PlanItem]) -> Result<(), CommandError> {
     let mut members: HashMap<&str, Vec<usize>> = HashMap::new();
     for (index, item) in items.iter().enumerate() {
+        // Dois nomes que não são texto podem escrever-se da mesma maneira.
+        if item.rejected == Some(ReasonCode::InvalidPath) {
+            continue;
+        }
         members
             .entry(database_name(&item.path))
             .or_default()
@@ -274,15 +278,19 @@ mod tests {
         let folder = folder(&["a"]);
         let name = |bytes| folder.path().join(OsStr::from_bytes(bytes));
         fs::write(name(b"f\xff"), "x").unwrap();
+        fs::write(name(b"f\xfe"), "x").unwrap();
         fs::create_dir(name(b"p\xff")).unwrap();
         fs::write(name(b"p\xff").join("dentro"), "x").unwrap();
         let expected = [
             ("a", None),
             ("f\u{fffd}", Some(ReasonCode::InvalidPath)),
+            ("f\u{fffd}", Some(ReasonCode::InvalidPath)),
             ("p\u{fffd}/", Some(ReasonCode::InvalidPath)),
         ];
         let expected = expected.map(|(name, reason)| (name.to_owned(), reason));
         assert_eq!(found(&folder), expected);
+        let items = scan(folder.path()).unwrap().items;
+        assert!(items.iter().all(|item| item.group_id.is_none()));
     }
 
     #[cfg(windows)]
