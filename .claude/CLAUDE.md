@@ -49,7 +49,7 @@ cargo test -p app-services version_matches_the_version_file
 npm run test --workspace apps/desktop -- -t "shows the product version"
 ```
 
-The version lives in both `VERSION` and the root `Cargo.toml`; the first test above checks that they match. A library used by `crates/domain/*` must be listed, with its own dependencies, in `ALLOWED_IN_DOMAIN` in `scripts/check-boundaries.mjs`.
+The version lives in `VERSION`, the root `Cargo.toml` and both `package.json` files; the first test above checks that they match. A library used by `crates/domain/*` must be listed, with its own dependencies, in `ALLOWED_IN_DOMAIN` in `scripts/check-boundaries.mjs`.
 
 The contracts and `apps/desktop/src/generated.ts` are generated from Rust types; a test fails when they differ. Regenerate, then validate the examples:
 

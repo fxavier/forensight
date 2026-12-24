@@ -13,5 +13,6 @@
     "test": "npm run test --workspace apps/desktop",
     "build": "npm run build --workspace apps/desktop",
     "tauri": "npm run tauri --workspace apps/desktop --"
-  }
+  },
+  "version": "0.1.0"
 }

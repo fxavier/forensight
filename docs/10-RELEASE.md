@@ -19,7 +19,7 @@ O instalador faz-se numa máquina Windows de quem publica. A CI faz outro, com u
 
 ## Em cada versão
 
-1. Muda a versão em `VERSION` e em `Cargo.toml`, e espera pela CI verde.
+1. Muda a versão em `VERSION`, `Cargo.toml`, `package.json` e `apps/desktop/package.json`, corre `npm install --package-lock-only`, e espera pela CI verde.
 2. Num checkout limpo desse commit, em PowerShell:
 
    ```powershell

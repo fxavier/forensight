@@ -174,6 +174,14 @@ mod tests {
             env!("CARGO_PKG_VERSION"),
             include_str!("../../../VERSION").trim()
         );
+        // Vão no SBOM da interface.
+        for package in [
+            include_str!("../../../package.json"),
+            include_str!("../../../apps/desktop/package.json"),
+        ] {
+            let package: serde_json::Value = serde_json::from_str(package).unwrap();
+            assert_eq!(package["version"], env!("CARGO_PKG_VERSION"));
+        }
     }
 
     /// Para regenerar: `UPDATE_CONTRACTS=1 cargo test -p app-services typescript`.
