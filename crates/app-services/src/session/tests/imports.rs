@@ -421,7 +421,7 @@ impl App {
         let folder = self.folder.path().join("origem");
         fs::create_dir(&folder).unwrap();
         for index in 0..count {
-            fs::write(folder.join(format!("{index:04}")), "x").unwrap();
+            fs::write(folder.join(format!("{index:0100}")), "x").unwrap();
         }
         let source = self.select(&folder).unwrap();
         let plan = self.prepare(case_id, &source, "Pasta");

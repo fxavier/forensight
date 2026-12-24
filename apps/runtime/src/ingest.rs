@@ -496,6 +496,82 @@ mod tests {
 
     use super::*;
 
+    fn events() -> Events<Vec<u8>> {
+        Events {
+            output: Arc::default(),
+            window: Arc::default(),
+            correlation_id: Id::random(),
+        }
+    }
+
+    fn written(events: &Events<Vec<u8>>) -> String {
+        String::from_utf8(events.output.lock().unwrap().clone()).unwrap()
+    }
+
+    /// IMP-001: no máximo quatro por segundo, por muitos blocos que cheguem.
+    #[test]
+    fn progress_is_never_sent_more_than_four_times_a_second() {
+        let events = events();
+        let started = Instant::now();
+        let mut meter = Meter {
+            events: &events,
+            progress: IngestProgress {
+                session_id: Id::random(),
+                done_bytes: 0,
+                total_bytes: 9,
+            },
+            last: started,
+        };
+        while started.elapsed() < PROGRESS_INTERVAL * 3 {
+            meter.add(1);
+        }
+        let sent = written(&events).matches(INGEST_PROGRESS).count();
+        let most = started.elapsed().as_millis() / PROGRESS_INTERVAL.as_millis();
+        assert!(sent >= 1 && sent as u128 <= most, "{sent} de {most}");
+    }
+
+    /// Um plano pode dizer que não lê um ficheiro que existe: o seu nome não o identifica.
+    #[test]
+    fn a_rejected_item_is_reported_and_never_opened() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("a");
+        std::fs::write(&path, "x").unwrap();
+        let plan = serde_json::json!({
+            "planVersion": "1.0", "caseId": Id::random(), "sessionId": Id::random(),
+            "providerId": IMPORT_PROVIDER, "providerVersion": "0.1.0", "sourcePath": path,
+            "sourceDescription": "x", "purpose": null, "authorizationReference": null,
+            "items": [{"planItemId": Id::random(), "path": path, "sizeBytes": 1,
+                "modifiedAtMs": null, "groupId": null, "rejected": "INVALID_PATH"}]});
+        let plan: ImportPlan = serde_json::from_value(plan).unwrap();
+        let vault = Vault::new(folder.path().join("cases"));
+        let key = Zeroizing::new([0; 32]);
+        let events = events();
+        import(&plan, &vault, &key, &events, &AtomicBool::new(false)).unwrap();
+        let written = written(&events);
+        assert!(written.contains(INGEST_ITEM_FINISHED), "{written}");
+        assert!(written.contains("INVALID_PATH"), "{written}");
+        assert!(!folder.path().join("cases").exists());
+    }
+
+    #[test]
+    fn a_plan_has_a_maximum_size() {
+        let folder = tempfile::tempdir().unwrap();
+        let output: Output<Vec<u8>> = Arc::default();
+        let mut ingests = Ingests::new(output, Vault::new(folder.path().to_owned()));
+        let mut part = PlanPartRequest {
+            session_id: Id::random(),
+            offset: 0,
+            text: "x".repeat(MAX_PLAN / 4),
+        };
+        for _ in 0..4 {
+            assert_eq!(ingests.add_plan_part(&part), Ok(()));
+            part.offset += part.text.len();
+        }
+        part.text = "x".to_owned();
+        let refused = ingests.add_plan_part(&part);
+        assert_eq!(refused, Err(ErrorCode::ProtocolViolation));
+    }
+
     /// O que o broker conclui destes bytes e desta resposta, para um ficheiro de 4 bytes.
     fn hear(
         blocks: &[&[u8]],
