@@ -9,6 +9,7 @@ domain-custody = { path = "../../crates/domain/custody" }
 hex = "0.4.3"
 keys = { path = "../../crates/keys" }
 package-format = { path = "../../crates/package-format" }
+parser-sqlite = { path = "../../crates/parsers/sqlite" }
 platform-durability = { path = "../../crates/platform/durability" }
 platform-keystore = { path = "../../crates/platform/keystore" }
 platform-process = { path = "../../crates/platform/process" }
@@ -20,5 +21,6 @@ wasm-host = { path = "../../crates/wasm-host" }
 zeroize = "1.9.2"
 
 [dev-dependencies]
+aes = { version = "0.9.4", default-features = false }
 app-services = { path = "../../crates/app-services" }
 tempfile = "3.27.0"

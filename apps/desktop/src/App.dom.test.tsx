@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type {
   ArtifactView,
+  BackupFilesView,
   Activity,
   AppStatus,
   CaseMember,
@@ -60,6 +61,7 @@ let verifications: CaseView["verifications"] = [];
 let imports: ImportView[] = [];
 let jobs: JobView[] = [];
 let parsed: ParsedView | null = null;
+let backupFiles: BackupFilesView = { total: 0, files: [] };
 let rows: RowView[] = [];
 let artifacts: ArtifactView[] = [];
 let chosen = true;
@@ -102,6 +104,7 @@ const imported = (
   items: [
     {
       path: "/origem/chat.db",
+      original: null,
       sizeBytes: 2048,
       outcome: "NOT_ATTEMPTED",
       reasonCode: null,
@@ -109,6 +112,7 @@ const imported = (
       ...item,
     },
   ],
+  backups: [],
   voided: null,
 });
 
@@ -294,6 +298,7 @@ beforeEach(async () => {
     if (command === "get_job") return Promise.resolve(parsed);
     if (command === "list_job_rows") return Promise.resolve(rows);
     if (command === "list_artifacts") return Promise.resolve(artifacts);
+    if (command === "list_backup_files") return Promise.resolve(backupFiles);
     if (command === "select_import_source") {
       return Promise.resolve(
         chosen ? { selectionId: "s1", name: "chat.db", files: 1, sizeBytes: 2048 } : null,
@@ -1638,6 +1643,7 @@ const analysis = (changes: Partial<JobView> = {}): JobView => ({
   id: "j1",
   objectId: "o1",
   path: "/origem/chat.db",
+  original: null,
   status: "COMPLETED",
   stopReason: null,
   parser: "sqlite",
@@ -1673,7 +1679,7 @@ it("lets only those who may analyse start and stop an analysis", async () => {
   jobs = [analysis({ status: "RUNNING", finishedAt: null })];
   await press("Analisar");
   expect(invoke).toHaveBeenCalledWith("start_processing", {
-    input: { caseId: "c1", objectId: "o1" },
+    input: { caseId: "c1", objectId: "o1", password: null },
   });
   await wait(2000);
   expect(document.body.textContent).toContain("já leu 40%");
@@ -1708,6 +1714,7 @@ it("never mixes recovered rows with the ones in the database", async () => {
       { code: "BAD_CELL", count: 2, detail: 0, gap: true },
     ],
     artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0 },
+    backup: null,
     artifactNotes: [],
   };
   jobs = [parsed.job, analysis({ id: "j2", wal: "UNAVAILABLE", status: "INTERRUPTED" })];
@@ -1789,6 +1796,7 @@ it("shows messages and calls, and says what it could not take from the rows", as
     tables: [],
     warnings: [],
     artifacts: { messages: 51, lostMessages: 1, calls: 1, lostCalls: 0 },
+    backup: null,
     artifactNotes: [
       { code: "UNKNOWN_LAYOUT", subject: "calls", count: 1 },
       { code: "COPIES_HIDDEN", subject: "", count: 12 },
@@ -1883,4 +1891,81 @@ it("shows messages and calls, and says what it could not take from the rows", as
   expect(seen()).toContain("Recebida: não atendida");
   expect(seen()).toContain("01:02:05");
   expect(seen()).toContain("não se sabe");
+});
+
+it("opens an iPhone backup and shows its files with their names", async () => {
+  const path = "/origem/iphone/Manifest.db";
+  const first = sealed();
+  imports = [{ ...first, backups: [{ objectId: "o9", path }] }];
+  await openCase("REVIEWER");
+  expect(document.body.textContent).not.toContain("Abrir o backup");
+  await openCase("EXAMINER");
+  expect(document.body.textContent).toContain("em /origem/iphone.");
+  const field = document.querySelector<HTMLInputElement>("[name=password]");
+  if (!field) throw new Error("no password field");
+  field.value = "segredo";
+  jobs = [analysis({ path, status: "INCOMPLETE", stopReason: "PASSWORD_WRONG" })];
+  await press("Abrir o backup");
+  expect(invoke).toHaveBeenCalledWith("start_processing", {
+    input: { caseId: "c1", objectId: "o9", password: "segredo" },
+  });
+  expect(document.body.textContent).toContain("a palavra-passe não é a deste backup");
+  expect(document.body.innerHTML).not.toContain("segredo");
+
+  parsed = {
+    job: analysis({ path }),
+    tables: [],
+    warnings: [],
+    artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0 },
+    backup: { encrypted: true, files: 60, lostFiles: 2 },
+    artifactNotes: [{ code: "BACKUP_FILES_MISSING", subject: "", count: 1 }],
+  };
+  jobs = [parsed.job];
+  // Um backup sem cifra não precisa dela.
+  await press("Abrir o backup");
+  expect(invoke).toHaveBeenCalledWith("start_processing", {
+    input: { caseId: "c1", objectId: "o9", password: null },
+  });
+  await press("Ver resultados");
+  const seen = () => document.body.textContent;
+  expect(seen()).toContain("Backup cifrado, aberto com a palavra-passe que foi dada, com 60 ficheiros.");
+  expect(seen()).toContain("1 ficheiro da lista não está selado");
+  // A lista de um backup não tem mensagens: dizer que não se encontraram enganava.
+  expect(seen()).not.toContain("Não se encontraram aqui mensagens");
+
+  const file = {
+    id: 1,
+    domain: "HomeDomain",
+    path: "Library/SMS/sms.db",
+    objectId: "o7",
+    sizeBytes: 4096,
+    modifiedMs: 1_709_210_096_000,
+    origin: "LIVE",
+  };
+  backupFiles = {
+    total: 60,
+    files: [file, { ...file, id: 2, path: "Library/x.db", objectId: null, sizeBytes: null }],
+  };
+  await press("Mensagens");
+  const asked = { caseId: "c1", jobId: "j1", search: "Library/SMS/sms.db", lost: false };
+  expect(invoke).toHaveBeenCalledWith("list_backup_files", { input: { ...asked, skip: 0 } });
+  expect(seen()).toContain("60 ficheiros com «Library/SMS/sms.db» no nome.");
+  expect(seen()).toContain("Não está nesta importação");
+  await press("Mostrar mais (faltam 58)");
+  expect(invoke).toHaveBeenCalledWith("list_backup_files", { input: { ...asked, skip: 2 } });
+  await press("Já não estavam na lista (2)");
+  expect(invoke).toHaveBeenCalledWith("list_backup_files", {
+    input: { ...asked, search: "", lost: true, skip: 0 },
+  });
+  expect(seen()).toContain("o conteúdo normalmente já não está cá");
+  const analyse = document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Analisar Library/SMS/sms.db"]',
+  );
+  await act(async () => {
+    analyse?.click();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(invoke).toHaveBeenCalledWith("start_processing", {
+    input: { caseId: "c1", objectId: "o7", password: null },
+  });
 });

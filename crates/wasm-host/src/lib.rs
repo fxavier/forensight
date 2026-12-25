@@ -29,6 +29,8 @@ use wasmtime::{
 
 /// O leitor de SQLite, tal como foi compilado com este executável.
 pub const SQLITE: &[u8] = include_bytes!(env!("PARSER_SQLITE"));
+/// O leitor de property lists.
+pub const STRUCTURED_TEXT: &[u8] = include_bytes!(env!("PARSER_STRUCTURED_TEXT"));
 
 const TICK: Duration = Duration::from_millis(10);
 /// Mais do que qualquer parser usa. Só serve para que um módulo não peça tabelas sem fim.

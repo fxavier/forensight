@@ -10,7 +10,7 @@ use super::*;
 
 impl Lab {
     /// Importa a pasta de origem toda, pela `eva`, e fica com o `rui`, que pode analisar.
-    fn import_all(&self) {
+    pub(super) fn import_all(&self) {
         self.enter("eva", &phrase("eva"));
         let plan = self.plan(&self.folder.join("origem"));
         self.start(&plan).unwrap();
@@ -19,7 +19,7 @@ impl Lab {
     }
 
     /// O objeto do ficheiro com este nome.
-    fn sealed(&self, name: &str) -> String {
+    pub(super) fn sealed(&self, name: &str) -> String {
         let imports = self.evidence();
         let mut items = imports.iter().flat_map(|import| &import.items);
         let item = items.find(|item| Path::new(&item.path).ends_with(name));
@@ -30,10 +30,11 @@ impl Lab {
         self.run(Command::StartProcessing(StartProcessingInput {
             case_id: self.case_id.clone(),
             object_id: self.sealed(name),
+            password: None,
         }))
     }
 
-    fn jobs(&self) -> Vec<JobView> {
+    pub(super) fn jobs(&self) -> Vec<JobView> {
         match self.app.dispatch(Command::ListJobs(self.input())) {
             Ok(Reply::Jobs(jobs)) => jobs,
             other => panic!("unexpected {other:?}"),
@@ -47,7 +48,7 @@ impl Lab {
         self.job(&self.jobs().remove(0).id)
     }
 
-    fn job(&self, job_id: &str) -> ParsedView {
+    pub(super) fn job(&self, job_id: &str) -> ParsedView {
         let get = Command::GetJob(JobInput {
             case_id: self.case_id.clone(),
             job_id: job_id.to_owned(),
@@ -94,7 +95,7 @@ impl Lab {
         }
     }
 
-    fn rows(&self, job: &JobView, table: Option<u32>, lost: bool) -> Vec<RowView> {
+    pub(super) fn rows(&self, job: &JobView, table: Option<u32>, lost: bool) -> Vec<RowView> {
         let mut all: Vec<RowView> = Vec::new();
         loop {
             let after = all.last().map_or(0, |row| row.id);

@@ -5,7 +5,6 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    fs::File,
     io::{self, BufReader, ErrorKind, Write},
     process::{self, Child, ExitCode},
     sync::{
@@ -22,11 +21,14 @@ use protocol::{
     ParseStop, Parser, ReadSegmentRequest, Request, RunParseRequest, SEGMENT, SEGMENT_READ,
     Sha256Hex, from_payload, read_frame, to_payload, write_frame,
 };
-use vault::{ObjectReader, VaultError};
+use vault::VaultError;
 use wasm_host::{Limits, Source, SourceLost, Sources, Stop};
 use zeroize::Zeroizing;
 
-use crate::ingest::{Worker, report};
+use crate::{
+    backup::Input,
+    ingest::{Worker, report},
+};
 
 /// Segmentos que o worker guarda: uma base até 64 MiB lê-se uma só vez.
 const CACHED: usize = 64;
@@ -37,6 +39,7 @@ const POLL: Duration = Duration::from_millis(50);
 const fn module(parser: Parser) -> &'static [u8] {
     match parser {
         Parser::Sqlite => wasm_host::SQLITE,
+        Parser::Plist => wasm_host::STRUCTURED_TEXT,
     }
 }
 
@@ -219,7 +222,7 @@ fn request(message_type: &str, payload: &impl serde::Serialize) -> Option<Reques
 /// Devolve porque parou, ou `None` se chegou ao fim.
 pub(crate) fn analyse(
     parser: Parser,
-    sources: &mut [Option<ObjectReader<File>>],
+    sources: &mut [Option<Input>],
     cancelled: &AtomicBool,
     output: &mut dyn FnMut(bool, &[u8]) -> Option<()>,
     progress: &mut dyn FnMut(u64),
@@ -236,7 +239,7 @@ pub(crate) fn analyse(
     // O limite é do worker, e não conta as esperas. Isto só acaba com um que já não o cumpra.
     let sizes: Vec<_> = sources
         .iter()
-        .map(|source| source.as_ref().map(ObjectReader::size))
+        .map(|source| source.as_ref().map(Input::size))
         .collect();
     let patience = limits(&sizes).time.saturating_mul(4);
     let expired = AtomicBool::new(false);
@@ -287,7 +290,7 @@ fn kill_when(
 
 fn converse(
     parser: Parser,
-    sources: &mut [Option<ObjectReader<File>>],
+    sources: &mut [Option<Input>],
     input: &mut impl Write,
     frames: &mut impl io::BufRead,
     output: &mut dyn FnMut(bool, &[u8]) -> Option<()>,
@@ -296,7 +299,7 @@ fn converse(
     let failed = ParseStop::WorkerFailed;
     let sizes: Vec<_> = sources
         .iter()
-        .map(|source| source.as_ref().map(ObjectReader::size))
+        .map(|source| source.as_ref().map(Input::size))
         .collect();
     let mut allowed = limits(&sizes).output;
     let run = request(PARSE_RUN, &RunParseRequest { parser, sizes }).ok_or(failed)?;

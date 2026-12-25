@@ -20,18 +20,19 @@ use protocol::{
     Ack, BeginPackageRequest, ErrorCode, Event, EventKind, EventWindow, ExpectedObject, FrameKind,
     IMPORT_PROVIDER, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PROGRESS,
     ITEM_READ, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemRead, MAX_PLAN,
-    Message, MessageType, OBJECT_VERIFIED, ObjectReady, ObjectVerified, Outcome, PACKAGE_FINISHED,
-    PARSE_FINISHED, PARSE_OUTPUT, PackageFailure, PackageFinished, PackagePartRequest,
-    ParseFinished, ParseOutput, ParseSource, ParseStop, PendingObject, PendingObjects, PlanItem,
-    PlanPartRequest, ProtocolVersion, ReasonCode, Request, ResumeRequest, Sha256, Sha256Hex,
-    StartIngestRequest, StartParseRequest, StartParseResponse, Timestamp, VerifyFailure,
-    VerifyRequest, from_payload, read_frame, to_payload, write_frame,
+    Message, MessageType, OBJECT_VERIFIED, ObjectReady, ObjectVerified, OpenedBackup, Outcome,
+    PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, PackageFailure, PackageFinished,
+    PackagePartRequest, ParseFinished, ParseOutput, ParseStop, Parser, PendingObject,
+    PendingObjects, PlanItem, PlanPartRequest, ProtocolVersion, ReasonCode, Request, ResumeRequest,
+    Sha256, Sha256Hex, StartIngestRequest, StartParseRequest, StartParseResponse, Timestamp,
+    VerifyFailure, VerifyRequest, from_payload, read_frame, to_payload, write_frame,
 };
 use serde::Serialize;
-use vault::{Digest, Entry, ObjectReader, Pending, State, Vault, VaultError};
+use vault::{Digest, Entry, Pending, State, Vault, VaultError};
 use zeroize::Zeroizing;
 
 use crate::{
+    backup::{CaseVault, Input},
     broker::{Output, send},
     package::{Draft, Package},
     parse,
@@ -265,8 +266,12 @@ impl<W: Write + Send + 'static> Ingests<W> {
         request: StartParseRequest,
         vault_key: VaultKey,
     ) -> Result<StartParseResponse, ErrorCode> {
-        if self.busy.load(Ordering::Acquire) || !matches!(request.sources.as_slice(), [Some(_), _])
-        {
+        // Uma base e o seu WAL, ou uma property list. Só há backup numa base.
+        let known = matches!(
+            (request.parser, request.sources.as_slice(), &request.backup),
+            (Parser::Sqlite, [Some(_), _], _) | (Parser::Plist, [Some(_)], None)
+        );
+        if self.busy.load(Ordering::Acquire) || !known {
             return Err(ErrorCode::ProtocolViolation);
         }
         let started = StartParseResponse {
@@ -275,9 +280,14 @@ impl<W: Write + Send + 'static> Ingests<W> {
         };
         let vault = self.vault.clone();
         self.run(correlation_id, request.job_id, move |events, cancelled| {
-            let stop = analyse(&request, &vault, &vault_key, events, cancelled);
-            let job_id = request.job_id;
-            let _ = events.emit(PARSE_FINISHED, &ParseFinished { job_id, stop });
+            let mut backup = None;
+            let stop = analyse(&request, &vault, &vault_key, events, cancelled, &mut backup);
+            let finished = ParseFinished {
+                job_id: request.job_id,
+                stop,
+                backup,
+            };
+            let _ = events.emit(PARSE_FINISHED, &finished);
         })?;
         Ok(started)
     }
@@ -614,29 +624,34 @@ fn analyse(
     vault_key: &VaultKey,
     events: &Events<impl Write>,
     cancelled: &AtomicBool,
+    opened: &mut Option<OpenedBackup>,
 ) -> Option<ParseStop> {
-    let sources = request.sources.iter().map(|source| {
-        let Some(ParseSource {
-            object_id,
-            size_bytes,
-        }) = source
-        else {
-            return Ok(None);
-        };
-        let reader = vault.open(request.case_id, *object_id, vault_key);
-        let reader = reader.map_err(parse::lost)?;
-        // Outro tamanho é outro objeto.
-        if reader.size() == *size_bytes {
-            Ok(Some(reader))
-        } else {
-            Err(ParseStop::Altered)
+    let vault = CaseVault {
+        vault,
+        case_id: request.case_id,
+        key: vault_key,
+    };
+    let mut open = || -> Result<Vec<Option<Input>>, ParseStop> {
+        let mut sources = request.sources.iter().map(Option::as_ref);
+        let mut inputs = Vec::new();
+        if let Some(backup) = &request.backup {
+            let database = sources.next().flatten().ok_or(ParseStop::NotABackup)?;
+            let input;
+            (input, *opened) = vault.open_backup(database, backup, cancelled)?;
+            inputs.push(Some(input));
         }
-    });
-    let mut sources = match sources.collect::<Result<Vec<_>, _>>() {
+        for source in sources {
+            inputs.push(source.map(|source| vault.open(source)).transpose()?);
+        }
+        Ok(inputs)
+    };
+    let mut sources = match open() {
         Ok(sources) => sources,
+        // Também se pára a meio de abrir as chaves.
+        Err(_) if cancelled.load(Ordering::Acquire) => return Some(ParseStop::Cancelled),
         Err(stop) => return Some(stop),
     };
-    let sizes = sources.iter().flatten().map(ObjectReader::size);
+    let sizes = sources.iter().flatten().map(Input::size);
     let mut meter = Meter {
         events,
         progress: IngestProgress {

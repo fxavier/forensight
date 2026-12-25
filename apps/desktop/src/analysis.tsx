@@ -1,11 +1,13 @@
 import { useState } from "react";
 
-import { CredentialsForm } from "./form";
-import { Progress } from "./evidence";
+import { CredentialsForm, TextField } from "./form";
+import { COMPANION, Progress } from "./evidence";
 import type {
   Activity,
   ArtifactKind,
+  ArtifactNoteView,
   ArtifactView,
+  BackupFileView,
   CellView,
   JobView,
   ParsedView,
@@ -185,6 +187,155 @@ function Artifacts(props: {
   );
 }
 
+/** O que não se conseguiu tirar de uma análise. */
+function Missing({ notes }: { notes: ArtifactNoteView[] }) {
+  const missing = notes.filter((note) => !text.isInformation(note));
+  return (
+    missing.length > 0 && (
+      <ul role="alert" className="free">
+        {missing.map((note) => (
+          <li key={note.code + note.subject}>{text.artifactNote(note)}</li>
+        ))}
+      </ul>
+    )
+  );
+}
+
+/** Os ficheiros de um backup de iPhone, com o nome que tinham no telefone. */
+function BackupFiles(props: {
+  caseId: string;
+  view: ParsedView;
+  run: Run;
+  onAnalyse: ((objectId: string) => void) | null;
+}) {
+  const { caseId, view, run, onAnalyse } = props;
+  const [shown, setShown] = useState<{
+    search: string;
+    lost: boolean;
+    total: number;
+    files: BackupFileView[];
+  } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const show = async (search: string, lost: boolean, files: BackupFileView[]) => {
+    if (busy) return;
+    setBusy(true);
+    const failure = await run(
+      "list_backup_files",
+      { caseId, jobId: view.job.id, search, lost, skip: files.length },
+      (page) => {
+        setShown({ search, lost, total: page.total, files: [...files, ...page.files] });
+      },
+    );
+    setError(failure);
+    setBusy(false);
+  };
+
+  if (view.backup === null) return null;
+  const { encrypted, files, lostFiles } = view.backup;
+  const left = shown === null ? 0 : shown.total - shown.files.length;
+  const label = shown === null ? "" : text.backupShown(shown.search, shown.lost, shown.total);
+  return (
+    <>
+      <h6>{text.backupFiles}</h6>
+      <p>{text.backupSummary(encrypted, files)}</p>
+      <Missing notes={view.artifactNotes} />
+      {error !== null && <p role="alert">{error}</p>}
+      <CredentialsForm
+        title={text.findFiles}
+        submit={text.find}
+        onValues={async (values) => {
+          await show(values.get("search") ?? "", false, []);
+          return null;
+        }}
+      >
+        <TextField name="search" label={text.fileName} hint={text.fileNameHint} />
+      </CredentialsForm>
+      <p>
+        {text.shortcuts.map(([name, search]) => (
+          <button
+            key={search}
+            type="button"
+            onClick={() => {
+              void show(search, false, []);
+            }}
+          >
+            {name}
+          </button>
+        ))}
+        {lostFiles > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              void show("", true, []);
+            }}
+          >
+            {text.lostFiles(lostFiles)}
+          </button>
+        )}
+      </p>
+      {shown && <p role="status">{label}</p>}
+      {shown?.lost && <p>{text.lostFilesHint}</p>}
+      {shown && shown.files.length > 0 && (
+        <div className="scroll" tabIndex={0} role="group" aria-label={label}>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">{messages.evidence.file}</th>
+                <th scope="col">{text.domain}</th>
+                <th scope="col">{text.modified}</th>
+                <th scope="col">{text.size}</th>
+                <th scope="col">{messages.evidence.result}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {shown.files.map(({ id, path, domain, objectId, sizeBytes, modifiedMs }) => (
+                <tr key={id}>
+                  <th scope="row" className="free">
+                    {path}
+                  </th>
+                  <td className="free">{domain}</td>
+                  <td>{modifiedMs === null ? text.unknownNumber : text.timeOf(modifiedMs)}</td>
+                  <td>{sizeBytes === null ? text.unknownNumber : text.bytes(sizeBytes)}</td>
+                  <td>
+                    {objectId === null
+                      ? sizeBytes === 0
+                        ? text.fileEmpty
+                        : text.fileMissing
+                      : onAnalyse &&
+                        !COMPANION.test(path) && (
+                          <button
+                            type="button"
+                            aria-label={`${text.analyse} ${path}`}
+                            onClick={() => {
+                              onAnalyse(objectId);
+                            }}
+                          >
+                            {text.analyse}
+                          </button>
+                        )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {shown && left > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            void show(shown.search, shown.lost, shown.files);
+          }}
+        >
+          {text.more(left)}
+        </button>
+      )}
+    </>
+  );
+}
+
 /** As mensagens e as chamadas de uma análise, e o que não se conseguiu tirar dela. */
 function Found(props: { caseId: string; view: ParsedView; run: Run }) {
   const { caseId, view, run } = props;
@@ -219,13 +370,7 @@ function Found(props: { caseId: string; view: ParsedView; run: Run }) {
     <>
       <h6>{text.artifacts}</h6>
       {error !== null && <p role="alert">{error}</p>}
-      {missing.length > 0 && (
-        <ul role="alert" className="free">
-          {missing.map((note) => (
-            <li key={note.code + note.subject}>{text.artifactNote(note)}</li>
-          ))}
-        </ul>
-      )}
+      <Missing notes={view.artifactNotes} />
       {!some && missing.length === 0 && <p>{text.noArtifacts(view.job.status === "COMPLETED")}</p>}
       {some && (
         <table>
@@ -286,6 +431,7 @@ function Results(props: {
   shown: Shown | null;
   onShow: (table: TableView, lost: boolean) => void;
   onMore: () => void;
+  onAnalyse: ((objectId: string) => void) | null;
 }) {
   const { view, shown } = props;
   const serious = view.warnings.filter(({ gap }) => gap);
@@ -316,7 +462,19 @@ function Results(props: {
           </ul>
         </details>
       )}
-      <Found key={view.job.id} caseId={props.caseId} view={view} run={props.run} />
+      {view.backup ? (
+        <BackupFiles
+          key={view.job.id}
+          caseId={props.caseId}
+          view={view}
+          run={props.run}
+          onAnalyse={props.onAnalyse}
+        />
+      ) : (
+        view.job.parser === "sqlite" && (
+          <Found key={view.job.id} caseId={props.caseId} view={view} run={props.run} />
+        )
+      )}
       <h6>{text.allTables}</h6>
       {view.tables.length === 0 ? (
         <p>{text.noTables}</p>
@@ -369,6 +527,8 @@ export function AnalysisPanel(props: {
   activity: Activity | null;
   /** Pode começar e parar análises. */
   canAnalyse: boolean;
+  /** Analisar um ficheiro de um backup. `null` se agora não se pode. */
+  onAnalyse: ((objectId: string) => void) | null;
   run: Run;
   onCancelled: () => Promise<void>;
 }) {
@@ -465,6 +625,7 @@ export function AnalysisPanel(props: {
                 run={run}
                 view={view}
                 shown={shown}
+                onAnalyse={activity === null ? props.onAnalyse : null}
                 onShow={(table, lost) => {
                   void show(job.id, table, lost, []);
                 }}

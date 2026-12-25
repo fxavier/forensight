@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type {
   ArtifactsInput,
+  BackupFilesInput,
+  BackupFilesView,
   ArtifactView,
   AnchorCheckpointInput,
   BootstrapInput,
@@ -99,6 +101,7 @@ export interface Commands {
   get_job: [JobInput, ParsedView];
   list_job_rows: [RowsInput, RowView[]];
   list_artifacts: [ArtifactsInput, ArtifactView[]];
+  list_backup_files: [BackupFilesInput, BackupFilesView];
   create_checkpoint: [CaseInput, null];
   anchor_checkpoint: [AnchorCheckpointInput, null];
   /** `null` se a pessoa fechar o diálogo sem escolher. */

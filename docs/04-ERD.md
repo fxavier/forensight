@@ -108,6 +108,10 @@ erDiagram
   PROCESSING_JOB ||--o{ ARTIFACT : creates
   PROCESSING_JOB ||--o{ ARTIFACT_NOTE : leaves
   PROCESSING_JOB ||--o{ PARSER_WARNING : reports
+  PROCESSING_JOB ||--o| BACKUP : opens
+  BACKUP ||--o{ BACKUP_FILE : lists
+  PARSED_ROW ||--o| BACKUP_FILE : read_as
+  EVIDENCE_OBJECT |o--o{ BACKUP_FILE : holds
   CUSTODY_EVENT ||--o| CHECKPOINT : covered_by
   EXPORT ||--|{ EXPORT_ITEM : includes
   CHECKPOINT ||--o| CHECKPOINT_ANCHOR : declared_in
@@ -286,6 +290,24 @@ erDiagram
     int page
     int detail
   }
+  BACKUP {
+    int job_number PK,FK
+    string manifest_id FK
+    string keys
+  }
+  BACKUP_FILE {
+    int id PK
+    int job_number FK
+    int row_id FK
+    boolean lost
+    string domain
+    string path
+    string folded
+    string object_id FK
+    int size_bytes
+    int modified_ms
+    blob file_key
+  }
   ARTIFACT {
     int id PK
     int job_number FK
@@ -349,6 +371,8 @@ erDiagram
 `PROCESSING_JOB` is `RUNNING`, `COMPLETED` or `INCOMPLETE`, with the reason in `stop_reason`; a `RUNNING` one that is not the job in progress was cut by the death of the application, and is shown as interrupted. `wal` is `UNAVAILABLE` when the database came with a `-wal` that was not sealed, and `journal` says that it came with a `-journal`, which is not read. `PARSED_ROW` keeps what a parser read, without loss and in the format it came in (`content`), so a later reader of messages never has to run the parser again: `origin` is `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED` or `RECOVERED`, and `lost` marks the last two, which no query returns together with the others. A row with no `table_position` is one that nobody knows the table of. The parsed tables and rows are results and not evidence: they can be made again from the sealed object with the same module. No command changes them, and those of a voided import are not shown.
 
 `ARTIFACT` is a message or a call read from one `PARSED_ROW`, which holds its origin and its place; `NULL` always means that it is not known. `time_ms` counts from 1970 in UTC, is `NULL` for an impossible date, and `time_raw` keeps what the database has. `lost` follows the row. A recovered copy equal to one already kept is left out and counted. `ARTIFACT_NOTE` says what is not there: a table of an unknown version (`UNKNOWN_LAYOUT`), MMS (`MMS_NOT_SHOWN`), copies left out (`COPIES_HIDDEN`), numbers that could not be looked up (`NUMBERS_MISSING`), and recovered rows of no known table (`ROWS_WITHOUT_TABLE`). `READ` is the last one written, and says that every row was looked at: without it, as in a job cut short or made before migration 008, the app shows `NOT_READ` and never "nothing found". `recently_deleted` marks a message that the user deleted and the iPhone still keeps. Both are written before the job ends, and never change after it.
+
+`BACKUP` is an iPhone backup opened by an analysis of its `Manifest.db`, and `BACKUP_FILE` each file of its list, read from one `PARSED_ROW`. `domain` and `path` are the application and the place it had on the phone, `object_id` is `NULL` when the file is not sealed in the same import, and `lost` follows the row. Folders and links are only in the rows. `folded` is the domain and the path in lower case and without accents, for searching. `keys` and `file_key` are encrypted: the first with a key that only the broker derives, the second with one of the first, as the iPhone wrote it. `keys` is `NULL` if the backup is not encrypted. When a backup was opened more than once, the last list that was read whole gives the names. Neither table changes after the job ends.
 
 `BOOKMARK` and `NOTE` (FR-028) are added in 0.2, in tables that never reference back into evidence.
 
@@ -429,6 +453,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - `INGEST_SESSION(created_at)`.
 - `EVIDENCE_OBJECT(session_id, acquired_at)`, `EVIDENCE_OBJECT(hash_value)` non-unique, `EVIDENCE_OBJECT(object_group_id)`.
 - `ARTIFACT(job_number, kind, lost, time_ms, id)`.
+- `BACKUP_FILE(job_number, lost, domain, path, id)`, `BACKUP_FILE(object_id)`.
 - FTS5 over artifact content. Allowed because `case.db` is encrypted; index tables stay inside it.
 
 ## Retention and deletion

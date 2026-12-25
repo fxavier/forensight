@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod acquire;
+mod backup;
 mod broker;
 mod checkpoint;
 mod identity;

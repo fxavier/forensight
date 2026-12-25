@@ -115,6 +115,7 @@ mod action {
 
 mod analyses;
 mod artifacts;
+mod backups;
 mod cases;
 mod checkpoints;
 mod exports;
@@ -383,6 +384,9 @@ impl Core {
             }
             Command::ListArtifacts(input) => {
                 return Ok(Reply::Artifacts(self.job_artifacts(&mut work, &input)?));
+            }
+            Command::ListBackupFiles(input) => {
+                return Ok(Reply::BackupFiles(self.backup_files(&mut work, &input)?));
             }
             Command::CreateCheckpoint(input) => {
                 self.create_checkpoint(&mut work, &input.case_id)?;

@@ -118,6 +118,8 @@ pub enum Warn {
     ExtraValues,
     /// O WAL tem alterações desta utilização que não se conseguem ler: podem faltar as mais recentes.
     WalBroken,
+    /// Uma property list que não se percebe, no todo ou a partir de certo sítio.
+    PlistBroken,
 }
 
 /// O que falta, quando há um aviso.
@@ -163,6 +165,7 @@ const WARNINGS: &[(Warn, &str)] = &[
     (Warn::BytesAfterEnd, "BYTES_AFTER_END"),
     (Warn::ExtraValues, "EXTRA_VALUES"),
     (Warn::WalBroken, "WAL_BROKEN"),
+    (Warn::PlistBroken, "PLIST_BROKEN"),
 ];
 
 impl Warn {
@@ -364,6 +367,6 @@ mod tests {
         assert_eq!(Warn::severity("NEW_ONE"), Severity::MayMissLive);
         assert_eq!(Warn::from_number(0), None);
         assert_eq!(Warn::from_number(WARNINGS.len() as u8 + 1), None);
-        assert_eq!(WARNINGS.last().map(|last| last.0), Some(Warn::WalBroken));
+        assert_eq!(WARNINGS.last().map(|last| last.0), Some(Warn::PlistBroken));
     }
 }

@@ -9,8 +9,9 @@ use parser_sqlite::{
     wire::{self, Decoder, Event as Parsed, Layout, Owned},
 };
 use protocol::{
-    CancelIngestRequest, INGEST_CANCEL, Id, PARSE_START, ParseFinished, ParseOutput, ParseSource,
-    ParseStop, Parser, Payload, Sha256Hex, StartParseRequest, StartParseResponse,
+    BackupCipher, CancelIngestRequest, INGEST_CANCEL, Id, OpenBackupRequest, PARSE_START,
+    ParseFinished, ParseOutput, ParseSource, ParseStop, Parser, Payload, Sha256Hex,
+    StartParseRequest, StartParseResponse,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -21,6 +22,7 @@ use storage_sqlite::{
 
 use super::{
     Core, Work, action, artifacts,
+    backups::{self, Opening},
     cases::{change_error, person},
     imports::{Job, Running, new_id, parse_id},
     report,
@@ -61,10 +63,12 @@ pub(super) struct Analysis {
     /// O broker já disse como acabou.
     finished: bool,
     pub(super) cancelled_by: Option<String>,
+    /// Só na análise do `Manifest.db` de um backup de iPhone.
+    backup: Option<Opening>,
 }
 
 impl Analysis {
-    fn new() -> Self {
+    fn new(backup: Option<Opening>) -> Self {
         Self {
             block: Vec::new(),
             decoder: Decoder::default(),
@@ -75,6 +79,7 @@ impl Analysis {
             stop: None,
             finished: false,
             cancelled_by: None,
+            backup,
         }
     }
 
@@ -169,26 +174,50 @@ impl Core {
             WalRecord::Sealed(wal) => Some(wal),
             WalRecord::None | WalRecord::Unavailable => None,
         };
+        // O conteúdo só o parser o vê: quem diz o que é, por agora, é o nome.
+        let name = source.original.as_deref().unwrap_or(&source.path);
+        let parser = if name.to_ascii_lowercase().ends_with(".plist") {
+            Parser::Plist
+        } else {
+            Parser::Sqlite
+        };
+        if input.password.is_some() && source.manifest.is_none() {
+            return Err(CommandErrorCode::NotABackup.into());
+        }
+        let manifest = source.manifest.as_ref();
+        let opening = manifest.map(|manifest| Opening {
+            database_id: input.object_id.clone(),
+            path: source.path.clone(),
+            manifest_id: manifest.object_id.clone(),
+            opened: None,
+        });
+        let backup = manifest.map(|manifest| -> Result<_, CommandError> {
+            Ok(OpenBackupRequest {
+                manifest: parse_source(manifest)?,
+                password: input.password.clone(),
+            })
+        });
+        let mut sources = vec![Some(parse_source(&source.object)?)];
+        if parser == Parser::Sqlite {
+            sources.push(wal.map(parse_source).transpose()?);
+        }
         let mut running = Running {
             session_id: new_id()?,
             case_id: parse_id(&input.case_id)?,
             key_version: case.copy.key_version,
             operator_id: user_id,
             operator_name: person(operator),
-            job: Job::Analysis(Box::new(Analysis::new())),
+            job: Job::Analysis(Box::new(Analysis::new(opening))),
             file: case.file,
         };
-        let parser = Parser::Sqlite;
         let request = StartParseRequest {
             job_id: running.session_id,
             case_id: running.case_id,
             case_key_version: case.copy.key_version,
             wrapped_key: case.copy.wrapped_key,
             parser,
-            sources: vec![
-                Some(parse_source(&source.object)?),
-                wal.map(parse_source).transpose()?,
-            ],
+            sources,
+            backup: backup.transpose()?,
         };
         let started: Result<StartParseResponse, _> = ask(&*self.broker, PARSE_START, &request);
         if matches!(started, Err(RequestError::TimedOut)) {
@@ -209,6 +238,12 @@ impl Core {
             "wal": wal.map(object),
             "walState": source.wal.as_str(),
             "journal": source.journal,
+            "original": source.original,
+            "originalRecovered": source.original_recovered,
+            "backup": manifest.map(|manifest| json!({
+                "manifest": object(manifest),
+                "passwordGiven": input.password.is_some(),
+            })),
             "parser": parser.as_str(),
             "parserVersion": parser_version,
             "moduleSha256": module_sha256,
@@ -279,6 +314,9 @@ impl Core {
             let stop = finished.stop.map(ParseStop::as_str);
             analysis.stop = analysis.stop.or(stop);
             analysis.finished = true;
+            if let Some(backup) = &mut analysis.backup {
+                backup.opened.clone_from(&finished.backup);
+            }
         }
     }
 
@@ -301,14 +339,28 @@ impl Core {
         let cancelled_by = analysis.cancelled_by.clone();
         let layouts = std::mem::take(&mut analysis.decoder.tables);
         let read = analysis.finished && analysis.stop != Some("NOT_STORED");
+        let backup = analysis.backup.take();
         let id = String::from(running.session_id);
         // As linhas ficam primeiro: é delas que se tiram as mensagens, e sem elas não há nenhuma.
         let stored = running.file.add_parsed(&id, &batch).map_err(change_error);
         let (batch, result) = match stored {
             Ok(()) => {
                 // Se falhar, falta a nota de que se procurou em tudo, e é isso que se mostra.
-                if read && let Err(error) = artifacts::derive(&mut running.file, &id, &layouts) {
-                    report("messages not derived", &error);
+                if read {
+                    let file = &mut running.file;
+                    let notes = match &backup {
+                        // Sem abrir, só a palavra-passe falhou, e é isso que se diz.
+                        Some(backup) if backup.opened.is_some() || result.is_ok() => {
+                            let whole = result.is_ok();
+                            backups::derive(file, &id, &layouts, backup, whole)
+                        }
+                        _ => Ok(Vec::new()),
+                    };
+                    let derived =
+                        notes.and_then(|notes| artifacts::derive(file, &id, &layouts, notes));
+                    if let Err(error) = derived {
+                        report("messages not derived", &error);
+                    }
                 }
                 (Batch::default(), result)
             }
@@ -408,6 +460,7 @@ impl Core {
         Ok(ParsedView {
             artifacts,
             artifact_notes,
+            backup: backups::summary(file, &input.job_id)?,
             job: job_view(file, record, current.as_deref())?,
             tables: tables
                 .into_iter()
@@ -466,6 +519,10 @@ fn parse_source(object: &SourceObject) -> Result<ParseSource, CommandError> {
     Ok(ParseSource {
         object_id: object_id.map_err(|_| CommandErrorCode::CaseUnreadable)?,
         size_bytes: object.size_bytes,
+        cipher: object.cipher.as_ref().map(|cipher| BackupCipher {
+            keys: cipher.keys.clone(),
+            file_key: cipher.file_key.clone(),
+        }),
     })
 }
 
@@ -480,9 +537,16 @@ fn worst(warnings: &[WarningRecord]) -> Severity {
 /// Se a base se leu toda. Só então se pode dizer que uma linha já não está lá.
 pub(super) fn read_all(file: &CaseDb, job_id: &str) -> Result<bool, CommandError> {
     let record = file.analyses(Some(job_id)).map_err(change_error)?;
+    let ended = record.first().is_some_and(|job| job.status == "COMPLETED");
+    Ok(ended && nothing_live_missed(file, job_id)?)
+}
+
+/// Se nada do que se leu diz que podem faltar linhas vivas. Se a leitura chegou ao fim é outra coisa.
+pub(super) fn nothing_live_missed(file: &CaseDb, job_id: &str) -> Result<bool, CommandError> {
+    let record = file.analyses(Some(job_id)).map_err(change_error)?;
     let warnings = file.parser_warnings(job_id).map_err(change_error)?;
-    let ended = |record: &AnalysisRecord| record.status == "COMPLETED" && !beside_unread(record);
-    Ok(worst(&warnings) < Severity::MayMissLive && record.first().is_some_and(ended))
+    let beside_read = record.first().is_some_and(|job| !beside_unread(job));
+    Ok(beside_read && worst(&warnings) < Severity::MayMissLive)
 }
 
 /// Veio com a base um ficheiro com alterações, que não se leu.
@@ -518,6 +582,7 @@ fn job_view(
         id: record.id,
         object_id: record.object_id,
         path: record.path,
+        original: record.original,
         status,
         stop_reason: record.stop_reason,
         parser: record.parser_name,

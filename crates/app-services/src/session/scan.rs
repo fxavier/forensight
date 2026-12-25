@@ -15,8 +15,9 @@ use protocol::{Id, PlanItem, ReasonCode, unix_ms};
 use super::imports::new_id;
 use crate::command::{CommandError, CommandErrorCode};
 
-/// Máximo de itens de uma importação: o plano inteiro passa pela memória.
-const MAX_ITEMS: usize = 100_000;
+/// Máximo de itens de uma importação: o plano inteiro passa pela memória. Um telefone cheio dá centenas de
+/// milhares.
+const MAX_ITEMS: usize = 500_000;
 
 pub(super) struct Source {
     pub path: String,

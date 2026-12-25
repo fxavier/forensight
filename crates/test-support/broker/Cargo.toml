@@ -11,6 +11,12 @@ platform-keystore = { path = "../../platform/keystore" }
 zeroize = "1.9.2"
 
 [dev-dependencies]
+# Fazem um backup cifrado de iPhone. As mesmas versões das que o abrem.
+aes = { version = "0.9.4", default-features = false }
+aes-kw = { version = "0.3.1", default-features = false }
+pbkdf2 = { version = "0.13.0", default-features = false, features = ["hmac"] }
+plist = "1.11.0"
+sha1 = { version = "0.11.0", default-features = false }
 app-services = { path = "../../app-services" }
 forensight-verify = { path = "../../../apps/verify" }
 tempfile = "3.27.0"

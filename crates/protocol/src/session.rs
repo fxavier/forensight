@@ -52,6 +52,8 @@ pub fn carries_secrets(message_type: &str) -> bool {
             | CASE_CREATE_KEY
             | CASE_OPEN
             | crate::PACKAGE_BEGIN
+            // A palavra-passe de um backup.
+            | crate::PARSE_START
     )
 }
 
