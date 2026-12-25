@@ -69,7 +69,7 @@ impl CaseVault<'_> {
             let (from, to) = (within(length), within(end));
             let part = segment.get_mut(from..to).unwrap_or_default();
             cipher.decrypt(part);
-            database.push(part)?;
+            database.push(part, cancelled)?;
             last.extend_from_slice(segment.get(to..).unwrap_or_default());
         }
         let (Some(first), Some(second)) = (last.first_chunk::<16>(), last.last_chunk::<16>())
@@ -82,7 +82,7 @@ impl CaseVault<'_> {
             if !cipher.confirms(second) {
                 return Err(ParseStop::CopyKeyWrong);
             }
-            database.push(&more)?;
+            database.push(&more, cancelled)?;
         }
         let writer = database.finish().ok_or(ParseStop::NotACopy)?;
         let (digest, mut file) = writer.finish().map_err(not_stored)?;
@@ -132,8 +132,12 @@ impl Inflated {
     }
 
     /// Com a chave errada, o que chega não é nada: só se sabe no fim, com a etiqueta.
-    fn push(&mut self, mut data: &[u8]) -> Result<(), ParseStop> {
+    fn push(&mut self, mut data: &[u8], cancelled: &AtomicBool) -> Result<(), ParseStop> {
         while self.ended.is_none() {
+            // Uns poucos bytes podem dar muitos.
+            if cancelled.load(Ordering::Acquire) {
+                return Err(ParseStop::Cancelled);
+            }
             let step = inflate(&mut self.state, data, &mut self.buffer, MZFlush::None);
             data = data.get(step.bytes_consumed..).unwrap_or_default();
             self.size = self.size.saturating_add(step.bytes_written as u64);

@@ -516,7 +516,8 @@ impl CaseDb {
         for record in &mut records {
             record.counts = self.import_counts(&record.session_id)?;
             record.items = self.import_items(&record.session_id, 0, items)?;
-            if record.voided.is_none() {
+            // Só para quem as mostra: com muitos ficheiros, custa.
+            if record.voided.is_none() && items > 0 {
                 record.backups = self.backup_sources(&record.session_id)?;
                 (record.copies, record.key_files) = self.copy_sources(&record.session_id)?;
             }

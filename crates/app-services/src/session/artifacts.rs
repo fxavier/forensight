@@ -67,6 +67,10 @@ pub(super) fn derive(
     let hasher = RandomState::new();
     let mut seen = HashSet::new();
     let mut copies = 0;
+    // Chamadas de grupo de que só se sabe de uma pessoa, ou de nenhuma.
+    let mut alone = 0;
+    // Mensagens e pessoas que estão na base, nas tabelas antigas e nas novas.
+    let mut versions = [[0_u64; 2]; 2];
     for lost in [false, true] {
         for source in &plan.sources {
             each_batch(file, id, source.table, lost, |file, rows| {
@@ -79,6 +83,16 @@ pub(super) fn derive(
                     else {
                         continue;
                     };
+                    if source.kind == Kind::Call
+                        && record.chat.is_some()
+                        && record.number.as_ref().is_none_or(|all| !all.contains(", "))
+                    {
+                        alone += 1;
+                    }
+                    if !lost && source.kind != Kind::Call {
+                        let kind = usize::from(source.kind == Kind::Member);
+                        versions[kind][usize::from(source.old)] += 1;
+                    }
                     let text_unreadable = record.text == Text::Unreadable;
                     // Se falta alguma coisa, duas que parecem iguais podem ser mesmo duas.
                     if (record.time_ms.is_some() || source.kind == Kind::Member)
@@ -164,6 +178,19 @@ pub(super) fn derive(
     }
     if lookup.is_full() || plan.helper_missing {
         note("NUMBERS_MISSING", "", 1);
+    }
+    if lookup.is_media_full() || plan.media_missing {
+        note("MEDIA_MISSING", "", 1);
+    }
+    if alone > 0 {
+        note("GROUP_CALL_PEOPLE", "", alone);
+    }
+    let shared = count(lookup.shared_calls());
+    if shared > 0 {
+        note("CALL_SETS", "", shared.into());
+    }
+    if versions.iter().any(|[new, old]| *new > 0 && *old > 0) {
+        note("TWO_VERSIONS", "", 1);
     }
     // A última coisa: sem isto, não se sabe se se procurou em tudo.
     note(READ, "", 1);

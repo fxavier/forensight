@@ -1940,6 +1940,14 @@ it("shows messages and calls, and says what it could not take from the rows", as
   await show("Pessoas dos grupos: na base");
   expect(seen()).toContain("administrador");
   expect(seen()).not.toContain("sem data");
+
+  // Um identificador não é um número, e o que não se sabe da chamada é dito.
+  artifacts = [item({ ...group, number: "99@lid, 841@s.whatsapp.net", service: "WhatsApp" })];
+  await show("Chamadas: na base");
+  expect(seen()).toContain(
+    "99 (identificador do WhatsApp, e não um número de telefone), 841",
+  );
+  expect(seen()).toContain("Não se sabe se teve vídeo");
 });
 
 it("opens an iPhone backup and shows its files with their names", async () => {

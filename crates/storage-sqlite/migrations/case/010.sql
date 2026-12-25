@@ -71,3 +71,12 @@ WHEN NOT EXISTS (SELECT 1 FROM processing_job WHERE number = NEW.job_number AND 
 BEGIN
   SELECT RAISE(ABORT, 'a finished analysis does not change');
 END;
+
+-- O nome de um ficheiro sem a pasta, como o procura a mensagem que o tem. O `rtrim` tira do fim tudo o que não
+-- é uma barra, e fica a pasta.
+CREATE INDEX evidence_object_name ON evidence_object (
+  replace(replace(source_path, '\', '/'), rtrim(replace(source_path, '\', '/'), replace(replace(source_path, '\', '/'), '/', '')), '')
+);
+CREATE INDEX backup_file_name ON backup_file (
+  replace(replace(path, '\', '/'), rtrim(replace(path, '\', '/'), replace(replace(path, '\', '/'), '/', '')), '')
+) WHERE lost = 0;

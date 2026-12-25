@@ -478,7 +478,9 @@ fn whatsapp_messages_come_with_their_people_and_files() {
          CREATE TABLE group_participant_user (_id INTEGER PRIMARY KEY, group_jid_row_id INTEGER,
            user_jid_row_id INTEGER, rank INTEGER);
          CREATE TABLE call_log (_id INTEGER PRIMARY KEY, jid_row_id INTEGER, from_me INTEGER,
-           timestamp INTEGER, video_call INTEGER, duration INTEGER, call_result INTEGER);
+           timestamp INTEGER, video_call INTEGER, duration INTEGER, call_result INTEGER,
+           group_jid_row_id INTEGER);
+         CREATE TABLE group_participants (_id INTEGER PRIMARY KEY, gjid TEXT, jid TEXT, admin INTEGER);
          INSERT INTO jid VALUES (1, '841', 's.whatsapp.net', '841@s.whatsapp.net'),
            (2, '77', 'lid', '77@lid'), (3, '842', 's.whatsapp.net', '842@s.whatsapp.net'),
            (4, '120', 'g.us', '120@g.us');
@@ -500,7 +502,8 @@ fn whatsapp_messages_come_with_their_people_and_files() {
            (6, 2, 'Media/WhatsApp Voice Notes/n.opus', 9, 'audio/ogg', NULL, NULL, NULL),
            (7, 2, 'Media/WhatsApp Images/c.jpg', 2, 'image/jpeg', NULL, NULL, NULL);
          INSERT INTO group_participant_user VALUES (1, 4, 3, 2), (2, 4, 1, 0);
-         INSERT INTO call_log VALUES (1, 1, 1, {AT}, 1, 61, 5);",
+         INSERT INTO call_log VALUES (1, 1, 1, {AT}, 1, 61, 5, 0), (2, 1, 0, {AT} - 1, 0, 9, 5, 4);
+         INSERT INTO group_participants VALUES (1, '120@g.us', '841@s.whatsapp.net', 0);",
         hash(b"video"),
         hash(b"imagem original")
     ))
@@ -509,7 +512,8 @@ fn whatsapp_messages_come_with_their_people_and_files() {
     lab.import_all();
 
     let view = lab.analysed("msgstore.db");
-    assert!(view.artifact_notes.is_empty(), "{:?}", view.artifact_notes);
+    let notes: Vec<_> = view.artifact_notes.iter().map(|note| &*note.code).collect();
+    assert_eq!(notes, ["GROUP_CALL_PEOPLE", "TWO_VERSIONS"]);
     let found = lab.artifacts(&view.job, ArtifactKind::Message, false);
     let numbers: Vec<_> = found
         .iter()
@@ -583,10 +587,12 @@ fn whatsapp_messages_come_with_their_people_and_files() {
         members,
         [
             (Some("842@s.whatsapp.net"), Some("ADMIN")),
+            (Some("841@s.whatsapp.net"), None),
+            // A mesma, na tabela antiga.
             (Some("841@s.whatsapp.net"), None)
         ]
     );
-    assert_eq!((view.artifacts.members, view.artifacts.calls), (2, 1));
+    assert_eq!((view.artifacts.members, view.artifacts.calls), (3, 2));
 }
 
 fn base64(hex: &str) -> String {

@@ -341,9 +341,6 @@ impl CaseDb {
     /// Procura os ficheiros destas mensagens no que está selado no caso: pelo conteúdo, e se não, pelo nome. Conta
     /// primeiro o que veio na mesma importação que a análise.
     ///
-    /// ponytail: sem o conteúdo, lê todos os nomes do caso uma vez por página. Se for lento com muitas
-    /// centenas de milhares, guarda-se o nome sem a pasta numa coluna com índice.
-    ///
     /// # Errors
     /// Se a leitura falhar.
     pub fn media_files(
@@ -382,62 +379,46 @@ impl CaseDb {
                 }
             }
         }
-        if names.is_empty() {
-            return Ok(found);
-        }
         // Num backup cifrado, o que se selou é o ficheiro cifrado: o SHA-256 não se pode comparar.
-        let mut all = self.connection.prepare(&format!(
-            "SELECT e.id, e.source_path, e.source_path, e.hash_value, 0, e.session_id = {OWN_IMPORT}
-             FROM evidence_object AS e
-             JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL
-             WHERE e.state = 'SEALED'
-             UNION ALL
-             SELECT e.id, f.path, f.domain || '/' || f.path, e.hash_value, b.keys IS NOT NULL,
-                    e.session_id = {OWN_IMPORT}
-             FROM backup_file AS f JOIN backup AS b ON b.job_number = f.job_number
-             JOIN evidence_object AS e ON e.id = f.object_id AND e.state = 'SEALED'
-             JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL
-             WHERE f.lost = 0"
-        ))?;
-        let mut all = all.query([job_id])?;
+        let mut named = self.connection.prepare(&media_query())?;
         // O SHA-256 do que se encontrou, e se veio na mesma importação.
         let mut best: HashMap<usize, (String, bool)> = HashMap::new();
-        while let Some(row) = all.next()? {
-            let path: String = row.get(1)?;
-            let name = path.rsplit(['/', '\\']).next().unwrap_or(&path);
-            let Some(places) = names.get(name) else {
-                continue;
-            };
-            let path = path.replace('\\', "/");
-            let (hash, own): (String, bool) = (row.get(3)?, row.get(5)?);
-            for (index, wanted_path) in places {
-                let ends = path
-                    .strip_suffix(wanted_path)
-                    .is_some_and(|before| before.is_empty() || before.ends_with('/'));
-                let (Some(media), Some(file)) = (wanted.get(*index), found.get_mut(*index)) else {
-                    continue;
-                };
-                if !ends {
-                    continue;
-                }
-                match best.get(index) {
-                    Some((_, true)) if !own => continue,
-                    Some((known, known_own)) if *known_own == own => {
-                        if *known != hash {
-                            *file = MediaFile::Ambiguous;
-                        }
+        for (name, places) in &names {
+            let mut named = named.query([job_id, name])?;
+            while let Some(row) = named.next()? {
+                let path: String = row.get(1)?;
+                let path = path.replace('\\', "/");
+                let (hash, own): (String, bool) = (row.get(3)?, row.get(5)?);
+                for (index, wanted_path) in places {
+                    let ends = path
+                        .strip_suffix(wanted_path)
+                        .is_some_and(|before| before.is_empty() || before.ends_with('/'));
+                    let (Some(media), Some(file)) = (wanted.get(*index), found.get_mut(*index))
+                    else {
+                        continue;
+                    };
+                    if !ends {
                         continue;
                     }
-                    _ => {}
+                    match best.get(index) {
+                        Some((_, true)) if !own => continue,
+                        Some((known, known_own)) if *known_own == own => {
+                            if *known != hash {
+                                *file = MediaFile::Ambiguous;
+                            }
+                            continue;
+                        }
+                        _ => {}
+                    }
+                    best.insert(*index, (hash.clone(), own));
+                    let encrypted: bool = row.get(4)?;
+                    *file = MediaFile::Found {
+                        object_id: row.get(0)?,
+                        path: row.get(2)?,
+                        // O mesmo conteúdo já se teria encontrado antes.
+                        confirmed: (media.sha256.is_some() && !encrypted).then_some(false),
+                    };
                 }
-                best.insert(*index, (hash.clone(), own));
-                let encrypted: bool = row.get(4)?;
-                *file = MediaFile::Found {
-                    object_id: row.get(0)?,
-                    path: row.get(2)?,
-                    // O mesmo conteúdo já se teria encontrado antes.
-                    confirmed: (media.sha256.is_some() && !encrypted).then_some(false),
-                };
             }
         }
         Ok(found)
@@ -449,6 +430,29 @@ const OWN_IMPORT: &str = "(
      SELECT own.session_id FROM processing_job AS j
      JOIN job_input AS i ON i.job_number = j.number AND i.role = 'DATABASE'
      JOIN evidence_object AS own ON own.id = i.object_id WHERE j.id = ?1)";
+
+/// O que está selado no caso com o nome `?2`, para a análise `?1`.
+fn media_query() -> String {
+    // Igual ao dos índices `evidence_object_name` e `backup_file_name`, ou não se usam.
+    let name = |column: &str| {
+        let path = format!("replace({column}, '\\', '/')");
+        format!("replace({path}, rtrim({path}, replace({path}, '/', '')), '')")
+    };
+    let (sealed, listed) = (name("e.source_path"), name("f.path"));
+    format!(
+        "SELECT e.id, e.source_path, e.source_path, e.hash_value, 0, e.session_id = {OWN_IMPORT}
+         FROM evidence_object AS e
+         JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL
+         WHERE {sealed} = ?2 AND e.state = 'SEALED'
+         UNION ALL
+         SELECT e.id, f.path, f.domain || '/' || f.path, e.hash_value, b.keys IS NOT NULL,
+                e.session_id = {OWN_IMPORT}
+         FROM backup_file AS f JOIN backup AS b ON b.job_number = f.job_number
+         JOIN evidence_object AS e ON e.id = f.object_id AND e.state = 'SEALED'
+         JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL
+         WHERE {listed} = ?2 AND f.lost = 0"
+    )
+}
 
 /// Os resultados de uma análise acabada não mudam: saltar um número deles dá sempre a mesma página.
 fn artifacts_query() -> String {
@@ -616,6 +620,22 @@ mod tests {
             )
             .unwrap();
         assert_eq!(row, "3|1|2|CALL|1|INCOMING|MISSED|0|84|1|s|r|5|6|0|0");
+    }
+
+    /// Um caso pode ter centenas de milhares de ficheiros, e cada página procura até 50 nomes.
+    #[test]
+    fn a_file_is_found_by_its_name_through_the_indexes() {
+        let (_folder, db) = with_evidence();
+        let plan = format!("EXPLAIN QUERY PLAN {}", media_query());
+        let mut plan = db.connection.prepare(&plan).unwrap();
+        let steps = plan.query_map(["j1", "a.jpg"], |row| row.get::<_, String>(3));
+        let steps: Vec<_> = steps.unwrap().map(Result::unwrap).collect();
+        for step in [
+            "e USING INDEX evidence_object_name (<expr>=?)",
+            "f USING INDEX backup_file_name (<expr>=?)",
+        ] {
+            assert!(steps.iter().any(|found| found.contains(step)), "{steps:#?}");
+        }
     }
 
     #[test]

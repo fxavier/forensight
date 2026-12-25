@@ -123,7 +123,7 @@ impl CaseDb {
     ) -> Result<(Sources, Sources), StorageError> {
         let mut found = self.connection.prepare(
             "WITH sealed AS (
-               SELECT id, source_path, size_bytes, replace(lower(source_path), '\', '/') AS path
+               SELECT id, source_path, size_bytes, replace(lower(source_path), '\\', '/') AS path
                FROM evidence_object WHERE session_id = ?1 AND state = 'SEALED')
              SELECT id, source_path, path GLOB '*.crypt1[45]' AS copy FROM sealed
              WHERE path GLOB '*.db.crypt1[45]'

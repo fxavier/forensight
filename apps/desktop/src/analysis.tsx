@@ -173,10 +173,10 @@ function Artifacts(props: {
                       <small className="free">{item.service}</small>
                     </>
                   )}
-                  {item.video === true && (
+                  {kind === "CALL" && text.videoOf(item) !== null && (
                     <>
                       <br />
-                      <small>{text.video}</small>
+                      <small>{text.videoOf(item)}</small>
                     </>
                   )}
                 </td>

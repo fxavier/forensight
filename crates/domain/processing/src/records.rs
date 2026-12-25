@@ -179,6 +179,8 @@ pub struct Source {
     /// Posição na lista de tabelas.
     pub table: usize,
     pub kind: Kind,
+    /// Há outra tabela para o mesmo, mais nova, e uma base a meio da passagem pode ter as duas.
+    pub old: bool,
     pub(crate) format: Format,
     pub(crate) columns: Columns,
 }
@@ -222,6 +224,8 @@ pub struct Plan {
     pub mms: Vec<usize>,
     /// Uma tabela auxiliar não se percebe: há números que vão faltar.
     pub helper_missing: bool,
+    /// O mesmo, com a tabela dos ficheiros das mensagens.
+    pub media_missing: bool,
 }
 
 /// O que se pode ler destas tabelas, incluindo as formas que tinham antes do WAL.
@@ -280,6 +284,7 @@ pub fn plan(tables: &[Table<'_>]) -> Plan {
             Some(columns) => plan.sources.push(Source {
                 table: index,
                 kind: format.kind(),
+                old: false,
                 format,
                 columns,
             }),
@@ -316,6 +321,8 @@ pub(crate) fn find(table: &Table<'_>, wanted: &[&str], optional: &[&str]) -> Opt
 
 /// Bytes que as tabelas auxiliares podem ocupar, para uma máquina básica.
 const MAX_LOOKUP: usize = 100 << 20;
+/// À parte, para que os ficheiros nunca tirem o lugar às pessoas: chega para uns 450 mil.
+const MAX_MEDIA: usize = 200 << 20;
 
 /// Um endereço, e se veio de uma linha apagada.
 type Address = (String, bool);
@@ -331,6 +338,8 @@ pub struct Lookup {
     whatsapp: Facts,
     spent: usize,
     full: bool,
+    media_spent: usize,
+    media_full: bool,
 }
 
 impl Lookup {
@@ -342,12 +351,18 @@ impl Lookup {
             (_, Value::Text(text) | Value::Blob(text)) => text.len(),
             _ => 0,
         };
-        let spent = self.spent.saturating_add(size).saturating_add(64);
-        if spent > MAX_LOOKUP {
-            self.full = true;
+        let (spent, full, most) = match helper.help {
+            Help::WhatsApp(help) if help.is_media() => {
+                (&mut self.media_spent, &mut self.media_full, MAX_MEDIA)
+            }
+            _ => (&mut self.spent, &mut self.full, MAX_LOOKUP),
+        };
+        let total = spent.saturating_add(size).saturating_add(64);
+        if total > most {
+            *full = true;
             return;
         }
-        self.spent = spent;
+        *spent = total;
         match helper.help {
             Help::WhatsApp(help) => {
                 self.whatsapp.add(help, &helper.columns, row, values, lost);
@@ -379,6 +394,18 @@ impl Lookup {
     #[must_use]
     pub const fn is_full(&self) -> bool {
         self.full
+    }
+
+    /// Ficaram por saber os ficheiros de algumas mensagens.
+    #[must_use]
+    pub const fn is_media_full(&self) -> bool {
+        self.media_full
+    }
+
+    /// Chamadas que o iPhone juntou com outras: as pessoas são as de todas.
+    #[must_use]
+    pub fn shared_calls(&self) -> usize {
+        self.whatsapp.shared_calls()
     }
 
     fn address(&self, handle: Option<i64>, message: Option<i64>) -> Option<Address> {

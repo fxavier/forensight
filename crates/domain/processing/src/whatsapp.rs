@@ -4,7 +4,7 @@
 //! antes e depois de 2022, e a `ChatStorage.sqlite` e a `CallHistory.sqlite` do iPhone. O WhatsApp não
 //! publica o que os números querem dizer: os que essas ferramentas não conhecem ficam ditos como tal.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::records::{
     Columns, Direction, Helper, Kind, Media, Plan, Record, Source, Table, Text, Value,
@@ -61,6 +61,7 @@ impl Format {
                     "media_mime_type",
                     "media_size",
                     "media_hash",
+                    "edit_version",
                 ],
             ),
             Self::Calls => (
@@ -77,7 +78,13 @@ impl Format {
                     "ZMESSAGETYPE",
                     "ZTEXT",
                 ],
-                &["ZGROUPMEMBER", "ZFROMJID", "ZTOJID"],
+                &[
+                    "ZGROUPMEMBER",
+                    "ZFROMJID",
+                    "ZTOJID",
+                    "ZMESSAGESTATUS",
+                    "ZMESSAGEERRORSTATUS",
+                ],
             ),
             Self::AppleCalls => (
                 &["ZDATE", "ZDURATION"],
@@ -116,9 +123,16 @@ pub(crate) enum Help {
     /// As pessoas, pelo conjunto de chamadas e não por cada chamada.
     AppleParticipants,
     AppleCallGroups,
+    /// As chamadas de cada conjunto.
+    AppleCallSets,
 }
 
 impl Help {
+    /// Se diz os ficheiros, e não as pessoas.
+    pub(crate) const fn is_media(self) -> bool {
+        matches!(self, Self::Media | Self::AppleMedia)
+    }
+
     /// As colunas, e se a primeira é a chave. Se não for, é o número da linha.
     const fn columns(self) -> (Wanted, bool) {
         match self {
@@ -159,6 +173,7 @@ impl Help {
             ),
             Self::AppleParticipants => ((&["Z1PARTICIPANTS", "ZJIDSTRING"], &[]), true),
             Self::AppleCallGroups => ((&["ZINCOMING"], &["ZVIDEO"]), false),
+            Self::AppleCallSets => ((&["Z1CALLEVENTS"], &[]), true),
         }
     }
 }
@@ -194,6 +209,7 @@ pub(crate) fn plan(tables: &[Table<'_>]) -> Option<Plan> {
                     table: index,
                     kind: format.kind(),
                     format: format.into(),
+                    old: matches!(format, Format::OldMessages | Format::OldMembers),
                     columns,
                 }),
                 None => plan.unknown.push(index),
@@ -211,6 +227,7 @@ pub(crate) fn plan(tables: &[Table<'_>]) -> Option<Plan> {
             _ if is("ZWAMEDIAITEM") => Help::AppleMedia,
             _ if is("ZWACDCALLEVENTPARTICIPANT") => Help::AppleParticipants,
             _ if is("ZWAAGGREGATECALLEVENT") => Help::AppleCallGroups,
+            _ if is("ZWACDCALLEVENT") => Help::AppleCallSets,
             _ => continue,
         };
         let ((wanted, optional), _) = help.columns();
@@ -220,6 +237,9 @@ pub(crate) fn plan(tables: &[Table<'_>]) -> Option<Plan> {
                 help: help.into(),
                 columns,
             }),
+            // Já se disse que a tabela das chamadas não se conhece, ou não diz o conjunto de nenhuma.
+            None if help == Help::AppleCallSets => {}
+            None if help.is_media() => plan.media_missing = true,
             None => plan.helper_missing = true,
         }
     }
@@ -242,6 +262,8 @@ pub(crate) struct Facts {
     names: HashMap<String, (String, bool)>,
     /// O nome de um grupo, pelo número da linha do seu endereço.
     subjects: HashMap<i64, (String, bool)>,
+    /// As linhas das chamadas de cada conjunto.
+    sets: HashMap<i64, HashSet<i64>>,
 }
 
 /// O que se foi buscar às outras tabelas, e se alguma parte veio de uma linha apagada.
@@ -287,6 +309,11 @@ impl Facts {
         let (_, keyed) = help.columns();
         let key = if keyed { integer(value(0)) } else { row };
         let Some(key) = key else { return };
+        if help == Help::AppleCallSets {
+            // Sem o número da linha, uma apagada pode ser uma cópia de outra que já se contou.
+            self.sets.entry(key).or_default().extend(row);
+            return;
+        }
         let fact = Fact {
             values: (usize::from(keyed)..columns.len())
                 .map(|place| string(value(place)))
@@ -340,15 +367,33 @@ impl Facts {
         }
     }
 
-    /// O ficheiro de uma mensagem.
-    fn media(&self, help: Help, row: Option<i64>, kind: Option<&'static str>) -> Option<Media> {
+    /// Se o que se diz deste conjunto de chamadas é de várias, e não de uma só.
+    fn is_shared(&self, set: Option<i64>) -> bool {
+        set.and_then(|set| self.sets.get(&set))
+            .is_some_and(|calls| calls.len() > 1)
+    }
+
+    /// Chamadas de um conjunto com mais do que uma.
+    pub(crate) fn shared_calls(&self) -> usize {
+        let sizes = self.sets.values().map(HashSet::len);
+        sizes.filter(|size| *size > 1).sum()
+    }
+
+    /// O ficheiro de uma mensagem. Num tipo que não se conhece, pode estar tudo por dizer: ver
+    /// [`Media::says_something`].
+    fn media(&self, help: Help, row: Option<i64>, kind: Type) -> Option<Media> {
         let fact = row.and_then(|row| self.rows.get(&(help, row)));
         let get = |place: usize| {
             let value = fact.and_then(|fact| fact.values.get(place));
             value.cloned().flatten()
         };
         let path = get(0);
-        if kind.is_none() && path.is_none() {
+        let (kind, unknown) = match kind {
+            Type::Media(kind) => (Some(kind), false),
+            Type::Other("OTHER_KIND") => (None, true),
+            _ => (None, false),
+        };
+        if kind.is_none() && path.is_none() && !unknown {
             return None;
         }
         let title = get(4);
@@ -368,6 +413,16 @@ impl Facts {
             sha256: get(3).as_deref().and_then(sha256),
             recovered: fact.is_some_and(|fact| fact.lost),
         })
+    }
+}
+
+impl Media {
+    /// Se é mesmo um ficheiro: o tipo conhece-se, ou a base diz alguma coisa dele.
+    fn says_something(&self) -> bool {
+        self.kind != "OTHER"
+            || [&self.path, &self.name, &self.caption, &self.sha256]
+                .iter()
+                .any(|value| value.is_some())
     }
 }
 
@@ -499,7 +554,7 @@ fn message(
             parties.name.or(parties.chat_name)
         },
         text,
-        media,
+        media: media.filter(Media::says_something),
         ..Record::default()
     }
 }
@@ -522,10 +577,6 @@ pub(crate) fn read(
             plain(value(place))
         }
     };
-    let media_kind = |kind| match kind {
-        Type::Media(kind) => Some(kind),
-        _ => None,
-    };
     let record = match format {
         Format::Messages => {
             let chat = integer(value(0));
@@ -541,7 +592,7 @@ pub(crate) fn read(
                 sender: found.take(facts.person(integer(value(5)))),
                 name: None,
             };
-            let media = facts.media(Help::Media, row, media_kind(kind));
+            let media = facts.media(Help::Media, row, kind);
             let direction = from_me(value(1));
             let mut record = message(kind, direction, parties, text(4), media, found.lost);
             record.waiting(integer(value(6)));
@@ -553,7 +604,15 @@ pub(crate) fn read(
         }
         Format::OldMessages => {
             let chat = string(value(0)).filter(|chat| chat != "-1")?;
-            let kind = android_type(integer(value(5)));
+            let status = integer(value(6));
+            let kind = match (android_type(integer(value(5))), status) {
+                (kind @ Type::Event(_), _) => kind,
+                // O nome do grupo mudou, ou alguém entrou: ninguém escreveu isto.
+                (_, Some(6)) => Type::Event("OTHER_EVENT"),
+                // Foi enviada e chegou, e depois apagada para todos.
+                (_, Some(0 | 5)) if integer(value(12)) == Some(7) => Type::Other("REVOKED"),
+                (kind, _) => kind,
+            };
             let parties = Parties {
                 chat_name: found.take(facts.names.get(&chat).cloned()),
                 chat: Some(chat),
@@ -561,22 +620,20 @@ pub(crate) fn read(
                 name: None,
             };
             let get = |place| string(value(place));
-            let media = facts
-                .media(Help::Media, row, media_kind(kind))
-                .map(|media| Media {
-                    caption: media.caption.or_else(|| get(7)),
-                    name: media.name.or_else(|| get(8)),
-                    mime: media.mime.or_else(|| get(9)),
-                    size: media
-                        .size
-                        .or_else(|| integer(value(10)).and_then(|size| u64::try_from(size).ok())),
-                    sha256: media.sha256.or_else(|| get(11).as_deref().and_then(sha256)),
-                    ..media
-                });
+            let media = facts.media(Help::Media, row, kind).map(|media| Media {
+                caption: media.caption.or_else(|| get(7)),
+                name: media.name.or_else(|| get(8)),
+                mime: media.mime.or_else(|| get(9)),
+                size: media
+                    .size
+                    .or_else(|| integer(value(10)).and_then(|size| u64::try_from(size).ok())),
+                sha256: media.sha256.or_else(|| get(11).as_deref().and_then(sha256)),
+                ..media
+            });
             // Num texto, `data` é o texto. Nos outros, só o é às vezes.
             let direction = from_me(value(1));
             let mut record = message(kind, direction, parties, text(3), media, found.lost);
-            record.waiting(integer(value(6)));
+            record.waiting(status);
             Record {
                 time_raw: raw(value(2)),
                 time_ms: integer(value(2)).and_then(possible),
@@ -655,31 +712,37 @@ pub(crate) fn read(
                 sender,
                 name: name.or_else(|| found.take(own)),
             };
-            let media = facts.media(Help::AppleMedia, row, media_kind(kind));
+            let media = facts.media(Help::AppleMedia, row, kind);
             let direction = from_me(value(1));
+            let mut record = message(kind, direction, parties, text(4), media, found.lost);
+            // Só se sabe o que querem dizer os valores normais. Com estes, pode não ter saído do telefone.
+            if record.direction == Some(Direction::Outgoing)
+                && record.state.is_none()
+                && (integer(value(8)) == Some(0)
+                    || integer(value(9)).is_some_and(|error| error != 0))
+            {
+                record.state = Some("MAYBE_NOT_SENT");
+            }
             Record {
                 time_raw: raw(value(2)),
                 time_ms: seconds(value(2)).and_then(apple_seconds),
-                ..message(kind, direction, parties, text(4), media, found.lost)
+                ..record
             }
         }
         Format::AppleCalls => {
             let event = integer(value(3));
             let people = found.take(facts.text(Help::AppleParticipants, event, 0));
-            let incoming = found.take(facts.number(Help::AppleCallGroups, event, 0));
-            let video = found.take(facts.number(Help::AppleCallGroups, event, 1));
+            // De um conjunto com várias chamadas não se sabe o que é de cada uma.
+            let set = event.filter(|_| !facts.is_shared(event));
+            let incoming = found.take(facts.number(Help::AppleCallGroups, set, 0));
+            let video = found.take(facts.number(Help::AppleCallGroups, set, 1));
             Record {
                 direction: match incoming {
                     Some(1) => Some(Direction::Incoming),
                     Some(0) => Some(Direction::Outgoing),
-                    // Quem a começou foi a outra pessoa.
-                    _ => string(value(5)).zip(people.as_ref()).map(|(from, people)| {
-                        if people.split(", ").any(|one| one == from) {
-                            Direction::Incoming
-                        } else {
-                            Direction::Outgoing
-                        }
-                    }),
+                    _ => string(value(5))
+                        .zip(people.as_ref())
+                        .and_then(|(from, people)| started_by(&from, people)),
                 },
                 state: match integer(value(2)) {
                     Some(0) | None => None,
@@ -721,6 +784,20 @@ pub(crate) fn read(
         }
     };
     Some(record)
+}
+
+/// Se quem começou a chamada foi uma das outras pessoas.
+fn started_by(from: &str, people: &str) -> Option<Direction> {
+    let mut people = people.split(", ");
+    if people.clone().any(|one| one == from) {
+        return Some(Direction::Incoming);
+    }
+    // Um endereço que esconde o número pode ser o de uma delas: só se comparam os do mesmo género.
+    let domain = |jid: &str| jid.rsplit_once('@').map(|(_, domain)| domain.to_owned());
+    let own = domain(from)?;
+    people
+        .all(|one| domain(one).as_ref() == Some(&own))
+        .then_some(Direction::Outgoing)
 }
 
 impl Record {
@@ -766,7 +843,10 @@ mod tests {
             })
             .collect();
         let plan = records::plan(&shapes);
-        assert!(plan.unknown.is_empty() && !plan.helper_missing, "{plan:?}");
+        assert!(
+            plan.unknown.is_empty() && !plan.helper_missing && !plan.media_missing,
+            "{plan:?}"
+        );
         let mut lookup = Lookup::default();
         for helper in &plan.helpers {
             for (row, values) in tables[helper.table].2 {
@@ -945,6 +1025,13 @@ mod tests {
     fn the_old_android_base_has_everything_in_one_table() {
         use Value::Int;
         let at = Int(1_500_000_000_000);
+        let old = |from_me, data, kind, status, edited| {
+            let name = if kind == t("777") { t("x.bin") } else { NULL };
+            let chat = t("841@s.whatsapp.net");
+            [
+                chat, from_me, at, data, NULL, kind, name, NULL, status, edited,
+            ]
+        };
         let tables: &[Rows<'_>] = &[
             (
                 "chat_list",
@@ -970,9 +1057,25 @@ mod tests {
                     "media_wa_type",
                     "media_name",
                     "media_hash",
+                    "status",
+                    "edit_version",
                 ],
                 &[
-                    (1, &[t("-1"), Int(0), Int(0), NULL, NULL, NULL, NULL, NULL]),
+                    (
+                        1,
+                        &[
+                            t("-1"),
+                            Int(0),
+                            Int(0),
+                            NULL,
+                            NULL,
+                            NULL,
+                            NULL,
+                            NULL,
+                            NULL,
+                            NULL,
+                        ],
+                    ),
                     (
                         2,
                         &[
@@ -984,8 +1087,15 @@ mod tests {
                             t("1"),
                             t("IMG.jpg"),
                             t(HASH),
+                            Int(0),
+                            Int(0),
                         ],
                     ),
+                    // O grupo mudou de nome.
+                    (3, &old(Int(1), t("Obra"), t("0"), Int(6), Int(0))),
+                    (4, &old(Int(1), NULL, t("0"), Int(5), Int(7))),
+                    // De um tipo que não se conhece, mas com o nome do ficheiro.
+                    (5, &old(Int(0), NULL, t("777"), Int(0), Int(0))),
                 ],
             ),
         ];
@@ -994,7 +1104,17 @@ mod tests {
             (found[0].state, found[1].state),
             (Some("ADMIN"), Some("SELF"))
         );
-        assert_eq!(found.len(), 3);
+        assert_eq!(found.len(), 6);
+        assert_eq!(
+            (found[3].direction, found[3].state),
+            (None, Some("OTHER_EVENT"))
+        );
+        assert_eq!(found[4].state, Some("REVOKED"));
+        let media = found[5].media.as_ref().unwrap();
+        assert_eq!(
+            (media.kind, media.name.as_deref()),
+            ("OTHER", Some("x.bin"))
+        );
         assert_eq!(found[2].chat_name.as_deref(), Some("Obra"));
         assert_eq!(found[2].number.as_deref(), Some("841@s.whatsapp.net"));
         let media = found[2].media.as_ref().unwrap();
@@ -1038,15 +1158,28 @@ mod tests {
                     "ZMESSAGETYPE",
                     "ZTEXT",
                     "ZGROUPMEMBER",
+                    "ZMESSAGESTATUS",
                 ],
                 &[
-                    (1, &[Int(1), Int(1), Real(5e8), Int(0), t("sim"), NULL]),
-                    (2, &[Int(2), Int(0), Real(5e8), Int(8), NULL, Int(5)]),
+                    (
+                        1,
+                        &[Int(1), Int(1), Real(5e8), Int(0), t("sim"), NULL, Int(8)],
+                    ),
+                    (
+                        2,
+                        &[Int(2), Int(0), Real(5e8), Int(8), NULL, Int(5), Int(0)],
+                    ),
+                    (
+                        3,
+                        &[Int(1), Int(1), Real(5e8), Int(0), t("já"), NULL, Int(0)],
+                    ),
                 ],
             ),
         ];
         let found = all(tables, &[]);
-        assert_eq!(found.len(), 3);
+        assert_eq!(found.len(), 4);
+        assert_eq!((found[1].state, found[2].state), (None, None));
+        assert_eq!(found[3].state, Some("MAYBE_NOT_SENT"));
         assert_eq!(found[0].state, Some("NOT_ACTIVE"));
         assert_eq!(found[0].name.as_deref(), Some("Rui"));
         assert_eq!(found[1].name.as_deref(), Some("Ana"));
@@ -1090,6 +1223,65 @@ mod tests {
             (found[1].direction, found[1].state),
             (None, Some("NOT_ANSWERED"))
         );
+    }
+
+    /// O iPhone junta várias chamadas num conjunto, e o que diz dele não é de nenhuma em especial.
+    #[test]
+    fn what_is_said_of_several_calls_is_not_said_of_each() {
+        use Value::{Int, Real};
+        let row = |from| [Real(5e8), Real(1.0), Int(3), t(from)];
+        let (one, two, hidden) = (row("a@s.x"), row("eu@s.x"), row("9@lid"));
+        let tables: &[Rows<'_>] = &[
+            (
+                "ZWAAGGREGATECALLEVENT",
+                &["ZINCOMING", "ZVIDEO"],
+                &[(3, &[Int(1), Int(1)])],
+            ),
+            (
+                "ZWACDCALLEVENTPARTICIPANT",
+                &["Z1PARTICIPANTS", "ZJIDSTRING"],
+                &[(1, &[Int(3), t("a@s.x")])],
+            ),
+            (
+                "ZWACDCALLEVENT",
+                &[
+                    "ZDATE",
+                    "ZDURATION",
+                    "Z1CALLEVENTS",
+                    "ZGROUPCALLCREATORUSERJIDSTRING",
+                ],
+                &[(1, &one), (2, &two), (3, &hidden)],
+            ),
+        ];
+        let found = all(tables, &[]);
+        let directions: Vec<_> = found.iter().map(|found| found.direction).collect();
+        assert_eq!(
+            directions,
+            [Some(Direction::Incoming), Some(Direction::Outgoing), None]
+        );
+        assert!(found.iter().all(|found| found.video.is_none()));
+    }
+
+    #[test]
+    fn files_that_do_not_fit_never_take_the_place_of_people() {
+        let names = ["message_row_id", "file_path"].map(str::to_owned);
+        let jid = ["raw_string".to_owned()];
+        let table = |name, columns| Table { name, columns };
+        let plan = records::plan(&[
+            table("chat", None),
+            table("message_media", Some(&names)),
+            table("jid", Some(&jid)),
+        ]);
+        let mut lookup = Lookup::default();
+        let long = vec![b'a'; 200 << 20];
+        lookup.add(
+            &plan.helpers[0],
+            None,
+            &[Value::Int(1), Value::Text(&long)],
+            false,
+        );
+        lookup.add(&plan.helpers[1], Some(1), &[t("a@s.x")], false);
+        assert!(lookup.is_media_full() && !lookup.is_full());
     }
 
     #[test]

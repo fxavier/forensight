@@ -320,6 +320,7 @@ const artifactStates = new Map([
   ["WAITING", "à espera de ser enviada"],
   ["NOT_SENT", "o envio falhou"],
   ["NOT_MARKED_SENT", "o telefone não a marca como enviada"],
+  ["MAYBE_NOT_SENT", "não se sabe se chegou a sair do telefone"],
   ["GROUP_EVENT", "alteração do grupo, e não uma mensagem"],
   ["OTHER_EVENT", "acontecimento da conversa, e não uma mensagem"],
   ["MISSED", "não atendida"],
@@ -956,6 +957,14 @@ export const messages = {
           return `Há ${number.format(count)} linhas de mensagens MMS, que ainda não se mostram aqui. Estão na tabela «pdu», mais abaixo.`;
         case "NUMBERS_MISSING":
           return "Não se conseguiram ler todos os contactos ou conversas, e algumas mensagens podem aparecer sem número.";
+        case "MEDIA_MISSING":
+          return "Não se conseguiu ler tudo o que a base diz dos ficheiros. Alguns podem aparecer como em falta, ou não aparecer, mesmo que estejam neste caso.";
+        case "GROUP_CALL_PEOPLE":
+          return `Em ${number.format(count)} chamadas de grupo só se sabe de uma pessoa, ou de nenhuma. Podem ter estado mais.`;
+        case "CALL_SETS":
+          return `O iPhone juntou ${number.format(count)} chamadas com outras. As pessoas que se mostram em cada uma são as de todo o conjunto.`;
+        case "TWO_VERSIONS":
+          return "Esta base tem dados nas tabelas antigas e nas novas do WhatsApp. A mesma mensagem, ou a mesma pessoa, pode aparecer duas vezes.";
         case "NOT_READ":
           return "Esta análise não procurou mensagens e chamadas em todas as linhas. Podem faltar algumas, ou todas: analise o ficheiro outra vez.";
         case "ROWS_WITHOUT_TABLE":
@@ -1028,15 +1037,24 @@ export const messages = {
             : "Não se sabe";
       return state === null ? known : `${known}: ${artifactStates.get(state) ?? state}`;
     },
-    /** O WhatsApp junta ao número um fim igual para todos. */
-    person: (address: string) => address.replaceAll("@s.whatsapp.net", ""),
+    /** O WhatsApp junta ao número um fim igual para todos, ou dá um identificador que esconde o número. */
+    person: (address: string) =>
+      address
+        .replaceAll("@s.whatsapp.net", "")
+        .replace(/([^\s,]+)@lid/g, "$1 (identificador do WhatsApp, e não um número de telefone)"),
     group: "Grupo",
     inChat: (chat: string, name: string | null) =>
       `Conversa: ${name === null ? chat : `${name} (${chat})`}`,
     role: "Papel no grupo",
     roleOf: (state: string | null) =>
       state === null ? "membro" : (artifactStates.get(state) ?? state),
-    video: "Com vídeo",
+    /** Só o WhatsApp o diz: numa chamada normal, a pergunta não faz sentido. */
+    videoOf: ({ video, service }: ArtifactView) =>
+      video === true
+        ? "Com vídeo"
+        : video === null && service === "WhatsApp"
+          ? "Não se sabe se teve vídeo"
+          : null,
     mediaOf: ({ kind, name, path, size }: MediaView) => {
       const title = name ?? path?.split("/").at(-1);
       return `${mediaKinds.get(kind) ?? kind}${title === undefined ? "" : `: ${title}`}${size === null ? "" : ` (${bytes(size)})`}`;
@@ -1046,7 +1064,7 @@ export const messages = {
         return "Há neste caso vários ficheiros diferentes com este nome, e não se sabe qual é.";
       if (state === "MISSING")
         return path === null
-          ? "Em falta: a base não diz onde o telefone o guardou."
+          ? "Em falta: não se sabe onde o telefone o guardou."
           : `Em falta: não está neste caso. No telefone, estava em ${path}`;
       const found = `Está neste caso: ${file ?? ""}`;
       return confirmed === null
