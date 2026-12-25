@@ -685,7 +685,14 @@ fn base64(hex: &str) -> String {
 fn an_analysis_that_stops_is_never_complete() {
     let lab = Lab::new();
     let origin = lab.folder.join("origem");
-    drop(messages(&origin.join("sms.db"), false));
+    // Com poucas linhas, a análise podia acabar antes de chegar quem a mata: no Windows, é um processo novo.
+    let db = messages(&origin.join("sms.db"), false);
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES (201) UNION ALL SELECT i + 1 FROM n WHERE i < 200000)
+         INSERT INTO sms SELECT i, '+258841234567', 'mensagem número ' || i FROM n;",
+    )
+    .unwrap();
+    drop(db);
     lab.import_all();
     let last = || {
         let job = lab.jobs().remove(0);
@@ -764,7 +771,9 @@ fn an_analysis_that_stops_is_never_complete() {
     );
 
     // E a seguir analisa-se como se nada fosse.
+    let started = Instant::now();
     assert_eq!(lab.analysed("sms.db").job.status, JobStatus::Completed);
+    println!("uma análise inteira: {:?}", started.elapsed());
     lab.verify(None);
     lab.wait();
     assert_eq!(lab.last_verification().1, 0);
