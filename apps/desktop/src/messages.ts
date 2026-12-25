@@ -19,6 +19,7 @@ import type {
   MediaView,
   IncidentView,
   JobView,
+  KnownName,
   Role,
   RowView,
   StorageState,
@@ -325,6 +326,7 @@ const readers = new Map([
 const artifactStates = new Map([
   ["DRAFT", "rascunho, não enviada"],
   ["NOT_DOWNLOADED", "chegou o aviso, mas a mensagem não foi descarregada para o telefone"],
+  ["CONTACT_DELETED", "apagado no telefone, que ainda o guarda"],
   ["NOTICE_ONLY", "encontrou-se só o aviso de uma mensagem. O telefone apaga-o quando a descarrega, e por isso ela pode ter sido recebida"],
   ["PART_ONLY", "só uma parte de uma mensagem, sem se saber ao certo de qual, de quem nem quando. Pode ser o que uma mensagem que também se mostra dizia antes"],
   ["WAITING", "à espera de ser enviada"],
@@ -1017,19 +1019,21 @@ export const messages = {
     notes: "Observações sobre a leitura",
     warning: ({ code, count }: WarningView) =>
       `${notes.get(code) ?? problems.get(code) ?? code}${count > 1 ? ` (${number.format(count)} vezes)` : ""}.`,
-    artifacts: "Mensagens e chamadas",
+    artifacts: "Mensagens, chamadas e contactos",
     noArtifacts: (completed: boolean) =>
-      `${completed ? "Não" : "Até onde a análise chegou, não"} se encontraram aqui mensagens nem chamadas. Por agora, reconhecem-se as SMS, as MMS e as chamadas de Android, as mensagens e as chamadas do iPhone, e o WhatsApp dos dois. As linhas desta base estão nas tabelas, mais abaixo.`,
+      `${completed ? "Não" : "Até onde a análise chegou, não"} se encontraram aqui mensagens, chamadas nem contactos. Por agora, reconhecem-se as SMS, as MMS, as chamadas e os contactos de Android, as mensagens, as chamadas e os contactos do iPhone, e o WhatsApp dos dois. As linhas desta base estão nas tabelas, mais abaixo.`,
     kinds: {
       MESSAGE: "Mensagens",
       CALL: "Chamadas",
       MEMBER: "Pessoas dos grupos",
+      CONTACT: "Contactos, por número",
     } satisfies Record<ArtifactKind, string>,
     artifactCount: (counts: ArtifactCounts, kind: ArtifactKind, lost: boolean) =>
       ({
         MESSAGE: lost ? counts.lostMessages : counts.messages,
         CALL: lost ? counts.lostCalls : counts.calls,
         MEMBER: lost ? counts.lostMembers : counts.members,
+        CONTACT: lost ? counts.lostContacts : counts.contacts,
       })[kind],
     artifactsOf: (kind: ArtifactKind, lost: boolean): string =>
       `${messages.analysis.kinds[kind]}: ${lost ? "apagadas ou antigas" : "na base"}`,
@@ -1037,7 +1041,7 @@ export const messages = {
     conversations: "Conversas",
     showConversations: "Ver as conversas",
     conversationsHint:
-      "Cada linha é uma pessoa ou um grupo desta análise. As mensagens apagadas ou antigas abrem-se à parte. Só se juntam números que são de certeza o mesmo, e por isso a mesma pessoa pode aparecer em mais do que uma linha. As datas são as deste computador e as do que está na base: as apagadas podem ser de antes ou de depois.",
+      "Cada linha é uma pessoa ou um grupo desta análise. As mensagens apagadas ou antigas abrem-se à parte. Só se juntam números que são de certeza o mesmo, e por isso a mesma pessoa pode aparecer em mais do que uma linha. As datas são as deste computador e as do que está na base: as apagadas podem ser de antes ou de depois. Os nomes vêm dos contactos já analisados da mesma importação: para os ver, analise também a base dos contactos. Se a importação tiver mais do que um telefone, veja de que ficheiro vem cada nome.",
     conversation: "Pessoa ou grupo",
     period: "Da primeira à última",
     periodOf: ({ firstMs, lastMs }: ConversationView) =>
@@ -1120,7 +1124,7 @@ export const messages = {
     compared: (kind: ArtifactKind, count: number, other: string): string =>
       `${messages.analysis.kinds[kind]} desta cópia sem igual na base de «${other}»: ${number.format(count)}`,
     comparedHint:
-      "Podem ter sido apagadas ou alteradas, ou nunca ter chegado à outra cópia. Contam como iguais as que têm o mesmo sentido, número, conversa, data, texto e tipo de ficheiro, mesmo que o estado seja outro. Veja também se a outra cópia as tem entre as «apagadas ou antigas».",
+      "Podem ter sido apagadas ou alteradas, ou nunca ter chegado à outra cópia. Contam como iguais as que têm o mesmo sentido, número, conversa, data, texto e tipo de ficheiro, mesmo que o estado seja outro. Nos contactos, contam como iguais os que têm o mesmo nome, número e estado. Veja também se a outra cópia as tem entre as «apagadas ou antigas».",
     readdressedTotal: (count: number) =>
       `${number.format(count)} ${count === 1 ? "tem" : "têm"} na outra cópia uma com a mesma data, sentido e texto, mas com outro número ou conversa. O WhatsApp pode mudar o endereço de uma conversa inteira: ${count === 1 ? "esta pode ser a mesma, e não ter" : "estas podem ser as mesmas, e não ter"} sido ${count === 1 ? "apagada" : "apagadas"}.`,
     readdressed: "Há uma parecida na outra cópia, com outro número ou conversa.",
@@ -1131,11 +1135,11 @@ export const messages = {
     artifactNote: ({ code, subject, count }: ArtifactNoteView) => {
       switch (code) {
         case "UNKNOWN_LAYOUT":
-          return `A tabela «${subject}» é de uma versão que ainda não se conhece. O que ela tem não se mostra aqui como mensagens ou chamadas, mas as linhas estão nas tabelas, mais abaixo.`;
+          return `A tabela «${subject}» é de uma versão que ainda não se conhece. O que ela tem não se mostra aqui como mensagens, chamadas ou contactos, mas as linhas estão nas tabelas, mais abaixo.`;
         case "MMS_NOT_SHOWN":
           return `Há ${number.format(count)} linhas de mensagens MMS, que ainda não se mostram aqui. Estão na tabela «pdu», mais abaixo.`;
         case "NUMBERS_MISSING":
-          return "Não se conseguiram ler todos os contactos ou conversas, e algumas mensagens podem aparecer sem número.";
+          return "Não se conseguiram ler todos os contactos ou conversas, e algumas mensagens podem aparecer sem número, ou alguns contactos faltar ou aparecer sem nome ou sem número.";
         case "MEDIA_MISSING":
           return "Não se conseguiu ler tudo o que a base diz dos ficheiros. Alguns podem aparecer como em falta, ou não aparecer, mesmo que estejam neste caso. Nas MMS, também pode faltar texto.";
         case "GROUP_CALL_PEOPLE":
@@ -1145,11 +1149,15 @@ export const messages = {
         case "TWO_VERSIONS":
           return "Esta base tem dados nas tabelas antigas e nas novas do WhatsApp. A mesma mensagem, ou a mesma pessoa, pode aparecer duas vezes.";
         case "NOT_READ":
-          return "Esta análise não procurou mensagens e chamadas em todas as linhas. Podem faltar algumas, ou todas: analise o ficheiro outra vez.";
+          return "Esta análise não procurou mensagens, chamadas e contactos em todas as linhas. Podem faltar algumas, ou todas: analise o ficheiro outra vez.";
         case "NO_CONVERSATIONS":
           return "Esta análise é de uma versão anterior do programa, que não juntava as mensagens em conversas. Para as ver, analise o ficheiro outra vez.";
+        case "NO_CONTACTS":
+          return "Esta análise é de uma versão anterior do programa, que não procurava contactos. Se o ficheiro os puder ter, analise-o outra vez.";
+        case "NOT_PEOPLE":
+          return `${number.format(count)} linhas dos contactos do WhatsApp são de grupos, canais ou listas, e não de pessoas. Não se mostram aqui, mas estão nas tabelas, mais abaixo.`;
         case "ROWS_WITHOUT_TABLE":
-          return `Há ${number.format(count)} linhas recuperadas que não se sabe de que tabela são, e algumas podem ser mensagens ou chamadas. Estão mais abaixo, em «Não se sabe de que tabela».`;
+          return `Há ${number.format(count)} linhas recuperadas que não se sabe de que tabela são, e algumas podem ser mensagens, chamadas ou contactos. Estão mais abaixo, em «Não se sabe de que tabela».`;
         case "BACKUP_LIST_UNKNOWN":
           return "A lista de ficheiros deste backup é de uma versão que ainda não se conhece. O que ela tem está nas tabelas, mais abaixo.";
         case "BACKUP_LIST_PARTIAL":
@@ -1163,7 +1171,7 @@ export const messages = {
         case "BACKUP_DETAILS_UNREADABLE":
           return `Não se conseguiu ler o tamanho, a data ou a chave de ${files(count)}. Se o backup está cifrado, não se abrem.`;
         case "COPIES_HIDDEN":
-          return `${number.format(count)} linhas recuperadas são cópias iguais do que já se mostra, e não se repetem aqui. Continuam nas tabelas, mais abaixo.`;
+          return `${number.format(count)} linhas recuperadas são cópias do que já se mostra, e não se repetem aqui. Nas chamadas, o nome guardado com a cópia pode ser outro. Continuam nas tabelas, mais abaixo.`;
         default:
           return `${code} ${subject}`;
       }
@@ -1179,6 +1187,7 @@ export const messages = {
     shortcuts: [
       ["Mensagens", "Library/SMS/sms.db"],
       ["Chamadas", "CallHistory.storedata"],
+      ["Contactos", "AddressBook.sqlitedb"],
       ["WhatsApp", "ChatStorage.sqlite"],
       ["Fotografias e vídeos", "Media/DCIM/"],
     ] as const,
@@ -1195,7 +1204,7 @@ export const messages = {
     fileEmpty: "Ficheiro vazio",
     /** Normal numa base em uso, e não um alarme. */
     isInformation: ({ code }: ArtifactNoteView) =>
-      ["COPIES_HIDDEN", "ROWS_WITHOUT_TABLE", "NO_CONVERSATIONS"].includes(code),
+      ["COPIES_HIDDEN", "ROWS_WITHOUT_TABLE", "NO_CONVERSATIONS", "NOT_PEOPLE"].includes(code),
     recentlyDeleted: "Apagada no telefone, que ainda a guarda por uns dias.",
     time: "Data e hora neste computador",
     /** Se falta uma parte da linha, a data podia estar lá. */
@@ -1257,6 +1266,24 @@ export const messages = {
     mediaRecovered: "O que se diz deste ficheiro veio de uma linha apagada, e pode não ser desta mensagem.",
     number: "Número",
     unknownNumber: "não se sabe",
+    // Sempre com o número: numa conversa de várias pessoas, só uma pode ter nome.
+    contactName: ({ number, name, own, uncertain, path, elsewhere }: KnownName) => {
+      const from = own ? "Nome que deu a si próprio no WhatsApp" : "Nos contactos";
+      const doubt = uncertain ? ", num contacto apagado ou que pode não ser deste número" : "";
+      return `${from} (${messages.analysis.person(number)}): ${name}${doubt}. Em ${path}${elsewhere ? ", e noutro ficheiro da mesma importação" : ""}.`;
+    },
+    moreNames: "Há mais nomes para estes números. Veja-os na análise dos contactos.",
+    contactOf: "Nome",
+    situation: "Situação",
+    contactTitle: ({ name, chatName }: ArtifactView) =>
+      [name ?? (chatName === null && "sem nome"), chatName !== null && `no WhatsApp, deu a si próprio o nome «${chatName}»`]
+        .filter(Boolean)
+        .join("; "),
+    contactState: (state: string | null) =>
+      state === null ? "contacto" : (artifactStates.get(state) ?? state),
+    contactNumber: (address: string | null) =>
+      address === null ? "sem número nem email" : messages.analysis.person(address),
+    contactRecovered: "O nome veio de uma linha apagada, e pode não ser deste número.",
     numberRecovered: "O número veio de uma linha apagada, e pode não ser o certo.",
     text: "Texto",
     noText: "(sem texto)",

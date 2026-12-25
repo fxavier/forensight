@@ -760,7 +760,11 @@ uncertain: boolean, name: string | null,
 /**
  * Os outros números que lá aparecem, só os primeiros, e quantos são.
  */
-people: Array<string>, peopleTotal: number, messages: number, calls: number, lostMessages: number, lostCalls: number, 
+people: Array<string>, 
+/**
+ * Os nomes que os contactos dão a estes números.
+ */
+names: Array<KnownName>, peopleTotal: number, messages: number, calls: number, lostMessages: number, lostCalls: number, 
 /**
  * Milissegundos desde 1970, em UTC, do que está na base. Se já não está lá nada, do resto, e o
  * nome e os números também.
@@ -777,13 +781,35 @@ place: string,
  */
 offset: number, };
 
-export type ArtifactKind = "MESSAGE" | "CALL" | "MEMBER";
+export type ArtifactKind = "MESSAGE" | "CALL" | "MEMBER" | "CONTACT";
+
+export type KnownName = { number: string, name: string, 
+/**
+ * É o que a pessoa deu a si própria, e não o que lhe deu o dono do telefone.
+ */
+own: boolean, 
+/**
+ * O contacto foi apagado, ou não se sabe ao certo se o nome é deste número.
+ */
+uncertain: boolean, 
+/**
+ * A base de contactos de onde veio: uma importação pode ter mais do que um telefone.
+ */
+path: string, 
+/**
+ * Outra base da mesma importação dá-lhe o mesmo nome.
+ */
+elsewhere: boolean, 
+/**
+ * O número tem mais nomes, que não se mostram.
+ */
+more: boolean, };
 
 export type ArtifactCounts = { messages: number, lostMessages: number, calls: number, lostCalls: number, 
 /**
  * Pessoas de grupos.
  */
-members: number, lostMembers: number, };
+members: number, lostMembers: number, contacts: number, lostContacts: number, };
 
 export type ArtifactNoteView = { code: string, 
 /**
@@ -860,6 +886,10 @@ chat: string | null, chatName: string | null,
  * O nome da pessoa, como a aplicação o guarda.
  */
 name: string | null, 
+/**
+ * Os nomes que os contactos dão a `number` e a `recipients`.
+ */
+names: Array<KnownName>, 
 /**
  * Só nas chamadas.
  */

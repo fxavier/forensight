@@ -11,6 +11,7 @@ use std::{
 
 use crate::{
     apple::attributed_text,
+    contacts::{self, People},
     mms::{self, Mms},
     whatsapp::{self, Facts},
 };
@@ -41,6 +42,7 @@ pub enum Kind {
     Call,
     /// Uma pessoa de um grupo.
     Member,
+    Contact,
 }
 
 impl Kind {
@@ -51,6 +53,7 @@ impl Kind {
             Self::Message => "MESSAGE",
             Self::Call => "CALL",
             Self::Member => "MEMBER",
+            Self::Contact => "CONTACT",
         }
     }
 }
@@ -101,7 +104,7 @@ pub struct Media {
     pub recovered: bool,
 }
 
-/// Uma mensagem, uma chamada ou uma pessoa de um grupo. `None` é sempre «não se sabe».
+/// Uma mensagem, uma chamada, uma pessoa de um grupo ou um contacto. `None` é sempre «não se sabe».
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Record {
     pub direction: Option<Direction>,
@@ -125,8 +128,10 @@ pub struct Record {
     /// O endereço da conversa ou do grupo, se a aplicação o distingue do da pessoa.
     pub chat: Option<String>,
     pub chat_name: Option<String>,
-    /// O nome da pessoa, como a aplicação o guarda.
+    /// O nome da pessoa, como a aplicação o guarda. Num contacto, `chat_name` é o que ela deu a si própria.
     pub name: Option<String>,
+    /// Num contacto, os outros endereços da mesma pessoa.
+    pub aliases: Vec<String>,
     /// Só nas chamadas.
     pub video: Option<bool>,
     pub media: Option<Media>,
@@ -246,6 +251,42 @@ fn whole_number(number: &str) -> String {
     number.to_owned()
 }
 
+/// O que é igual em dois endereços da mesma pessoa: o número de um contacto e o de uma mensagem, mesmo que uma
+/// seja do WhatsApp. Também só junta o que é de certeza igual.
+#[must_use]
+pub fn person_key(address: &str) -> String {
+    match address.split_once('@') {
+        Some((digits, "s.whatsapp.net"))
+            if !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_digit()) =>
+        {
+            format!("+{digits}")
+        }
+        // Um email, ou um grupo.
+        Some(_) => address.to_lowercase(),
+        None => {
+            // Espaços e marcas de direção que não se veem, e que vêm de números copiados ou escritos pelo iPhone.
+            let seen = |c: &char| {
+                !c.is_whitespace()
+                    && !matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}')
+            };
+            // Um número negativo é um código do telefone, e não um número.
+            if address.starts_with('-') {
+                return address.to_owned();
+            }
+            let clean: String = address.chars().filter(seen).collect();
+            let whole = whole_number(&clean);
+            let digits: String = whole.chars().filter(|c| !"-().".contains(*c)).collect();
+            if digits.bytes().all(|digit| digit.is_ascii_digit()) && !digits.is_empty() {
+                digits
+            } else if whole.starts_with('+') {
+                whole
+            } else {
+                address.to_owned()
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Format {
     AndroidSms,
@@ -256,6 +297,13 @@ pub(crate) enum Format {
     AppleMessages,
     AppleCalls,
     WhatsApp(whatsapp::Format),
+    Contacts(contacts::Format),
+}
+
+impl From<contacts::Format> for Format {
+    fn from(format: contacts::Format) -> Self {
+        Self::Contacts(format)
+    }
 }
 
 impl From<whatsapp::Format> for Format {
@@ -272,6 +320,7 @@ impl Format {
             }
             Self::AndroidCalls | Self::AppleCalls => Kind::Call,
             Self::WhatsApp(format) => format.kind(),
+            Self::Contacts(_) => Kind::Contact,
         }
     }
 
@@ -281,7 +330,7 @@ impl Format {
             Self::AndroidSms => (&["address", "date", "type", "body"], &["thread_id"]),
             Self::AndroidMms => mms::COLUMNS,
             Self::AndroidMmsParts => mms::PARTS,
-            Self::AndroidCalls => (&["number", "date", "duration", "type"], &[]),
+            Self::AndroidCalls => (&["number", "date", "duration", "type"], &["name"]),
             Self::AppleMessages => (
                 &["text", "handle_id", "date", "is_from_me"],
                 &["service", "attributedBody", "item_type", "is_sent", "error"],
@@ -291,6 +340,7 @@ impl Format {
                 &["ZANSWERED", "ZSERVICE_PROVIDER"],
             ),
             Self::WhatsApp(format) => format.columns(),
+            Self::Contacts(format) => format.columns(),
         }
     }
 }
@@ -326,6 +376,13 @@ pub(crate) enum Help {
     /// O texto e os ficheiros de cada MMS.
     MmsParts,
     WhatsApp(whatsapp::Help),
+    Contacts(contacts::Help),
+}
+
+impl From<contacts::Help> for Help {
+    fn from(help: contacts::Help) -> Self {
+        Self::Contacts(help)
+    }
 }
 
 impl From<whatsapp::Help> for Help {
@@ -358,9 +415,12 @@ pub struct Plan {
 /// O que se pode ler destas tabelas, incluindo as formas que tinham antes do WAL.
 #[must_use]
 pub fn plan(tables: &[Table<'_>]) -> Plan {
-    if let Some(plan) = whatsapp::plan(tables) {
-        return plan;
-    }
+    let mut plan = whatsapp::plan(tables).unwrap_or_else(|| phone_plan(tables));
+    contacts::add_to(&mut plan, tables);
+    plan
+}
+
+fn phone_plan(tables: &[Table<'_>]) -> Plan {
     let has = |name: &str| tables.iter().any(|table| same(table.name, name));
     // `message` é um nome comum: só com `handle` é a base do iPhone.
     let apple = has("handle");
@@ -503,6 +563,7 @@ pub struct Lookup {
     recently_deleted: HashSet<i64>,
     whatsapp: Facts,
     mms: Mms,
+    contacts: People,
     spent: usize,
     full: bool,
     media_spent: usize,
@@ -520,7 +581,7 @@ impl Lookup {
     pub fn add(&mut self, helper: &Helper, row: Option<i64>, values: &[Value<'_>], lost: bool) {
         let first = at(values, &helper.columns, 0);
         let size = match (helper.help, first) {
-            (Help::WhatsApp(_) | Help::MmsPeople | Help::MmsParts, _) => {
+            (Help::WhatsApp(_) | Help::Contacts(_) | Help::MmsPeople | Help::MmsParts, _) => {
                 Facts::size(values, &helper.columns)
             }
             (_, Value::Text(text) | Value::Blob(text)) => text.len(),
@@ -550,6 +611,9 @@ impl Lookup {
         match helper.help {
             Help::WhatsApp(help) => {
                 self.whatsapp.add(help, &helper.columns, row, values, lost);
+            }
+            Help::Contacts(help) => {
+                (self.contacts).add(help, &helper.columns, row, values, lost);
             }
             Help::MmsPeople => self.mms.add_person(&helper.columns, values, lost),
             Help::MmsParts => self.mms.add_part(&helper.columns, row, values, lost),
@@ -587,7 +651,7 @@ impl Lookup {
     /// Ficaram números por saber.
     #[must_use]
     pub fn is_full(&self) -> bool {
-        self.full || self.mms.people_cut()
+        self.full || self.mms.people_cut() || self.contacts.unknown() > 0
     }
 
     /// Ficaram por saber os ficheiros de algumas mensagens.
@@ -599,7 +663,13 @@ impl Lookup {
     /// Linhas apagadas iguais ao que uma mensagem já mostra, que [`read`] não deu.
     #[must_use]
     pub const fn copies(&self) -> u64 {
-        self.mms.copies()
+        self.mms.copies().saturating_add(self.contacts.copies())
+    }
+
+    /// Grupos, canais e listas que estavam entre os contactos do WhatsApp.
+    #[must_use]
+    pub const fn not_people(&self) -> u64 {
+        self.contacts.not_people()
     }
 
     /// Chamadas que o iPhone juntou com outras: as pessoas são as de todas.
@@ -653,6 +723,10 @@ pub fn read(
             truncated,
             &lookup.whatsapp,
         )?,
+        Format::Contacts(format) => {
+            let lost = lookup.reading_lost.get();
+            (lookup.contacts).read(format, &source.columns, row, values, lost)?
+        }
         Format::AndroidMmsParts => lookup.mms.read_part(
             &source.columns,
             row,
@@ -717,6 +791,7 @@ pub fn read(
                 time_ms: integer(value(1)).and_then(possible),
                 duration: integer(value(2)).filter(|seconds| *seconds >= 0),
                 text: Text::None,
+                name: string(value(4)),
                 ..Record::default()
             }
         }
@@ -786,6 +861,7 @@ pub fn read(
         && record.media.is_none()
         && record.subject.is_none()
         && (source.kind != Kind::Member || record.chat.is_none())
+        && (source.kind != Kind::Contact || record.name.is_none())
         && record.time_raw.is_none()
         && record.text == Text::None
         && record.duration.is_none();
@@ -933,6 +1009,26 @@ mod tests {
     }
 
     /// Um número escrito de duas maneiras é uma conversa; dois números diferentes nunca o são.
+    #[test]
+    fn a_contact_and_a_message_have_the_same_key_only_if_it_is_surely_the_same() {
+        for same in [
+            "+258841234567",
+            "84 123 4567",
+            "+258\u{a0}84\u{a0}123\u{a0}4567",
+            "\u{202a}+258 84 123 4567\u{202c}",
+            "258841234567@s.whatsapp.net",
+        ] {
+            assert_eq!(person_key(same), "+258841234567", "{same}");
+        }
+        assert_eq!(person_key("21 300-100"), person_key("21300100"));
+        for other in ["841234567@lid", "841234567@g.us", "1234567", "M-Pesa"] {
+            assert_ne!(person_key(other), "+258841234567");
+        }
+        assert_eq!(person_key("M-Pesa"), "M-Pesa");
+        assert_ne!(person_key("-1"), person_key("1"));
+        assert_eq!(person_key("Ana@X.mz"), "ana@x.mz");
+    }
+
     #[test]
     fn a_conversation_joins_only_what_is_surely_the_same() {
         for same in [

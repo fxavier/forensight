@@ -518,11 +518,16 @@ impl Core {
         let record = record.ok_or(CommandErrorCode::NothingToAnalyse)?;
         let tables = file.parsed_tables(&input.job_id).map_err(change_error)?;
         let warnings = file.parser_warnings(&input.job_id).map_err(change_error)?;
-        let (artifacts, artifact_notes) = artifacts::summary(file, &input.job_id)?;
+        let (artifacts, mut artifact_notes) = artifacts::summary(file, &input.job_id)?;
+        let backup = backups::summary(file, &input.job_id)?;
+        if backup.is_some() {
+            // A lista de um backup não tem contactos.
+            artifact_notes.retain(|note| note.code != "NO_CONTACTS");
+        }
         Ok(ParsedView {
             artifacts,
             artifact_notes,
-            backup: backups::summary(file, &input.job_id)?,
+            backup,
             images: images::summary(file, &input.job_id)?,
             job: job_view(file, record, current.as_deref())?,
             tables: tables

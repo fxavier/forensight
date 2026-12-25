@@ -287,6 +287,84 @@ fn an_mms_that_is_in_the_database_is_not_shown_as_a_deleted_part() {
     assert!(notes.any(|note| note.code == "COPIES_HIDDEN"));
 }
 
+/// Os contactos dão nomes aos números das mensagens, mas só aos do mesmo telefone.
+#[test]
+fn contacts_name_the_numbers_of_their_own_import() {
+    let lab = Lab::new();
+    let origin = lab.folder.join("origem");
+    let open = |name: &str, sql: &str| {
+        let db = Connection::open(origin.join(name)).unwrap();
+        db.execute_batch(sql).unwrap();
+    };
+    let messages = "CREATE TABLE sms (_id INTEGER PRIMARY KEY, thread_id INTEGER, address TEXT,
+           date INTEGER, type INTEGER, body TEXT);
+         INSERT INTO sms VALUES (1, 1, '+258841234567', 1700000000000, 1, 'olá');";
+    open("mmssms.db", messages);
+    open(
+        "contacts2.db",
+        "CREATE TABLE mimetypes (_id INTEGER PRIMARY KEY, mimetype TEXT NOT NULL);
+         CREATE TABLE raw_contacts (_id INTEGER PRIMARY KEY AUTOINCREMENT, contact_id INTEGER,
+           deleted INTEGER NOT NULL DEFAULT 0, display_name TEXT);
+         CREATE TABLE data (_id INTEGER PRIMARY KEY AUTOINCREMENT, mimetype_id INTEGER NOT NULL,
+           raw_contact_id INTEGER NOT NULL, data1 TEXT);
+         INSERT INTO mimetypes VALUES (5, 'vnd.android.cursor.item/phone_v2');
+         INSERT INTO raw_contacts VALUES (1, 1, 0, 'Ana Sitoe'), (2, 2, 0, 'Só o nome');
+         INSERT INTO data VALUES (1, 5, 1, '84 123 4567');",
+    );
+    fs::copy(origin.join("contacts2.db"), origin.join("copia.db")).unwrap();
+    lab.import_all();
+    let first = lab.analysed("mmssms.db").job;
+    let names = |job: &JobView| -> Vec<_> {
+        let found = lab.artifacts(job, ArtifactKind::Message, false);
+        let names = found[0].names.iter();
+        names.map(|one| (one.name.clone(), one.uncertain)).collect()
+    };
+    // Ainda não se analisou a base dos contactos.
+    assert_eq!(names(&first), []);
+    let view = lab.analysed("contacts2.db");
+    assert_eq!((view.artifacts.contacts, view.artifacts.messages), (2, 0));
+    assert_eq!(names(&first), [("Ana Sitoe".to_owned(), false)]);
+    let elsewhere = || lab.artifacts(&first, ArtifactKind::Message, false)[0].names[0].elsewhere;
+    // A mesma base analisada outra vez não é outra base, e uma cópia dela já é.
+    lab.analysed("contacts2.db");
+    assert!(!elsewhere());
+    lab.analysed("copia.db");
+    assert!(elsewhere());
+
+    // Outro telefone do mesmo caso: a mesma pessoa pode ter lá outro nome, e não se adivinha.
+    fs::remove_file(origin.join("contacts2.db")).unwrap();
+    fs::rename(origin.join("mmssms.db"), origin.join("outro.db")).unwrap();
+    lab.import_all();
+    assert_eq!(names(&lab.analysed("outro.db").job), []);
+}
+
+/// O Android escreve o nome de uma chamada depois dela. A linha de antes, que fica no `-wal`, não a faz passar por
+/// apagada.
+#[test]
+fn a_call_that_got_its_name_later_is_not_shown_as_deleted() {
+    let lab = Lab::new();
+    let db = Connection::open(lab.folder.join("calllog.db")).unwrap();
+    db.execute_batch(
+        "PRAGMA journal_mode = wal; PRAGMA wal_autocheckpoint = 0;
+         CREATE TABLE calls (_id INTEGER PRIMARY KEY AUTOINCREMENT, number TEXT, date INTEGER,
+           duration INTEGER, type INTEGER, name TEXT);
+         INSERT INTO calls VALUES (1, '841', 1700000000000, 61, 1, NULL);
+         UPDATE calls SET name = 'Ana Sitoe';",
+    )
+    .unwrap();
+    for name in ["calllog.db", "calllog.db-wal"] {
+        fs::copy(lab.folder.join(name), lab.folder.join("origem").join(name)).unwrap();
+    }
+    drop(db);
+    lab.import_all();
+    let view = lab.analysed("calllog.db");
+    assert_eq!((view.artifacts.calls, view.artifacts.lost_calls), (1, 0));
+    let calls = lab.artifacts(&view.job, ArtifactKind::Call, false);
+    assert_eq!(calls[0].name.as_deref(), Some("Ana Sitoe"));
+    let mut notes = view.artifact_notes.iter();
+    assert!(notes.any(|note| note.code == "COPIES_HIDDEN"));
+}
+
 /// PROC-001 e SQL-001: tudo o que a base tem, com e sem WAL, e de onde veio. O original não muda.
 #[test]
 fn a_sealed_database_gives_its_rows_and_the_deleted_ones() {

@@ -1,14 +1,14 @@
 //! Mensagens e chamadas, tiradas das linhas que uma análise acabou de guardar.
 
 use std::{
-    collections::{HashSet, hash_map::RandomState},
+    collections::{HashMap, HashSet, hash_map::RandomState},
     hash::BuildHasher as _,
 };
 
-use domain_processing::records::{self, Kind, Lookup, Table, Text, Value};
+use domain_processing::records::{self, Kind, Lookup, Table, Text, Value, person_key};
 use parser_sqlite::wire::{self, Layout, Owned};
 use storage_sqlite::{
-    ArtifactMedia, ArtifactNote, ArtifactRecord, CaseDb, ConversationRecord, MediaFile,
+    ArtifactMedia, ArtifactNote, ArtifactRecord, CaseDb, ConversationRecord, MediaFile, NAMES,
     NewArtifact, RawRow,
 };
 
@@ -16,7 +16,7 @@ use super::{Core, Work, analyses, cases::change_error, imports::count};
 use crate::command::{
     ArtifactCounts, ArtifactKind, ArtifactNoteView, ArtifactView, ArtifactsInput, CommandError,
     CommandErrorCode, CompareInput, ComparisonView, ConversationInput, ConversationView,
-    ConversationsInput, ConversationsView, MediaState, MediaView,
+    ConversationsInput, ConversationsView, KnownName, MediaState, MediaView,
 };
 
 /// Linhas de cada vez, a ler e a escrever.
@@ -30,6 +30,10 @@ const TEXT_SHOWN: usize = 5_000;
 const READ: &str = "READ";
 /// A de que se sabe a conversa de cada uma. As análises de versões anteriores do programa não a têm.
 const CONVERSATIONS: &str = "CONVERSATIONS";
+/// A de que se procuraram contactos. As análises de versões anteriores do programa não os procuravam.
+const CONTACTS: &str = "CONTACTS";
+/// Números de cada registo de que se procura o nome. Ninguém escreve a tantos: é para uma base feita para isto.
+const NUMBERS: usize = 200;
 /// Conversas de cada vez no ecrã.
 const CONVERSATIONS_PAGE: u32 = 200;
 
@@ -46,12 +50,12 @@ pub(super) fn derive(
     mut notes: Vec<ArtifactNote>,
 ) -> Result<(), CommandError> {
     // Antes de tudo: também o que ficar a meio diz a conversa de cada mensagem.
-    let note = ArtifactNote {
-        code: CONVERSATIONS.to_owned(),
+    let first = [CONVERSATIONS, CONTACTS].map(|code| ArtifactNote {
+        code: code.to_owned(),
         subject: String::new(),
         count: 1,
-    };
-    file.add_artifacts(id, &[], &[note]).map_err(change_error)?;
+    });
+    file.add_artifacts(id, &[], &first).map_err(change_error)?;
     let tables: Vec<_> = layouts
         .iter()
         .map(|layout| Table {
@@ -99,26 +103,38 @@ pub(super) fn derive(
                     };
                     // À parte: uma cópia apagada é igual, mesmo que já não se saiba a conversa dela.
                     let thread = std::mem::take(&mut record.thread);
-                    let conversation = record.conversation(&thread, lost);
+                    let contact = source.kind == Kind::Contact;
+                    let conversation = if contact {
+                        record.number.as_deref().map(person_key)
+                    } else {
+                        record.conversation(&thread, lost)
+                    };
+                    let aliases = std::mem::take(&mut record.aliases);
                     if source.kind == Kind::Call
                         && record.chat.is_some()
                         && record.number.as_ref().is_none_or(|all| !all.contains(", "))
                     {
                         alone += 1;
                     }
-                    if !lost && source.kind != Kind::Call {
+                    if !lost && matches!(source.kind, Kind::Message | Kind::Member) {
                         let kind = usize::from(source.kind == Kind::Member);
                         versions[kind][usize::from(source.old)] += 1;
                     }
                     let text_unreadable = record.text == Text::Unreadable;
                     // Se falta alguma coisa, duas que parecem iguais podem ser mesmo duas.
-                    if (record.message.is_some()
+                    if (contact
+                        || record.message.is_some()
                         || (record.time_ms.is_some() || source.kind == Kind::Member)
                             && (record.number.is_some() || record.chat.is_some()))
                         && !text_unreadable
                         && !row.truncated
                     {
+                        // O Android escreve e muda o nome de uma chamada depois dela: a linha antiga é a mesma.
+                        let name = (source.kind == Kind::Call).then(|| record.name.take());
                         let new = seen.insert(hasher.hash_one((source.kind.as_str(), &record)));
+                        if let Some(name) = name {
+                            record.name = name;
+                        }
                         if lost && !new {
                             copies += 1;
                             continue;
@@ -157,6 +173,14 @@ pub(super) fn derive(
                         recipients: record.recipients,
                         text_note: record.text_note,
                     });
+                    // A mesma pessoa, com o outro endereço dela.
+                    for alias in aliases {
+                        found.extend(found.last().cloned().map(|last| NewArtifact {
+                            conversation: Some(person_key(&alias)),
+                            number: Some(alias),
+                            ..last
+                        }));
+                    }
                 }
                 file.add_artifacts(id, &found, &[]).map_err(change_error)
             })?;
@@ -194,6 +218,9 @@ pub(super) fn derive(
     }
     if lookup.is_media_full() || plan.media_missing {
         note("MEDIA_MISSING", "", 1);
+    }
+    if lookup.not_people() > 0 {
+        note("NOT_PEOPLE", "", lookup.not_people());
     }
     if alone > 0 {
         note("GROUP_CALL_PEOPLE", "", alone);
@@ -283,6 +310,13 @@ pub(super) fn summary(
             count: 1,
         });
     }
+    if was_read(&notes) && !notes.iter().any(|note| note.code == CONTACTS) {
+        notes.push(ArtifactNote {
+            code: "NO_CONTACTS".to_owned(),
+            subject: String::new(),
+            count: 1,
+        });
+    }
     if !counts.is_empty() && !notes.iter().any(|note| note.code == CONVERSATIONS) {
         notes.push(ArtifactNote {
             code: "NO_CONVERSATIONS".to_owned(),
@@ -292,7 +326,7 @@ pub(super) fn summary(
     }
     let notes = notes
         .into_iter()
-        .filter(|note| ![READ, CONVERSATIONS].contains(&&*note.code))
+        .filter(|note| ![READ, CONVERSATIONS, CONTACTS].contains(&&*note.code))
         .map(|note| ArtifactNoteView {
             code: note.code,
             subject: note.subject,
@@ -306,6 +340,8 @@ pub(super) fn summary(
             lost_calls: of(Kind::Call, true),
             members: of(Kind::Member, false),
             lost_members: of(Kind::Member, true),
+            contacts: of(Kind::Contact, false),
+            lost_contacts: of(Kind::Contact, true),
         },
         notes.collect(),
     ))
@@ -341,7 +377,7 @@ impl Core {
         let (total, found) = found.map_err(change_error)?;
         Ok(ConversationsView {
             total,
-            conversations: found.into_iter().map(conversation_view).collect(),
+            conversations: conversation_views(&case.file, &input.job_id, found)?,
         })
     }
 
@@ -404,6 +440,8 @@ impl Core {
             other_total: same_kind.next().map_or(0, |found| found.count),
             other_read: analyses::read_all(file, other)?
                 && was_read(&notes)
+                && (input.kind != ArtifactKind::Contact
+                    || notes.iter().any(|note| note.code == CONTACTS))
                 && !notes.iter().any(|note| unknown.contains(&&*note.code)),
             artifacts: views(file, &input.job_id, found.page)?,
         })
@@ -415,8 +453,70 @@ const fn kind(kind: ArtifactKind) -> &'static str {
         ArtifactKind::Message => Kind::Message,
         ArtifactKind::Call => Kind::Call,
         ArtifactKind::Member => Kind::Member,
+        ArtifactKind::Contact => Kind::Contact,
     }
     .as_str()
+}
+
+/// Os nomes que os contactos dão a cada lista de números.
+fn names<'a>(
+    file: &CaseDb,
+    job_id: &str,
+    lists: impl Iterator<Item = Vec<&'a str>>,
+) -> Result<Vec<Vec<KnownName>>, CommandError> {
+    let lists: Vec<Vec<&str>> = lists.collect();
+    let mut keys: Vec<_> = lists.iter().flatten().map(|one| person_key(one)).collect();
+    keys.sort_unstable();
+    keys.dedup();
+    let found = file.contact_names(job_id, &keys).map_err(change_error)?;
+    let found: HashMap<_, _> = keys.into_iter().zip(found).collect();
+    let views = lists.into_iter().map(|numbers| {
+        let mut seen = HashSet::new();
+        let names = numbers.into_iter().filter_map(|number| {
+            let key = person_key(number);
+            let names = found.get(&key)?;
+            Some((number, key, names))
+        });
+        let names = names.filter(|(_, key, _)| seen.insert(key.clone()));
+        let names = names.flat_map(|(number, key, names)| {
+            // Sem nome, o Android põe o número no lugar dele.
+            let more = names.len() > NAMES;
+            let names = names.iter().take(NAMES);
+            let names = names.filter(move |one| person_key(&one.name) != key);
+            names.map(move |one| KnownName {
+                number: number.to_owned(),
+                name: one.name.clone(),
+                own: one.own,
+                uncertain: one.uncertain,
+                path: one.path.clone(),
+                elsewhere: one.elsewhere,
+                more,
+            })
+        });
+        names.collect()
+    });
+    Ok(views.collect())
+}
+
+fn split(numbers: &str) -> impl Iterator<Item = &str> {
+    numbers.split(", ")
+}
+
+fn conversation_views(
+    file: &CaseDb,
+    job_id: &str,
+    found: Vec<ConversationRecord>,
+) -> Result<Vec<ConversationView>, CommandError> {
+    let mut views: Vec<_> = found.into_iter().map(conversation_view).collect();
+    let numbers = views.iter().map(|view| {
+        let people = view.people.iter().map(String::as_str);
+        view.address.as_deref().into_iter().chain(people).collect()
+    });
+    let names = names(file, job_id, numbers)?;
+    for (view, names) in views.iter_mut().zip(names) {
+        view.names = names;
+    }
+    Ok(views)
 }
 
 fn conversation_view(found: ConversationRecord) -> ConversationView {
@@ -429,6 +529,7 @@ fn conversation_view(found: ConversationRecord) -> ConversationView {
         key: found.key,
         name: found.name,
         people: found.people,
+        names: Vec::new(),
         people_total: found.people_total,
         messages: found.messages,
         calls: found.calls,
@@ -452,12 +553,19 @@ fn views(
         .collect();
     let files = file.media_files(job_id, &media);
     let mut files = files.map_err(change_error)?.into_iter();
-    let views = found.into_iter().map(|mut record| {
+    let numbers = found.iter().map(|record| {
+        // Um contacto já é o nome.
+        let all = (record.number.iter().chain(&record.recipients))
+            .filter(|_| record.kind != Kind::Contact.as_str());
+        all.flat_map(|all| split(all)).take(NUMBERS).collect()
+    });
+    let names = names(file, job_id, numbers)?;
+    let views = found.into_iter().zip(names).map(|(mut record, names)| {
         let mut shown = |media| media_view(media, files.next().unwrap_or(MediaFile::Missing));
         let media = record.media.take().map(&mut shown);
         let more = std::mem::take(&mut record.more);
         let more = more.into_iter().map(shown).collect();
-        view(record, media, more, read_all)
+        view(record, media, more, names, read_all)
     });
     Ok(views.collect())
 }
@@ -467,6 +575,13 @@ fn shorten(text: String) -> (String, bool) {
     match text.char_indices().nth(TEXT_SHOWN) {
         Some((end, _)) => (text.get(..end).unwrap_or_default().to_owned(), true),
         None => (text, false),
+    }
+}
+
+fn short(text: String) -> String {
+    match shorten(text) {
+        (text, true) => text + "…",
+        (text, false) => text,
     }
 }
 
@@ -484,10 +599,7 @@ fn media_view(media: ArtifactMedia, file: MediaFile) -> MediaView {
         kind: media.kind,
         path: media.path,
         name: media.name,
-        caption: media.caption.map(|text| match shorten(text) {
-            (text, true) => text + "…",
-            (text, false) => text,
-        }),
+        caption: media.caption.map(short),
         mime: media.mime,
         size: media.size,
         recovered: media.recovered,
@@ -502,6 +614,7 @@ fn view(
     record: ArtifactRecord,
     media: Option<MediaView>,
     more: Vec<MediaView>,
+    names: Vec<KnownName>,
     read_all: bool,
 ) -> ArtifactView {
     let size = record.text.as_ref().map_or(0, |text| count(text.len()));
@@ -512,6 +625,7 @@ fn view(
         kind: match &*record.kind {
             "CALL" => ArtifactKind::Call,
             "MEMBER" => ArtifactKind::Member,
+            "CONTACT" => ArtifactKind::Contact,
             _ => ArtifactKind::Message,
         },
         direction: record.direction,
@@ -528,17 +642,15 @@ fn view(
         cut,
         size,
         chat: record.chat,
-        chat_name: record.chat_name,
-        name: record.name,
+        chat_name: record.chat_name.map(short),
+        name: record.name.map(short),
+        names,
         video: record.video,
         media,
         more,
         recipients: record.recipients,
         text_note: record.text_note,
-        subject: record.subject.map(|subject| match shorten(subject) {
-            (text, true) => text + "…",
-            (text, false) => text,
-        }),
+        subject: record.subject.map(short),
         table: record.table,
         origin: record.origin,
         row_number: record.row_number.map(|number| number.to_string()),
