@@ -18,6 +18,7 @@ import type {
   CustodyView,
   ExportPreview,
   ImportPlanView,
+  ImageView,
   ImportView,
   IncidentView,
   JobView,
@@ -64,6 +65,7 @@ let imports: ImportView[] = [];
 let jobs: JobView[] = [];
 let parsed: ParsedView | null = null;
 let backupFiles: BackupFilesView = { total: 0, files: [] };
+let images: ImageView[] = [];
 let rows: RowView[] = [];
 let artifacts: ArtifactView[] = [];
 let copies: ComparisonView;
@@ -118,6 +120,7 @@ const imported = (
   backups: [],
   copies: [],
   keyFiles: [],
+  unreadImages: 0,
   voided: null,
 });
 
@@ -304,6 +307,7 @@ beforeEach(async () => {
     if (command === "list_job_rows") return Promise.resolve(rows);
     if (command === "list_artifacts") return Promise.resolve(artifacts);
     if (command === "compare_artifacts") return Promise.resolve(copies);
+    if (command === "list_images") return Promise.resolve(images);
     if (command === "list_backup_files") return Promise.resolve(backupFiles);
     if (command === "select_import_source") {
       return Promise.resolve(
@@ -1650,6 +1654,7 @@ const analysis = (changes: Partial<JobView> = {}): JobView => ({
   objectId: "o1",
   path: "/origem/chat.db",
   original: null,
+  images: 0,
   status: "COMPLETED",
   stopReason: null,
   parser: "sqlite",
@@ -1714,6 +1719,7 @@ it("never mixes recovered rows with the ones in the database", async () => {
   };
   const lost = { ...table, position: null, name: null, columns: null, live: 0, lost: 1 };
   parsed = {
+    images: null,
     job: analysis({ gaps: true, journal: "UNAVAILABLE", versionsSearched: false }),
     tables: [table, lost],
     warnings: [
@@ -1841,6 +1847,7 @@ const message = (changes: Partial<ArtifactView> = {}): ArtifactView => ({
 
 it("shows messages and calls, and says what it could not take from the rows", async () => {
   parsed = {
+    images: null,
     job: analysis(),
     tables: [],
     warnings: [],
@@ -1969,6 +1976,7 @@ it("shows messages and calls, and says what it could not take from the rows", as
 
 it("compares two copies without promising that what is missing was deleted", async () => {
   parsed = {
+    images: null,
     job: analysis(),
     tables: [],
     warnings: [],
@@ -2052,6 +2060,7 @@ it("opens an iPhone backup and shows its files with their names", async () => {
   expect(document.body.innerHTML).not.toContain("segredo");
 
   parsed = {
+    images: null,
     job: analysis({ path }),
     tables: [],
     warnings: [],
@@ -2139,5 +2148,81 @@ it("opens an encrypted WhatsApp copy only with one key that a person gave", asyn
   await press("Abrir a cópia");
   expect(invoke).toHaveBeenCalledWith("start_processing", {
     input: { caseId: "c1", objectId: "o7", password: null, keyObjectId: "o8" },
+  });
+});
+
+it("reads all the images of an import at once and says what each one tells", async () => {
+  imports = [{ ...sealed(), unreadImages: 1200 }];
+  await openCase("REVIEWER");
+  expect(document.body.textContent).not.toContain("Ler data, local e câmara");
+  await openCase("EXAMINER");
+  parsed = {
+    job: analysis({ parser: "exif", images: 1200, gaps: true }),
+    tables: [],
+    warnings: [{ code: "IMAGE_UNREADABLE", count: 1, detail: 0, gap: true }],
+    artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0 },
+    backup: null,
+    artifactNotes: [],
+    images: { total: 1200, dated: 2, placed: 1, withCamera: 2, bare: 1197, damaged: 1 },
+  };
+  jobs = [parsed.job];
+  await press(`Ler data, local e câmara de ${new Intl.NumberFormat("pt-PT").format(1200)} imagens`);
+  expect(invoke).toHaveBeenCalledWith("read_images", { input: { caseId: "c1", sessionId: "i1" } });
+  await press("Ver resultados");
+  const seen = () => document.body.textContent;
+  expect(seen()).toContain("1 com local");
+  expect(seen()).toContain("Uma imagem não se conseguiu ler do cofre");
+  // São imagens, e não uma base sem mensagens.
+  expect(seen()).not.toContain("Não se encontraram aqui mensagens");
+
+  const photo: ImageView = {
+    objectId: "o1",
+    path: "/origem/a.jpg",
+    original: null,
+    number: 7,
+    state: "READ",
+    format: "JPEG",
+    tags: 20,
+    takenRaw: "2025:03:07 18:21:05",
+    takenKind: "ORIGINAL",
+    takenOffset: "+02:00",
+    takenMs: 1_741_364_465_000,
+    gpsMs: null,
+    place: { latitude: "-25.970094", longitude: "32.582439" },
+    altitude: "47",
+    make: "samsung",
+    model: "SM-A155F",
+    software: null,
+  };
+  const none = { takenRaw: null, takenKind: null, takenOffset: null, takenMs: null, place: null };
+  const bare = { ...photo, ...none, altitude: null, make: null, model: null, tags: 0 };
+  images = [
+    photo,
+    { ...photo, number: 8, takenKind: "MODIFIED", takenOffset: null, takenMs: null, place: null },
+    { ...bare, number: 9 },
+    { ...bare, number: 10, state: "UNREADABLE", format: null },
+  ];
+  await press("Ver as imagens");
+  expect(invoke).toHaveBeenCalledWith("list_images", {
+    input: { caseId: "c1", jobId: "j1", skip: 0 },
+  });
+  const [, first, second, third, fourth] = [
+    ...document.querySelectorAll('[aria-label="Imagens"] tr'),
+  ].map((row) => row.textContent);
+  expect(first).toContain("n.º 7, JPEG");
+  expect(first).toContain("-25.970094, 32.582439");
+  expect(first).toContain("2025:03:07 18:21:05 +02:00");
+  expect(first).toContain("2025-03-07 16:21:05.000 UTC");
+  expect(first).toContain("samsung SM-A155F");
+  // Sem o fuso, não se dá uma hora deste computador.
+  expect(second).toContain("Não diz o fuso horário");
+  expect(second).toContain("pode não ser a da fotografia");
+  expect(third).toContain("Sem EXIF");
+  expect(third).toContain("sem local");
+  expect(fourth).toContain("Não se conseguiu ler do cofre");
+  images = [];
+  await press(`Mostrar mais (faltam ${new Intl.NumberFormat("pt-PT").format(1196)})`);
+  expect(invoke).toHaveBeenCalledWith("list_images", {
+    input: { caseId: "c1", jobId: "j1", skip: 4 },
   });
 });

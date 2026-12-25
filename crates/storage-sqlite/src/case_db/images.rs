@@ -1,0 +1,324 @@
+//! O que as imagens dizem de si próprias, e as que falta ler.
+
+use rusqlite::{OptionalExtension as _, params};
+
+use super::{
+    CaseDb,
+    analyses::{AnalysisSource, BesideRecord, SourceObject, VISIBLE},
+    backups::ORIGINAL,
+};
+use crate::connection::StorageError;
+
+/// O fim do nome das imagens que o leitor de EXIF sabe abrir. O conteúdo só ele o vê.
+const ENDINGS: [&str; 11] = [
+    ".jpg", ".jpeg", ".heic", ".heif", ".hif", ".avif", ".png", ".webp", ".tif", ".tiff", ".dng",
+];
+/// O que um objeto ocupa no pedido ao broker, sem contar com as chaves.
+const ENTRY: usize = 160;
+
+/// Se um ficheiro é uma imagem, pelo nome.
+#[must_use]
+pub fn is_image(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    ENDINGS.iter().any(|end| name.ends_with(end))
+}
+
+/// Uma imagem, com o que dela se percebeu.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ImageData {
+    /// `READ`, `PARTIAL`, `UNKNOWN` ou `UNREADABLE`.
+    pub state: String,
+    pub format: Option<String>,
+    pub tags: u32,
+    pub taken_raw: Option<String>,
+    pub taken_kind: Option<String>,
+    pub taken_offset: Option<String>,
+    pub taken_ms: Option<i64>,
+    pub gps_ms: Option<i64>,
+    pub place: Option<(f64, f64)>,
+    pub altitude: Option<f64>,
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub software: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImageRecord {
+    pub object_id: String,
+    pub path: String,
+    /// Como em [`AnalysisSource`].
+    pub original: Option<String>,
+    /// O lugar dela na análise, a partir de zero.
+    pub position: u32,
+    pub data: ImageData,
+}
+
+/// Quantas imagens leu uma análise, e quantas dizem cada coisa.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ImageCounts {
+    pub total: u64,
+    pub dated: u64,
+    pub placed: u64,
+    pub with_camera: u64,
+    /// Lidas, e sem nenhum campo de EXIF.
+    pub bare: u64,
+    /// Não se leram, ou só em parte.
+    pub damaged: u64,
+}
+
+/// As imagens seladas de uma importação que ainda ninguém leu, pelo nome que tinham no telefone.
+fn unread(select: &str) -> String {
+    let endings = ENDINGS.map(|end| format!("name GLOB '*{end}'"));
+    format!(
+        "WITH named AS (
+           SELECT e.id AS id, lower(COALESCE({ORIGINAL}, e.source_path)) AS name
+           FROM evidence_object AS e JOIN ingest_session AS s ON s.id = e.session_id
+           WHERE e.session_id = ?1 AND e.state = 'SEALED' AND s.voided_at IS NULL)
+         SELECT {select} FROM named
+         WHERE ({})
+           AND NOT EXISTS (SELECT 1 FROM image AS i
+                           WHERE i.object_id = named.id AND i.state <> 'UNREADABLE')",
+        endings.join(" OR ")
+    )
+}
+
+impl CaseDb {
+    /// Quantas imagens de uma importação falta ler.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn unread_images(&self, session_id: &str) -> Result<u64, StorageError> {
+        let query = unread("COUNT(*)");
+        Ok(self
+            .connection
+            .query_row(&query, [session_id], |row| row.get(0))?)
+    }
+
+    /// As próximas imagens por ler de uma importação, as que couberem em `most` bytes de um pedido ao
+    /// broker. `None` se não falta nenhuma.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn image_source(
+        &self,
+        session_id: &str,
+        most: usize,
+    ) -> Result<Option<AnalysisSource>, StorageError> {
+        // As que já falharam ficam para o fim: podiam ocupar o pedido todo, e as outras nunca se liam.
+        let query = format!(
+            "{} ORDER BY EXISTS (SELECT 1 FROM image AS i WHERE i.object_id = named.id), id",
+            unread("id")
+        );
+        let mut found = self.connection.prepare(&query)?;
+        let ids = found.query_map([session_id], |row| row.get::<_, String>(0))?;
+        let mut first: Option<AnalysisSource> = None;
+        let mut size = 0_usize;
+        let mut last_keys = None;
+        for id in ids {
+            let Some(source) = self.object(&id?)? else {
+                continue;
+            };
+            size += ENTRY;
+            if let Some(cipher) = &source.object.cipher {
+                size += cipher.file_key.len();
+                // Só se enviam quando mudam.
+                if last_keys.as_ref() != Some(&cipher.keys) {
+                    size += cipher.keys.len();
+                    last_keys = Some(cipher.keys.clone());
+                }
+            }
+            match &mut first {
+                None => first = Some(source),
+                Some(_) if size > most => break,
+                Some(first) => first.more.push(source.object),
+            }
+        }
+        Ok(first)
+    }
+
+    /// Um objeto selado, sem nada do que possa estar ao lado.
+    fn object(&self, object_id: &str) -> Result<Option<AnalysisSource>, StorageError> {
+        let found = self.connection.query_row(
+            "SELECT hash_value, size_bytes, source_path FROM evidence_object WHERE id = ?1",
+            [object_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        );
+        let Some((sha256, size_bytes, path)) = found.optional()? else {
+            return Ok(None);
+        };
+        let entry = self.backup_entry(object_id)?;
+        Ok(Some(AnalysisSource {
+            path,
+            object: SourceObject {
+                object_id: object_id.to_owned(),
+                sha256,
+                size_bytes,
+                cipher: entry.as_ref().and_then(|entry| entry.cipher.clone()),
+            },
+            more: Vec::new(),
+            wal: BesideRecord::None,
+            journal: BesideRecord::None,
+            original_recovered: entry.as_ref().is_some_and(|entry| entry.lost),
+            original: entry.map(|entry| entry.name()),
+            manifest: None,
+        }))
+    }
+
+    /// Escreve o que se percebeu de cada imagem, com o lugar dela na análise.
+    ///
+    /// # Errors
+    /// [`StorageError::Conflict`] se a análise já não estiver a correr, ou se não recebeu essa imagem; ou
+    /// se a escrita falhar.
+    pub fn add_images(
+        &mut self,
+        id: &str,
+        images: &[(u32, ImageData)],
+    ) -> Result<(), StorageError> {
+        let transaction = self.connection.transaction()?;
+        {
+            let mut insert = transaction.prepare(
+                "INSERT INTO image (job_number, object_id, state, format, tags, taken_raw, taken_kind,
+                   taken_offset, taken_ms, gps_ms, latitude, longitude, altitude, make, model, software, position)
+                 SELECT i.job_number, i.object_id, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                        ?15, ?16, i.position
+                 FROM processing_job AS j JOIN job_input AS i ON i.job_number = j.number
+                 WHERE j.id = ?1 AND j.status = 'RUNNING' AND i.role = 'IMAGE' AND i.position = ?2",
+            )?;
+            for (position, image) in images {
+                super::imports::one(insert.execute(params![
+                    id,
+                    position,
+                    image.state,
+                    image.format,
+                    image.tags,
+                    image.taken_raw,
+                    image.taken_kind,
+                    image.taken_offset,
+                    image.taken_ms,
+                    image.gps_ms,
+                    image.place.map(|(latitude, _)| latitude),
+                    image.place.map(|(_, longitude)| longitude),
+                    image.altitude,
+                    image.make,
+                    image.model,
+                    image.software,
+                ])?)?;
+            }
+        }
+        Ok(transaction.commit()?)
+    }
+
+    /// Quantas imagens leu uma análise. Zero se não era uma análise de imagens.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn image_counts(&self, id: &str) -> Result<ImageCounts, StorageError> {
+        Ok(self.connection.query_row(
+            &format!(
+                "SELECT COUNT(*), COUNT(taken_raw), COUNT(latitude), COUNT(COALESCE(make, model)),
+                        COUNT(*) FILTER (WHERE state = 'READ' AND tags = 0),
+                        COUNT(*) FILTER (WHERE state <> 'READ')
+                 FROM image WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1)"
+            ),
+            [id],
+            |row| {
+                Ok(ImageCounts {
+                    total: row.get(0)?,
+                    dated: row.get(1)?,
+                    placed: row.get(2)?,
+                    with_camera: row.get(3)?,
+                    bare: row.get(4)?,
+                    damaged: row.get(5)?,
+                })
+            },
+        )?)
+    }
+
+    /// Uma página das imagens de uma análise: primeiro as que dizem onde ou quando, pelo caminho.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn images(
+        &self,
+        id: &str,
+        skip: u32,
+        limit: u32,
+    ) -> Result<Vec<ImageRecord>, StorageError> {
+        let mut found = self.connection.prepare(&format!(
+            "SELECT e.id, e.source_path, {ORIGINAL} AS original, i.state, format, tags, taken_raw, taken_kind,
+                    taken_offset, taken_ms, gps_ms, latitude, longitude, altitude, make, model, software,
+                    i.position
+             FROM image AS i JOIN evidence_object AS e ON e.id = i.object_id
+             WHERE i.job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1)
+             ORDER BY latitude IS NULL, taken_raw IS NULL, tags = 0,
+                      COALESCE(original, e.source_path), i.id
+             LIMIT ?3 OFFSET ?2"
+        ))?;
+        let found = found.query_map(params![id, skip, limit], |row| {
+            let latitude: Option<f64> = row.get(11)?;
+            Ok(ImageRecord {
+                object_id: row.get(0)?,
+                path: row.get(1)?,
+                original: row.get(2)?,
+                position: row.get(17)?,
+                data: ImageData {
+                    state: row.get(3)?,
+                    format: row.get(4)?,
+                    tags: row.get(5)?,
+                    taken_raw: row.get(6)?,
+                    taken_kind: row.get(7)?,
+                    taken_offset: row.get(8)?,
+                    taken_ms: row.get(9)?,
+                    gps_ms: row.get(10)?,
+                    place: latitude.zip(row.get(12)?),
+                    altitude: row.get(13)?,
+                    make: row.get(14)?,
+                    model: row.get(15)?,
+                    software: row.get(16)?,
+                },
+            })
+        })?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::super::MIGRATIONS;
+
+    /// As análises já feitas guardam as suas fontes quando a tabela muda, e as regras dela voltam.
+    #[test]
+    fn earlier_analyses_keep_their_sources() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+        let (before, after) = MIGRATIONS.split_at(11);
+        for migration in before {
+            db.execute_batch(migration).unwrap();
+        }
+        db.execute_batch(
+            "DROP TRIGGER job_input_once;
+             INSERT INTO job_input (job_number, role, object_id)
+               VALUES (1, 'DATABASE', 'a'), (1, 'WAL', 'b'), (2, 'DATABASE', 'a');",
+        )
+        .unwrap();
+        for migration in after {
+            db.execute_batch(migration).unwrap();
+        }
+        let mut found = db
+            .prepare("SELECT job_number || role || position || object_id FROM job_input ORDER BY 1")
+            .unwrap();
+        let found = found.query_map([], |row| row.get(0)).unwrap();
+        let found: Vec<String> = found.map(Result::unwrap).collect();
+        assert_eq!(found, ["1DATABASE0a", "1WAL0b", "2DATABASE0a"]);
+        for change in [
+            "UPDATE job_input SET object_id = 'c'",
+            "DELETE FROM job_input",
+            "INSERT INTO job_input VALUES (3, 'DATABASE', 0, 'a')",
+        ] {
+            let refused = db.execute_batch(change).unwrap_err();
+            assert!(refused.to_string().contains("does not change"), "{change}");
+        }
+    }
+}

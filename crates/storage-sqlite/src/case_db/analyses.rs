@@ -14,6 +14,8 @@ use crate::connection::StorageError;
 pub struct AnalysisSource {
     pub path: String,
     pub object: SourceObject,
+    /// As outras imagens, se isto é uma e se leem muitas de uma vez.
+    pub more: Vec<SourceObject>,
     pub wal: BesideRecord,
     pub journal: BesideRecord,
     /// O domínio e o caminho que tinha no telefone, se é de um backup já aberto.
@@ -82,6 +84,8 @@ pub struct NewAnalysis<'a> {
     pub parser_name: &'a str,
     pub parser_version: &'a str,
     pub module_hash: &'a str,
+    /// O que se lê são imagens.
+    pub images: bool,
     pub source: &'a AnalysisSource,
 }
 
@@ -142,6 +146,8 @@ pub struct AnalysisRecord {
     pub path: String,
     /// Como em [`AnalysisSource`].
     pub original: Option<String>,
+    /// Quantas imagens recebeu. Zero se não era de imagens.
+    pub images: u32,
     /// `RUNNING`, `COMPLETED` ou `INCOMPLETE`.
     pub status: String,
     pub stop_reason: Option<String>,
@@ -208,9 +214,10 @@ pub(super) const STILL_LIVE: &str = "(
        ON now.job_number = own.job_number AND now.name = own.name AND now.previous = 0
      WHERE own.job_number = r.job_number AND own.position = r.table_position)";
 
-/// O que vem de uma importação anulada não se abre.
+/// Uma análise e o seu primeiro ficheiro; se são imagens, são todas da mesma importação. O que vem de uma
+/// importação anulada não se abre.
 pub(super) const VISIBLE: &str = "FROM processing_job AS j
-     JOIN job_input AS i ON i.job_number = j.number AND i.role = 'DATABASE'
+     JOIN job_input AS i ON i.job_number = j.number AND i.role IN ('DATABASE', 'IMAGE') AND i.position = 0
      JOIN evidence_object AS e ON e.id = i.object_id
      JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL";
 
@@ -260,6 +267,7 @@ impl CaseDb {
             return Ok(Some(AnalysisSource {
                 path,
                 object,
+                more: Vec::new(),
                 wal: self.beside_in_backup(&entry, "-wal")?.unwrap_or(not_found),
                 journal: journal.unwrap_or(BesideRecord::None),
                 original_recovered: entry.lost,
@@ -305,6 +313,7 @@ impl CaseDb {
         Ok(Some(AnalysisSource {
             path,
             object,
+            more: Vec::new(),
             wal,
             journal,
             original: None,
@@ -400,7 +409,9 @@ impl CaseDb {
                         WHERE beside.job_number = j.number AND beside.role = 'JOURNAL')
                       THEN 'INCLUDED' ELSE 'NONE' END, versions_searched,
                     started_by_name, j.started_at,
-                    j.finished_at, {ORIGINAL}
+                    j.finished_at, {ORIGINAL},
+                    (SELECT COUNT(*) FROM job_input AS image
+                     WHERE image.job_number = j.number AND image.role = 'IMAGE')
              {VISIBLE} WHERE ?1 IS NULL OR j.id = ?1 ORDER BY j.number DESC"
         ))?;
         let found = found.query_map([only], |row| {
@@ -420,6 +431,7 @@ impl CaseDb {
                 started_at: row.get(12)?,
                 finished_at: row.get(13)?,
                 original: row.get(14)?,
+                images: row.get(15)?,
             })
         })?;
         Ok(found.collect::<Result<_, _>>()?)
@@ -552,21 +564,25 @@ fn start(
         ],
     )?)?;
     let number = transaction.last_insert_rowid();
-    let input = |role, object: &SourceObject| {
-        transaction
-            .execute(
-                "INSERT INTO job_input (job_number, role, object_id) VALUES (?1, ?2, ?3)",
-                params![number, role, object.object_id],
-            )
+    let mut insert = transaction.prepare(
+        "INSERT INTO job_input (job_number, role, position, object_id) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    let mut input = |role, position: usize, object: &SourceObject| {
+        insert
+            .execute(params![number, role, position, object.object_id])
             .map(|_| ())
     };
-    input("DATABASE", &analysis.source.object)?;
+    let role = if analysis.images { "IMAGE" } else { "DATABASE" };
+    let all = std::iter::once(&analysis.source.object).chain(&analysis.source.more);
+    for (position, object) in all.enumerate() {
+        input(role, position, object)?;
+    }
     for (role, beside) in [
         ("WAL", &analysis.source.wal),
         ("JOURNAL", &analysis.source.journal),
     ] {
         if let Some(object) = beside.sealed() {
-            input(role, object)?;
+            input(role, 0, object)?;
         }
     }
     Ok(())
@@ -656,6 +672,7 @@ pub(super) mod tests {
             parser_name: "sqlite",
             parser_version: "0.1.0",
             module_hash: HASH,
+            images: false,
             source: &source,
         };
         db.change_analysis(&AnalysisChange::Started(analysis), &event(at))
@@ -912,7 +929,9 @@ pub(super) mod tests {
             "INSERT OR REPLACE INTO processing_job SELECT * FROM processing_job",
             "UPDATE job_input SET role = 'WAL'",
             "DELETE FROM job_input",
-            "INSERT INTO job_input SELECT job_number, 'WAL', object_id FROM job_input",
+            "INSERT INTO job_input SELECT job_number, 'WAL', 0, object_id FROM job_input",
+            "INSERT INTO image (job_number, object_id, position, state, tags)
+               SELECT number, 'o1', 0, 'READ', 0 FROM processing_job",
             "INSERT OR REPLACE INTO parsed_table SELECT * FROM parsed_table",
             "INSERT INTO parsed_table VALUES (1, 9, 'x', 0, NULL)",
             "INSERT OR REPLACE INTO parsed_row (id, job_number, table_position, origin, page,

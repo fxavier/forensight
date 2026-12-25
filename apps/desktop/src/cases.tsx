@@ -773,6 +773,14 @@ export function CasesPanel({
                       }
                     : null
                 }
+                onReadImages={(sessionId) => {
+                  const caseId = opened.view.id;
+                  void execute(async () => {
+                    const failure = await run("read_images", { caseId, sessionId });
+                    if (failure === null) await reopen(caseId);
+                    return failure;
+                  });
+                }}
                 onOpenBackup={async (objectId, password, keyObjectId) => {
                   const caseId = opened.view.id;
                   const input = { caseId, objectId, password, keyObjectId };

@@ -10,6 +10,8 @@ import type {
   BackupFileView,
   CellView,
   ComparisonView,
+  ImageCountsView,
+  ImageView,
   JobView,
   MediaView,
   ParsedView,
@@ -575,6 +577,93 @@ function Compare(props: {
   );
 }
 
+/** O que as imagens dizem de si próprias. */
+function Images(props: { caseId: string; jobId: string; counts: ImageCountsView; run: Run }) {
+  const { caseId, jobId, counts, run } = props;
+  const [images, setImages] = useState<ImageView[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const left = counts.total - images.length;
+
+  const more = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(
+      await run("list_images", { caseId, jobId, skip: images.length }, (page) => {
+        setImages([...images, ...page]);
+      }),
+    );
+    setBusy(false);
+  };
+
+  return (
+    <>
+      <h6>{text.images}</h6>
+      <p>{text.imageCounts(counts)}</p>
+      <p>{text.imagesHint}</p>
+      {error !== null && <p role="alert">{error}</p>}
+      {images.length > 0 && (
+        <div className="scroll" tabIndex={0} role="group" aria-label={text.images}>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">{text.image}</th>
+                <th scope="col">{text.taken}</th>
+                <th scope="col">{text.imagePlace}</th>
+                <th scope="col">{text.camera}</th>
+                <th scope="col">{messages.evidence.result}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {images.map((image) => (
+                <tr key={image.number}>
+                  <th scope="row" className="free">
+                    {image.original ?? image.path}
+                    <br />
+                    <small>{text.imageNumber(image.number, image.format)}</small>
+                  </th>
+                  <td className="free">
+                    {image.takenMs !== null && (
+                      <p>
+                        {text.timeOf(image.takenMs)}
+                        <br />
+                        <small>{text.utc(image.takenMs)}</small>
+                      </p>
+                    )}
+                    <p>{text.takenRaw(image)}</p>
+                    {text.takenKind(image) !== null && <p>{text.takenKind(image)}</p>}
+                    {image.gpsMs !== null && (
+                      <p>
+                        {text.gpsTime(image.gpsMs)}
+                        <br />
+                        <small>{text.utc(image.gpsMs)}</small>
+                      </p>
+                    )}
+                  </td>
+                  <td>
+                    <p>{image.place === null ? text.noPlace : text.placeOf(image.place)}</p>
+                    {image.altitude !== null && <p>{text.altitude(image.altitude)}</p>}
+                  </td>
+                  <td className="free">
+                    <p>{text.cameraOf(image)}</p>
+                    {image.software !== null && <p>{text.software(image.software)}</p>}
+                  </td>
+                  <td>{text.imageState(image)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {left > 0 && (
+        <button type="button" onClick={() => void more()}>
+          {images.length === 0 ? text.showImages : text.more(left)}
+        </button>
+      )}
+    </>
+  );
+}
+
 /** O que uma análise encontrou. */
 function Results(props: {
   caseId: string;
@@ -634,6 +723,15 @@ function Results(props: {
             run={props.run}
           />
         )
+      )}
+      {view.images && (
+        <Images
+          key={view.job.id}
+          caseId={props.caseId}
+          jobId={view.job.id}
+          counts={view.images}
+          run={props.run}
+        />
       )}
       <h6>{text.allTables}</h6>
       {view.tables.length === 0 ? (

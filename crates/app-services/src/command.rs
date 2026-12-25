@@ -49,6 +49,7 @@ pub enum Command {
     VerifyEvidence(VerifyEvidenceInput),
     CancelVerification(CaseInput),
     StartProcessing(StartProcessingInput),
+    ReadImages(ReadImagesInput),
     CancelJob(CaseInput),
     ListJobs(CaseInput),
     GetJob(JobInput),
@@ -56,6 +57,7 @@ pub enum Command {
     ListArtifacts(ArtifactsInput),
     CompareArtifacts(CompareInput),
     ListBackupFiles(BackupFilesInput),
+    ListImages(ImagesInput),
     CreateCheckpoint(CaseInput),
     AnchorCheckpoint(AnchorCheckpointInput),
     /// A pasta vem do diálogo nativo, aberto pelo host, e nunca da interface.
@@ -420,6 +422,7 @@ impl Command {
             )
             | Self::CancelExport(_)
             | Self::StartProcessing(_)
+            | Self::ReadImages(_)
             | Self::CancelJob(_) => only(&[Role::Examiner, Role::LabManager])?,
             // A pertença ao caso é verificada a seguir, pela cópia da chave.
             Self::GetCase(_)
@@ -434,6 +437,7 @@ impl Command {
             | Self::ListArtifacts(_)
             | Self::CompareArtifacts(_)
             | Self::ListBackupFiles(_)
+            | Self::ListImages(_)
             | Self::VerifyCustody(..)
             | Self::RestoreCaseMember(_) => only(&[
                 Role::Operator,
@@ -475,11 +479,12 @@ pub enum Reply {
     Evidence(Vec<ImportView>),
     ImportItems(Vec<ImportItemView>),
     Jobs(Vec<JobView>),
-    Job(ParsedView),
+    Job(Box<ParsedView>),
     JobRows(Vec<RowView>),
     Artifacts(Vec<ArtifactView>),
     Comparison(ComparisonView),
     BackupFiles(BackupFilesView),
+    Images(Vec<ImageView>),
     SavedCheckpoint(SavedCheckpoint),
     CustodyComparison(CustodyComparison),
     ExportPreview(ExportPreview),
@@ -1071,6 +1076,9 @@ pub struct ImportView {
     /// As bases em cópias cifradas do WhatsApp, e os ficheiros que podem ser a chave delas.
     pub copies: Vec<BackupSource>,
     pub key_files: Vec<BackupSource>,
+    /// Imagens de que falta ler a data, o local e a câmara, com `ReadImages`.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unread_images: u64,
     /// Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
     /// aconteceu.
     pub voided: Option<VoidView>,
@@ -1180,6 +1188,25 @@ pub struct StartProcessingInput {
     pub key_object_id: Option<String>,
 }
 
+/// Ler a data, o local e a câmara das imagens de uma importação que ainda não se leram.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ReadImagesInput {
+    pub case_id: String,
+    pub session_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ImagesInput {
+    pub case_id: String,
+    pub job_id: String,
+    /// Quantas já se têm.
+    pub skip: u32,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1266,6 +1293,8 @@ pub struct JobView {
     pub path: String,
     /// O nome que tinha no telefone, se é de um backup de iPhone já aberto.
     pub original: Option<String>,
+    /// Quantas imagens recebeu, e `path` é a primeira. Zero se não era de imagens.
+    pub images: u32,
     pub status: JobStatus,
     /// Porque ficou incompleta.
     pub stop_reason: Option<String>,
@@ -1320,6 +1349,72 @@ pub struct ParsedView {
     pub artifact_notes: Vec<ArtifactNoteView>,
     /// Só na análise do `Manifest.db` de um backup de iPhone que se abriu.
     pub backup: Option<BackupView>,
+    /// Só numa análise de imagens.
+    pub images: Option<ImageCountsView>,
+}
+
+/// Quantas imagens uma análise leu, e quantas dizem cada coisa.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ImageCountsView {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub total: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub dated: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub placed: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub with_camera: u64,
+    /// Lidas, e sem nenhum campo de EXIF.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub bare: u64,
+    /// Não se leram, ou só em parte.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub damaged: u64,
+}
+
+/// O que uma imagem diz de si própria. `null` é sempre «não o diz, ou não se percebe».
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ImageView {
+    pub object_id: String,
+    pub path: String,
+    /// O nome que tinha no telefone, se é de um backup de iPhone já aberto.
+    pub original: Option<String>,
+    /// O número dela nas tabelas da análise.
+    pub number: u32,
+    /// `READ`, `PARTIAL`, `UNKNOWN` ou `UNREADABLE`.
+    pub state: String,
+    pub format: Option<String>,
+    /// Quantos campos tem o EXIF.
+    pub tags: u32,
+    /// A hora do relógio da câmara, como está na imagem.
+    pub taken_raw: Option<String>,
+    /// De que campo veio: `ORIGINAL`, `DIGITIZED` ou `MODIFIED`.
+    pub taken_kind: Option<String>,
+    /// Sem o fuso não se sabe a hora em UTC, que são milissegundos desde 1970.
+    pub taken_offset: Option<String>,
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub taken_ms: Option<i64>,
+    /// A hora dos satélites, em UTC.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub gps_ms: Option<i64>,
+    pub place: Option<PlaceView>,
+    /// Metros.
+    pub altitude: Option<String>,
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub software: Option<String>,
+}
+
+/// Graus, com o sul e o oeste negativos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PlaceView {
+    pub latitude: String,
+    pub longitude: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

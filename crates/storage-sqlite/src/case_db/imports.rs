@@ -123,6 +123,8 @@ pub struct ImportRecord {
     /// As bases em cópias cifradas do WhatsApp, e os ficheiros com nome de chave.
     pub copies: Vec<(String, String)>,
     pub key_files: Vec<(String, String)>,
+    /// Imagens de que falta ler a data, o local e a câmara.
+    pub unread_images: u64,
     pub voided: Option<VoidRecord>,
 }
 
@@ -502,6 +504,7 @@ impl CaseDb {
                     backups: Vec::new(),
                     copies: Vec::new(),
                     key_files: Vec::new(),
+                    unread_images: 0,
                     voided: match row.get(10)? {
                         Some(voided_by) => Some(VoidRecord {
                             voided_by,
@@ -520,6 +523,7 @@ impl CaseDb {
             if record.voided.is_none() && items > 0 {
                 record.backups = self.backup_sources(&record.session_id)?;
                 (record.copies, record.key_files) = self.copy_sources(&record.session_id)?;
+                record.unread_images = self.unread_images(&record.session_id)?;
             }
         }
         Ok(records)

@@ -20,6 +20,7 @@ mod analyses;
 mod artifacts;
 mod backups;
 mod checkpoints;
+mod images;
 mod imports;
 mod verifications;
 
@@ -33,6 +34,7 @@ pub use artifacts::{
 };
 pub use backups::{BackupFileRecord, BackupRecord, NewBackupFile, ObjectCipher};
 pub use checkpoints::{AnchorRecord, CheckpointRecord, NewCheckpoint};
+pub use images::{ImageCounts, ImageData, ImageRecord, is_image};
 pub use imports::{
     EvidenceRecord, FullItemRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord,
     NewEvidence, NewImport, ObjectDetails, ObjectRecord, UnsettledImport,
@@ -53,6 +55,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/case/009.sql"),
     include_str!("../migrations/case/010.sql"),
     include_str!("../migrations/case/011.sql"),
+    include_str!("../migrations/case/012.sql"),
 ];
 
 /// Pasta com uma pasta por caso.

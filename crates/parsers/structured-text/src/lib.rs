@@ -1,4 +1,4 @@
-//! Leitor de property lists da Apple, binárias e em XML. JSON e XML virão com a DF-011.7.
+//! Leitor de property lists da Apple, binárias e em XML, de JSON e de XML.
 //!
 //! Lê bytes hostis: nada aqui confia num tamanho, numa referência ou numa profundidade.
 
@@ -12,6 +12,8 @@
 
 mod analyze;
 pub mod binary;
+mod json;
+mod markup;
 mod xml;
 
-pub use analyze::{BOOLEAN, COLUMNS, TABLE, analyze};
+pub use analyze::{BOOLEAN, COLUMNS, Format, analyze};

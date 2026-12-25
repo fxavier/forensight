@@ -1,14 +1,18 @@
-//! O módulo WebAssembly: a property list na fonte 0.
+//! O módulo WebAssembly. O lugar da única fonte diz o que ela é: uma property list, JSON ou XML.
 
 #![forbid(unsafe_code)]
 
 use parser_api::Source;
 use parser_sqlite::wire::Encoder;
+use parser_structured_text::Format;
 
 fn main() {
-    let Some(source) = Source::open(0) else {
-        return;
-    };
-    let mut output = Encoder::new(parser_api::emit);
-    parser_structured_text::analyze(&source, &mut output);
+    let formats = [Format::Plist, Format::Json, Format::Xml];
+    for (place, format) in (0..).zip(formats) {
+        if let Some(source) = Source::open(place) {
+            let mut output = Encoder::new(parser_api::emit);
+            parser_structured_text::analyze(&source, format, &mut output);
+            return;
+        }
+    }
 }

@@ -3008,6 +3008,10 @@ version = "0.1.0"
 [[package]]
 name = "parser-exif"
 version = "0.1.0"
+dependencies = [
+ "parser-api",
+ "parser-sqlite",
+]
 
 [[package]]
 name = "parser-sqlite"
@@ -3025,6 +3029,8 @@ dependencies = [
  "parser-api",
  "parser-sqlite",
  "plist",
+ "quick-xml",
+ "serde_json",
 ]
 
 [[package]]
