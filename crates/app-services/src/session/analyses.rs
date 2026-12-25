@@ -9,9 +9,9 @@ use parser_sqlite::{
     wire::{self, Decoder, Event as Parsed, Layout, Owned},
 };
 use protocol::{
-    BackupCipher, CancelIngestRequest, INGEST_CANCEL, Id, OpenBackupRequest, PARSE_START,
-    ParseFinished, ParseOutput, ParseSource, ParseStop, Parser, Payload, Sha256Hex,
-    StartParseRequest, StartParseResponse,
+    BackupCipher, CancelIngestRequest, INGEST_CANCEL, Id, OpenBackupRequest, OpenCopyRequest,
+    OpenedCopy, PARSE_START, ParseFinished, ParseOutput, ParseSource, ParseStop, Parser, Payload,
+    Sha256Hex, StartParseRequest, StartParseResponse,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -65,6 +65,8 @@ pub(super) struct Analysis {
     pub(super) cancelled_by: Option<String>,
     /// Só na análise do `Manifest.db` de um backup de iPhone.
     backup: Option<Opening>,
+    /// A base que estava numa cópia do WhatsApp.
+    copy: Option<OpenedCopy>,
 }
 
 impl Analysis {
@@ -80,6 +82,7 @@ impl Analysis {
             finished: false,
             cancelled_by: None,
             backup,
+            copy: None,
         }
     }
 
@@ -181,9 +184,28 @@ impl Core {
         } else {
             Parser::Sqlite
         };
-        if input.password.is_some() && source.manifest.is_none() {
+        let is_copy = is_copy(name);
+        let keyless = source.manifest.is_none() && !is_copy;
+        if input.password.is_some() && keyless || input.key_object_id.is_some() && !is_copy {
             return Err(CommandErrorCode::NotABackup.into());
         }
+        // Quem deu a chave escolheu-a: aqui nunca se procura uma que sirva.
+        let key_file = input.key_object_id.as_ref();
+        let key_file = key_file
+            .map(|id| case.file.analysis_source(id).map_err(change_error))
+            .transpose()?;
+        let key_file = key_file
+            .map(|found| found.ok_or(CommandErrorCode::NothingToAnalyse))
+            .transpose()?
+            .map(|found| found.object);
+        let copy = if is_copy {
+            Some(OpenCopyRequest {
+                key: input.password.clone(),
+                key_file: key_file.as_ref().map(parse_source).transpose()?,
+            })
+        } else {
+            None
+        };
         let manifest = source.manifest.as_ref();
         let opening = manifest.map(|manifest| Opening {
             database_id: input.object_id.clone(),
@@ -218,6 +240,7 @@ impl Core {
             parser,
             sources,
             backup: backup.transpose()?,
+            copy,
         };
         let started: Result<StartParseResponse, _> = ask(&*self.broker, PARSE_START, &request);
         if matches!(started, Err(RequestError::TimedOut)) {
@@ -243,6 +266,10 @@ impl Core {
             "backup": manifest.map(|manifest| json!({
                 "manifest": object(manifest),
                 "passwordGiven": input.password.is_some(),
+            })),
+            "copy": is_copy.then(|| json!({
+                "keyGiven": input.password.is_some(),
+                "keyFile": key_file.as_ref().map(object),
             })),
             "parser": parser.as_str(),
             "parserVersion": parser_version,
@@ -314,6 +341,7 @@ impl Core {
             let stop = finished.stop.map(ParseStop::as_str);
             analysis.stop = analysis.stop.or(stop);
             analysis.finished = true;
+            analysis.copy.clone_from(&finished.copy);
             if let Some(backup) = &mut analysis.backup {
                 backup.opened.clone_from(&finished.backup);
             }
@@ -417,6 +445,11 @@ impl Core {
         };
         if let Value::Object(detail) = &mut detail {
             detail.insert("jobId".to_owned(), json!(id));
+            if let Job::Analysis(analysis) = &running.job
+                && let Some(copy) = &analysis.copy
+            {
+                detail.insert("copy".to_owned(), json!(copy));
+            }
         }
         let event = self.custody_event(running, None, action, detail)?;
         let change = AnalysisChange::Ended { id: &id, rest, end };
@@ -505,6 +538,12 @@ impl Core {
             })
             .collect()
     }
+}
+
+/// Se é uma cópia cifrada do WhatsApp, pelo nome.
+fn is_copy(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    path.ends_with(".crypt14") || path.ends_with(".crypt15")
 }
 
 /// O trabalho que está a correr agora.

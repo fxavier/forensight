@@ -7,12 +7,14 @@ use std::{
 
 use domain_processing::records::{self, Kind, Lookup, Table, Text, Value};
 use parser_sqlite::wire::{self, Layout, Owned};
-use storage_sqlite::{ArtifactNote, ArtifactRecord, CaseDb, NewArtifact, RawRow};
+use storage_sqlite::{
+    ArtifactMedia, ArtifactNote, ArtifactRecord, CaseDb, MediaFile, NewArtifact, RawRow,
+};
 
 use super::{Core, Work, analyses, cases::change_error, imports::count};
 use crate::command::{
     ArtifactCounts, ArtifactKind, ArtifactNoteView, ArtifactView, ArtifactsInput, CommandError,
-    CommandErrorCode,
+    CommandErrorCode, MediaState, MediaView,
 };
 
 /// Linhas de cada vez, a ler e a escrever.
@@ -65,6 +67,10 @@ pub(super) fn derive(
     let hasher = RandomState::new();
     let mut seen = HashSet::new();
     let mut copies = 0;
+    // Chamadas de grupo de que só se sabe de uma pessoa, ou de nenhuma.
+    let mut alone = 0;
+    // Mensagens e pessoas que estão na base, nas tabelas antigas e nas novas.
+    let mut versions = [[0_u64; 2]; 2];
     for lost in [false, true] {
         for source in &plan.sources {
             each_batch(file, id, source.table, lost, |file, rows| {
@@ -77,10 +83,20 @@ pub(super) fn derive(
                     else {
                         continue;
                     };
+                    if source.kind == Kind::Call
+                        && record.chat.is_some()
+                        && record.number.as_ref().is_none_or(|all| !all.contains(", "))
+                    {
+                        alone += 1;
+                    }
+                    if !lost && source.kind != Kind::Call {
+                        let kind = usize::from(source.kind == Kind::Member);
+                        versions[kind][usize::from(source.old)] += 1;
+                    }
                     let text_unreadable = record.text == Text::Unreadable;
                     // Se falta alguma coisa, duas que parecem iguais podem ser mesmo duas.
-                    if record.time_ms.is_some()
-                        && record.number.is_some()
+                    if (record.time_ms.is_some() || source.kind == Kind::Member)
+                        && (record.number.is_some() || record.chat.is_some())
                         && !text_unreadable
                         && !row.truncated
                     {
@@ -108,6 +124,20 @@ pub(super) fn derive(
                             Text::None | Text::Unreadable => None,
                         },
                         text_unreadable,
+                        chat: record.chat,
+                        chat_name: record.chat_name,
+                        name: record.name,
+                        video: record.video,
+                        media: record.media.map(|media| ArtifactMedia {
+                            kind: media.kind.to_owned(),
+                            path: media.path,
+                            name: media.name,
+                            caption: media.caption,
+                            mime: media.mime,
+                            size: media.size.filter(|size| i64::try_from(*size).is_ok()),
+                            sha256: media.sha256,
+                            recovered: media.recovered,
+                        }),
                     });
                 }
                 file.add_artifacts(id, &found, &[]).map_err(change_error)
@@ -148,6 +178,19 @@ pub(super) fn derive(
     }
     if lookup.is_full() || plan.helper_missing {
         note("NUMBERS_MISSING", "", 1);
+    }
+    if lookup.is_media_full() || plan.media_missing {
+        note("MEDIA_MISSING", "", 1);
+    }
+    if alone > 0 {
+        note("GROUP_CALL_PEOPLE", "", alone);
+    }
+    let shared = count(lookup.shared_calls());
+    if shared > 0 {
+        note("CALL_SETS", "", shared.into());
+    }
+    if versions.iter().any(|[new, old]| *new > 0 && *old > 0) {
+        note("TWO_VERSIONS", "", 1);
     }
     // A última coisa: sem isto, não se sabe se se procurou em tudo.
     note(READ, "", 1);
@@ -228,6 +271,8 @@ pub(super) fn summary(
             lost_messages: of(Kind::Message, true),
             calls: of(Kind::Call, false),
             lost_calls: of(Kind::Call, true),
+            members: of(Kind::Member, false),
+            lost_members: of(Kind::Member, true),
         },
         notes.collect(),
     ))
@@ -245,25 +290,69 @@ impl Core {
         let kind = match input.kind {
             ArtifactKind::Message => Kind::Message,
             ArtifactKind::Call => Kind::Call,
+            ArtifactKind::Member => Kind::Member,
         };
         let found = case
             .file
             .artifacts(&input.job_id, kind.as_str(), input.lost, input.skip, PAGE);
         let found = found.map_err(change_error)?;
         let read_all = analyses::read_all(&case.file, &input.job_id)?;
-        let views = found.into_iter().map(|record| view(record, read_all));
+        let media: Vec<_> = found
+            .iter()
+            .filter_map(|record| record.media.as_ref())
+            .collect();
+        let files = case.file.media_files(&input.job_id, &media);
+        let mut files = files.map_err(change_error)?.into_iter();
+        let views = found.into_iter().map(|mut record| {
+            let media = record.media.take().map(|media| {
+                let file = files.next().unwrap_or(MediaFile::Missing);
+                media_view(media, file)
+            });
+            view(record, media, read_all)
+        });
         Ok(views.collect())
     }
 }
 
-fn view(record: ArtifactRecord, read_all: bool) -> ArtifactView {
+/// O que cabe no ecrã, e se havia mais.
+fn shorten(text: String) -> (String, bool) {
+    match text.char_indices().nth(TEXT_SHOWN) {
+        Some((end, _)) => (text.get(..end).unwrap_or_default().to_owned(), true),
+        None => (text, false),
+    }
+}
+
+fn media_view(media: ArtifactMedia, file: MediaFile) -> MediaView {
+    let (state, object_id, file, confirmed) = match file {
+        MediaFile::Missing => (MediaState::Missing, None, None, None),
+        MediaFile::Ambiguous => (MediaState::Ambiguous, None, None, None),
+        MediaFile::Found {
+            object_id,
+            path,
+            confirmed,
+        } => (MediaState::Present, Some(object_id), Some(path), confirmed),
+    };
+    MediaView {
+        kind: media.kind,
+        path: media.path,
+        name: media.name,
+        caption: media.caption.map(|text| match shorten(text) {
+            (text, true) => text + "…",
+            (text, false) => text,
+        }),
+        mime: media.mime,
+        size: media.size,
+        recovered: media.recovered,
+        state,
+        object_id,
+        file,
+        confirmed,
+    }
+}
+
+fn view(record: ArtifactRecord, media: Option<MediaView>, read_all: bool) -> ArtifactView {
     let size = record.text.as_ref().map_or(0, |text| count(text.len()));
-    let shown = record
-        .text
-        .map(|text| match text.char_indices().nth(TEXT_SHOWN) {
-            Some((end, _)) => (text.get(..end).unwrap_or_default().to_owned(), true),
-            None => (text, false),
-        });
+    let shown = record.text.map(shorten);
     let cut = shown.as_ref().is_some_and(|(_, cut)| *cut);
     ArtifactView {
         id: record.id,
@@ -280,6 +369,11 @@ fn view(record: ArtifactRecord, read_all: bool) -> ArtifactView {
         text_unreadable: record.text_unreadable,
         cut,
         size,
+        chat: record.chat,
+        chat_name: record.chat_name,
+        name: record.name,
+        video: record.video,
+        media,
         table: record.table,
         origin: record.origin,
         row_number: record.row_number.map(|number| number.to_string()),

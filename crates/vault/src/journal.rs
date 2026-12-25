@@ -138,6 +138,7 @@ impl Vault {
     /// # Errors
     /// Se a pasta não puder ser lida.
     pub fn open_entries(&self, case_id: Id) -> Result<(Vec<(Entry, State)>, usize), VaultError> {
+        self.sweep(case_id);
         let folder = self.cases.join(String::from(case_id)).join("journal");
         let files = match fs::read_dir(folder) {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok((Vec::new(), 0)),
@@ -264,6 +265,29 @@ impl Vault {
         close(&journal_path(&self.case(case_id), object_id))?;
         (self.step)("COMMITTED");
         Ok(())
+    }
+
+    /// Um ficheiro sem nome, que desaparece quando se fecha, no disco dos casos: é o que tem espaço. Quem o
+    /// pede só lá escreve cifrado.
+    ///
+    /// # Errors
+    /// Se o disco falhar.
+    pub fn scratch(&self, case_id: Id) -> Result<File, VaultError> {
+        let folder = self.case(case_id).join("staging");
+        create_dir_all(&folder)?;
+        Ok(tempfile::tempfile_in(folder)?)
+    }
+
+    /// Apaga o que [`Vault::scratch`] deixou se a energia faltou. Os que estão em uso não se apagam: em Unix
+    /// já não têm nome, e o Windows recusa. O que não sair agora fica para a próxima vez.
+    fn sweep(&self, case_id: Id) {
+        let folder = self.case(case_id).join("staging");
+        for file in fs::read_dir(folder).into_iter().flatten().flatten() {
+            // O nome que o `tempfile` dá. O de um objeto nunca tem um ponto.
+            if file.file_name().to_string_lossy().starts_with(".tmp") {
+                let _ = fs::remove_file(file.path());
+            }
+        }
     }
 
     /// Bytes que um objeto ocupa, onde quer que esteja. Zero se não existir.
@@ -593,6 +617,16 @@ mod tests {
             }
         }
         assert_eq!(files, 2);
+    }
+
+    #[test]
+    fn a_forgotten_temporary_file_is_removed_and_an_object_is_not() {
+        let case = fixture();
+        drop(case.staged());
+        let forgotten = case.paths.staging.with_file_name(".tmpAbC123");
+        fs::write(&forgotten, b"x").unwrap();
+        case.vault.open_entries(case.entry.case_id).unwrap();
+        assert!(!forgotten.exists() && case.paths.staging.exists());
     }
 
     #[test]

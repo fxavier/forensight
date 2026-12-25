@@ -19,8 +19,15 @@ pub(super) fn verify(case_id: &str, object_id: Option<Id>) -> Command {
 impl App {
     /// Um caso com três objetos selados e a importação acabada.
     pub(super) fn with_evidence() -> (Self, String, Vec<Id>) {
+        Self::with_sealed(|app, id| app.import_folder(id, 3))
+    }
+
+    /// Um caso em que se selou tudo o que `import` pediu, pela ordem do plano.
+    pub(super) fn with_sealed(
+        import: impl FnOnce(&Self, &str) -> ImportPlan,
+    ) -> (Self, String, Vec<Id>) {
         let (app, id) = Self::with_case();
-        let plan = app.import_folder(&id, 3);
+        let plan = import(&app, &id);
         let seal = |item: &protocol::PlanItem| {
             let object_id = Id::random();
             let ready = ObjectReady {

@@ -2,7 +2,6 @@ import {
   type ReactNode,
   useCallback,
   useEffect,
-  useId,
   useState,
 } from "react";
 
@@ -10,7 +9,7 @@ import { EvidenceList, ImportSourceForm, VerificationPanel } from "./evidence";
 import { AnalysisPanel } from "./analysis";
 import { CheckpointPanel } from "./checkpoints";
 import { ExportPanel } from "./export";
-import { CredentialsForm, TextField, focus } from "./form";
+import { ChoiceField, CredentialsForm, TextField, focus } from "./form";
 import type {
   Activity,
   CaseSummary,
@@ -45,31 +44,6 @@ function candidatesFor(session: SessionStatus, users: UserSummary[]) {
       user.key.code !== session.key?.code &&
       user.role !== "ADMIN" &&
       (session.role === "LAB_MANAGER" || user.role === "LAB_MANAGER"),
-  );
-}
-
-/** Uma escolha, sem nada já escolhido: um descuido daria o caso à pessoa errada. */
-function ChoiceField(props: {
-  name: string;
-  label: string;
-  choose: string;
-  hint: string;
-  options: { id: string; label: string }[];
-}) {
-  const id = useId();
-  return (
-    <div className="field">
-      <label htmlFor={id}>{props.label}</label>
-      <select id={id} name={props.name} aria-describedby={`${id}-hint`}>
-        <option value="">{props.choose}</option>
-        {props.options.map((option) => (
-          <option key={option.id} value={option.id}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-      <small id={`${id}-hint`}>{props.hint}</small>
-    </div>
   );
 }
 
@@ -621,7 +595,7 @@ export function CasesPanel({
     setBusy(true);
     const failure =
       command === "start_processing"
-        ? await run(command, { caseId, objectId, password: null })
+        ? await run(command, { caseId, objectId, password: null, keyObjectId: null })
         : await run(command, { caseId, objectId });
     if (failure === null) await reopen(caseId);
     else setError(failure);
@@ -799,9 +773,9 @@ export function CasesPanel({
                       }
                     : null
                 }
-                onOpenBackup={async (objectId, password) => {
+                onOpenBackup={async (objectId, password, keyObjectId) => {
                   const caseId = opened.view.id;
-                  const input = { caseId, objectId, password };
+                  const input = { caseId, objectId, password, keyObjectId };
                   const failure = await run("start_processing", input);
                   if (failure === null) await reopen(caseId);
                   return failure;

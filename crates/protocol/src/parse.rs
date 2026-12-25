@@ -58,6 +58,18 @@ pub struct StartParseRequest {
     pub sources: Vec<Option<ParseSource>>,
     /// Só para o `Manifest.db` de um backup de iPhone, que é então a primeira fonte.
     pub backup: Option<OpenBackupRequest>,
+    /// Só para uma cópia cifrada do WhatsApp, que é então a primeira fonte.
+    pub copy: Option<OpenCopyRequest>,
+}
+
+/// Abrir uma cópia `crypt14` ou `crypt15` antes de ler a base que tem dentro. A chave não se guarda.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenCopyRequest {
+    /// Os 64 algarismos que a pessoa escreveu.
+    pub key: Option<Secret>,
+    /// Um ficheiro de chave selado no mesmo caso. Conta antes da outra.
+    pub key_file: Option<ParseSource>,
 }
 
 /// Abrir um backup de iPhone antes de ler a lista dos seus ficheiros.
@@ -117,6 +129,16 @@ pub struct ParseFinished {
     /// Só se se pediu para abrir um backup, e ele se abriu. Se o `Manifest.plist` não se percebeu, o
     /// `Manifest.db` lê-se à mesma, como uma base qualquer.
     pub backup: Option<OpenedBackup>,
+    /// Só se se pediu para abrir uma cópia, e ela se abriu.
+    pub copy: Option<OpenedCopy>,
+}
+
+/// A base que estava dentro de uma cópia: outra ferramenta com a mesma chave tem de chegar à mesma.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedCopy {
+    pub sha256: Sha256Hex,
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -153,6 +175,14 @@ pub enum ParseStop {
     PasswordWrong,
     /// Não há chave para este ficheiro do backup.
     KeyMissing,
+    /// É uma cópia cifrada do WhatsApp, e não se deu a chave.
+    CopyKeyNeeded,
+    /// A chave não abre a cópia, ou a cópia está estragada: não se distinguem.
+    CopyKeyWrong,
+    /// Não é uma cópia que se saiba ler.
+    NotACopy,
+    /// O disco não deixou guardar o que era preciso para a ler.
+    NotStored,
 }
 
 impl ParseStop {
@@ -174,6 +204,10 @@ impl ParseStop {
             Self::PasswordNeeded => "PASSWORD_NEEDED",
             Self::PasswordWrong => "PASSWORD_WRONG",
             Self::KeyMissing => "KEY_MISSING",
+            Self::CopyKeyNeeded => "COPY_KEY_NEEDED",
+            Self::CopyKeyWrong => "COPY_KEY_WRONG",
+            Self::NotACopy => "NOT_A_COPY",
+            Self::NotStored => "NOT_STORED",
         }
     }
 }
@@ -251,6 +285,10 @@ mod tests {
             ParseStop::PasswordNeeded,
             ParseStop::PasswordWrong,
             ParseStop::KeyMissing,
+            ParseStop::CopyKeyNeeded,
+            ParseStop::CopyKeyWrong,
+            ParseStop::NotACopy,
+            ParseStop::NotStored,
         ] {
             assert_eq!(serde_json::to_value(stop).unwrap(), stop.as_str());
         }

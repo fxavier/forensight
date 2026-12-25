@@ -43,6 +43,31 @@ export function TextField(props: {
   );
 }
 
+/** Uma escolha, sem nada já escolhido: um descuido daria o caso à pessoa errada. */
+export function ChoiceField(props: {
+  name: string;
+  label: string;
+  choose: string;
+  hint: string;
+  options: { id: string; label: string }[];
+}) {
+  const id = useId();
+  return (
+    <div className="field">
+      <label htmlFor={id}>{props.label}</label>
+      <select id={id} name={props.name} aria-describedby={`${id}-hint`}>
+        <option value="">{props.choose}</option>
+        {props.options.map((option) => (
+          <option key={option.id} value={option.id}>
+            {option.label}
+          </option>
+        ))}
+      </select>
+      <small id={`${id}-hint`}>{props.hint}</small>
+    </div>
+  );
+}
+
 export function CredentialsForm(props: {
   title: string;
   submit: string;

@@ -18,12 +18,14 @@ mod kdf;
 mod recovery;
 mod temporary;
 mod user_key;
+mod whatsapp;
 
 pub use backup::{BACKUP_BLOCK, BackupError, BackupFileKey, BackupKeys};
 pub use case_key::{CaseCopy, CaseKey};
 pub use recovery::{RecoveryKey, create_recovery_key, open_recovery_key};
 pub use temporary::{IssuedPassword, check_password, issue_password};
 pub use user_key::{KeyError, Owner, PrivateKey, UserKey, create, unlock};
+pub use whatsapp::{CopyCipher, CopyHeader, CopyKey};
 
 /// Bytes em grupos de quatro letras, para copiar à mão. Em hexadecimal não há letras que se
 /// confundam com algarismos.

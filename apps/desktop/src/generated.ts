@@ -475,7 +475,7 @@ at: string, reason: string, };
 
 export type BackupSource = { 
 /**
- * O do `Manifest.db`.
+ * Num backup de iPhone, o do `Manifest.db`.
  */
 objectId: string, path: string, };
 
@@ -505,6 +505,10 @@ items: Array<ImportItemView>,
  */
 backups: Array<BackupSource>, 
 /**
+ * As bases em cópias cifradas do WhatsApp, e os ficheiros que podem ser a chave delas.
+ */
+copies: Array<BackupSource>, keyFiles: Array<BackupSource>, 
+/**
  * Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
  * aconteceu.
  */
@@ -528,9 +532,14 @@ objectId: string | null, };
 
 export type StartProcessingInput = { caseId: string, objectId: string, 
 /**
- * A de um backup de iPhone cifrado, para o seu `Manifest.db`. Não se guarda.
+ * A de um backup de iPhone cifrado, para o seu `Manifest.db`, ou os 64 algarismos de uma cópia do
+ * WhatsApp. Não se guarda.
  */
-password: string | null, };
+password: string | null, 
+/**
+ * O ficheiro da chave de uma cópia do WhatsApp, selado neste caso.
+ */
+keyObjectId: string | null, };
 
 export type JobInput = { caseId: string, jobId: string, };
 
@@ -650,15 +659,47 @@ lost: boolean,
  */
 skip: number, };
 
-export type ArtifactKind = "MESSAGE" | "CALL";
+export type ArtifactKind = "MESSAGE" | "CALL" | "MEMBER";
 
-export type ArtifactCounts = { messages: number, lostMessages: number, calls: number, lostCalls: number, };
+export type ArtifactCounts = { messages: number, lostMessages: number, calls: number, lostCalls: number, 
+/**
+ * Pessoas de grupos.
+ */
+members: number, lostMembers: number, };
 
 export type ArtifactNoteView = { code: string, 
 /**
  * O nome da tabela, ou vazio.
  */
 subject: string, count: number, };
+
+export type MediaState = "PRESENT" | "MISSING" | "AMBIGUOUS";
+
+export type MediaView = { 
+/**
+ * `IMAGE`, `VIDEO`, `AUDIO`, `DOCUMENT`, `GIF`, `STICKER` ou `OTHER`.
+ */
+kind: string, 
+/**
+ * Onde a aplicação diz que está. `null` se o telefone não o guardou.
+ */
+path: string | null, name: string | null, 
+/**
+ * O que se escreveu com ele.
+ */
+caption: string | null, mime: string | null, size: number | null, 
+/**
+ * Tudo o que está acima veio de uma linha apagada, e pode não ser desta mensagem.
+ */
+recovered: boolean, state: MediaState, 
+/**
+ * O ficheiro selado, e o seu nome. Só se `state` for `PRESENT`.
+ */
+objectId: string | null, file: string | null, 
+/**
+ * Se o conteúdo é o que a mensagem diz.
+ */
+confirmed: boolean | null, };
 
 export type ArtifactView = { id: number, 
 /**
@@ -692,7 +733,19 @@ textUnreadable: boolean,
 /**
  * Há mais texto do que se mostra: tem `size` bytes.
  */
-cut: boolean, size: number, table: string, 
+cut: boolean, size: number, 
+/**
+ * O endereço da conversa ou do grupo, se a aplicação o distingue do da pessoa.
+ */
+chat: string | null, chatName: string | null, 
+/**
+ * O nome da pessoa, como a aplicação o guarda.
+ */
+name: string | null, 
+/**
+ * Só nas chamadas.
+ */
+video: boolean | null, media: MediaView | null, table: string, 
 /**
  * Como em `RowView`, e o mesmo para o que se segue.
  */

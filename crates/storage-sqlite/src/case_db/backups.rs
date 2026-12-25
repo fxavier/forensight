@@ -41,6 +41,9 @@ pub struct BackupFileRecord {
     pub origin: String,
 }
 
+/// Objetos, com o caminho de cada um.
+type Sources = Vec<(String, String)>;
+
 /// O que decifra um ficheiro de um backup cifrado: as chaves do backup e a do ficheiro.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectCipher {
@@ -110,6 +113,30 @@ impl CaseDb {
         )?;
         let found = found.query_map([session_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(found.collect::<Result<_, _>>()?)
+    }
+
+    /// As bases em cópias cifradas do WhatsApp seladas numa importação, com a atual primeiro, e os ficheiros com
+    /// o nome e o tamanho de uma chave.
+    pub(super) fn copy_sources(
+        &self,
+        session_id: &str,
+    ) -> Result<(Sources, Sources), StorageError> {
+        let mut found = self.connection.prepare(
+            "WITH sealed AS (
+               SELECT id, source_path, size_bytes, replace(lower(source_path), '\\', '/') AS path
+               FROM evidence_object WHERE session_id = ?1 AND state = 'SEALED')
+             SELECT id, source_path, path GLOB '*.crypt1[45]' AS copy FROM sealed
+             WHERE path GLOB '*.db.crypt1[45]'
+                OR size_bytes <= 1024 AND (path GLOB '*/key' OR path GLOB '*/encrypted_backup.key')
+             ORDER BY path GLOB '*/msgstore.db.crypt1[45]' DESC, source_path",
+        )?;
+        let mut found = found.query([session_id])?;
+        let (mut copies, mut keys) = (Vec::new(), Vec::new());
+        while let Some(row) = found.next()? {
+            let list = if row.get(2)? { &mut copies } else { &mut keys };
+            list.push((row.get(0)?, row.get(1)?));
+        }
+        Ok((copies, keys))
     }
 
     /// Regista que uma análise que ainda corre abriu um backup.
@@ -345,7 +372,7 @@ fn cipher(keys: Option<String>, file_key: String) -> Option<ObjectCipher> {
 mod tests {
     use super::{
         super::{
-            ArtifactNote, Batch, ImportChange,
+            ArtifactMedia, ArtifactNote, Batch, ImportChange, MediaFile,
             analyses::tests::{COMPLETED, batch, end, started},
             imports::tests::{STARTED, evidence, import},
             tests::{database, event},
@@ -419,6 +446,29 @@ mod tests {
     }
 
     #[test]
+    fn copies_and_their_keys_are_known_by_name() {
+        for (path, copy, key) in [
+            ("/w/msgstore.db.crypt15", true, false),
+            ("/w/WA.DB.CRYPT14", true, false),
+            ("/w/msgstore.db.crypt12", false, false),
+            ("/w/backup_settings.json.crypt15", false, false),
+            (r"C:\w\files\key", false, true),
+            ("/w/encrypted_backup.key", false, true),
+            ("/w/monkey", false, false),
+        ] {
+            let (_folder, db) = imported(["/w/nota.txt", path]);
+            let found = db.copy_sources("s").unwrap();
+            assert_eq!(
+                (found.0.len(), found.1.len()),
+                (copy.into(), key.into()),
+                "{path}"
+            );
+        }
+        let (_folder, db) = imported(["/w/msgstore-1.db.crypt14", "/w/msgstore.db.crypt14"]);
+        assert_eq!(db.copy_sources("s").unwrap().0[0].0, "o2");
+    }
+
+    #[test]
     fn files_are_found_by_name_and_the_lost_ones_stay_apart() {
         let files = [
             file("Library/SMS/sms.db", false, Some("o2")),
@@ -442,6 +492,52 @@ mod tests {
         assert_eq!(paths("", true, 0, 9), (1, vec![files[2].path.clone()]));
         let record = db.backup("j1").unwrap().unwrap();
         assert_eq!((record.encrypted, record.files, record.lost), (false, 2, 1));
+    }
+
+    #[test]
+    fn a_message_finds_its_file_by_the_name_it_had_in_the_phone() {
+        let media = |path: &str| ArtifactMedia {
+            kind: "IMAGE".to_owned(),
+            path: Some(path.to_owned()),
+            name: None,
+            caption: None,
+            mime: None,
+            size: None,
+            sha256: Some("outro".to_owned()),
+            recovered: false,
+        };
+        let found = |db: &CaseDb, path: &str| {
+            let found = db.media_files("j1", &[&media("x"), &media(path)]).unwrap();
+            assert_eq!(found[0], MediaFile::Missing);
+            found[1].clone()
+        };
+        let present = |path: &str, confirmed| MediaFile::Found {
+            object_id: "o2".to_owned(),
+            path: path.to_owned(),
+            confirmed,
+        };
+        let name = "HomeDomain/Message/Media/a/b.jpg";
+        for (keys, confirmed) in [(None, Some(false)), (Some("chaves"), None)] {
+            let file = file("Message/Media/a/b.jpg", false, Some("o2"));
+            let (_folder, db) = opened(keys, &[file]);
+            // Do que está cifrado não se pode comparar o SHA-256.
+            assert_eq!(found(&db, "Media/a/b.jpg"), present(name, confirmed));
+            assert_eq!(
+                found(&db, "/Message/Media/a/b.jpg"),
+                present(name, confirmed)
+            );
+            assert_eq!(found(&db, "edia/a/b.jpg"), MediaFile::Missing);
+            assert_eq!(found(&db, "Media/z/b.jpg"), MediaFile::Missing);
+        }
+        // Um nome que já não estava na lista pode ter erros.
+        let lost = file("Message/Media/a/b.jpg", true, Some("o2"));
+        let (_folder, db) = opened(None, &[lost]);
+        assert_eq!(found(&db, "Media/a/b.jpg"), MediaFile::Missing);
+
+        let path = r"C:\w\Media\b.jpg";
+        let (_folder, mut db) = imported(["/w/msgstore.db", path]);
+        started(&mut db, "j1", "6").unwrap();
+        assert_eq!(found(&db, "Media/b.jpg"), present(path, Some(false)));
     }
 
     #[test]

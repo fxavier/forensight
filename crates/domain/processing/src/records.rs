@@ -6,7 +6,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::apple::attributed_text;
+use crate::{
+    apple::attributed_text,
+    whatsapp::{self, Facts},
+};
 
 /// Um valor de uma coluna.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -32,6 +35,8 @@ pub struct Table<'a> {
 pub enum Kind {
     Message,
     Call,
+    /// Uma pessoa de um grupo.
+    Member,
 }
 
 impl Kind {
@@ -41,6 +46,7 @@ impl Kind {
         match self {
             Self::Message => "MESSAGE",
             Self::Call => "CALL",
+            Self::Member => "MEMBER",
         }
     }
 }
@@ -63,16 +69,36 @@ impl Direction {
 }
 
 /// O texto de uma mensagem.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub enum Text {
+    #[default]
     None,
     Known(String),
     /// Há um, mas num formato que não se conseguiu ler.
     Unreadable,
 }
 
-/// Uma mensagem ou uma chamada. `None` é sempre «não se sabe».
+/// O ficheiro de uma mensagem, como a aplicação o descreve. `None` é «não se sabe».
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Media {
+    /// `IMAGE`, `VIDEO`, `AUDIO`, `DOCUMENT`, `GIF`, `STICKER` ou `OTHER`.
+    pub kind: &'static str,
+    /// Dentro da pasta da aplicação. `None` se o telefone não o tinha guardado.
+    pub path: Option<String>,
+    /// O nome com que foi enviado.
+    pub name: Option<String>,
+    /// O que se escreveu com ele. Fica à parte do texto: pode vir de uma linha apagada.
+    pub caption: Option<String>,
+    pub mime: Option<String>,
+    pub size: Option<u64>,
+    /// Em hexadecimal.
+    pub sha256: Option<String>,
+    /// Tudo isto veio de uma linha apagada, e pode não ser desta mensagem.
+    pub recovered: bool,
+}
+
+/// Uma mensagem, uma chamada ou uma pessoa de um grupo. `None` é sempre «não se sabe».
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct Record {
     pub direction: Option<Direction>,
     /// O que lhe aconteceu, se não foi o normal.
@@ -92,14 +118,29 @@ pub struct Record {
     /// Segundos.
     pub duration: Option<i64>,
     pub text: Text,
+    /// O endereço da conversa ou do grupo, se a aplicação o distingue do da pessoa.
+    pub chat: Option<String>,
+    pub chat_name: Option<String>,
+    /// O nome da pessoa, como a aplicação o guarda.
+    pub name: Option<String>,
+    /// Só nas chamadas.
+    pub video: Option<bool>,
+    pub media: Option<Media>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Format {
+pub(crate) enum Format {
     AndroidSms,
     AndroidCalls,
     AppleMessages,
     AppleCalls,
+    WhatsApp(whatsapp::Format),
+}
+
+impl From<whatsapp::Format> for Format {
+    fn from(format: whatsapp::Format) -> Self {
+        Self::WhatsApp(format)
+    }
 }
 
 impl Format {
@@ -107,6 +148,7 @@ impl Format {
         match self {
             Self::AndroidSms | Self::AppleMessages => Kind::Message,
             Self::AndroidCalls | Self::AppleCalls => Kind::Call,
+            Self::WhatsApp(format) => format.kind(),
         }
     }
 
@@ -123,12 +165,13 @@ impl Format {
                 &["ZDATE", "ZDURATION", "ZADDRESS", "ZORIGINATED"],
                 &["ZANSWERED", "ZSERVICE_PROVIDER"],
             ),
+            Self::WhatsApp(format) => format.columns(),
         }
     }
 }
 
 /// Onde estão as colunas de uma tabela, pela ordem de [`Format::columns`].
-type Columns = Vec<Option<usize>>;
+pub(crate) type Columns = Vec<Option<usize>>;
 
 /// Uma tabela com mensagens ou chamadas.
 #[derive(Debug)]
@@ -136,13 +179,15 @@ pub struct Source {
     /// Posição na lista de tabelas.
     pub table: usize,
     pub kind: Kind,
-    format: Format,
-    columns: Columns,
+    /// Há outra tabela para o mesmo, mais nova, e uma base a meio da passagem pode ter as duas.
+    pub old: bool,
+    pub(crate) format: Format,
+    pub(crate) columns: Columns,
 }
 
 /// Para que serve uma tabela que só ajuda a ler as mensagens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Help {
+pub(crate) enum Help {
     /// Os endereços: `ROWID` e `id`.
     Handles,
     /// As conversas: `ROWID` e `chat_identifier`.
@@ -151,13 +196,20 @@ enum Help {
     ChatOf,
     /// O mesmo, para as que a pessoa apagou há pouco e o iPhone ainda guarda.
     RecentlyDeleted,
+    WhatsApp(whatsapp::Help),
+}
+
+impl From<whatsapp::Help> for Help {
+    fn from(help: whatsapp::Help) -> Self {
+        Self::WhatsApp(help)
+    }
 }
 
 #[derive(Debug)]
 pub struct Helper {
     pub table: usize,
-    help: Help,
-    columns: Columns,
+    pub(crate) help: Help,
+    pub(crate) columns: Columns,
 }
 
 /// O que há numa base que se saiba ler.
@@ -172,11 +224,16 @@ pub struct Plan {
     pub mms: Vec<usize>,
     /// Uma tabela auxiliar não se percebe: há números que vão faltar.
     pub helper_missing: bool,
+    /// O mesmo, com a tabela dos ficheiros das mensagens.
+    pub media_missing: bool,
 }
 
 /// O que se pode ler destas tabelas, incluindo as formas que tinham antes do WAL.
 #[must_use]
 pub fn plan(tables: &[Table<'_>]) -> Plan {
+    if let Some(plan) = whatsapp::plan(tables) {
+        return plan;
+    }
     let has = |name: &str| tables.iter().any(|table| same(table.name, name));
     // `message` é um nome comum: só com `handle` é a base do iPhone.
     let apple = has("handle");
@@ -227,6 +284,7 @@ pub fn plan(tables: &[Table<'_>]) -> Plan {
             Some(columns) => plan.sources.push(Source {
                 table: index,
                 kind: format.kind(),
+                old: false,
                 format,
                 columns,
             }),
@@ -237,7 +295,7 @@ pub fn plan(tables: &[Table<'_>]) -> Plan {
 }
 
 /// O SQLite não distingue maiúsculas nos nomes.
-fn same(name: &str, known: &str) -> bool {
+pub(crate) fn same(name: &str, known: &str) -> bool {
     name.eq_ignore_ascii_case(known)
 }
 
@@ -246,7 +304,7 @@ fn maybe(table: &Table<'_>, wanted: &[&str]) -> bool {
     table.columns.is_none() || find(table, wanted, &[]).is_some()
 }
 
-fn find(table: &Table<'_>, wanted: &[&str], optional: &[&str]) -> Option<Columns> {
+pub(crate) fn find(table: &Table<'_>, wanted: &[&str], optional: &[&str]) -> Option<Columns> {
     let columns = table.columns?;
     let place = |name: &&str| columns.iter().position(|column| same(column, name));
     let found: Columns = wanted.iter().map(place).collect();
@@ -263,6 +321,8 @@ fn find(table: &Table<'_>, wanted: &[&str], optional: &[&str]) -> Option<Columns
 
 /// Bytes que as tabelas auxiliares podem ocupar, para uma máquina básica.
 const MAX_LOOKUP: usize = 100 << 20;
+/// À parte, para que os ficheiros nunca tirem o lugar às pessoas: chega para uns 450 mil.
+const MAX_MEDIA: usize = 200 << 20;
 
 /// Um endereço, e se veio de uma linha apagada.
 type Address = (String, bool);
@@ -275,25 +335,38 @@ pub struct Lookup {
     /// A conversa, e se a ligação veio de uma linha apagada.
     chat_of: HashMap<i64, (i64, bool)>,
     recently_deleted: HashSet<i64>,
+    whatsapp: Facts,
     spent: usize,
     full: bool,
+    media_spent: usize,
+    media_full: bool,
 }
 
 impl Lookup {
     /// Junta uma linha de uma tabela auxiliar. As vivas têm de vir primeiro: uma apagada nunca as troca.
     pub fn add(&mut self, helper: &Helper, row: Option<i64>, values: &[Value<'_>], lost: bool) {
         let first = at(values, &helper.columns, 0);
-        let size = match first {
-            Value::Text(text) | Value::Blob(text) => text.len(),
+        let size = match (helper.help, first) {
+            (Help::WhatsApp(_), _) => Facts::size(values, &helper.columns),
+            (_, Value::Text(text) | Value::Blob(text)) => text.len(),
             _ => 0,
         };
-        let spent = self.spent.saturating_add(size).saturating_add(64);
-        if spent > MAX_LOOKUP {
-            self.full = true;
+        let (spent, full, most) = match helper.help {
+            Help::WhatsApp(help) if help.is_media() => {
+                (&mut self.media_spent, &mut self.media_full, MAX_MEDIA)
+            }
+            _ => (&mut self.spent, &mut self.full, MAX_LOOKUP),
+        };
+        let total = spent.saturating_add(size).saturating_add(64);
+        if total > most {
+            *full = true;
             return;
         }
-        self.spent = spent;
+        *spent = total;
         match helper.help {
+            Help::WhatsApp(help) => {
+                self.whatsapp.add(help, &helper.columns, row, values, lost);
+            }
             Help::Handles | Help::Chats => {
                 let map = match helper.help {
                     Help::Handles => &mut self.handles,
@@ -323,6 +396,18 @@ impl Lookup {
         self.full
     }
 
+    /// Ficaram por saber os ficheiros de algumas mensagens.
+    #[must_use]
+    pub const fn is_media_full(&self) -> bool {
+        self.media_full
+    }
+
+    /// Chamadas que o iPhone juntou com outras: as pessoas são as de todas.
+    #[must_use]
+    pub fn shared_calls(&self) -> usize {
+        self.whatsapp.shared_calls()
+    }
+
     fn address(&self, handle: Option<i64>, message: Option<i64>) -> Option<Address> {
         if let Some(found) = handle.and_then(|handle| self.handles.get(&handle)) {
             return Some(found.clone());
@@ -348,6 +433,14 @@ pub fn read(
     // Um texto que ficou na parte que falta não é uma mensagem sem texto.
     let cut = |position| truncated && value(position) == Value::Absent;
     let record = match source.format {
+        Format::WhatsApp(format) => whatsapp::read(
+            format,
+            &source.columns,
+            row,
+            values,
+            truncated,
+            &lookup.whatsapp,
+        )?,
         Format::AndroidSms => {
             let (direction, state) = match integer(value(2)) {
                 Some(1) => (Some(Direction::Incoming), None),
@@ -372,6 +465,7 @@ pub fn read(
                 } else {
                     plain(value(3))
                 },
+                ..Record::default()
             }
         }
         Format::AndroidCalls => {
@@ -397,6 +491,7 @@ pub fn read(
                 time_ms: integer(value(1)).and_then(possible),
                 duration: integer(value(2)).filter(|seconds| *seconds >= 0),
                 text: Text::None,
+                ..Record::default()
             }
         }
         Format::AppleMessages => {
@@ -436,6 +531,7 @@ pub fn read(
                     (Text::None, _) if cut(0) || cut(5) => Text::Unreadable,
                     (text, _) => text,
                 },
+                ..Record::default()
             }
         }
         Format::AppleCalls => {
@@ -455,23 +551,26 @@ pub fn read(
                     .filter(|seconds| (0.0..1e9).contains(seconds))
                     .map(|seconds| seconds as i64),
                 text: Text::None,
+                ..Record::default()
             }
         }
     };
     let empty = record.number.is_none()
+        && record.media.is_none()
+        && (source.kind != Kind::Member || record.chat.is_none())
         && record.time_raw.is_none()
         && record.text == Text::None
         && record.duration.is_none();
     (!empty).then_some(record)
 }
 
-fn at<'a>(values: &[Value<'a>], columns: &Columns, position: usize) -> Value<'a> {
+pub(crate) fn at<'a>(values: &[Value<'a>], columns: &Columns, position: usize) -> Value<'a> {
     let column = columns.get(position).copied().flatten();
     let value = column.and_then(|column| values.get(column));
     value.copied().unwrap_or(Value::Null)
 }
 
-fn integer(value: Value<'_>) -> Option<i64> {
+pub(crate) fn integer(value: Value<'_>) -> Option<i64> {
     match value {
         Value::Int(number) => Some(number),
         // Um inteiro numa coluna sem tipo certo pode vir como texto.
@@ -480,7 +579,7 @@ fn integer(value: Value<'_>) -> Option<i64> {
     }
 }
 
-fn seconds(value: Value<'_>) -> Option<f64> {
+pub(crate) fn seconds(value: Value<'_>) -> Option<f64> {
     match value {
         Value::Int(number) => Some(number as f64),
         Value::Real(number) if number.is_finite() => Some(number),
@@ -489,7 +588,7 @@ fn seconds(value: Value<'_>) -> Option<f64> {
 }
 
 /// Um texto com alguma coisa. O iPhone também guarda números em binário.
-fn string(value: Value<'_>) -> Option<String> {
+pub(crate) fn string(value: Value<'_>) -> Option<String> {
     match value {
         Value::Text(text) | Value::Blob(text) if !text.is_empty() => {
             Some(String::from_utf8_lossy(text).into_owned())
@@ -499,11 +598,11 @@ fn string(value: Value<'_>) -> Option<String> {
     }
 }
 
-fn plain(value: Value<'_>) -> Text {
+pub(crate) fn plain(value: Value<'_>) -> Text {
     string(value).map_or(Text::None, Text::Known)
 }
 
-fn raw(value: Value<'_>) -> Option<String> {
+pub(crate) fn raw(value: Value<'_>) -> Option<String> {
     match value {
         // Zero é o que lá está quando não há data.
         Value::Int(0) => None,
@@ -512,7 +611,7 @@ fn raw(value: Value<'_>) -> Option<String> {
     }
 }
 
-fn from_me(value: Value<'_>) -> Option<Direction> {
+pub(crate) fn from_me(value: Value<'_>) -> Option<Direction> {
     match integer(value) {
         Some(0) => Some(Direction::Incoming),
         Some(1) => Some(Direction::Outgoing),
@@ -521,7 +620,7 @@ fn from_me(value: Value<'_>) -> Option<Direction> {
 }
 
 /// Entre 1990 e 2100. Fora disso é lixo de uma linha recuperada, e o valor bruto continua a ver-se.
-fn possible(ms: i64) -> Option<i64> {
+pub(crate) fn possible(ms: i64) -> Option<i64> {
     (631_152_000_000..4_102_444_800_000)
         .contains(&ms)
         .then_some(ms)
@@ -540,7 +639,7 @@ fn apple_message_time(value: i64) -> Option<i64> {
     possible(ms.checked_add(APPLE_EPOCH)?).filter(|_| value != 0)
 }
 
-fn apple_seconds(value: f64) -> Option<i64> {
+pub(crate) fn apple_seconds(value: f64) -> Option<i64> {
     let ms = (value * 1000.0).round();
     if value == 0.0 || ms.abs() > 1e13 {
         return None;

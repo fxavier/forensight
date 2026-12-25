@@ -120,6 +120,9 @@ pub struct ImportRecord {
     pub items: Vec<ImportItemRecord>,
     /// Os backups de iPhone que se podem abrir: o objeto e o caminho de cada `Manifest.db`.
     pub backups: Vec<(String, String)>,
+    /// As bases em cópias cifradas do WhatsApp, e os ficheiros com nome de chave.
+    pub copies: Vec<(String, String)>,
+    pub key_files: Vec<(String, String)>,
     pub voided: Option<VoidRecord>,
 }
 
@@ -497,6 +500,8 @@ impl CaseDb {
                     },
                     items: Vec::new(),
                     backups: Vec::new(),
+                    copies: Vec::new(),
+                    key_files: Vec::new(),
                     voided: match row.get(10)? {
                         Some(voided_by) => Some(VoidRecord {
                             voided_by,
@@ -511,8 +516,10 @@ impl CaseDb {
         for record in &mut records {
             record.counts = self.import_counts(&record.session_id)?;
             record.items = self.import_items(&record.session_id, 0, items)?;
-            if record.voided.is_none() {
+            // Só para quem as mostra: com muitos ficheiros, custa.
+            if record.voided.is_none() && items > 0 {
                 record.backups = self.backup_sources(&record.session_id)?;
+                (record.copies, record.key_files) = self.copy_sources(&record.session_id)?;
             }
         }
         Ok(records)

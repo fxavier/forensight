@@ -197,6 +197,7 @@ impl Lab {
             case_id: self.case_id.clone(),
             object_id: self.backup(name),
             password: password.map(|password| password.to_owned().into()),
+            key_object_id: None,
         }))
     }
 
@@ -246,6 +247,7 @@ impl Lab {
             case_id: self.case_id.clone(),
             object_id: file.object_id.clone().unwrap(),
             password: None,
+            key_object_id: None,
         }))
         .unwrap();
         self.last()
@@ -405,6 +407,7 @@ fn the_files_of_a_backup_have_their_names_and_are_the_originals() {
         case_id: lab.case_id.clone(),
         object_id: lab.sealed("Manifest.plist"),
         password: Some(PASSWORD.to_owned().into()),
+        key_object_id: None,
     }));
     assert_eq!(refused, Err(CommandErrorCode::NotABackup));
 }

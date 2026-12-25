@@ -972,17 +972,22 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
         acquired: u32::try_from(acquired).unwrap_or(u32::MAX),
         failed: u32::try_from(failed).unwrap_or(u32::MAX),
         items: import.items.into_iter().map(item_view).collect(),
-        backups: import
-            .backups
-            .into_iter()
-            .map(|(object_id, path)| BackupSource { object_id, path })
-            .collect(),
+        backups: sources(import.backups),
+        copies: sources(import.copies),
+        key_files: sources(import.key_files),
         voided: import.voided.map(|mark| VoidView {
             by: mark.voided_by,
             at: mark.voided_at,
             reason: mark.reason,
         }),
     })
+}
+
+fn sources(found: Vec<(String, String)>) -> Vec<BackupSource> {
+    let found = found.into_iter();
+    found
+        .map(|(object_id, path)| BackupSource { object_id, path })
+        .collect()
 }
 
 fn item_view(item: ImportItemRecord) -> ImportItemView {

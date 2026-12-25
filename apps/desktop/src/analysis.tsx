@@ -10,6 +10,7 @@ import type {
   BackupFileView,
   CellView,
   JobView,
+  MediaView,
   ParsedView,
   RowView,
   TableView,
@@ -97,7 +98,23 @@ function Rows(props: { shown: Shown; onMore: () => void }) {
   );
 }
 
-const kinds: ArtifactKind[] = ["MESSAGE", "CALL"];
+const kinds: ArtifactKind[] = ["MESSAGE", "CALL", "MEMBER"];
+
+/** O ficheiro de uma mensagem, e se está no caso. */
+function Media({ media }: { media: MediaView }) {
+  return (
+    <>
+      <strong>{text.mediaOf(media)}</strong>
+      {media.caption !== null && <p>{media.caption}</p>}
+      <p role={media.confirmed === false ? "alert" : undefined}>
+        <small>
+          {text.mediaState(media)}
+          {media.recovered && ` ${text.mediaRecovered}`}
+        </small>
+      </p>
+    </>
+  );
+}
 
 function Artifacts(props: {
   kind: ArtifactKind;
@@ -108,6 +125,7 @@ function Artifacts(props: {
 }) {
   const { kind, lost, found, left } = props;
   const label = text.artifactsOf(kind, lost);
+  const member = kind === "MEMBER";
   return (
     <>
       <h6>{label}</h6>
@@ -116,18 +134,20 @@ function Artifacts(props: {
         <table>
           <thead>
             <tr>
-              <th scope="col">{text.time}</th>
-              <th scope="col">{text.direction}</th>
+              <th scope="col">{member ? text.group : text.time}</th>
+              <th scope="col">{member ? text.role : text.direction}</th>
               <th scope="col">{text.number}</th>
-              <th scope="col">{kind === "CALL" ? text.duration : text.text}</th>
+              {!member && <th scope="col">{kind === "CALL" ? text.duration : text.text}</th>}
               <th scope="col">{text.origin}</th>
             </tr>
           </thead>
           <tbody>
             {found.map((item) => (
               <tr key={item.id}>
-                <th scope="row">
-                  {item.timeMs !== null ? (
+                <th scope="row" className={member ? "free" : undefined}>
+                  {member ? (
+                    (item.chatName ?? item.chat ?? text.unknownNumber)
+                  ) : item.timeMs !== null ? (
                     <>
                       {text.timeOf(item.timeMs)}
                       <br />
@@ -140,7 +160,7 @@ function Artifacts(props: {
                   )}
                 </th>
                 <td>
-                  {text.directionOf(item, kind)}
+                  {member ? text.roleOf(item.state) : text.directionOf(item, kind)}
                   {item.recentlyDeleted && (
                     <>
                       <br />
@@ -153,21 +173,45 @@ function Artifacts(props: {
                       <small className="free">{item.service}</small>
                     </>
                   )}
+                  {kind === "CALL" && text.videoOf(item) !== null && (
+                    <>
+                      <br />
+                      <small>{text.videoOf(item)}</small>
+                    </>
+                  )}
                 </td>
                 <td className="free">
-                  {item.number ?? text.unknownNumber}
+                  {/* Numa mensagem enviada para um grupo não falta nada: só há o grupo. */}
+                  {item.number !== null
+                    ? text.person(item.number)
+                    : (item.chat === null || item.direction !== "OUTGOING") && text.unknownNumber}
+                  {item.name !== null && (
+                    <>
+                      <br />
+                      {item.name}
+                    </>
+                  )}
+                  {!member && item.chat !== null && item.chat !== item.number && (
+                    <>
+                      <br />
+                      <small>{text.inChat(text.person(item.chat), item.chatName)}</small>
+                    </>
+                  )}
                   {item.numberRecovered && <small> {text.numberRecovered}</small>}
                 </td>
-                <td className="free">
-                  {kind === "CALL"
-                    ? text.durationOf(item.duration)
-                    : item.textUnreadable
-                      ? text.unreadable(item.truncated)
-                      : item.text === null
-                        ? text.noText
-                        : text.textOf(item.text)}
-                  {item.cut && <small> {text.cut(item.size)}</small>}
-                </td>
+                {!member && (
+                  <td className="free">
+                    {kind === "CALL"
+                      ? text.durationOf(item.duration)
+                      : item.textUnreadable
+                        ? text.unreadable(item.truncated)
+                        : item.text !== null
+                          ? text.textOf(item.text)
+                          : item.media === null && text.noText}
+                    {item.cut && <small> {text.cut(item.size)}</small>}
+                    {item.media !== null && <Media media={item.media} />}
+                  </td>
+                )}
                 <td>
                   {text.originOf(item)}
                   <br />

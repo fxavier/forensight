@@ -6,8 +6,11 @@ publish.workspace = true
 
 [dependencies]
 domain-custody = { path = "../../crates/domain/custody" }
+getrandom = "0.4.4"
 hex = "0.4.3"
 keys = { path = "../../crates/keys" }
+# As cópias do WhatsApp vêm comprimidas. Só Rust, sem `unsafe`, e já vinha com o Tauri.
+miniz_oxide = "0.9.1"
 package-format = { path = "../../crates/package-format" }
 parser-sqlite = { path = "../../crates/parsers/sqlite" }
 platform-durability = { path = "../../crates/platform/durability" }

@@ -1065,17 +1065,20 @@ pub struct ImportView {
     pub items: Vec<ImportItemView>,
     /// Os backups de iPhone que vieram nela. Nenhum, se foi anulada.
     pub backups: Vec<BackupSource>,
+    /// As bases em cópias cifradas do WhatsApp, e os ficheiros que podem ser a chave delas.
+    pub copies: Vec<BackupSource>,
+    pub key_files: Vec<BackupSource>,
     /// Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
     /// aconteceu.
     pub voided: Option<VoidView>,
 }
 
-/// Um backup de iPhone que se pode abrir com `StartProcessing`.
+/// Um backup ou uma cópia que se pode abrir com `StartProcessing`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BackupSource {
-    /// O do `Manifest.db`.
+    /// Num backup de iPhone, o do `Manifest.db`.
     pub object_id: String,
     pub path: String,
 }
@@ -1166,9 +1169,12 @@ pub struct IncidentView {
 pub struct StartProcessingInput {
     pub case_id: String,
     pub object_id: String,
-    /// A de um backup de iPhone cifrado, para o seu `Manifest.db`. Não se guarda.
+    /// A de um backup de iPhone cifrado, para o seu `Manifest.db`, ou os 64 algarismos de uma cópia do
+    /// WhatsApp. Não se guarda.
     #[cfg_attr(test, ts(type = "string | null"))]
     pub password: Option<Secret>,
+    /// O ficheiro da chave de uma cópia do WhatsApp, selado neste caso.
+    pub key_object_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1228,6 +1234,8 @@ pub struct BackupFilesInput {
 pub enum ArtifactKind {
     Message,
     Call,
+    /// Uma pessoa de um grupo.
+    Member,
 }
 
 /// Uma análise e como acabou.
@@ -1349,6 +1357,11 @@ pub struct ArtifactCounts {
     pub calls: u64,
     #[cfg_attr(test, ts(type = "number"))]
     pub lost_calls: u64,
+    /// Pessoas de grupos.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub members: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub lost_members: u64,
 }
 
 /// O que não se conseguiu mostrar como mensagem ou chamada.
@@ -1363,7 +1376,43 @@ pub struct ArtifactNoteView {
     pub count: u64,
 }
 
-/// Uma mensagem ou uma chamada. `null` é sempre «não se sabe».
+/// O ficheiro de uma mensagem. `null` é sempre «não se sabe».
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct MediaView {
+    /// `IMAGE`, `VIDEO`, `AUDIO`, `DOCUMENT`, `GIF`, `STICKER` ou `OTHER`.
+    pub kind: String,
+    /// Onde a aplicação diz que está. `null` se o telefone não o guardou.
+    pub path: Option<String>,
+    pub name: Option<String>,
+    /// O que se escreveu com ele.
+    pub caption: Option<String>,
+    pub mime: Option<String>,
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub size: Option<u64>,
+    /// Tudo o que está acima veio de uma linha apagada, e pode não ser desta mensagem.
+    pub recovered: bool,
+    pub state: MediaState,
+    /// O ficheiro selado, e o seu nome. Só se `state` for `PRESENT`.
+    pub object_id: Option<String>,
+    pub file: Option<String>,
+    /// Se o conteúdo é o que a mensagem diz.
+    pub confirmed: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum MediaState {
+    Present,
+    /// Não está selado neste caso.
+    Missing,
+    /// Há vários com este nome, e são diferentes.
+    Ambiguous,
+}
+
+/// Uma mensagem, uma chamada ou uma pessoa de um grupo. `null` é sempre «não se sabe».
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1393,6 +1442,14 @@ pub struct ArtifactView {
     /// Há mais texto do que se mostra: tem `size` bytes.
     pub cut: bool,
     pub size: u32,
+    /// O endereço da conversa ou do grupo, se a aplicação o distingue do da pessoa.
+    pub chat: Option<String>,
+    pub chat_name: Option<String>,
+    /// O nome da pessoa, como a aplicação o guarda.
+    pub name: Option<String>,
+    /// Só nas chamadas.
+    pub video: Option<bool>,
+    pub media: Option<MediaView>,
     pub table: String,
     /// Como em `RowView`, e o mesmo para o que se segue.
     pub origin: String,

@@ -20,6 +20,7 @@ import type {
   ImportView,
   IncidentView,
   JobView,
+  MediaView,
   ParsedView,
   RecoverableCases,
   RecoveryKeyStatus,
@@ -113,6 +114,8 @@ const imported = (
     },
   ],
   backups: [],
+  copies: [],
+  keyFiles: [],
   voided: null,
 });
 
@@ -1679,7 +1682,7 @@ it("lets only those who may analyse start and stop an analysis", async () => {
   jobs = [analysis({ status: "RUNNING", finishedAt: null })];
   await press("Analisar");
   expect(invoke).toHaveBeenCalledWith("start_processing", {
-    input: { caseId: "c1", objectId: "o1", password: null },
+    input: { caseId: "c1", objectId: "o1", password: null, keyObjectId: null },
   });
   await wait(2000);
   expect(document.body.textContent).toContain("já leu 40%");
@@ -1713,7 +1716,7 @@ it("never mixes recovered rows with the ones in the database", async () => {
       { code: "WAL_OLD_FRAMES", count: 1, detail: 3, gap: false },
       { code: "BAD_CELL", count: 2, detail: 0, gap: true },
     ],
-    artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0 },
+    artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0 },
     backup: null,
     artifactNotes: [],
   };
@@ -1795,7 +1798,7 @@ it("shows messages and calls, and says what it could not take from the rows", as
     job: analysis(),
     tables: [],
     warnings: [],
-    artifacts: { messages: 51, lostMessages: 1, calls: 1, lostCalls: 0 },
+    artifacts: { messages: 51, lostMessages: 1, calls: 1, lostCalls: 0, members: 1, lostMembers: 0 },
     backup: null,
     artifactNotes: [
       { code: "UNKNOWN_LAYOUT", subject: "calls", count: 1 },
@@ -1818,6 +1821,11 @@ it("shows messages and calls, and says what it could not take from the rows", as
     textUnreadable: false,
     cut: false,
     size: 4,
+    chat: null,
+    chatName: null,
+    name: null,
+    video: null,
+    media: null,
     table: "sms",
     origin: "LIVE",
     rowNumber: "1",
@@ -1891,6 +1899,55 @@ it("shows messages and calls, and says what it could not take from the rows", as
   expect(seen()).toContain("Recebida: não atendida");
   expect(seen()).toContain("01:02:05");
   expect(seen()).toContain("não se sabe");
+
+  // WhatsApp: a conversa, a pessoa e o ficheiro.
+  const media: MediaView = {
+    kind: "IMAGE",
+    path: "Media/WhatsApp Images/a.jpg",
+    name: null,
+    caption: "vê isto",
+    mime: "image/jpeg",
+    size: null,
+    recovered: false,
+    state: "MISSING",
+    objectId: null,
+    file: null,
+    confirmed: null,
+  };
+  const group = { chat: "120@g.us", chatName: "Família", number: null, text: null };
+  artifacts = [
+    item({ ...group, number: "841@s.whatsapp.net", name: "Ana", media }),
+    item({
+      ...group,
+      id: 2,
+      direction: "OUTGOING",
+      media: { ...media, state: "PRESENT", file: "/caso/b.jpg", confirmed: false },
+    }),
+  ];
+  await show("Mensagens: na base");
+  expect(seen()).toContain("841");
+  expect(seen()).not.toContain("@s.whatsapp.net");
+  expect(seen()).toContain("Conversa: Família (120@g.us)");
+  expect(seen()).toContain("Imagem: a.jpg");
+  expect(seen()).toContain("vê isto");
+  expect(seen()).toContain("Em falta: não está neste caso");
+  expect(seen()).toContain("o conteúdo não é o que a mensagem diz");
+  expect(seen()).not.toContain("(sem texto)");
+  // Quem envia para um grupo não tem um destinatário por saber.
+  expect(seen()).not.toContain("não se sabe");
+
+  artifacts = [item({ ...group, number: "841@s.whatsapp.net", state: "ADMIN", timeMs: null, timeRaw: null })];
+  await show("Pessoas dos grupos: na base");
+  expect(seen()).toContain("administrador");
+  expect(seen()).not.toContain("sem data");
+
+  // Um identificador não é um número, e o que não se sabe da chamada é dito.
+  artifacts = [item({ ...group, number: "99@lid, 841@s.whatsapp.net", service: "WhatsApp" })];
+  await show("Chamadas: na base");
+  expect(seen()).toContain(
+    "99 (identificador do WhatsApp, e não um número de telefone), 841",
+  );
+  expect(seen()).toContain("Não se sabe se teve vídeo");
 });
 
 it("opens an iPhone backup and shows its files with their names", async () => {
@@ -1907,7 +1964,7 @@ it("opens an iPhone backup and shows its files with their names", async () => {
   jobs = [analysis({ path, status: "INCOMPLETE", stopReason: "PASSWORD_WRONG" })];
   await press("Abrir o backup");
   expect(invoke).toHaveBeenCalledWith("start_processing", {
-    input: { caseId: "c1", objectId: "o9", password: "segredo" },
+    input: { caseId: "c1", objectId: "o9", password: "segredo", keyObjectId: null },
   });
   expect(document.body.textContent).toContain("a palavra-passe não é a deste backup");
   expect(document.body.innerHTML).not.toContain("segredo");
@@ -1916,7 +1973,7 @@ it("opens an iPhone backup and shows its files with their names", async () => {
     job: analysis({ path }),
     tables: [],
     warnings: [],
-    artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0 },
+    artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0 },
     backup: { encrypted: true, files: 60, lostFiles: 2 },
     artifactNotes: [{ code: "BACKUP_FILES_MISSING", subject: "", count: 1 }],
   };
@@ -1924,7 +1981,7 @@ it("opens an iPhone backup and shows its files with their names", async () => {
   // Um backup sem cifra não precisa dela.
   await press("Abrir o backup");
   expect(invoke).toHaveBeenCalledWith("start_processing", {
-    input: { caseId: "c1", objectId: "o9", password: null },
+    input: { caseId: "c1", objectId: "o9", password: null, keyObjectId: null },
   });
   await press("Ver resultados");
   const seen = () => document.body.textContent;
@@ -1966,6 +2023,39 @@ it("opens an iPhone backup and shows its files with their names", async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
   expect(invoke).toHaveBeenCalledWith("start_processing", {
-    input: { caseId: "c1", objectId: "o7", password: null },
+    input: { caseId: "c1", objectId: "o7", password: null, keyObjectId: null },
+  });
+});
+
+it("opens an encrypted WhatsApp copy only with one key that a person gave", async () => {
+  imports = [
+    {
+      ...sealed(),
+      copies: [{ objectId: "o7", path: "/w/msgstore.db.crypt15" }],
+      keyFiles: [{ objectId: "o8", path: "/w/key" }],
+    },
+  ];
+  await openCase("REVIEWER");
+  expect(document.body.textContent).not.toContain("Abrir a cópia");
+  await openCase("EXAMINER");
+  const digits = "ab".repeat(32);
+  const choose = (name: string, value: string) => {
+    const select = document.querySelector<HTMLSelectElement>(`select[name=${name}]`);
+    if (!select) throw new Error(`no ${name}`);
+    select.value = value;
+  };
+  choose("copy", "o7");
+  await press("Abrir a cópia");
+  expect(document.body.textContent).toContain("uma das duas coisas, e só uma");
+  fill("Abrir a cópia", "key", digits);
+  await press("Abrir a cópia");
+  expect(invoke).toHaveBeenCalledWith("start_processing", {
+    input: { caseId: "c1", objectId: "o7", password: digits, keyObjectId: null },
+  });
+  choose("copy", "o7");
+  choose("keyFile", "o8");
+  await press("Abrir a cópia");
+  expect(invoke).toHaveBeenCalledWith("start_processing", {
+    input: { caseId: "c1", objectId: "o7", password: null, keyObjectId: "o8" },
   });
 });

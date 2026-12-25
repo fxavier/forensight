@@ -15,6 +15,7 @@ import type {
   ImportItemView,
   ImportStatus,
   ImportView,
+  MediaView,
   IncidentView,
   JobView,
   Role,
@@ -116,7 +117,7 @@ const errors: Record<
   IMPORT_RUNNING:
     "Já há uma importação, uma verificação, uma análise ou uma exportação a correr. Espere que acabe e tente de novo.",
   NOT_A_BACKUP:
-    "A palavra-passe só serve para abrir um backup de iPhone, e faltam aqui o «Manifest.db» ou o «Manifest.plist». Importe a pasta inteira do backup.",
+    "Uma palavra-passe ou uma chave só servem para abrir um backup de iPhone ou uma cópia cifrada do WhatsApp. Num backup, podem faltar o «Manifest.db» ou o «Manifest.plist»: importe a pasta inteira.",
   NOTHING_TO_ANALYSE:
     "Não há aqui o que analisar: pode não estar selado neste caso, ou a importação foi anulada entretanto. Volte a abrir o caso e tente de novo.",
   NOTHING_TO_VERIFY:
@@ -302,6 +303,9 @@ const stops = new Map([
   ["PASSWORD_NEEDED", "este backup está cifrado, e falta a palavra-passe. Abra-o outra vez com ela"],
   ["PASSWORD_WRONG", "a palavra-passe não é a deste backup. É a que se definiu ao cifrá-lo, e pode não ser o código do telefone"],
   ["NOT_A_BACKUP", "as chaves do «Manifest.plist» não são as de um backup de iPhone que se saiba ler"],
+  ["COPY_KEY_NEEDED", "é uma cópia cifrada do WhatsApp, e falta a chave. Abra-a em «Cópia cifrada do WhatsApp», na importação de onde veio"],
+  ["COPY_KEY_WRONG", "a chave não abre esta cópia, ou a cópia está estragada. Uma «crypt14» só se abre com o ficheiro «key» do mesmo telefone"],
+  ["NOT_A_COPY", "não é uma cópia do WhatsApp que se saiba ler"],
   ["KEY_MISSING", "o backup não tem a chave deste ficheiro, ou ela está estragada"],
 ]);
 
@@ -316,6 +320,7 @@ const artifactStates = new Map([
   ["WAITING", "à espera de ser enviada"],
   ["NOT_SENT", "o envio falhou"],
   ["NOT_MARKED_SENT", "o telefone não a marca como enviada"],
+  ["MAYBE_NOT_SENT", "não se sabe se chegou a sair do telefone"],
   ["GROUP_EVENT", "alteração do grupo, e não uma mensagem"],
   ["OTHER_EVENT", "acontecimento da conversa, e não uma mensagem"],
   ["MISSED", "não atendida"],
@@ -324,6 +329,26 @@ const artifactStates = new Map([
   ["REJECTED", "rejeitada"],
   ["BLOCKED", "bloqueada"],
   ["ANSWERED_ELSEWHERE", "atendida noutro aparelho"],
+  ["CALL_NOTICE", "aviso de uma chamada, e não uma mensagem"],
+  ["REVOKED", "apagada para todos por quem a enviou, ou por um administrador do grupo"],
+  ["LOCATION", "localização"],
+  ["CONTACT_CARD", "cartão de contacto"],
+  ["POLL", "sondagem"],
+  ["OTHER_KIND", "de um tipo que ainda não se conhece"],
+  ["UNKNOWN_RESULT", "não se conhece o resultado"],
+  ["ADMIN", "administrador"],
+  ["NOT_ACTIVE", "já não está no grupo"],
+  ["SELF", "a pessoa deste telefone"],
+]);
+
+const mediaKinds = new Map([
+  ["IMAGE", "Imagem"],
+  ["VIDEO", "Vídeo"],
+  ["AUDIO", "Áudio"],
+  ["DOCUMENT", "Documento"],
+  ["GIF", "GIF"],
+  ["STICKER", "Autocolante"],
+  ["OTHER", "Ficheiro"],
 ]);
 
 /** Avisos normais numa base de telefone: dizem onde não se procurou, e não que algo está mal. */
@@ -690,6 +715,22 @@ export const messages = {
     backupPasswordHint:
       "A que se definiu ao cifrar o backup no computador. Não fica guardada. Um backup recente pode demorar alguns segundos a abrir.",
     openBackup: "Abrir o backup",
+    copy: "Cópia cifrada do WhatsApp",
+    copyHint:
+      "Esta importação tem cópias que o WhatsApp guarda cifradas no telefone. Só se abrem com a chave delas: a aplicação não a procura nem a tenta adivinhar.",
+    copyFile: "Cópia",
+    chooseCopy: "Escolha a cópia",
+    copyFileHint:
+      "«msgstore.db» é a mais recente. As que têm uma data são de dias anteriores, e podem ter mensagens que já foram apagadas.",
+    keyFile: "Ficheiro da chave",
+    noKeyFile: "Nenhum: escrevo a chave",
+    keyFileHint:
+      "Para «crypt14», o ficheiro «key» do WhatsApp; para «crypt15», o «encrypted_backup.key». Só aparecem aqui se já estiverem importados neste caso.",
+    key: "Ou a chave de 64 algarismos e letras",
+    keyHint:
+      "Só para «crypt15». É a que o WhatsApp mostra quando se liga a cópia cifrada de ponta a ponta com uma chave. Não fica guardada. Uma cópia protegida com palavra-passe ou com uma chave de acesso não se abre aqui.",
+    oneKey: "Escolha o ficheiro da chave, ou escreva a chave: uma das duas coisas, e só uma.",
+    openCopy: "Abrir a cópia",
     heading: "Evidência",
     empty: "Ainda não foi importado nada.",
     file: "Ficheiro",
@@ -891,16 +932,18 @@ export const messages = {
       `${notes.get(code) ?? problems.get(code) ?? code}${count > 1 ? ` (${number.format(count)} vezes)` : ""}.`,
     artifacts: "Mensagens e chamadas",
     noArtifacts: (completed: boolean) =>
-      `${completed ? "Não" : "Até onde a análise chegou, não"} se encontraram aqui mensagens nem chamadas. Por agora, reconhecem-se as SMS e as chamadas de Android, e as mensagens e as chamadas do iPhone. As linhas desta base estão nas tabelas, mais abaixo.`,
-    kinds: { MESSAGE: "Mensagens", CALL: "Chamadas" } satisfies Record<ArtifactKind, string>,
+      `${completed ? "Não" : "Até onde a análise chegou, não"} se encontraram aqui mensagens nem chamadas. Por agora, reconhecem-se as SMS e as chamadas de Android, as mensagens e as chamadas do iPhone, e o WhatsApp dos dois. As linhas desta base estão nas tabelas, mais abaixo.`,
+    kinds: {
+      MESSAGE: "Mensagens",
+      CALL: "Chamadas",
+      MEMBER: "Pessoas dos grupos",
+    } satisfies Record<ArtifactKind, string>,
     artifactCount: (counts: ArtifactCounts, kind: ArtifactKind, lost: boolean) =>
-      kind === "MESSAGE"
-        ? lost
-          ? counts.lostMessages
-          : counts.messages
-        : lost
-          ? counts.lostCalls
-          : counts.calls,
+      ({
+        MESSAGE: lost ? counts.lostMessages : counts.messages,
+        CALL: lost ? counts.lostCalls : counts.calls,
+        MEMBER: lost ? counts.lostMembers : counts.members,
+      })[kind],
     artifactsOf: (kind: ArtifactKind, lost: boolean): string =>
       `${messages.analysis.kinds[kind]}: ${lost ? "apagadas ou antigas" : "na base"}`,
     inBase: "Na base",
@@ -914,6 +957,14 @@ export const messages = {
           return `Há ${number.format(count)} linhas de mensagens MMS, que ainda não se mostram aqui. Estão na tabela «pdu», mais abaixo.`;
         case "NUMBERS_MISSING":
           return "Não se conseguiram ler todos os contactos ou conversas, e algumas mensagens podem aparecer sem número.";
+        case "MEDIA_MISSING":
+          return "Não se conseguiu ler tudo o que a base diz dos ficheiros. Alguns podem aparecer como em falta, ou não aparecer, mesmo que estejam neste caso.";
+        case "GROUP_CALL_PEOPLE":
+          return `Em ${number.format(count)} chamadas de grupo só se sabe de uma pessoa, ou de nenhuma. Podem ter estado mais.`;
+        case "CALL_SETS":
+          return `O iPhone juntou ${number.format(count)} chamadas com outras. As pessoas que se mostram em cada uma são as de todo o conjunto.`;
+        case "TWO_VERSIONS":
+          return "Esta base tem dados nas tabelas antigas e nas novas do WhatsApp. A mesma mensagem, ou a mesma pessoa, pode aparecer duas vezes.";
         case "NOT_READ":
           return "Esta análise não procurou mensagens e chamadas em todas as linhas. Podem faltar algumas, ou todas: analise o ficheiro outra vez.";
         case "ROWS_WITHOUT_TABLE":
@@ -986,6 +1037,43 @@ export const messages = {
             : "Não se sabe";
       return state === null ? known : `${known}: ${artifactStates.get(state) ?? state}`;
     },
+    /** O WhatsApp junta ao número um fim igual para todos, ou dá um identificador que esconde o número. */
+    person: (address: string) =>
+      address
+        .replaceAll("@s.whatsapp.net", "")
+        .replace(/([^\s,]+)@lid/g, "$1 (identificador do WhatsApp, e não um número de telefone)"),
+    group: "Grupo",
+    inChat: (chat: string, name: string | null) =>
+      `Conversa: ${name === null ? chat : `${name} (${chat})`}`,
+    role: "Papel no grupo",
+    roleOf: (state: string | null) =>
+      state === null ? "membro" : (artifactStates.get(state) ?? state),
+    /** Só o WhatsApp o diz: numa chamada normal, a pergunta não faz sentido. */
+    videoOf: ({ video, service }: ArtifactView) =>
+      video === true
+        ? "Com vídeo"
+        : video === null && service === "WhatsApp"
+          ? "Não se sabe se teve vídeo"
+          : null,
+    mediaOf: ({ kind, name, path, size }: MediaView) => {
+      const title = name ?? path?.split("/").at(-1);
+      return `${mediaKinds.get(kind) ?? kind}${title === undefined ? "" : `: ${title}`}${size === null ? "" : ` (${bytes(size)})`}`;
+    },
+    mediaState: ({ state, path, file, confirmed }: MediaView) => {
+      if (state === "AMBIGUOUS")
+        return "Há neste caso vários ficheiros diferentes com este nome, e não se sabe qual é.";
+      if (state === "MISSING")
+        return path === null
+          ? "Em falta: não se sabe onde o telefone o guardou."
+          : `Em falta: não está neste caso. No telefone, estava em ${path}`;
+      const found = `Está neste caso: ${file ?? ""}`;
+      return confirmed === null
+        ? `${found}. Encontrado pelo nome.`
+        : confirmed
+          ? `${found}. O conteúdo é o que a mensagem diz.`
+          : `${found}. Atenção: tem este nome, mas o conteúdo não é o que a mensagem diz.`;
+    },
+    mediaRecovered: "O que se diz deste ficheiro veio de uma linha apagada, e pode não ser desta mensagem.",
     number: "Número",
     unknownNumber: "não se sabe",
     numberRecovered: "O número veio de uma linha apagada, e pode não ser o certo.",

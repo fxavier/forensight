@@ -20,8 +20,8 @@ use protocol::{
     Ack, BeginPackageRequest, ErrorCode, Event, EventKind, EventWindow, ExpectedObject, FrameKind,
     IMPORT_PROVIDER, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PROGRESS,
     ITEM_READ, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemRead, MAX_PLAN,
-    Message, MessageType, OBJECT_VERIFIED, ObjectReady, ObjectVerified, OpenedBackup, Outcome,
-    PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, PackageFailure, PackageFinished,
+    Message, MessageType, OBJECT_VERIFIED, ObjectReady, ObjectVerified, OpenedBackup, OpenedCopy,
+    Outcome, PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, PackageFailure, PackageFinished,
     PackagePartRequest, ParseFinished, ParseOutput, ParseStop, Parser, PendingObject,
     PendingObjects, PlanItem, PlanPartRequest, ProtocolVersion, ReasonCode, Request, ResumeRequest,
     Sha256, Sha256Hex, StartIngestRequest, StartParseRequest, StartParseResponse, Timestamp,
@@ -266,10 +266,17 @@ impl<W: Write + Send + 'static> Ingests<W> {
         request: StartParseRequest,
         vault_key: VaultKey,
     ) -> Result<StartParseResponse, ErrorCode> {
-        // Uma base e o seu WAL, ou uma property list. Só há backup numa base.
+        // Uma base e o seu WAL, uma cópia, ou uma property list. Só há backup numa base.
         let known = matches!(
-            (request.parser, request.sources.as_slice(), &request.backup),
-            (Parser::Sqlite, [Some(_), _], _) | (Parser::Plist, [Some(_)], None)
+            (
+                request.parser,
+                request.sources.as_slice(),
+                &request.backup,
+                &request.copy
+            ),
+            (Parser::Sqlite, [Some(_), _], _, None)
+                | (Parser::Sqlite, [Some(_), None], None, Some(_))
+                | (Parser::Plist, [Some(_)], None, None)
         );
         if self.busy.load(Ordering::Acquire) || !known {
             return Err(ErrorCode::ProtocolViolation);
@@ -280,12 +287,13 @@ impl<W: Write + Send + 'static> Ingests<W> {
         };
         let vault = self.vault.clone();
         self.run(correlation_id, request.job_id, move |events, cancelled| {
-            let mut backup = None;
-            let stop = analyse(&request, &vault, &vault_key, events, cancelled, &mut backup);
+            let mut opened = Opened::default();
+            let stop = analyse(&request, &vault, &vault_key, events, cancelled, &mut opened);
             let finished = ParseFinished {
                 job_id: request.job_id,
                 stop,
-                backup,
+                backup: opened.backup,
+                copy: opened.copy,
             };
             let _ = events.emit(PARSE_FINISHED, &finished);
         })?;
@@ -616,6 +624,13 @@ fn verify(
     Some(())
 }
 
+/// O que se abriu antes de analisar.
+#[derive(Default)]
+struct Opened {
+    backup: Option<OpenedBackup>,
+    copy: Option<OpenedCopy>,
+}
+
 /// Dá ao parser os objetos já autenticados, e à aplicação o que ele disser deles. Devolve porque
 /// parou antes do fim.
 fn analyse(
@@ -624,7 +639,7 @@ fn analyse(
     vault_key: &VaultKey,
     events: &Events<impl Write>,
     cancelled: &AtomicBool,
-    opened: &mut Option<OpenedBackup>,
+    opened: &mut Opened,
 ) -> Option<ParseStop> {
     let vault = CaseVault {
         vault,
@@ -637,7 +652,13 @@ fn analyse(
         if let Some(backup) = &request.backup {
             let database = sources.next().flatten().ok_or(ParseStop::NotABackup)?;
             let input;
-            (input, *opened) = vault.open_backup(database, backup, cancelled)?;
+            (input, opened.backup) = vault.open_backup(database, backup, cancelled)?;
+            inputs.push(Some(input));
+        }
+        if let Some(request) = &request.copy {
+            let copy = sources.next().flatten().ok_or(ParseStop::NotACopy)?;
+            let (input, copy) = vault.open_copy(copy, request, cancelled)?;
+            opened.copy = Some(copy);
             inputs.push(Some(input));
         }
         for source in sources {
