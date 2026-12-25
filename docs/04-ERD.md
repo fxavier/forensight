@@ -244,6 +244,7 @@ erDiagram
     string parser_version
     string parser_module_hash
     string wal
+    boolean journal
     int row_count
     int warning_count
     string output_hash
@@ -334,7 +335,7 @@ erDiagram
   }
 ```
 
-`PROCESSING_JOB` is `RUNNING`, `COMPLETED` or `INCOMPLETE`, with the reason in `stop_reason`; a `RUNNING` one that is not the job in progress was cut by the death of the application, and is shown as interrupted. `wal` is `UNAVAILABLE` when the database came with a `-wal` that was not sealed. `PARSED_ROW` keeps what a parser read, without loss and in the format it came in (`content`), so a later reader of messages never has to run the parser again: `origin` is `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED` or `RECOVERED`, and `lost` marks the last two, which no query returns together with the others. A row with no `table_position` is one that nobody knows the table of. The parsed tables and rows are results and not evidence: they can be made again from the sealed object with the same module. They never change, and those of a voided import are not shown. `ARTIFACT` comes with the first reader of messages (#53).
+`PROCESSING_JOB` is `RUNNING`, `COMPLETED` or `INCOMPLETE`, with the reason in `stop_reason`; a `RUNNING` one that is not the job in progress was cut by the death of the application, and is shown as interrupted. `wal` is `UNAVAILABLE` when the database came with a `-wal` that was not sealed, and `journal` says that it came with a `-journal`, which is not read. `PARSED_ROW` keeps what a parser read, without loss and in the format it came in (`content`), so a later reader of messages never has to run the parser again: `origin` is `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED` or `RECOVERED`, and `lost` marks the last two, which no query returns together with the others. A row with no `table_position` is one that nobody knows the table of. The parsed tables and rows are results and not evidence: they can be made again from the sealed object with the same module. No command changes them, and those of a voided import are not shown. `ARTIFACT` comes with the first reader of messages (#53).
 
 `BOOKMARK` and `NOTE` (FR-028) are added in 0.2, in tables that never reference back into evidence.
 

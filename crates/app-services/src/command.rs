@@ -1186,9 +1186,10 @@ pub struct JobView {
     pub parser_version: String,
     pub module_sha256: String,
     pub wal: WalState,
-    /// `null` se não chegou ao fim.
-    #[cfg_attr(test, ts(type = "number | null"))]
-    pub warnings: Option<u64>,
+    /// Veio também um `-journal` com conteúdo, que não se lê.
+    pub journal: bool,
+    /// Há avisos de que não se leu tudo, mesmo que tenha chegado ao fim.
+    pub gaps: bool,
     pub started_by: String,
     /// RFC 3339, em UTC.
     pub started_at: String,
@@ -1258,6 +1259,8 @@ pub struct WarningView {
     pub count: u64,
     #[cfg_attr(test, ts(type = "number"))]
     pub detail: u64,
+    /// Diz que pode faltar alguma coisa. Os outros são normais numa base em uso.
+    pub gap: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1274,8 +1277,9 @@ pub struct RowView {
     pub offset: u32,
     /// Falta uma parte.
     pub truncated: bool,
-    /// Há uma linha viva com o mesmo número: esta pode ser uma versão antiga dela.
-    pub still_live: bool,
+    /// Há uma linha viva com o mesmo número: esta pode ser uma versão antiga dela. `null` se não se
+    /// pode saber, ou se a linha está viva.
+    pub still_live: Option<bool>,
     pub values: Vec<CellView>,
     pub hidden_values: u32,
 }

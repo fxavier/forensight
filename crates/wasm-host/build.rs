@@ -25,21 +25,25 @@ fn main() -> Result<(), Box<dyn Error>> {
         .args(["build", "--release", "--locked", "--target", TARGET])
         .args(["--package", "parser-sqlite", "--bin", "parser-sqlite"])
         .arg("--target-dir")
-        .arg(&output)
+        .arg(&output);
+    // O que é só da compilação de fora, como o clippy, não pode mudar o módulo.
+    for (name, _) in env::vars_os() {
+        let known = name.to_str().is_some_and(|name| {
+            name.contains("RUSTFLAGS")
+                || name.starts_with("RUSTC_")
+                || name.starts_with("CARGO_BUILD_")
+                || name.starts_with("CARGO_PROFILE_")
+                || name.starts_with("CARGO_TARGET_")
+        });
+        if known {
+            cargo.env_remove(name);
+        }
+    }
+    cargo
         .env("CARGO_PROFILE_RELEASE_PANIC", "abort")
         .env("CARGO_PROFILE_RELEASE_STRIP", "true")
         .env("CARGO_PROFILE_RELEASE_LTO", "true")
         .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "1");
-    // O que é só da compilação de fora, como o clippy, não pode mudar o módulo.
-    for name in [
-        "CARGO_ENCODED_RUSTFLAGS",
-        "RUSTFLAGS",
-        "RUSTC_WRAPPER",
-        "RUSTC_WORKSPACE_WRAPPER",
-        "CARGO_BUILD_TARGET",
-    ] {
-        cargo.env_remove(name);
-    }
     if !cargo.status()?.success() {
         return Err(
             format!("the parsers were not built; is the {TARGET} target installed?").into(),

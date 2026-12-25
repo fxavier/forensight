@@ -279,7 +279,7 @@ export function ImportSourceForm(props: {
   );
 }
 
-/** Estes vão com a base a que pertencem, e não se analisam sozinhos. */
+/** São partes de uma base, e não se analisam sozinhos. O `-wal` vai com ela. */
 const COMPANION = /-(wal|shm|journal)$/i;
 
 const isRunning = ({ status }: ImportView) =>

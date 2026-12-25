@@ -101,8 +101,8 @@ function Results(props: {
   onMore: () => void;
 }) {
   const { view, shown } = props;
-  const serious = view.warnings.filter(({ code }) => !text.harmless(code));
-  const harmless = view.warnings.filter(({ code }) => text.harmless(code));
+  const serious = view.warnings.filter(({ gap }) => gap);
+  const harmless = view.warnings.filter(({ gap }) => !gap);
   return (
     <>
       <p>
@@ -224,7 +224,7 @@ export function AnalysisPanel(props: {
     <>
       <h5>{text.heading}</h5>
       {error !== null && <p role="alert">{error}</p>}
-      {activity?.kind === "ANALYSIS" && <Progress activity={activity} />}
+      {running && <Progress activity={activity} />}
       {running && props.canAnalyse && (
         <CredentialsForm
           title={text.cancel}
@@ -246,10 +246,17 @@ export function AnalysisPanel(props: {
         return (
           <section key={job.id} className="wide">
             <h6 className="free">{text.title(job)}</h6>
-            <p role={job.status === "INCOMPLETE" || job.status === "INTERRUPTED" ? "alert" : undefined}>
+            <p
+              role={
+                job.status === "RUNNING" || (job.status === "COMPLETED" && !job.gaps)
+                  ? undefined
+                  : "alert"
+              }
+            >
               {text.statusOf(job)}
             </p>
             {job.wal === "UNAVAILABLE" && <p role="alert">{text.walUnavailable}</p>}
+            {job.journal && <p>{text.journal}</p>}
             {job.status !== "RUNNING" && (
               <button
                 type="button"

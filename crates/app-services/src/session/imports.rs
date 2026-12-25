@@ -108,6 +108,11 @@ impl Running {
         self.is_for(case_id) && matches!(self.job, Job::Import { .. } | Job::Recovery)
     }
 
+    /// Se escreve neste caso o que ele só recebe aberto.
+    pub(super) fn writes_in(&self, case_id: &str) -> bool {
+        self.seals_in(case_id) || (self.is_for(case_id) && matches!(self.job, Job::Analysis(_)))
+    }
+
     /// Se é este caso que se está a verificar.
     pub(super) fn verifies(&self, case_id: &str) -> bool {
         self.is_for(case_id) && matches!(self.job, Job::Verification(_))

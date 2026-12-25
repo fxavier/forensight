@@ -14,6 +14,8 @@ CREATE TABLE processing_job (
   parser_module_hash TEXT NOT NULL,
   -- `UNAVAILABLE`: havia um WAL, mas não está selado. Faltam as alterações mais recentes.
   wal                TEXT NOT NULL CHECK (wal IN ('NONE', 'INCLUDED', 'UNAVAILABLE')),
+  -- Veio também um `-journal` com conteúdo, que não se lê.
+  journal            INTEGER NOT NULL CHECK (journal IN (0, 1)),
   -- O que o parser contou, só se chegou ao fim. Os avisos incluem os que ele não mostrou um a um.
   row_count          INTEGER,
   warning_count      INTEGER,
@@ -63,7 +65,7 @@ CREATE TABLE parsed_row (
   -- No formato do parser, sem perder nada: `parser-sqlite`, `wire`.
   content        BLOB NOT NULL,
   -- Não está na base tal como ela se abre: nunca se mostra no meio das que estão.
-  lost           INTEGER NOT NULL GENERATED ALWAYS AS (origin IN ('SUPERSEDED', 'RECOVERED')) VIRTUAL,
+  lost           INTEGER NOT NULL GENERATED ALWAYS AS (origin IN ('SUPERSEDED', 'RECOVERED')) STORED,
   -- Uma linha viva tem sempre a sua tabela.
   CHECK (table_position IS NOT NULL OR origin IN ('SUPERSEDED', 'RECOVERED'))
 ) STRICT;
@@ -89,6 +91,7 @@ CREATE TRIGGER processing_job_once BEFORE UPDATE ON processing_job
 WHEN OLD.status <> 'RUNNING' OR NEW.number <> OLD.number OR NEW.id <> OLD.id
   OR NEW.parser_name <> OLD.parser_name OR NEW.parser_version <> OLD.parser_version
   OR NEW.parser_module_hash <> OLD.parser_module_hash OR NEW.wal <> OLD.wal
+  OR NEW.journal <> OLD.journal
   OR NEW.started_by <> OLD.started_by OR NEW.started_by_name <> OLD.started_by_name
   OR NEW.started_at <> OLD.started_at
 BEGIN
@@ -143,6 +146,35 @@ BEGIN
 END;
 
 CREATE TRIGGER parser_warning_no_delete BEFORE DELETE ON parser_warning
+BEGIN
+  SELECT RAISE(ABORT, 'a finished analysis does not change');
+END;
+
+-- Só entra o que uma análise a correr leu, e sem trocar o que já está.
+CREATE TRIGGER job_input_once BEFORE INSERT ON job_input
+WHEN NOT EXISTS (SELECT 1 FROM processing_job WHERE number = NEW.job_number AND status = 'RUNNING')
+  OR EXISTS (SELECT 1 FROM job_input WHERE job_number = NEW.job_number AND role = NEW.role)
+BEGIN
+  SELECT RAISE(ABORT, 'a finished analysis does not change');
+END;
+
+CREATE TRIGGER parsed_table_once BEFORE INSERT ON parsed_table
+WHEN NOT EXISTS (SELECT 1 FROM processing_job WHERE number = NEW.job_number AND status = 'RUNNING')
+  OR EXISTS (SELECT 1 FROM parsed_table WHERE job_number = NEW.job_number AND position = NEW.position)
+BEGIN
+  SELECT RAISE(ABORT, 'a finished analysis does not change');
+END;
+
+CREATE TRIGGER parsed_row_once BEFORE INSERT ON parsed_row
+WHEN NOT EXISTS (SELECT 1 FROM processing_job WHERE number = NEW.job_number AND status = 'RUNNING')
+  OR EXISTS (SELECT 1 FROM parsed_row WHERE id = NEW.id)
+BEGIN
+  SELECT RAISE(ABORT, 'a finished analysis does not change');
+END;
+
+CREATE TRIGGER parser_warning_once BEFORE INSERT ON parser_warning
+WHEN NOT EXISTS (SELECT 1 FROM processing_job WHERE number = NEW.job_number AND status = 'RUNNING')
+  OR EXISTS (SELECT 1 FROM parser_warning WHERE id = NEW.id)
 BEGIN
   SELECT RAISE(ABORT, 'a finished analysis does not change');
 END;

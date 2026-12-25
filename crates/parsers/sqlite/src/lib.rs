@@ -118,6 +118,17 @@ pub enum Warn {
     ExtraValues,
 }
 
+/// O que falta, quando há um aviso.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    /// Normal numa base em uso: diz onde não se procurou.
+    Note,
+    /// Podem faltar linhas apagadas, ou nomes, mas as vivas estão cá todas.
+    MayMiss,
+    /// Podem faltar linhas vivas: uma recuperada pode ser uma delas.
+    MayMissLive,
+}
+
 /// Os números de [`Warn`], por ordem, e o nome de cada um para quem os guarda.
 const WARNINGS: &[(Warn, &str)] = &[
     (Warn::BadHeader, "BAD_HEADER"),
@@ -156,6 +167,28 @@ impl Warn {
     pub fn from_number(number: u8) -> Option<Self> {
         let index = usize::from(number).checked_sub(1)?;
         WARNINGS.get(index).map(|(warning, _)| *warning)
+    }
+
+    /// O que um aviso guardado quer dizer. Um que não se conhece é o pior.
+    pub fn severity(code: &str) -> Severity {
+        let found = WARNINGS.iter().find(|(_, known)| *known == code);
+        found.map_or(Severity::MayMissLive, |(warning, _)| match warning {
+            Warn::WalOldFrames
+            | Warn::BasePagesReplaced
+            | Warn::WalInvalidTail
+            | Warn::WalUncommittedFrames
+            | Warn::VirtualTableSkipped
+            | Warn::BytesAfterEnd
+            | Warn::WarningsSuppressed => Severity::Note,
+            Warn::SchemaNotInterpreted
+            | Warn::SchemaTooLarge
+            | Warn::FreelistBroken
+            | Warn::BaseViewUnreadable
+            | Warn::WalLabelLimit
+            | Warn::RecoveryBudgetExhausted
+            | Warn::ExtraValues => Severity::MayMiss,
+            _ => Severity::MayMissLive,
+        })
     }
 
     /// O nome fica guardado com os resultados: não muda.
@@ -295,12 +328,13 @@ impl<'s, S: Sink> Ctx<'s, S> {
         let seen = self.seen.entry(kind as u8).or_default();
         *seen = seen.saturating_add(1);
         let shown = self.sum.warnings - self.sum.suppressed;
-        // Os que saem uma só vez, e dizem que falta alguma coisa, nunca se escondem.
+        // Os que saem uma só vez, e dizem que falta alguma coisa, nunca se escondem. Nem o primeiro de
+        // cada tipo: o que se esconde não diz nada de novo.
         let once = matches!(
             kind,
             Warn::BudgetExhausted | Warn::RecoveryBudgetExhausted | Warn::PagesUnaccounted
         );
-        if once || (*seen <= WARNINGS_PER_TABLE && shown <= MAX_WARNINGS) {
+        if once || *seen == 1 || (*seen <= WARNINGS_PER_TABLE && shown <= MAX_WARNINGS) {
             self.sink.warn(kind, self.table, page, detail);
         } else {
             self.hidden += 1;
@@ -321,6 +355,10 @@ mod tests {
             assert_eq!(Warn::from_number(*warning as u8), Some(*warning));
             assert!(warning.code() == *code && codes.insert(code));
         }
+        assert_eq!(Warn::severity("WAL_OLD_FRAMES"), Severity::Note);
+        assert_eq!(Warn::severity("EXTRA_VALUES"), Severity::MayMiss);
+        assert_eq!(Warn::severity("BAD_CELL"), Severity::MayMissLive);
+        assert_eq!(Warn::severity("NEW_ONE"), Severity::MayMissLive);
         assert_eq!(Warn::from_number(0), None);
         assert_eq!(Warn::from_number(WARNINGS.len() as u8 + 1), None);
         assert_eq!(WARNINGS.last().map(|last| last.0), Some(Warn::ExtraValues));

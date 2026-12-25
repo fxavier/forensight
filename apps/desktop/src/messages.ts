@@ -319,8 +319,8 @@ const problems = new Map([
   ["BUDGET_EXHAUSTED", "A leitura parou antes do fim: podem faltar linhas que estão na base"],
   ["BASE_VIEW_UNREADABLE", "Não se conseguiu ler a base sem as alterações mais recentes, e não se sabe o que elas mudaram"],
   ["ROWID_DISORDER", "Há linhas fora de ordem"],
-  ["WAL_LABEL_LIMIT", "Uma tabela tem linhas a mais para comparar com a versão anterior"],
-  ["RECOVERY_BUDGET_EXHAUSTED", "A procura de linhas apagadas parou antes do fim. As linhas da base estão todas"],
+  ["WAL_LABEL_LIMIT", "Uma tabela tem linhas a mais para comparar com a versão anterior: as linhas antigas dela não se mostram"],
+  ["RECOVERY_BUDGET_EXHAUSTED", "A procura de linhas apagadas parou antes do fim: podem faltar algumas"],
   ["SCHEMA_TOO_LARGE", "A base tem tabelas ou colunas a mais: as últimas vêm sem o nome das colunas"],
   ["WARNINGS_SUPPRESSED", "Há mais avisos iguais que não se mostram"],
   ["EXTRA_VALUES", "Uma linha tem mais valores do que a tabela tem colunas, e os que sobram não se mostram"],
@@ -822,7 +822,9 @@ export const messages = {
         case "RUNNING":
           return `A analisar. ${by}`;
         case "COMPLETED":
-          return `Completa. ${by}`;
+          return job.gaps
+            ? `Terminada, mas não se conseguiu ler tudo: veja os avisos nos resultados. ${by}`
+            : `Completa. ${by}`;
         case "INCOMPLETE":
           return `Incompleta: ${stops.get(job.stopReason ?? "") ?? job.stopReason ?? "motivo desconhecido"}. O que se vê aqui não é tudo. ${by}`;
         case "INTERRUPTED":
@@ -831,11 +833,12 @@ export const messages = {
     },
     walUnavailable:
       "Este ficheiro tinha um companheiro «-wal», com as alterações mais recentes, que não ficou selado. Podem faltar as últimas mensagens.",
+    journal:
+      "Este ficheiro tinha um companheiro «-journal», que ainda não se lê. Se o telefone parou a meio de uma alteração, podem aparecer aqui linhas que a aplicação do telefone teria desfeito.",
     readBy: (job: JobView) =>
       `${job.wal === "INCLUDED" ? "Lido com o seu ficheiro «-wal», que tem as alterações mais recentes, pelo" : "Lido pelo"} leitor de ${job.parser === "sqlite" ? "SQLite" : job.parser} ${job.parserVersion}, SHA-256:`,
     warnings: "Atenção: não se conseguiu ler tudo.",
     notes: "Observações sobre a leitura",
-    harmless: (code: string) => notes.has(code),
     warning: ({ code, count }: WarningView) =>
       `${notes.get(code) ?? problems.get(code) ?? code}${count > 1 ? ` (${number.format(count)} vezes)` : ""}.`,
     noTables: "Não se encontraram tabelas.",
@@ -852,7 +855,7 @@ export const messages = {
     rowsOf: (table: TableView, lost: boolean): string =>
       `${messages.analysis.tableName(table)}: ${lost ? "apagadas ou antigas" : "linhas na base"}`,
     lostHint:
-      "Foram encontradas em espaço que a base já não usa, ou substituídas por alterações mais recentes. A mesma linha pode aparecer mais do que uma vez, e uma linha recuperada pode ter erros. Confirme cada uma antes de tirar conclusões.",
+      "Foram encontradas em espaço que a base já não usa, ou substituídas por alterações mais recentes. A mesma linha pode aparecer mais do que uma vez, e uma linha recuperada pode ter erros. A tabela de uma linha recuperada é deduzida da forma dela, e pode ser outra parecida. Confirme cada uma antes de tirar conclusões.",
     hidden: (count: number) =>
       `Há mais ${number.format(count)} ${count === 1 ? "coluna que não se mostra" : "colunas que não se mostram"}.`,
     row: "Linha",
@@ -877,9 +880,9 @@ export const messages = {
             : row.origin;
       const now = row.stillLive
         ? "ainda há na base uma linha com este número, e esta pode ser uma cópia dela"
-        : row.number === null
+        : row.stillLive === null
           ? "não se sabe se ainda está na base"
-          : "já não há na base uma linha com este número";
+          : "não se encontrou na base uma linha com este número";
       return `${found}: ${now}.${cut}`;
     },
     place: (row: RowView) =>

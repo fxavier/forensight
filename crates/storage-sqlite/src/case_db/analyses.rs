@@ -11,6 +11,8 @@ pub struct AnalysisSource {
     pub path: String,
     pub object: SourceObject,
     pub wal: WalRecord,
+    /// Veio também um `-journal` com conteúdo.
+    pub journal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,7 +125,7 @@ pub struct AnalysisRecord {
     pub module_hash: String,
     /// `NONE`, `INCLUDED` ou `UNAVAILABLE`.
     pub wal: String,
-    pub warnings: Option<u64>,
+    pub journal: bool,
     pub started_by: String,
     pub started_at: String,
     pub finished_at: Option<String>,
@@ -203,35 +205,42 @@ impl CaseDb {
         let Some((object, path, group, plan)) = found else {
             return Ok(None);
         };
-        let wal = match group {
-            Some(group) => self
-                .connection
-                .query_row(
-                    "SELECT e.id, e.hash_value, e.size_bytes, e.state,
-                            json_extract(p.descriptor_json, '$.sizeBytes')
+        let (mut wal, mut journal) = (WalRecord::None, false);
+        if let Some(group) = group {
+            let beside = |suffix: &str| {
+                let mut found = self.connection.prepare(
+                    "SELECT e.id, e.hash_value, e.size_bytes, e.state
                      FROM plan_item AS p LEFT JOIN evidence_object AS e ON e.plan_item_id = p.id
                      WHERE p.plan_id = ?1 AND json_extract(p.descriptor_json, '$.groupId') = ?2
                        AND json_extract(p.descriptor_json, '$.path') = ?3",
-                    [&plan, &group, &format!("{path}-wal")],
-                    |row| {
-                        if row.get::<_, u64>(4)? == 0 {
-                            return Ok(WalRecord::None);
-                        }
+                )?;
+                found
+                    .query_row([&plan, &group, &format!("{path}{suffix}")], |row| {
+                        // Um recusado no plano também tem zero bytes, mas não se sabe o que tinha.
                         if row.get::<_, Option<String>>(3)?.as_deref() != Some("SEALED") {
                             return Ok(WalRecord::Unavailable);
+                        }
+                        if row.get::<_, u64>(2)? == 0 {
+                            return Ok(WalRecord::None);
                         }
                         Ok(WalRecord::Sealed(SourceObject {
                             object_id: row.get(0)?,
                             sha256: row.get(1)?,
                             size_bytes: row.get(2)?,
                         }))
-                    },
-                )
-                .optional()?
-                .unwrap_or(WalRecord::None),
-            None => WalRecord::None,
-        };
-        Ok(Some(AnalysisSource { path, object, wal }))
+                    })
+                    .optional()
+                    .map(|found| found.unwrap_or(WalRecord::None))
+            };
+            wal = beside("-wal")?;
+            journal = beside("-journal")? != WalRecord::None;
+        }
+        Ok(Some(AnalysisSource {
+            path,
+            object,
+            wal,
+            journal,
+        }))
     }
 
     /// Regista o princípio ou o fim de uma análise.
@@ -292,7 +301,7 @@ impl CaseDb {
     pub fn analyses(&self, only: Option<&str>) -> Result<Vec<AnalysisRecord>, StorageError> {
         let mut found = self.connection.prepare(&format!(
             "SELECT j.id, e.id, e.source_path, j.status, stop_reason, parser_name, parser_version,
-                    parser_module_hash, wal, warning_count, started_by_name, j.started_at,
+                    parser_module_hash, wal, journal, started_by_name, j.started_at,
                     j.finished_at
              {VISIBLE} WHERE ?1 IS NULL OR j.id = ?1 ORDER BY j.number DESC"
         ))?;
@@ -307,7 +316,7 @@ impl CaseDb {
                 parser_version: row.get(6)?,
                 module_hash: row.get(7)?,
                 wal: row.get(8)?,
-                warnings: row.get(9)?,
+                journal: row.get(9)?,
                 started_by: row.get(10)?,
                 started_at: row.get(11)?,
                 finished_at: row.get(12)?,
@@ -384,24 +393,7 @@ impl CaseDb {
         after: i64,
         limit: u32,
     ) -> Result<Vec<RowRecord>, StorageError> {
-        let mut found = self.connection.prepare(&format!(
-            "WITH job AS (SELECT j.number AS number {VISIBLE} WHERE j.id = ?1)
-             SELECT r.id, origin, row_number, page, page_offset, truncated, content,
-                    ?3 AND row_number IS NOT NULL AND EXISTS (
-                      SELECT 1 FROM parsed_table AS own
-                      -- Se o WAL mudou a tabela, as vivas estão na forma nova.
-                      JOIN parsed_table AS now ON now.job_number = own.job_number
-                        AND now.name = own.name AND now.previous = 0
-                      JOIN parsed_row AS alive ON alive.job_number = own.job_number
-                        AND alive.table_position = now.position
-                        AND alive.row_number = r.row_number
-                        AND alive.lost = 0
-                      WHERE own.job_number = r.job_number AND own.position = r.table_position)
-             FROM parsed_row AS r
-             WHERE job_number = (SELECT number FROM job) AND table_position IS ?2
-               AND r.lost = ?3 AND r.id > ?4
-             ORDER BY r.id LIMIT ?5"
-        ))?;
+        let mut found = self.connection.prepare(&rows_query())?;
         let found = found.query_map(params![id, table, lost, after, limit], |row| {
             Ok(RowRecord {
                 id: row.get(0)?,
@@ -418,6 +410,28 @@ impl CaseDb {
     }
 }
 
+fn rows_query() -> String {
+    format!(
+        "WITH job AS (SELECT j.number AS number {VISIBLE} WHERE j.id = ?1)
+             SELECT r.id, origin, row_number, page, page_offset, truncated, content,
+                    ?3 AND row_number IS NOT NULL AND EXISTS (
+                      SELECT 1 FROM parsed_table AS own
+                      -- Se o WAL mudou a tabela, as vivas estão na forma nova. `CROSS
+                      -- JOIN` fixa a ordem: por outra, liam-se todas as vivas por cada linha.
+                      CROSS JOIN parsed_table AS now ON now.job_number = own.job_number
+                        AND now.name = own.name AND now.previous = 0
+                      CROSS JOIN parsed_row AS alive ON alive.job_number = own.job_number
+                        AND alive.table_position = now.position
+                        AND alive.row_number = r.row_number
+                        AND alive.lost = 0
+                      WHERE own.job_number = r.job_number AND own.position = r.table_position)
+             FROM parsed_row AS r
+             WHERE job_number = (SELECT number FROM job) AND table_position IS ?2
+               AND r.lost = ?3 AND r.id > ?4
+             ORDER BY r.id LIMIT ?5"
+    )
+}
+
 fn start(
     transaction: &Transaction<'_>,
     analysis: &NewAnalysis<'_>,
@@ -426,8 +440,8 @@ fn start(
     // Só num caso aberto.
     one(transaction.execute(
         "INSERT INTO processing_job (id, status, parser_name, parser_version, parser_module_hash,
-           wal, started_by, started_by_name, started_at)
-         SELECT ?1, 'RUNNING', ?2, ?3, ?4, ?5, ?6, ?7, ?8 FROM case_info WHERE status = 'OPEN'",
+           wal, started_by, started_by_name, started_at, journal)
+         SELECT ?1, 'RUNNING', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM case_info WHERE status = 'OPEN'",
         params![
             analysis.id,
             analysis.parser_name,
@@ -437,6 +451,7 @@ fn start(
             event.actor_id,
             event.actor_name,
             event.occurred_at,
+            analysis.source.journal,
         ],
     )?)?;
     let number = transaction.last_insert_rowid();
@@ -514,9 +529,14 @@ fn add(transaction: &Transaction<'_>, id: &str, batch: &Batch) -> Result<(), Sto
 #[cfg(test)]
 mod tests {
     use super::{
-        super::{CaseFileChange, ImportChange, imports::tests::with_evidence, tests::event},
+        super::{
+            CaseFileChange, ImportChange,
+            imports::tests::{STARTED, evidence, import, with_evidence},
+            tests::{database, event},
+        },
         *,
     };
+    use serde_json::json;
 
     const HASH: &str = "sha256:00";
 
@@ -644,6 +664,83 @@ mod tests {
         assert_eq!((events.len(), intact), (7, Ok(())));
     }
 
+    /// Uma página de linhas perdidas não pode ler todas as vivas por cada uma.
+    #[test]
+    fn a_page_of_rows_goes_through_the_indexes() {
+        let (_folder, db) = with_evidence();
+        let plan = format!("EXPLAIN QUERY PLAN {}", rows_query());
+        let mut plan = db.connection.prepare(&plan).unwrap();
+        let steps = plan.query_map(params!["j1", 0, true, 0, 9], |row| row.get::<_, String>(3));
+        let steps: Vec<_> = steps.unwrap().map(Result::unwrap).collect();
+        let has = |step: &str| steps.iter().any(|found| found.contains(step));
+        assert!(
+            has(
+                "alive USING INDEX parsed_row_number (job_number=? AND table_position=? AND row_number=?)"
+            ),
+            "{steps:#?}"
+        );
+        assert!(
+            has(
+                "r USING INDEX parsed_row_table (job_number=? AND table_position=? AND lost=? AND rowid>?)"
+            ),
+            "{steps:#?}"
+        );
+        assert!(!has("TEMP B-TREE"), "{steps:#?}");
+    }
+
+    /// O que veio ao lado da base: selado, vazio, recusado no plano ou por selar.
+    #[test]
+    fn what_came_beside_the_database_is_never_lost_in_silence() {
+        for (suffix, item, sealed, wal, journal) in [
+            ("-wal", json!({"sizeBytes": 5}), Some(5), "INCLUDED", false),
+            ("-wal", json!({"sizeBytes": 0}), Some(0), "NONE", false),
+            ("-wal", json!({"sizeBytes": 5}), None, "UNAVAILABLE", false),
+            (
+                "-wal",
+                json!({"sizeBytes": 0, "rejected": "UNREADABLE"}),
+                None,
+                "UNAVAILABLE",
+                false,
+            ),
+            ("-journal", json!({"sizeBytes": 5}), Some(5), "NONE", true),
+            ("-journal", json!({"sizeBytes": 0}), Some(0), "NONE", false),
+            ("-journal", json!({"sizeBytes": 5}), None, "NONE", true),
+        ] {
+            let (_folder, mut db) = database();
+            let descriptor = |path: &str, mut rest: serde_json::Value| {
+                rest["path"] = path.into();
+                rest["groupId"] = "g".into();
+                rest.to_string()
+            };
+            let items = [
+                (
+                    "i1".to_owned(),
+                    descriptor("/a.db", json!({"sizeBytes": 5})),
+                ),
+                (
+                    "i2".to_owned(),
+                    descriptor(&format!("/a.db{suffix}"), item.clone()),
+                ),
+            ];
+            db.change_import(&import(&items), &event("2")).unwrap();
+            db.change_import(&STARTED, &event("3")).unwrap();
+            let base = ImportChange::Sealed(evidence("i1", true));
+            db.change_import(&base, &event("4")).unwrap();
+            if let Some(size) = sealed {
+                let mut beside = evidence("i2", true);
+                beside.sealed = beside.sealed.map(|(hash, _)| (hash, size));
+                db.change_import(&ImportChange::Sealed(beside), &event("5"))
+                    .unwrap();
+            }
+            let found = db.analysis_source("o1").unwrap().unwrap();
+            assert_eq!(
+                (found.wal.as_str(), found.journal),
+                (wal, journal),
+                "{suffix} {item} {sealed:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_finished_analysis_does_not_change() {
         let (_folder, mut db) = with_evidence();
@@ -662,6 +759,14 @@ mod tests {
             "INSERT OR REPLACE INTO processing_job SELECT * FROM processing_job",
             "UPDATE job_input SET role = 'WAL'",
             "DELETE FROM job_input",
+            "INSERT INTO job_input SELECT job_number, 'WAL', object_id FROM job_input",
+            "INSERT OR REPLACE INTO parsed_table SELECT * FROM parsed_table",
+            "INSERT INTO parsed_table VALUES (1, 9, 'x', 0, NULL)",
+            "INSERT OR REPLACE INTO parsed_row (id, job_number, table_position, origin, page,
+               page_offset, truncated, content) VALUES (1, 1, 0, 'LIVE', 1, 1, 0, x'')",
+            "INSERT INTO parsed_row (job_number, table_position, origin, page, page_offset,
+               truncated, content) VALUES (1, 0, 'LIVE', 1, 1, 0, x'')",
+            "INSERT INTO parser_warning (job_number, code, page, detail) VALUES (1, 'x', 0, 0)",
             "UPDATE parsed_table SET name = 'x'",
             "DELETE FROM parsed_table",
             "UPDATE parsed_row SET origin = 'LIVE'",

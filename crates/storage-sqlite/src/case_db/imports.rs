@@ -637,7 +637,7 @@ pub(super) mod tests {
             .to_vec()
     }
 
-    fn import(items: &[(String, String)]) -> ImportChange<'_> {
+    pub(in super::super) fn import(items: &[(String, String)]) -> ImportChange<'_> {
         ImportChange::Confirmed(NewImport {
             session_id: "s",
             plan_id: "p",
@@ -655,7 +655,7 @@ pub(super) mod tests {
         })
     }
 
-    fn evidence(item: &'static str, sealed: bool) -> NewEvidence<'static> {
+    pub(in super::super) fn evidence(item: &'static str, sealed: bool) -> NewEvidence<'static> {
         NewEvidence {
             object_id: if item == "i1" { "o1" } else { "o2" },
             session_id: "s",
@@ -665,7 +665,8 @@ pub(super) mod tests {
         }
     }
 
-    const STARTED: ImportChange<'_> = ImportChange::Started { session_id: "s" };
+    pub(in super::super) const STARTED: ImportChange<'_> =
+        ImportChange::Started { session_id: "s" };
     const PARTIAL: ImportChange<'_> = ImportChange::Finished {
         session_id: "s",
         status: "PARTIAL",

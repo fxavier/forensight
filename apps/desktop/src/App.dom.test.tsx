@@ -1641,7 +1641,8 @@ const analysis = (changes: Partial<JobView> = {}): JobView => ({
   parserVersion: "0.1.0",
   moduleSha256: "cd".repeat(32),
   wal: "INCLUDED",
-  warnings: 0,
+  journal: false,
+  gaps: false,
   startedBy: "Ana (ana)",
   startedAt: "2026-12-23T10:00:00Z",
   finishedAt: "2026-12-23T10:01:00Z",
@@ -1697,11 +1698,11 @@ it("never mixes recovered rows with the ones in the database", async () => {
   };
   const lost = { ...table, position: null, name: null, columns: null, live: 0, lost: 1 };
   parsed = {
-    job: analysis(),
+    job: analysis({ gaps: true, journal: true }),
     tables: [table, lost],
     warnings: [
-      { code: "WAL_OLD_FRAMES", count: 1, detail: 3 },
-      { code: "BAD_CELL", count: 2, detail: 0 },
+      { code: "WAL_OLD_FRAMES", count: 1, detail: 3, gap: false },
+      { code: "BAD_CELL", count: 2, detail: 0, gap: true },
     ],
   };
   jobs = [parsed.job, analysis({ id: "j2", wal: "UNAVAILABLE", status: "INTERRUPTED" })];
@@ -1712,7 +1713,7 @@ it("never mixes recovered rows with the ones in the database", async () => {
     page: 2,
     offset: 40,
     truncated: false,
-    stillLive: true,
+    stillLive: null,
     values: [
       { kind: "NULL", text: "", cut: false, size: 0 },
       { kind: "TEXT", text: "olá", cut: false, size: 4 },
@@ -1726,6 +1727,9 @@ it("never mixes recovered rows with the ones in the database", async () => {
     [...document.querySelectorAll("[role=alert]")].map((item) => item.textContent).join();
   expect(alerts()).toContain("a aplicação ou o serviço de evidência pararam a meio");
   expect(alerts()).toContain("Podem faltar as últimas mensagens");
+  // Chegar ao fim não é ter lido tudo.
+  expect(alerts()).toContain("Terminada, mas não se conseguiu ler tudo");
+  expect(seen()).toContain("«-journal»");
   await press("Ver resultados");
   expect(seen()).toContain("cd".repeat(32));
   // O que é normal num telefone não é um alarme.
@@ -1754,17 +1758,17 @@ it("never mixes recovered rows with the ones in the database", async () => {
   rows = [row({ id: 9, origin: "RECOVERED", number: "5", stillLive: false })];
   await show("sms: apagadas ou antigas");
   expect(seen()).not.toContain("Na base.");
-  expect(seen()).toContain("Recuperada: já não há na base uma linha com este número.");
-  rows = [row({ id: 10, origin: "RECOVERED", truncated: true })];
+  expect(seen()).toContain("Recuperada: não se encontrou na base uma linha com este número.");
+  rows = [row({ id: 10, origin: "RECOVERED", stillLive: true, truncated: true })];
   await press("Mostrar mais (faltam 50)");
   expect(invoke).toHaveBeenCalledWith("list_job_rows", {
     input: { caseId: "c1", jobId: "j1", table: 0, lost: true, after: 9 },
   });
   expect(seen()).toContain("Recuperada: ainda há na base uma linha com este número");
   expect(seen()).toContain("Falta uma parte.");
-  expect(seen()).toContain("já não há na base uma linha");
+  expect(seen()).toContain("não se encontrou na base uma linha");
 
-  rows = [row({ id: 11, origin: "RECOVERED", number: null, stillLive: false })];
+  rows = [row({ id: 11, origin: "RECOVERED", number: "3", stillLive: null })];
   await show("Não se sabe de que tabela: apagadas ou antigas");
   expect(invoke).toHaveBeenCalledWith("list_job_rows", {
     input: { caseId: "c1", jobId: "j1", table: null, lost: true, after: 0 },

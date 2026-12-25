@@ -5,7 +5,7 @@
 //! sempre dita incompleta, e o que ela já tinha lido continua a ver-se.
 
 use parser_sqlite::{
-    Summary,
+    Severity, Summary, Warn,
     wire::{self, Decoder, Event as Parsed, Layout, Owned},
 };
 use protocol::{
@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use storage_sqlite::{
     AnalysisChange, AnalysisEnd, AnalysisRecord, Batch, NewAnalysis, NewRow, NewTable, NewWarning,
-    RowRecord, SourceObject, TableRecord, WalRecord,
+    RowRecord, SourceObject, TableRecord, WalRecord, WarningRecord,
 };
 
 use super::{
@@ -208,6 +208,7 @@ impl Core {
             "object": object(&source.object),
             "wal": wal.map(object),
             "walState": source.wal.as_str(),
+            "journal": source.journal,
             "parser": parser.as_str(),
             "parserVersion": parser_version,
             "moduleSha256": module_sha256,
@@ -287,7 +288,9 @@ impl Core {
             return;
         };
         let batch = std::mem::take(&mut analysis.batch);
-        let summary = analysis.summary.filter(|_| analysis.decoder.ended());
+        let summary = analysis
+            .summary
+            .filter(|_| analysis.decoder.ended() && analysis.block.is_empty());
         let hash = Sha256Hex::from_digest(&analysis.hash.clone().finalize().into());
         let result = match (analysis.stop, summary) {
             _ if !analysis.finished => Err("INTERRUPTED"),
@@ -361,10 +364,12 @@ impl Core {
         let db = self.db(&mut work.db)?;
         let case = self.open_case(db, case_id)?;
         let found = case.file.analyses(None).map_err(change_error)?;
-        found
-            .into_iter()
-            .map(|record| job_view(record, current.as_deref()))
-            .collect()
+        let views = found.into_iter().map(|record| {
+            let warnings = case.file.parser_warnings(&record.id);
+            let worst = worst(&warnings.map_err(change_error)?);
+            job_view(record, worst, current.as_deref())
+        });
+        views.collect()
     }
 
     /// As tabelas e os avisos de uma análise.
@@ -384,7 +389,7 @@ impl Core {
         let tables = file.parsed_tables(&input.job_id).map_err(change_error)?;
         let warnings = file.parser_warnings(&input.job_id).map_err(change_error)?;
         Ok(ParsedView {
-            job: job_view(record, current.as_deref())?,
+            job: job_view(record, worst(&warnings), current.as_deref())?,
             tables: tables
                 .into_iter()
                 .map(table_view)
@@ -392,6 +397,7 @@ impl Core {
             warnings: warnings
                 .into_iter()
                 .map(|warning| WarningView {
+                    gap: Warn::severity(&warning.code) > Severity::Note,
                     code: warning.code,
                     count: warning.count,
                     detail: warning.detail,
@@ -419,7 +425,21 @@ impl Core {
             .file
             .parsed_rows(job_id, *table, *lost, *after, ROWS_PAGE)
             .map_err(change_error)?;
-        rows.into_iter().map(row_view).collect()
+        // Só se diz que uma linha já não está na base se a base se leu toda.
+        let record = case.file.analyses(Some(job_id)).map_err(change_error)?;
+        let warnings = case.file.parser_warnings(job_id).map_err(change_error)?;
+        let read_all = worst(&warnings) < Severity::MayMissLive
+            && record
+                .first()
+                .is_some_and(|record| record.status == "COMPLETED" && record.wal != "UNAVAILABLE");
+        rows.into_iter()
+            .map(|row| {
+                let known = row.still_live
+                    || (*lost && read_all && table.is_some() && row.row_number.is_some());
+                let still_live = known.then_some(row.still_live);
+                row_view(row, still_live)
+            })
+            .collect()
     }
 }
 
@@ -438,7 +458,19 @@ fn parse_source(object: &SourceObject) -> Result<ParseSource, CommandError> {
     })
 }
 
-fn job_view(record: AnalysisRecord, current: Option<&str>) -> Result<JobView, CommandError> {
+/// O pior do que os avisos dizem.
+fn worst(warnings: &[WarningRecord]) -> Severity {
+    let all = warnings.iter();
+    all.map(|warning| Warn::severity(&warning.code))
+        .max()
+        .unwrap_or(Severity::Note)
+}
+
+fn job_view(
+    record: AnalysisRecord,
+    worst: Severity,
+    current: Option<&str>,
+) -> Result<JobView, CommandError> {
     let status = match &*record.status {
         // Ficou assim porque a aplicação foi morta.
         "RUNNING" if current != Some(&*record.id) => JobStatus::Interrupted,
@@ -463,7 +495,8 @@ fn job_view(record: AnalysisRecord, current: Option<&str>) -> Result<JobView, Co
         parser_version: record.parser_version,
         module_sha256: record.module_hash,
         wal,
-        warnings: record.warnings,
+        journal: record.journal,
+        gaps: worst > Severity::Note,
         started_by: record.started_by,
         started_at: record.started_at,
         finished_at: record.finished_at,
@@ -490,7 +523,7 @@ fn table_view(record: TableRecord) -> Result<TableView, CommandError> {
     })
 }
 
-fn row_view(record: RowRecord) -> Result<RowView, CommandError> {
+fn row_view(record: RowRecord, still_live: Option<bool>) -> Result<RowView, CommandError> {
     let values = wire::values(&record.content).ok_or(CommandErrorCode::CaseUnreadable)?;
     Ok(RowView {
         id: record.id,
@@ -499,7 +532,7 @@ fn row_view(record: RowRecord) -> Result<RowView, CommandError> {
         page: record.page,
         offset: record.offset,
         truncated: record.truncated,
-        still_live: record.still_live,
+        still_live,
         hidden_values: super::imports::count(values.len().saturating_sub(COLUMNS_SHOWN)),
         values: values.iter().take(COLUMNS_SHOWN).map(cell).collect(),
     })

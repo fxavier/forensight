@@ -13,6 +13,10 @@ fn analyse(case_id: &str, object_id: Id) -> Command {
 
 /// O que o parser diz de uma tabela com uma linha viva, uma recuperada e outra sem tabela.
 fn block(ended: bool) -> Vec<u8> {
+    block_with(ended, Warn::WalOldFrames)
+}
+
+fn block_with(ended: bool, warning: Warn) -> Vec<u8> {
     let mut block = Vec::new();
     let mut out = Encoder::new(|bytes: &[u8]| block.extend_from_slice(bytes));
     let mut columns = ["_id", "body"].iter().copied();
@@ -37,7 +41,7 @@ fn block(ended: bool) -> Vec<u8> {
         let text = Cell::Text(text.as_bytes().into());
         out.row(&meta, &mut [Cell::Null, text].into_iter());
     }
-    out.warn(Warn::WalOldFrames, None, 0, 5);
+    out.warn(warning, None, 0, 5);
     out.end(&Summary {
         rows: 3,
         warnings: 1,
@@ -138,6 +142,11 @@ fn an_analysis_keeps_every_row_and_where_it_came_from() {
         .collect();
     assert_eq!(found, [(Some("sms"), 1, 1), (None, 0, 1)]);
     assert_eq!(view.warnings[0].code, "WAL_OLD_FRAMES");
+    assert!(!view.warnings[0].gap && !view.job.gaps && !job.journal);
+    let still_live = |table, lost| app.rows(&id, &job.id, table, lost)[0].still_live;
+    assert_eq!(still_live(Some(0), false), None);
+    assert_eq!(still_live(Some(0), true), Some(false));
+    assert_eq!(still_live(None, true), None);
     // As vivas e as recuperadas nunca vêm juntas.
     let texts = |table, lost| -> Vec<_> {
         let rows = app.rows(&id, &job.id, table, lost).into_iter();
@@ -221,6 +230,50 @@ fn an_analysis_cut_short_says_so_and_keeps_what_it_read() {
         assert_eq!(app.job(&id, &job.id).tables[0].live, 1, "{reason:?}");
         assert_eq!(app.events(&id).last().unwrap().0, "ANALYSIS_INCOMPLETE");
     }
+}
+
+/// Dizer que uma linha já não está na base, sem a ter lido toda, seria inventar uma eliminação.
+#[test]
+fn what_was_not_read_in_full_is_not_said_to_be_gone() {
+    let (app, id, objects) = App::with_evidence();
+    for (warning, stop, gaps, still_live) in [
+        (Warn::FreelistBroken, None, true, Some(false)),
+        (Warn::BadCell, None, true, None),
+        (Warn::WalOldFrames, Some(ParseStop::Time), false, None),
+    ] {
+        assert_eq!(app.code(analyse(&id, objects[0])), None);
+        let job_id = app.parsing();
+        app.output(job_id, &block_with(true, warning));
+        app.finish(job_id, stop);
+        let job = app.jobs(&id).remove(0);
+        assert_eq!(job.gaps, gaps, "{warning:?}");
+        let rows = app.rows(&id, &job.id, Some(0), true);
+        assert_eq!(rows[0].still_live, still_live, "{warning:?}");
+    }
+}
+
+#[test]
+fn a_piece_that_never_ended_leaves_the_analysis_incomplete() {
+    let (app, id, objects) = App::with_evidence();
+    assert_eq!(app.code(analyse(&id, objects[0])), None);
+    let job_id = app.parsing();
+    app.output(job_id, &block(true));
+    let (more, data) = (true, vec![b'r']);
+    app.event(PARSE_OUTPUT, &ParseOutput { job_id, more, data });
+    app.finish(job_id, None);
+    assert_eq!(app.jobs(&id)[0].status, JobStatus::Incomplete);
+}
+
+#[test]
+fn a_case_is_not_closed_during_its_analysis() {
+    let (app, id, objects) = App::with_evidence();
+    assert_eq!(app.code(analyse(&id, objects[0])), None);
+    let job_id = app.parsing();
+    let busy = Some(CommandErrorCode::ImportRunning);
+    assert_eq!(app.close(&id), busy);
+    app.enter("rui", PASSWORD);
+    app.finish(job_id, Some(ParseStop::Cancelled));
+    assert_eq!(app.close(&id), None);
 }
 
 #[test]

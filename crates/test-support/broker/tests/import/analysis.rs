@@ -179,7 +179,7 @@ fn a_sealed_database_gives_its_rows_and_the_deleted_ones() {
     let lost = lab.rows(&view.job, table.position, true);
     // A que o WAL apagou: a versão da base, e o que sobrou dela na página nova.
     let mut old = lost.iter().filter(|row| row.number.as_deref() == Some("5"));
-    assert!(old.clone().all(|row| !row.still_live));
+    assert!(old.clone().all(|row| row.still_live == Some(false)));
     assert!(old.any(|row| row.origin == "SUPERSEDED"));
 
     // O que não é uma base não finge que é uma base vazia.

@@ -14,7 +14,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use protocol::{
@@ -28,8 +28,8 @@ use zeroize::Zeroizing;
 
 use crate::ingest::{Worker, report};
 
-/// Segmentos que o worker guarda: uma base até 256 MiB lê-se uma só vez.
-const CACHED: usize = 256;
+/// Segmentos que o worker guarda: uma base até 64 MiB lê-se uma só vez.
+const CACHED: usize = 64;
 /// De quanto em quanto tempo se vê se alguém mandou parar.
 const POLL: Duration = Duration::from_millis(50);
 
@@ -233,10 +233,19 @@ pub(crate) fn analyse(
         output: frames,
     } = &mut worker;
     let done = AtomicBool::new(false);
+    // O limite é do worker, e não conta as esperas. Isto só acaba com um que já não o cumpra.
+    let sizes: Vec<_> = sources
+        .iter()
+        .map(|source| source.as_ref().map(ObjectReader::size))
+        .collect();
+    let patience = limits(&sizes).time.saturating_mul(4);
+    let expired = AtomicBool::new(false);
     let result = thread::scope(|scope| {
         // Um parser num ciclo não envia nada: só se pára por fora.
         let watch = thread::Builder::new();
-        let watching = watch.spawn_scoped(scope, || kill_when(child, cancelled, &done));
+        let watching = watch.spawn_scoped(scope, || {
+            kill_when(child, cancelled, &done, patience, &expired);
+        });
         let result = match watching {
             Ok(_) => converse(parser, sources, input, frames, output, progress),
             Err(_) => Err(ParseStop::WorkerFailed),
@@ -249,14 +258,24 @@ pub(crate) fn analyse(
         Err(ParseStop::WorkerFailed) if cancelled.load(Ordering::Acquire) => {
             Some(ParseStop::Cancelled)
         }
+        Err(ParseStop::WorkerFailed) if expired.load(Ordering::Acquire) => Some(ParseStop::Time),
         Ok(stop) => stop,
         Err(stop) => Some(stop),
     }
 }
 
-fn kill_when(child: &mut Child, cancelled: &AtomicBool, done: &AtomicBool) {
+fn kill_when(
+    child: &mut Child,
+    cancelled: &AtomicBool,
+    done: &AtomicBool,
+    patience: Duration,
+    expired: &AtomicBool,
+) {
+    let started = Instant::now();
     while !done.load(Ordering::Acquire) {
-        if cancelled.load(Ordering::Acquire) {
+        let late = started.elapsed() > patience;
+        if late || cancelled.load(Ordering::Acquire) {
+            expired.store(late, Ordering::Release);
             let _ = child.kill();
             return;
         }
@@ -431,5 +450,20 @@ mod tests {
         let (result, passed) = heard(Forever(part, 0));
         assert_eq!(result, Err(ParseStop::WorkerFailed));
         assert_eq!(passed, limits(&[]).output);
+    }
+
+    /// Um worker que deixou de obedecer não ocupa o broker para sempre.
+    #[cfg(unix)]
+    #[test]
+    fn a_worker_that_never_ends_is_killed() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let (cancelled, done) = (AtomicBool::new(false), AtomicBool::new(false));
+        let expired = AtomicBool::new(false);
+        kill_when(&mut child, &cancelled, &done, Duration::ZERO, &expired);
+        assert!(expired.load(Ordering::Acquire));
+        assert!(!child.wait().unwrap().success());
     }
 }

@@ -540,9 +540,13 @@ export type JobView = { id: string, objectId: string, path: string, status: JobS
  */
 stopReason: string | null, parser: string, parserVersion: string, moduleSha256: string, wal: WalState, 
 /**
- * `null` se não chegou ao fim.
+ * Veio também um `-journal` com conteúdo, que não se lê.
  */
-warnings: number | null, startedBy: string, 
+journal: boolean, 
+/**
+ * Há avisos de que não se leu tudo, mesmo que tenha chegado ao fim.
+ */
+gaps: boolean, startedBy: string, 
 /**
  * RFC 3339, em UTC.
  */
@@ -571,7 +575,11 @@ live: number,
  */
 lost: number, };
 
-export type WarningView = { code: string, count: number, detail: number, };
+export type WarningView = { code: string, count: number, detail: number, 
+/**
+ * Diz que pode faltar alguma coisa. Os outros são normais numa base em uso.
+ */
+gap: boolean, };
 
 export type ParsedView = { job: JobView, tables: Array<TableView>, warnings: Array<WarningView>, };
 
@@ -601,6 +609,7 @@ number: string | null, page: number, offset: number,
  */
 truncated: boolean, 
 /**
- * Há uma linha viva com o mesmo número: esta pode ser uma versão antiga dela.
+ * Há uma linha viva com o mesmo número: esta pode ser uma versão antiga dela. `null` se não se
+ * pode saber, ou se a linha está viva.
  */
-stillLive: boolean, values: Array<CellView>, hiddenValues: number, };
+stillLive: boolean | null, values: Array<CellView>, hiddenValues: number, };
