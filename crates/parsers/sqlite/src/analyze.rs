@@ -1,5 +1,5 @@
 use crate::btree::{Cell, Cursor};
-use crate::carve::{self, Template};
+use crate::carve::{self, Layouts, Page};
 use crate::raw::{Enc, Slot, be32, record, value};
 use crate::schema::{self, Aff, Col};
 use crate::view::{Bitmap, View};
@@ -9,15 +9,29 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 const MAX_LABELS: usize = 500_000;
+/// Texto da lista de tabelas. Os telefones não chegam a 1 MiB.
+const MAX_SCHEMA: usize = 4 << 20;
 
 pub(crate) fn emit<S: Sink>(
-    m: &Meta<'_>,
+    m: &Meta,
     p: &[u8],
     slots: &[Slot],
-    cols: Option<&[Col]>,
+    layouts: &Layouts,
     enc: Enc,
     cx: &mut Ctx<'_, S>,
 ) {
+    let cols = m.table.and_then(|t| layouts.columns(t));
+    // Uma declaração com milhares de colunas multiplica cada linha: paga-se aqui.
+    let bytes: usize = slots.iter().map(|s| s.len).sum();
+    let work = (cols.map_or(slots.len(), <[Col]>::len) + bytes / 16) as u64;
+    let enough = if m.origin == Origin::Recovered {
+        cx.recovery_step(work)
+    } else {
+        cx.step(work)
+    };
+    if !enough {
+        return;
+    }
     cx.sum.rows += 1;
     match cols {
         Some(cols) => cx.sink.row(
@@ -36,22 +50,14 @@ pub(crate) fn emit<S: Sink>(
     }
 }
 
-fn announce<S: Sink>(table: &str, cols: Option<&[Col]>, cx: &mut Ctx<'_, S>) {
-    match cols {
-        Some(cols) => cx
-            .sink
-            .table(table, Some(&mut cols.iter().map(|c| c.name.as_str()))),
-        None => cx.sink.table(table, None),
-    }
-}
-
 struct Entry {
-    kind: String,
+    table: bool,
     name: String,
     root: u32,
     sql: String,
 }
 
+/// As tabelas e os índices.
 fn read_schema<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
     v: &View<'_, D, W>,
     used: &mut Bitmap,
@@ -60,6 +66,7 @@ fn read_schema<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
     let mut out = Vec::new();
     let mut c = Cursor::new(1, false, None, v, used, cx);
     let (mut cell, mut slots) = (Cell::default(), Vec::new());
+    let mut room = MAX_SCHEMA;
     while c.next(v, used, cx, &mut cell) {
         if record(&cell.payload, cell.declared, &mut slots).is_none()
             || slots.len() < 5
@@ -72,16 +79,29 @@ fn read_schema<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
             Some(Value::Text(t)) => String::from_utf8_lossy(&t).into_owned(),
             _ => String::new(),
         };
+        let table = match s(0).as_str() {
+            "table" => true,
+            "index" => false,
+            _ => continue,
+        };
         let root = match slots.get(3).map(|s| value(&cell.payload, s, v.enc, false)) {
             Some(Value::Int(i)) => u32::try_from(i).unwrap_or(0),
             _ => 0,
         };
-        out.push(Entry {
-            kind: s(0),
+        let entry = Entry {
+            table,
             name: s(1),
             root,
-            sql: s(4),
-        });
+            sql: if table { s(4) } else { String::new() },
+        };
+        match room.checked_sub(64 + entry.name.len() + entry.sql.len()) {
+            Some(left) => room = left,
+            None => {
+                cx.warn(Warn::SchemaTooLarge, cell.page, u64::from(cell.offset));
+                break;
+            }
+        }
+        out.push(entry);
     }
     out
 }
@@ -100,27 +120,56 @@ fn digest(p: &[u8]) -> u64 {
     h.finish()
 }
 
-fn out<S: Sink>(
-    o: Origin,
-    table: &str,
-    c: &Cell,
-    cols: Option<&[Col]>,
-    enc: Enc,
-    slots: &mut Vec<Slot>,
-    cx: &mut Ctx<'_, S>,
-) {
-    if record(&c.payload, c.declared, slots).is_none() {
-        return cx.warn(Warn::BadRecord, c.page, u64::from(c.offset));
+/// As linhas de uma vista da base, com o que é preciso para as mostrar.
+struct Rows<'a, D: ReadAt + ?Sized, W: ReadAt + ?Sized> {
+    view: &'a View<'a, D, W>,
+    layouts: &'a Layouts,
+    slots: Vec<Slot>,
+}
+
+impl<D: ReadAt + ?Sized, W: ReadAt + ?Sized> Rows<'_, D, W> {
+    fn out<S: Sink>(&mut self, origin: Origin, table: u32, c: &Cell, cx: &mut Ctx<'_, S>) {
+        if record(&c.payload, c.declared, &mut self.slots).is_none() {
+            return cx.warn(Warn::BadRecord, c.page, u64::from(c.offset));
+        }
+        let m = Meta {
+            origin,
+            table: Some(table),
+            rowid: c.rowid,
+            page: c.page,
+            offset: c.offset,
+            truncated: c.truncated(),
+        };
+        emit(&m, &c.payload, &self.slots, self.layouts, self.view.enc, cx);
     }
-    let m = Meta {
-        origin: o,
-        table,
-        rowid: c.rowid,
-        page: c.page,
-        offset: c.offset,
-        truncated: c.truncated(),
-    };
-    emit(&m, &c.payload, slots, cols, enc, cx);
+
+    fn all<S: Sink>(
+        &mut self,
+        origin: Origin,
+        table: u32,
+        c: &mut Cursor<'_>,
+        used: &mut Bitmap,
+        cx: &mut Ctx<'_, S>,
+    ) {
+        let mut cell = Cell::default();
+        while c.next(self.view, used, cx, &mut cell) {
+            self.out(origin, table, &cell, cx);
+        }
+    }
+}
+
+/// Uma tabela numa das vistas.
+struct Tree {
+    id: u32,
+    root: u32,
+    index: bool,
+}
+
+/// Uma tabela da base sozinha, antes de se saber se mudou.
+struct Before {
+    root: u32,
+    sql: String,
+    index: bool,
 }
 
 pub fn analyze<D, W, S>(db: &D, wal_src: Option<&W>, limits: Limits, sink: &mut S) -> Summary
@@ -129,14 +178,19 @@ where
     W: ReadAt + ?Sized,
     S: Sink,
 {
-    let mut cx = Ctx {
-        sink,
-        steps: limits.max_steps,
-        exhausted: false,
-        limits,
-        sum: Summary::default(),
-    };
-    let cx = &mut cx;
+    let mut cx = Ctx::new(sink, limits);
+    read(db, wal_src, &mut cx);
+    cx.enter(None);
+    cx.sink.end(&cx.sum);
+    cx.sum
+}
+
+fn read<D, W, S>(db: &D, wal_src: Option<&W>, cx: &mut Ctx<'_, S>)
+where
+    D: ReadAt + ?Sized,
+    W: ReadAt + ?Sized,
+    S: Sink,
+{
     let idx = wal_src.and_then(|w| wal::index(w, cx));
     let base = View::<D, W>::open(db, None);
     let view = match (wal_src, idx.as_ref()) {
@@ -144,247 +198,159 @@ where
         _ => View::open(db, None),
     };
     let Some(v) = view else {
-        cx.warn(Warn::BadHeader, 1, db.size());
-        return cx.sum;
+        return cx.warn(Warn::BadHeader, 1, db.size());
     };
     cx.sum.page_size = v.ps as u32;
     cx.sum.pages = v.pages;
     if v.missing > 0 {
         cx.warn(Warn::BadHeader, 1, u64::from(v.missing));
     }
+    if let Some(b) = &base {
+        let after = db.size().saturating_sub(u64::from(b.pages) * b.ps as u64);
+        if after > 0 {
+            cx.warn(Warn::BytesAfterEnd, b.pages, after);
+        }
+    }
+    if let Some(i) = &idx {
+        let old = u64::from(i.applied).saturating_sub(i.pages.len() as u64);
+        if old > 0 {
+            cx.warn(Warn::WalOldFrames, 0, old);
+        }
+        let last = base.as_ref().map_or(0, |b| b.pages);
+        let cut = last.saturating_sub(v.pages) as usize;
+        let replaced = i.pages.range(..=last.min(v.pages)).count() + cut;
+        if replaced > 0 {
+            cx.warn(Warn::BasePagesReplaced, 0, replaced as u64);
+        }
+    }
     let mut used = Bitmap::new(v.pages);
     let entries = read_schema(&v, &mut used, cx);
 
     // Com WAL aplicado, comparamos com a base sozinha para rotular cada linha.
-    let has_wal = idx.is_some();
+    let base = base.filter(|_| idx.is_some());
     let mut base_used = Bitmap::new(base.as_ref().map_or(0, |b| b.pages));
-    let mut base_roots: BTreeMap<String, (u32, String)> = BTreeMap::new();
-    if has_wal {
-        match &base {
-            Some(b) => {
-                for e in read_schema(b, &mut base_used, cx) {
-                    if e.kind == "table" {
-                        base_roots.insert(e.name, (e.root, e.sql));
-                    }
+    let mut tmp = Vec::new();
+    let mut before: BTreeMap<String, Before> = BTreeMap::new();
+    match &base {
+        Some(b) => {
+            for e in read_schema(b, &mut base_used, cx) {
+                if e.table && e.root != 0 {
+                    let index = is_index(b, e.root, &mut tmp);
+                    let (root, sql) = (e.root, e.sql);
+                    before.insert(e.name, Before { root, sql, index });
                 }
             }
-            None if db.size() > 0 => cx.warn(Warn::BaseViewUnreadable, 0, db.size()),
-            None => {}
         }
+        None if idx.is_some() && db.size() > 0 => {
+            cx.warn(Warn::BaseViewUnreadable, 0, db.size());
+        }
+        None => {}
     }
 
-    let (mut tmp, mut slots, mut cell, mut old) =
-        (Vec::new(), Vec::new(), Cell::default(), Cell::default());
-    let mut templates: Vec<Template> = Vec::new();
-    let mut tables: Vec<(&Entry, bool, Option<usize>)> = Vec::new();
-    for e in &entries {
-        if e.kind != "table" {
-            continue;
-        }
+    // Todas as tabelas primeiro: uma linha recuperada pode ser de qualquer uma.
+    let mut layouts = Layouts::default();
+    // Cada tabela de agora, a mesma antes do WAL, e se as linhas das duas se podem comparar.
+    let mut tables: Vec<(Tree, Option<(Tree, bool)>)> = Vec::new();
+    for e in entries.iter().filter(|e| e.table) {
         if e.root == 0 {
             cx.warn(Warn::VirtualTableSkipped, 0, 0);
             continue;
         }
         let index = is_index(&v, e.root, &mut tmp);
-        let t = match schema::columns(&e.sql, index) {
-            Some(c) => {
-                templates.push(Template::new(e.name.clone(), c));
-                Some(templates.len() - 1)
+        let columns = schema::columns(&e.sql, index);
+        let old = before.remove(&e.name).map(|b| {
+            if b.index == index && b.sql == e.sql {
+                return (b, None, true, true);
             }
-            None => {
-                cx.warn(Warn::SchemaNotInterpreted, e.root, 0);
-                None
+            let old = schema::columns(&b.sql, b.index);
+            let (mut same, mut comparable) = (false, false);
+            if let (Some(old), Some(new), true) = (&old, &columns, b.index == index) {
+                comparable = schema::extends(old, new);
+                same = comparable && schema::extends(new, old) && old.len() == new.len();
             }
-        };
-        tables.push((e, index, t));
+            (b, old, same, comparable)
+        });
+        let id = layouts.add(&e.name, false, columns, index, cx);
+        let old = old.map(|(b, columns, same, comparable)| {
+            let id = if same {
+                id
+            } else {
+                layouts.add(&e.name, true, columns, b.index, cx)
+            };
+            let (root, index) = (b.root, b.index);
+            (Tree { id, root, index }, comparable)
+        });
+        let root = e.root;
+        tables.push((Tree { id, root, index }, old));
+    }
+    // As que o WAL apagou por completo.
+    let mut dropped = Vec::new();
+    for (name, Before { root, sql, index }) in before {
+        let id = layouts.add(&name, true, schema::columns(&sql, index), index, cx);
+        dropped.push(Tree { id, root, index });
     }
 
-    for (e, index, t) in &tables {
-        let t = t.and_then(|i| templates.get(i));
-        let cols = t.map(|t| t.cols.as_slice());
-        announce(&e.name, cols, cx);
-        let mut c = Cursor::new(
-            e.root,
-            *index,
-            if *index { None } else { t },
-            &v,
-            &mut used,
-            cx,
-        );
-        let b = match (&base, base_roots.get(&e.name)) {
-            (Some(b), Some((r, _))) if has_wal && *r != 0 => Some((b, *r)),
-            _ => None,
-        };
-        let fresh = if has_wal {
-            Origin::WalOnly
-        } else {
-            Origin::Live
-        };
-        match (b, *index) {
-            (None, _) => {
-                while c.next(&v, &mut used, cx, &mut cell) {
-                    out(fresh, &e.name, &cell, cols, v.enc, &mut slots, cx);
-                }
-            }
-            // rowid: as duas árvores estão ordenadas, basta um merge em memória constante.
-            (Some((bv, r)), false) => {
-                let mut bc = Cursor::new(r, false, None, bv, &mut base_used, cx);
-                let mut more = bc.next(bv, &mut base_used, cx, &mut old);
-                let mut last: Option<i64> = None;
-                while c.next(&v, &mut used, cx, &mut cell) {
-                    if last.is_some() && last >= cell.rowid {
-                        cx.warn(Warn::RowidDisorder, cell.page, u64::from(cell.offset));
-                    }
-                    last = cell.rowid;
-                    while more && old.rowid < cell.rowid {
-                        out(
-                            Origin::Superseded,
-                            &e.name,
-                            &old,
-                            cols,
-                            bv.enc,
-                            &mut slots,
-                            cx,
-                        );
-                        more = bc.next(bv, &mut base_used, cx, &mut old);
-                    }
-                    let o = match if more {
-                        old.rowid.cmp(&cell.rowid)
-                    } else {
-                        Ordering::Greater
-                    } {
-                        Ordering::Equal if old.payload == cell.payload => Origin::Live,
-                        Ordering::Equal => {
-                            out(
-                                Origin::Superseded,
-                                &e.name,
-                                &old,
-                                cols,
-                                bv.enc,
-                                &mut slots,
-                                cx,
-                            );
-                            Origin::WalModified
-                        }
-                        _ => Origin::WalOnly,
-                    };
-                    if o != Origin::WalOnly {
-                        more = bc.next(bv, &mut base_used, cx, &mut old);
-                    }
-                    out(o, &e.name, &cell, cols, v.enc, &mut slots, cx);
-                }
-                while more {
-                    out(
-                        Origin::Superseded,
-                        &e.name,
-                        &old,
-                        cols,
-                        bv.enc,
-                        &mut slots,
-                        cx,
-                    );
-                    more = bc.next(bv, &mut base_used, cx, &mut old);
-                }
-            }
-            // WITHOUT ROWID: a ordem depende da collation, por isso comparamos conteúdo.
-            (Some((bv, r)), true) => {
-                let mut set = BTreeSet::new();
-                let mut scan = Bitmap::new(bv.pages);
-                let mut bc = Cursor::new(r, true, None, bv, &mut scan, cx);
-                while bc.next(bv, &mut scan, cx, &mut old) {
-                    if set.len() >= MAX_LABELS {
-                        cx.warn(Warn::WalLabelLimit, r, 0);
-                        break;
-                    }
-                    set.insert(digest(&old.payload));
-                }
-                let mut seen = BTreeSet::new();
-                while c.next(&v, &mut used, cx, &mut cell) {
-                    let d = digest(&cell.payload);
-                    let o = if set.contains(&d) {
-                        Origin::Live
-                    } else {
-                        Origin::WalOnly
-                    };
-                    if seen.len() < MAX_LABELS {
-                        seen.insert(d);
-                    }
-                    out(o, &e.name, &cell, cols, v.enc, &mut slots, cx);
-                }
-                let mut bc = Cursor::new(r, true, None, bv, &mut base_used, cx);
-                while bc.next(bv, &mut base_used, cx, &mut old) {
-                    if !seen.contains(&digest(&old.payload)) {
-                        out(
-                            Origin::Superseded,
-                            &e.name,
-                            &old,
-                            cols,
-                            bv.enc,
-                            &mut slots,
-                            cx,
-                        );
-                    }
-                }
-            }
-        }
-    }
-    // Tabelas que o WAL apagou por completo.
-    if let Some(b) = &base {
-        for (name, (root, sql)) in &base_roots {
-            if *root == 0 || tables.iter().any(|(e, ..)| e.name == *name) {
-                continue;
-            }
-            let index = is_index(b, *root, &mut tmp);
-            let cols = schema::columns(sql, index);
-            announce(name, cols.as_deref(), cx);
-            let mut bc = Cursor::new(*root, index, None, b, &mut base_used, cx);
-            while bc.next(b, &mut base_used, cx, &mut old) {
-                out(
-                    Origin::Superseded,
-                    name,
-                    &old,
-                    cols.as_deref(),
-                    b.enc,
-                    &mut slots,
+    let mut now = Rows {
+        view: &v,
+        layouts: &layouts,
+        slots: Vec::new(),
+    };
+    let mut then = base.as_ref().map(|view| Rows {
+        view,
+        layouts: &layouts,
+        slots: Vec::new(),
+    });
+    let fresh = if idx.is_some() {
+        Origin::WalOnly
+    } else {
+        Origin::Live
+    };
+    for (t, old) in &tables {
+        cx.enter(Some(t.id));
+        let carve = (!t.index).then_some((&layouts, t.id));
+        let mut c = Cursor::new(t.root, t.index, carve, &v, &mut used, cx);
+        match (&mut then, old) {
+            (Some(then), Some((old, true))) if t.index => {
+                compare_content(
+                    &mut now,
+                    then,
+                    (t, old),
+                    &mut c,
+                    (&mut used, &mut base_used),
                     cx,
                 );
             }
+            (Some(then), Some((old, true))) => {
+                compare_rowids(
+                    &mut now,
+                    then,
+                    (t, old),
+                    &mut c,
+                    (&mut used, &mut base_used),
+                    cx,
+                );
+            }
+            (then, old) => {
+                now.all(fresh, t.id, &mut c, &mut used, cx);
+                if let (Some(then), Some((old, _))) = (then, old) {
+                    superseded(then, old, &mut base_used, cx);
+                }
+            }
         }
     }
+    if let Some(then) = &mut then {
+        for t in &dropped {
+            superseded(then, t, &mut base_used, cx);
+        }
+    }
+    cx.enter(None);
     // Índices: não geram linhas, mas as páginas têm de ser contabilizadas.
-    for e in entries.iter().filter(|e| e.kind == "index" && e.root != 0) {
+    let mut cell = Cell::default();
+    for e in entries.iter().filter(|e| !e.table && e.root != 0) {
         let mut c = Cursor::new(e.root, true, None, &v, &mut used, cx);
         while c.next(&v, &mut used, cx, &mut cell) {}
     }
-
-    let ts: Vec<&Template> = tables
-        .iter()
-        .filter(|(_, i, _)| !i)
-        .filter_map(|(_, _, t)| t.and_then(|i| templates.get(i)))
-        .collect();
-    let mut trunk = v.freelist;
-    let (mut tp, mut lp) = (Vec::new(), Vec::new());
-    while trunk != 0 {
-        if !used.mark(trunk) || v.page(trunk, &mut tp).is_err() || !cx.step(1) {
-            cx.warn(Warn::FreelistBroken, trunk, 0);
-            break;
-        }
-        let n = be32(&tp, 4).unwrap_or(0) as usize;
-        let n = n.min(v.usable / 4 - 2);
-        for i in 0..n {
-            let leaf = be32(&tp, 8 + 4 * i).unwrap_or(0);
-            if !cx.step(1) {
-                break;
-            }
-            if !used.mark(leaf) || v.page(leaf, &mut lp).is_err() {
-                cx.warn(Warn::FreelistBroken, leaf, 1);
-                continue;
-            }
-            carve::free_page(&lp, None, v.usable, v.enc, leaf, &ts, cx);
-        }
-        carve::free_page(&tp, Some(n), v.usable, v.enc, trunk, &ts, cx);
-        trunk = be32(&tp, 0).unwrap_or(0);
-    }
+    free_pages(&v, &layouts, &mut used, cx);
 
     // Completude: toda a página tem de estar numa árvore, em overflow, na freelist ou reservada.
     let lost = (1..=v.pages)
@@ -393,5 +359,156 @@ where
     if lost > 0 {
         cx.warn(Warn::PagesUnaccounted, 0, lost as u64);
     }
-    cx.sum
+}
+
+/// Todas as linhas de uma tabela da base que o WAL apagou ou refez.
+fn superseded<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
+    then: &mut Rows<'_, D, W>,
+    t: &Tree,
+    used: &mut Bitmap,
+    cx: &mut Ctx<'_, S>,
+) {
+    cx.enter(Some(t.id));
+    let mut c = Cursor::new(t.root, t.index, None, then.view, used, cx);
+    then.all(Origin::Superseded, t.id, &mut c, used, cx);
+}
+
+/// Tabelas com rowid: as duas árvores estão ordenadas, basta um merge em memória constante.
+fn compare_rowids<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
+    now: &mut Rows<'_, D, W>,
+    then: &mut Rows<'_, D, W>,
+    (t, before): (&Tree, &Tree),
+    c: &mut Cursor<'_>,
+    (used, base_used): (&mut Bitmap, &mut Bitmap),
+    cx: &mut Ctx<'_, S>,
+) {
+    let (v, bv) = (now.view, then.view);
+    let (mut cell, mut old) = (Cell::default(), Cell::default());
+    let mut bc = Cursor::new(before.root, false, None, bv, base_used, cx);
+    let mut more = bc.next(bv, base_used, cx, &mut old);
+    let mut last: Option<i64> = None;
+    while c.next(v, used, cx, &mut cell) {
+        if last.is_some() && last >= cell.rowid {
+            cx.warn(Warn::RowidDisorder, cell.page, u64::from(cell.offset));
+        }
+        last = cell.rowid;
+        while more && old.rowid < cell.rowid {
+            then.out(Origin::Superseded, before.id, &old, cx);
+            more = bc.next(bv, base_used, cx, &mut old);
+        }
+        let order = if more {
+            old.rowid.cmp(&cell.rowid)
+        } else {
+            Ordering::Greater
+        };
+        let origin = match order {
+            Ordering::Equal if old.payload == cell.payload => Origin::Live,
+            Ordering::Equal => {
+                then.out(Origin::Superseded, before.id, &old, cx);
+                Origin::WalModified
+            }
+            _ => Origin::WalOnly,
+        };
+        if order == Ordering::Equal {
+            more = bc.next(bv, base_used, cx, &mut old);
+        }
+        now.out(origin, t.id, &cell, cx);
+    }
+    while more {
+        then.out(Origin::Superseded, before.id, &old, cx);
+        more = bc.next(bv, base_used, cx, &mut old);
+    }
+}
+
+/// Tabelas `WITHOUT ROWID`: a ordem depende da collation, por isso comparamos conteúdo.
+fn compare_content<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
+    now: &mut Rows<'_, D, W>,
+    then: &mut Rows<'_, D, W>,
+    (t, before): (&Tree, &Tree),
+    c: &mut Cursor<'_>,
+    (used, base_used): (&mut Bitmap, &mut Bitmap),
+    cx: &mut Ctx<'_, S>,
+) {
+    let (v, bv) = (now.view, then.view);
+    let mut cell = Cell::default();
+    let mut complete = true;
+    let mut known = BTreeSet::new();
+    let mut scan = Bitmap::new(bv.pages);
+    let mut bc = Cursor::new(before.root, true, None, bv, &mut scan, cx);
+    while bc.next(bv, &mut scan, cx, &mut cell) {
+        if known.len() >= MAX_LABELS {
+            complete = false;
+            break;
+        }
+        known.insert(digest(&cell.payload));
+    }
+    let mut seen = BTreeSet::new();
+    while c.next(v, used, cx, &mut cell) {
+        let d = digest(&cell.payload);
+        let origin = if known.contains(&d) {
+            Origin::Live
+        } else {
+            Origin::WalOnly
+        };
+        if seen.len() < MAX_LABELS {
+            seen.insert(d);
+        } else {
+            complete = false;
+        }
+        now.out(origin, t.id, &cell, cx);
+    }
+    // Sem ter visto tudo, uma linha viva podia sair como apagada: antes não dizer nada.
+    if !complete {
+        return cx.warn(Warn::WalLabelLimit, before.root, 0);
+    }
+    let mut bc = Cursor::new(before.root, true, None, bv, base_used, cx);
+    while bc.next(bv, base_used, cx, &mut cell) {
+        if !seen.contains(&digest(&cell.payload)) {
+            then.out(Origin::Superseded, before.id, &cell, cx);
+        }
+    }
+}
+
+/// Percorre a freelist, e procura apagados em cada página.
+fn free_pages<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
+    v: &View<'_, D, W>,
+    layouts: &Layouts,
+    used: &mut Bitmap,
+    cx: &mut Ctx<'_, S>,
+) {
+    fn page<'b, D: ReadAt + ?Sized, W: ReadAt + ?Sized>(
+        v: &View<'_, D, W>,
+        bytes: &'b [u8],
+        number: u32,
+    ) -> Page<'b> {
+        Page {
+            bytes,
+            number,
+            usable: v.usable,
+            enc: v.enc,
+            own: None,
+        }
+    }
+    let mut trunk = v.freelist;
+    let (mut tp, mut lp) = (Vec::new(), Vec::new());
+    while trunk != 0 {
+        if !used.mark(trunk) || v.page(trunk, &mut tp).is_err() {
+            return cx.warn(Warn::FreelistBroken, trunk, 0);
+        }
+        let n = be32(&tp, 4).unwrap_or(0) as usize;
+        let n = n.min(v.usable / 4 - 2);
+        for i in 0..n {
+            if !cx.step(1) {
+                return;
+            }
+            let leaf = be32(&tp, 8 + 4 * i).unwrap_or(0);
+            if !used.mark(leaf) || v.page(leaf, &mut lp).is_err() {
+                cx.warn(Warn::FreelistBroken, leaf, 1);
+                continue;
+            }
+            carve::free_page(&page(v, &lp, leaf), None, layouts, cx);
+        }
+        carve::free_page(&page(v, &tp, trunk), Some(n), layouts, cx);
+        trunk = be32(&tp, 0).unwrap_or(0);
+    }
 }

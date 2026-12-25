@@ -230,7 +230,7 @@ pub trait AcquisitionProvider: Send + Sync {
 
 ## 9. Parser host interface
 
-WebAssembly module, no WASI, three imports: `size(src)`, `read_at(src, off, ptr, len)`, `emit(ptr, len)`. Limits per job: linear memory, fuel and wall time. The host treats all output as untrusted and rejects malformed blocks. This interface was exercised in spike 001. The output format of the SQLite parser is in `crates/parsers/sqlite/src/wire.rs`: tables with their column names, rows with origin and location, and numbered warnings.
+WebAssembly module, no WASI, three imports: `size(src)`, `read_at(src, off, ptr, len)`, `emit(ptr, len)`. Limits per job: linear memory, fuel and wall time. The host treats all output as untrusted and rejects malformed blocks. This interface was exercised in spike 001. The output format of the SQLite parser is in `crates/parsers/sqlite/src/wire.rs`: first every table with its column names (twice when the WAL changed it: as it is and as it was), then rows with their table number, origin and location, and numbered warnings, and last an end record. Output without the end record was cut short and must be reported as incomplete.
 
 Output goes to a derived object in the vault. The app imports it through `derived.read` in transactions of bounded size, never as one message per artifact.
 

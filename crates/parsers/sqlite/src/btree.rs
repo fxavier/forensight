@@ -1,5 +1,5 @@
 //! Percurso ordenado de b-trees sem recursão, com deteção de ciclos.
-use crate::carve::{self, Template};
+use crate::carve::{self, Layouts, Page};
 use crate::raw::{be16, be32, varint};
 use crate::view::{Bitmap, View};
 use crate::{Ctx, ReadAt, Sink, Warn};
@@ -37,7 +37,8 @@ pub struct Cursor<'t> {
     levels: Vec<Level>,
     spare: Vec<Level>,
     ovfl: Vec<u8>,
-    pub carve: Option<&'t Template>,
+    /// Procurar também apagados, e a tabela a que a árvore pertence.
+    carve: Option<(&'t Layouts, u32)>,
 }
 
 /// Bytes guardados na própria página e se existe cadeia de overflow.
@@ -59,7 +60,7 @@ impl<'t> Cursor<'t> {
     pub fn new<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
         root: u32,
         index: bool,
-        carve: Option<&'t Template>,
+        carve: Option<(&'t Layouts, u32)>,
         v: &View<'_, D, W>,
         used: &mut Bitmap,
         cx: &mut Ctx<'_, S>,
@@ -114,8 +115,15 @@ impl<'t> Cursor<'t> {
             cx.warn(Warn::BadCell, pgno, l.ncell as u64);
             l.ncell = max;
         }
-        if let (13, Some(t)) = (l.ty, self.carve) {
-            carve::live_page(&l.page, l.hdr, l.ncell, v.usable, v.enc, pgno, t, cx);
+        if let (13, Some((layouts, own))) = (l.ty, self.carve) {
+            let page = Page {
+                bytes: &l.page,
+                number: pgno,
+                usable: v.usable,
+                enc: v.enc,
+                own: Some(own),
+            };
+            carve::live_page(&page, l.hdr, l.ncell, layouts, cx);
         }
         self.levels.push(l);
     }

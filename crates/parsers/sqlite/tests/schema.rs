@@ -1,0 +1,213 @@
+//! Cada linha tem de sair na sua tabela e com os nomes certos, mesmo quando as tabelas se confundem ou
+//! mudaram no WAL. Quando não se sabe, diz-se que não se sabe.
+
+#![forbid(unsafe_code)]
+
+mod common;
+
+use common::{Fixture, NO_TABLE, Output, Row, parse};
+use parser_sqlite::Warn;
+use rusqlite::{Connection, params};
+use std::path::Path;
+
+fn open(path: &Path, sql: &str) -> Connection {
+    let db = Connection::open(path).unwrap();
+    db.execute_batch("pragma secure_delete=off").unwrap();
+    db.execute_batch(sql).unwrap();
+    db
+}
+
+/// `before` fica na base, e `after` só no WAL.
+fn with_wal(before: &str, after: &str) -> Fixture {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("db");
+    let db = open(
+        &path,
+        "pragma journal_mode=wal; pragma wal_autocheckpoint=0;",
+    );
+    db.execute_batch(before).unwrap();
+    db.query_row("pragma wal_checkpoint(truncate)", [], |_| Ok(()))
+        .unwrap();
+    db.execute_batch(after).unwrap();
+    Fixture::take(after, &path)
+}
+
+fn values<'a>(rows: &'a [Row], origin: char, table: &str) -> Vec<Vec<&'a str>> {
+    let of = |r: &&Row| r.origin == origin && r.table == table;
+    let values = |r: &'a Row| r.values.iter().map(String::as_str).collect();
+    rows.iter().filter(of).map(values).collect()
+}
+
+fn previous(out: &Output, table: &str) -> Vec<String> {
+    let mut found = out.tables.iter().filter(|t| t.name == table && t.previous);
+    found.next().unwrap().columns.clone().unwrap()
+}
+
+#[test]
+fn unusual_declarations_give_the_right_values() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("db");
+    drop(open(
+        &path,
+        "create table curta(id integer(10) primary key, t text); insert into curta values(7, 'a');
+         create table normal(id INTEGER primary key, t text); insert into normal values(7, 'a');
+         create table gravada(a int, stored text, primary_ text check (stored <> 'as (x)'));
+         insert into gravada values(1, 'b', 'c');
+         create table calculada(a int, b int as (a+1), c text default ('stored'), d int as (a) stored);
+         insert into calculada(a, c) values(1, 'x');
+         create table depois(a, id integer, primary key(id)); insert into depois values('z', 3);",
+    ));
+    let out = Fixture::take("declarações", &path).check();
+    assert!(out.warnings.is_empty(), "{:?}", out.details);
+}
+
+/// Não se sabe quantas vezes se grava uma coluna repetida na chave: os valores saem sem nomes.
+#[test]
+fn a_repeated_key_column_gives_no_names() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("db");
+    drop(open(
+        &path,
+        "create table r(a text, b text, c text, primary key(b, a, b)) without rowid;
+         insert into r values('a', 'b', 'c');",
+    ));
+    let bytes = std::fs::read(&path).unwrap();
+    let out = parse(&bytes, None);
+    assert_eq!(out.columns("r"), None);
+    assert!(out.warned(Warn::SchemaNotInterpreted));
+    assert_eq!(values(&out.rows, 'L', "r"), [["t:b", "t:a", "t:c"]]);
+}
+
+/// Uma mensagem recebida nunca pode aparecer como enviada.
+#[test]
+fn a_deleted_row_that_fits_two_tables_is_given_to_neither() {
+    for drop_table in [false, true] {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("db");
+        let db = open(
+            &path,
+            "create table enviadas(id integer primary key, quem text, corpo text);
+             create table recebidas(id integer primary key, quem text, corpo text);
+             create table unica(id integer primary key, quem text, n int, corpo text); begin;",
+        );
+        for i in 0..2000 {
+            let text = format!("mensagem recebida numero {i}");
+            db.execute(
+                "insert into recebidas(quem, corpo) values('+258841234567', ?1)",
+                [&text],
+            )
+            .unwrap();
+            db.execute(
+                "insert into unica(quem, n, corpo) values('+258841234567', ?1, ?2)",
+                params![i, text],
+            )
+            .unwrap();
+        }
+        db.execute_batch("commit; delete from recebidas; delete from unica;")
+            .unwrap();
+        if drop_table {
+            // As páginas de `recebidas` passam a ser de `enviadas`, com restos lá dentro.
+            db.execute_batch(
+                "with recursive n(i) as (select 1 union all select i+1 from n where i<40)
+                 insert into enviadas(quem, corpo) select 'eu', 'x' || i from n;",
+            )
+            .unwrap();
+        }
+        drop(db);
+        let out = Fixture::take("parecidas", &path).check();
+        let of = |table: &str| values(&out.recovered, 'R', table).len();
+        assert!(of("unica") > 1900, "{}", of("unica"));
+        assert!(of(NO_TABLE) > 1900, "{}", of(NO_TABLE));
+        assert_eq!((of("enviadas"), of("recebidas")), (0, 0));
+    }
+}
+
+#[test]
+fn a_table_rebuilt_in_the_wal_keeps_both_sets_of_names() {
+    let fixture = with_wal(
+        "create table msg(_id integer primary key, quem text, corpo text, lida int);
+         insert into msg values(1, 'ana', 'ola', 1), (2, 'rui', 'adeus', 0);",
+        "create table nova(_id integer primary key, corpo text, quem text);
+         insert into nova select _id, corpo, quem from msg; drop table msg;
+         alter table nova rename to msg;",
+    );
+    let out = fixture.parse();
+    assert_eq!(out.columns("msg").unwrap(), ["_id", "corpo", "quem"]);
+    assert_eq!(previous(&out, "msg"), ["_id", "quem", "corpo", "lida"]);
+    assert_eq!(
+        values(&out.rows, 'W', "msg"),
+        [["i:1", "t:ola", "t:ana"], ["i:2", "t:adeus", "t:rui"]]
+    );
+    assert_eq!(
+        values(&out.rows, 'S', "msg"),
+        [
+            ["i:1", "t:ana", "t:ola", "i:1"],
+            ["i:2", "t:rui", "t:adeus", "i:0"]
+        ]
+    );
+    assert_eq!(out.rows.len(), 4);
+}
+
+#[test]
+fn a_column_dropped_in_the_wal_does_not_shift_the_old_rows() {
+    let out = with_wal(
+        "create table msg(quem text, segredo text, corpo text); insert into msg values('ana', 's', 'ola');",
+        "alter table msg drop column segredo;",
+    )
+    .parse();
+    assert_eq!(values(&out.rows, 'W', "msg"), [["t:ana", "t:ola"]]);
+    assert_eq!(values(&out.rows, 'S', "msg"), [["t:ana", "t:s", "t:ola"]]);
+    assert_eq!(out.rows.len(), 2);
+}
+
+#[test]
+fn a_column_added_in_the_wal_does_not_make_every_row_new() {
+    let out = with_wal(
+        "create table msg(quem text, corpo text); insert into msg values('ana', 'ola'), ('rui', 'a');",
+        "alter table msg add column lida int; update msg set lida=1 where quem='rui';",
+    )
+    .parse();
+    assert_eq!(
+        values(&out.rows, 'L', "msg"),
+        [["t:ana", "t:ola", "ausente"]]
+    );
+    assert_eq!(values(&out.rows, 'M', "msg"), [["t:rui", "t:a", "i:1"]]);
+    assert_eq!(values(&out.rows, 'S', "msg"), [["t:rui", "t:a"]]);
+    assert_eq!(out.rows.len(), 3);
+}
+
+/// Uma tabela com rowid que passa a não ter, ou ao contrário, não se compara.
+#[test]
+fn a_table_that_changed_its_kind_is_not_compared() {
+    let out = with_wal(
+        "create table k(a text primary key, b int); insert into k values('x', 1);",
+        "drop table k; create table k(a text primary key, b int) without rowid; insert into k values('x', 1);",
+    )
+    .parse();
+    assert_eq!(values(&out.rows, 'W', "k"), [["t:x", "i:1"]]);
+    assert_eq!(values(&out.rows, 'S', "k"), [["t:x", "i:1"]]);
+}
+
+/// Onde pode haver mais apagados e não se procurou, tem de haver um aviso.
+#[test]
+fn places_that_are_not_searched_are_declared() {
+    let fixture = with_wal(
+        "create table msg(quem text); insert into msg values('primeiro');",
+        "update msg set quem='segundo'; update msg set quem='terceiro';",
+    );
+    let mut out = fixture.check();
+    let mut detail = |kind: Warn| {
+        out.details.sort();
+        let found = out.details.iter().find(|d| d.0 == kind as u8);
+        found.map(|d| d.2)
+    };
+    assert_eq!(detail(Warn::WalOldFrames), Some(1));
+    assert_eq!(detail(Warn::BasePagesReplaced), Some(1));
+    assert_eq!(detail(Warn::BytesAfterEnd), None);
+
+    let mut longer = fixture.db.clone();
+    longer.extend_from_slice(&[7; 5000]);
+    let out = parse(&longer, None);
+    let after = (Warn::BytesAfterEnd as u8, NO_TABLE.to_owned(), 5000);
+    assert!(out.details.contains(&after), "{:?}", out.details);
+}

@@ -1,4 +1,7 @@
 //! Interpretação mínima de CREATE TABLE: ordem física, alias de rowid e afinidade.
+use crate::MAX_COLUMNS;
+use std::collections::BTreeMap;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Aff {
     Int,
@@ -29,6 +32,9 @@ fn tokens(sql: &str) -> Option<Vec<Tok>> {
     let mut out = Vec::new();
     let mut it = sql.chars().peekable();
     while let Some(c) = it.next() {
+        if out.len() >= MAX_TOKENS {
+            return None;
+        }
         match c {
             c if c.is_whitespace() => {}
             '-' if it.peek() == Some(&'-') => {
@@ -99,6 +105,25 @@ fn affinity(ty: &str) -> Aff {
     }
 }
 
+/// Uma declaração maior do que isto não vem de uma aplicação: não se gasta memória com ela.
+const MAX_TOKENS: usize = 200_000;
+
+/// Só o que está fora de parênteses: `CHECK (...)`, `AS (...)` e `DECIMAL(10, 5)` ficam sem o conteúdo.
+fn outside(part: &[Tok]) -> Vec<&Tok> {
+    let mut depth = 0usize;
+    part.iter()
+        .filter(|t| {
+            let inside = depth > 0;
+            match t {
+                Tok::Sym('(') => depth += 1,
+                Tok::Sym(')') => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            !inside
+        })
+        .collect()
+}
+
 /// `without_rowid` vem do tipo da página raiz, não do SQL.
 pub fn columns(sql: &str, without_rowid: bool) -> Option<Vec<Col>> {
     let t = tokens(sql)?;
@@ -115,6 +140,9 @@ pub fn columns(sql: &str, without_rowid: bool) -> Option<Vec<Col>> {
                 }
             }
             Tok::Sym(',') if depth == 1 => {
+                if parts.len() >= MAX_COLUMNS {
+                    return None;
+                }
                 parts.push(Vec::new());
                 continue;
             }
@@ -129,6 +157,8 @@ pub fn columns(sql: &str, without_rowid: bool) -> Option<Vec<Col>> {
         name: String,
         ty: String,
         virt: bool,
+        /// O tipo é só a palavra INTEGER. `INTEGER(10)` não chega para ser um alias do rowid.
+        integer: bool,
     }
     let mut cols: Vec<C> = Vec::new();
     let mut pk: Vec<String> = Vec::new();
@@ -146,7 +176,7 @@ pub fn columns(sql: &str, without_rowid: bool) -> Option<Vec<Col>> {
                         Tok::Sym('(' | ',') => expect = true,
                         Tok::Sym(')') => break,
                         t if expect => {
-                            pk.push(name(Some(t))?.to_owned());
+                            pk.push(name(Some(t))?.to_ascii_lowercase());
                             expect = false;
                         }
                         _ => {}
@@ -156,7 +186,9 @@ pub fn columns(sql: &str, without_rowid: bool) -> Option<Vec<Col>> {
             continue;
         }
         let n = name(first)?.to_owned();
-        let mut ty = String::new();
+        let after = outside(p.get(1..)?);
+        let mut ty: Vec<&str> = Vec::new();
+        let mut arguments = false;
         let stop = [
             "CONSTRAINT",
             "PRIMARY",
@@ -170,57 +202,82 @@ pub fn columns(sql: &str, without_rowid: bool) -> Option<Vec<Col>> {
             "GENERATED",
             "AS",
         ];
-        for t in p.iter().skip(1) {
+        for t in &after {
             match t {
-                Tok::Word(w) if !stop.iter().any(|s| w.eq_ignore_ascii_case(s)) => {
-                    if !ty.is_empty() {
-                        ty.push(' ');
-                    }
-                    ty.push_str(w);
-                }
-                Tok::Quoted(w) => ty.push_str(w),
-                _ => break,
+                Tok::Word(w) if stop.iter().any(|s| w.eq_ignore_ascii_case(s)) => break,
+                Tok::Word(w) | Tok::Quoted(w) => ty.push(w),
+                Tok::Sym('(') => arguments = true,
+                Tok::Sym(_) => break,
             }
         }
-        if let Some(i) = p.iter().position(|t| is(Some(t), "PRIMARY")) {
-            pk.push(n.clone());
-            inline_desc = is(p.get(i + 2), "DESC");
+        let find = |word: &str| after.iter().position(|t| is(Some(t), word));
+        if let Some(i) = find("PRIMARY") {
+            pk.push(n.to_ascii_lowercase());
+            inline_desc = is(after.get(i + 2).copied(), "DESC");
         }
-        let gen_ = p
+        let calculated = after
             .windows(2)
-            .any(|w| is(w.first(), "AS") && w.last() == Some(&Tok::Sym('(')));
-        let virt = gen_ && !p.iter().any(|t| is(Some(t), "STORED"));
-        cols.push(C { name: n, ty, virt });
+            .any(|w| is(w.first().copied(), "AS") && w.last() == Some(&&Tok::Sym('(')));
+        cols.push(C {
+            integer: !arguments && ty.len() == 1 && ty.first()?.eq_ignore_ascii_case("INTEGER"),
+            ty: ty.join(" "),
+            virt: calculated && find("STORED").is_none(),
+            name: n,
+        });
     }
     if cols.is_empty() {
         return None;
     }
-    let mut order: Vec<usize> = Vec::new();
+    // A ordem em que as colunas estão gravadas, e a posição de cada uma nessa ordem.
+    let mut place: Vec<Option<usize>> = vec![None; cols.len()];
+    let mut next = 0usize;
     if without_rowid {
+        let mut by_name: BTreeMap<String, usize> = BTreeMap::new();
+        for (i, c) in cols.iter().enumerate() {
+            by_name.entry(c.name.to_ascii_lowercase()).or_insert(i);
+        }
         for k in &pk {
-            let i = cols.iter().position(|c| c.name.eq_ignore_ascii_case(k))?;
-            if !order.contains(&i) {
-                order.push(i);
+            let place = place.get_mut(*by_name.get(k)?)?;
+            // Uma coluna repetida na chave pode ficar gravada uma ou duas vezes: não se adivinha.
+            if place.is_some() {
+                return None;
             }
+            *place = Some(next);
+            next += 1;
         }
     }
-    for (i, c) in cols.iter().enumerate() {
-        if !c.virt && !order.contains(&i) {
-            order.push(i);
+    for (c, place) in cols.iter().zip(&mut place) {
+        if !c.virt && place.is_none() {
+            *place = Some(next);
+            next += 1;
         }
     }
     let single = pk.len() == 1 && !inline_desc && !without_rowid;
     Some(
-        cols.iter()
-            .enumerate()
-            .map(|(i, c)| Col {
-                name: c.name.clone(),
-                phys: order.iter().position(|x| *x == i),
+        cols.into_iter()
+            .zip(place)
+            .map(|(c, phys)| Col {
+                phys,
                 aff: affinity(&c.ty),
-                alias: single
-                    && pk.first().is_some_and(|k| k.eq_ignore_ascii_case(&c.name))
-                    && c.ty.eq_ignore_ascii_case("INTEGER"),
+                alias: single && c.integer && pk.first() == Some(&c.name.to_ascii_lowercase()),
+                name: c.name,
             })
             .collect(),
     )
+}
+
+/// As linhas gravadas com `old` leem-se da mesma maneira com `new`, que só lhe acrescentou colunas no fim.
+pub fn extends(old: &[Col], new: &[Col]) -> bool {
+    let stored = |cols: &[Col]| {
+        let mut cols: Vec<_> = cols.iter().filter(|c| c.phys.is_some()).cloned().collect();
+        cols.sort_by_key(|c| c.phys);
+        cols
+    };
+    let (old, new) = (stored(old), stored(new));
+    old.len() <= new.len()
+        && old.iter().zip(&new).all(|(a, b)| {
+            a.name.eq_ignore_ascii_case(&b.name)
+                && a.alias == b.alias
+                && (a.aff == Aff::Real) == (b.aff == Aff::Real)
+        })
 }

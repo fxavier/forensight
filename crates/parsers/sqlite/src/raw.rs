@@ -45,7 +45,8 @@ pub fn serial_len(s: u64) -> Option<usize> {
     })
 }
 
-/// Descodifica o cabeçalho de um registo. Falha se o corpo não couber em `declared`.
+/// Descodifica o cabeçalho de um registo. Falha se o corpo não couber em `declared`, ou se tiver mais
+/// colunas do que uma tabela pode ter.
 pub fn record(p: &[u8], declared: usize, out: &mut Vec<Slot>) -> Option<()> {
     out.clear();
     let (h, mut o) = varint(p, 0)?;
@@ -56,7 +57,7 @@ pub fn record(p: &[u8], declared: usize, out: &mut Vec<Slot>) -> Option<()> {
     let mut body = h;
     while o < h {
         let (s, n) = varint(p, o)?;
-        if n > h {
+        if n > h || out.len() >= crate::MAX_COLUMNS {
             return None;
         }
         o = n;

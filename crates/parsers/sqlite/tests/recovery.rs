@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Fixture, Rng};
+use common::{Fixture, NO_TABLE, Rng, Row};
 use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -135,13 +135,30 @@ fn measure(case: &Deleted) -> (usize, usize, usize, usize) {
             }
         }
     }
-    let real: BTreeSet<&[String]> = bodies.values().map(Vec::as_slice).collect();
-    let invented = out
-        .recovered
-        .iter()
-        // Do ruído só se sabe a chave: o conteúdo é aleatório.
-        .filter(|r| r.table != "ruido" && !r.values.get(1..).is_some_and(|v| real.contains(v)))
-        .count();
+    let real: BTreeMap<&[String], i64> = bodies.iter().map(|(i, v)| (v.as_slice(), *i)).collect();
+    // Uma linha só é verdadeira com os seus valores, na sua tabela e, se vier, com o seu número.
+    let table = if case.command.starts_with("drop") {
+        NO_TABLE
+    } else {
+        "msg"
+    };
+    let is_real = |r: &Row| match r.values.get(1..) {
+        // Do ruído só fica a chave: o valor não cabia na página, e não se segue.
+        Some(rest) if r.table == "ruido" => {
+            rest.iter().all(|v| v == "ausente")
+                && (1..=case.noise as i64).contains(&r.rowid.unwrap_or(0))
+        }
+        Some(values) => real
+            .get(values)
+            .is_some_and(|id| r.table == table && r.rowid.is_none_or(|r| r == *id)),
+        None => false,
+    };
+    let invented = out.recovered.iter().filter(|r| !is_real(r)).count();
+    let numbered = out.recovered.iter().filter(|r| r.rowid.is_some()).count();
+    assert!(
+        numbered * 10 > out.recovered.len() * 9,
+        "só {numbered} com número"
+    );
     println!(
         "{:5} {:8} {:40} {found}/{expected}, {} recuperadas, {invented} inventadas",
         case.page_size,
@@ -161,17 +178,14 @@ fn check(cases: &[Deleted]) {
     for case in cases {
         let (found, expected, invented, recovered) = measure(case);
         assert!(expected > 500, "o teste não encontrou o que procurar");
-        assert!(found * 100 >= expected * 95, "só {found} de {expected}");
-        assert!(
-            invented * 100 <= recovered,
-            "{invented} inventadas em {recovered}"
-        );
+        assert!(found * 100 >= expected * 99, "só {found} de {expected}");
+        assert!(invented <= 2, "{invented} inventadas em {recovered}");
     }
 }
 
 #[test]
 fn rows_in_free_pages_come_back_labelled() {
-    check(&[1024, 4096].map(|page_size| Deleted {
+    check(&[1024, 4096, 65536].map(|page_size| Deleted {
         page_size,
         encoding: "UTF-8",
         command: DELETE_ALL,

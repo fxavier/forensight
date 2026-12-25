@@ -1,8 +1,8 @@
 //! Bases com verdade conhecida. A verdade vem sempre do SQLite oficial, aberto sobre cópias.
 #![allow(dead_code)]
 
-use parser_sqlite::wire::{self, Encoder, Event, Owned};
-use parser_sqlite::{Limits, Origin, Summary, analyze};
+use parser_sqlite::wire::{Decoder, Encoder, Event, Layout, Owned};
+use parser_sqlite::{Limits, Origin, Summary, Warn, analyze};
 use rusqlite::{Connection, params, types::Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -104,53 +104,80 @@ pub struct Output {
     pub recovered: Vec<Row>,
     /// Lidas só em parte, e assinaladas como tal.
     pub truncated: Vec<Row>,
+    /// Quantos avisos de cada tipo.
     pub warnings: BTreeMap<u8, u64>,
-    pub columns: BTreeMap<String, Option<Vec<String>>>,
+    /// Tipo, tabela e pormenor de cada aviso.
+    pub details: Vec<(u8, String, u64)>,
+    pub tables: Vec<Layout>,
     pub summary: Summary,
 }
 
+impl Output {
+    pub fn warned(&self, kind: Warn) -> bool {
+        self.warnings.contains_key(&(kind as u8))
+    }
+    /// As colunas de agora.
+    pub fn columns(&self, table: &str) -> Option<Vec<String>> {
+        let mut found = self
+            .tables
+            .iter()
+            .filter(|t| t.name == table && !t.previous);
+        found.next().expect("tabela por anunciar").columns.clone()
+    }
+}
+
+/// O nome de uma tabela que não se sabe qual é.
+pub const NO_TABLE: &str = "?";
+
 pub fn parse(db: &[u8], wal: Option<&[u8]>) -> Output {
+    let size = db.len() + wal.map_or(0, <[u8]>::len);
     let mut out = Output::default();
+    let mut decoder = Decoder::default();
+    let mut end = None;
     let mut encoder = Encoder::new(|block: &[u8]| {
-        wire::decode(block, |event| match event {
-            Event::Table { name, columns } => {
-                assert!(
-                    out.columns.insert(name, columns).is_none(),
-                    "tabela anunciada duas vezes"
-                );
-            }
-            Event::Warn { kind, .. } => *out.warnings.entry(kind).or_default() += 1,
-            Event::Row {
-                origin,
-                table,
-                rowid,
-                values,
-                truncated,
-                ..
-            } => {
-                assert!(
-                    table == "?" || out.columns.contains_key(&table),
-                    "linha de uma tabela por anunciar: {table}"
-                );
-                let values = values.iter().map(show).collect();
-                let row = Row {
-                    origin: origin as u8 as char,
+        let each = |tables: &[Layout], event| {
+            let name = |t: Option<usize>| t.map_or(NO_TABLE.into(), |t| tables[t].name.clone());
+            match event {
+                Event::Table => {}
+                Event::End(summary) => end = Some(summary),
+                Event::Warn {
+                    kind,
+                    table,
+                    detail,
+                    ..
+                } => {
+                    *out.warnings.entry(kind).or_default() += 1;
+                    out.details.push((kind, name(table), detail));
+                }
+                Event::Row {
+                    origin,
                     table,
                     rowid,
                     values,
-                };
-                match origin {
-                    Origin::Recovered => out.recovered.push(row),
-                    _ if truncated => out.truncated.push(row),
-                    _ => out.rows.push(row),
+                    truncated,
+                    ..
+                } => {
+                    let row = Row {
+                        origin: origin as u8 as char,
+                        table: name(table),
+                        rowid,
+                        values: values.iter().map(show).collect(),
+                    };
+                    match origin {
+                        Origin::Recovered => out.recovered.push(row),
+                        _ if truncated => out.truncated.push(row),
+                        _ => out.rows.push(row),
+                    }
                 }
             }
-        })
-        .expect("o formato é nosso");
+        };
+        decoder.decode(block, each).expect("o formato é nosso");
     });
-    let summary = analyze(db, wal, Limits::default(), &mut encoder);
-    encoder.finish();
+    let summary = analyze(db, wal, Limits::for_input(size as u64), &mut encoder);
     drop(encoder);
+    assert!(decoder.ended());
+    assert_eq!(end, Some(summary));
+    out.tables = decoder.tables;
     out.summary = summary;
     out.rows.sort();
     out

@@ -1,5 +1,5 @@
 //! Formato guest -> host. O host trata cada byte como não confiável.
-use crate::{Meta, Origin, Sink, Value, Warn};
+use crate::{MAX_COLUMNS, Meta, Origin, Sink, Summary, Table, Value, Warn};
 
 /// Serializa para um buffer e descarrega-o em blocos.
 pub struct Encoder<F: FnMut(&[u8])> {
@@ -13,7 +13,7 @@ impl<F: FnMut(&[u8])> Encoder<F> {
             flush,
         }
     }
-    pub fn finish(&mut self) {
+    fn finish(&mut self) {
         if !self.buf.is_empty() {
             (self.flush)(&self.buf);
             self.buf.clear();
@@ -23,6 +23,13 @@ impl<F: FnMut(&[u8])> Encoder<F> {
         self.buf.extend_from_slice(&(b.len() as u32).to_le_bytes());
         self.buf.extend_from_slice(b);
     }
+    fn absent(&mut self, run: &mut u16) {
+        if *run > 0 {
+            self.buf.push(b'a');
+            self.buf.extend_from_slice(&run.to_le_bytes());
+            *run = 0;
+        }
+    }
     fn maybe_flush(&mut self) {
         if self.buf.len() >= 48 << 10 {
             self.finish();
@@ -30,22 +37,19 @@ impl<F: FnMut(&[u8])> Encoder<F> {
     }
 }
 impl<F: FnMut(&[u8])> Sink for Encoder<F> {
-    fn table(&mut self, name: &str, columns: Option<&mut dyn Iterator<Item = &str>>) {
+    fn table(&mut self, table: Table<'_>) {
         self.buf.push(b'c');
-        self.bytes(name.as_bytes());
-        match columns {
-            Some(columns) => {
-                for column in columns {
-                    self.buf.push(b't');
-                    self.bytes(column.as_bytes());
-                }
-                self.buf.push(b'.');
-            }
-            None => self.buf.push(b'?'),
+        self.buf
+            .push(u8::from(table.previous) | u8::from(table.columns.is_some()) << 1);
+        self.bytes(table.name.as_bytes());
+        for column in table.columns.into_iter().flatten() {
+            self.buf.push(b't');
+            self.bytes(column.as_bytes());
         }
+        self.buf.push(b'.');
         self.maybe_flush();
     }
-    fn row(&mut self, m: &Meta<'_>, values: &mut dyn Iterator<Item = Value<'_>>) {
+    fn row(&mut self, m: &Meta, values: &mut dyn Iterator<Item = Value<'_>>) {
         self.buf.push(b'r');
         self.buf.push(m.origin as u8);
         self.buf
@@ -54,11 +58,19 @@ impl<F: FnMut(&[u8])> Sink for Encoder<F> {
             .extend_from_slice(&m.rowid.unwrap_or(0).to_le_bytes());
         self.buf.extend_from_slice(&m.page.to_le_bytes());
         self.buf.extend_from_slice(&m.offset.to_le_bytes());
-        self.bytes(m.table.as_bytes());
+        self.buf
+            .extend_from_slice(&m.table.unwrap_or(NO_TABLE).to_le_bytes());
+        // Milhares de colunas por gravar em cada linha não podem multiplicar a saída.
+        let mut absent = 0u16;
         for v in values {
+            if v == Value::Absent {
+                absent = absent.saturating_add(1);
+                continue;
+            }
+            self.absent(&mut absent);
             match v {
                 Value::Null => self.buf.push(b'n'),
-                Value::Absent => self.buf.push(b'a'),
+                Value::Absent => {}
                 Value::Int(i) => {
                     self.buf.push(b'i');
                     self.buf.extend_from_slice(&i.to_le_bytes());
@@ -77,27 +89,54 @@ impl<F: FnMut(&[u8])> Sink for Encoder<F> {
                 }
             }
         }
+        self.absent(&mut absent);
         self.buf.push(b'.');
         self.maybe_flush();
     }
-    fn warn(&mut self, kind: Warn, page: u32, detail: u64) {
+    fn warn(&mut self, kind: Warn, table: Option<u32>, page: u32, detail: u64) {
         self.buf.push(b'w');
         self.buf.push(kind as u8);
+        self.buf
+            .extend_from_slice(&table.unwrap_or(NO_TABLE).to_le_bytes());
         self.buf.extend_from_slice(&page.to_le_bytes());
         self.buf.extend_from_slice(&detail.to_le_bytes());
         self.maybe_flush();
     }
+    fn end(&mut self, s: &Summary) {
+        self.buf.push(b'e');
+        for n in [
+            s.page_size,
+            s.pages,
+            s.wal_frames_applied,
+            s.wal_frames_ignored,
+        ] {
+            self.buf.extend_from_slice(&n.to_le_bytes());
+        }
+        for n in [s.rows, s.warnings, s.suppressed] {
+            self.buf.extend_from_slice(&n.to_le_bytes());
+        }
+        self.finish();
+    }
+}
+
+/// O número que diz «nenhuma tabela».
+const NO_TABLE: u32 = u32::MAX;
+
+#[derive(Debug, PartialEq, Clone)]
+pub struct Layout {
+    pub name: String,
+    pub previous: bool,
+    pub columns: Option<Vec<String>>,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Event {
-    Table {
-        name: String,
-        columns: Option<Vec<String>>,
-    },
+    /// A tabela é a última de `Decoder::tables`.
+    Table,
     Row {
         origin: Origin,
-        table: String,
+        /// Posição em `Decoder::tables`.
+        table: Option<usize>,
         rowid: Option<i64>,
         page: u32,
         offset: u16,
@@ -106,9 +145,11 @@ pub enum Event {
     },
     Warn {
         kind: u8,
+        table: Option<usize>,
         page: u32,
         detail: u64,
     },
+    End(Summary),
 }
 #[derive(Debug, PartialEq, Clone)]
 pub enum Owned {
@@ -133,83 +174,159 @@ impl<'a> R<'a> {
     fn u8(&mut self) -> Option<u8> {
         self.arr::<1>().map(|[b]| b)
     }
+    fn u32(&mut self) -> Option<u32> {
+        self.arr().map(u32::from_le_bytes)
+    }
+    fn u64(&mut self) -> Option<u64> {
+        self.arr().map(u64::from_le_bytes)
+    }
     fn text(&mut self) -> Option<String> {
         std::str::from_utf8(self.bytes()?).ok().map(str::to_owned)
     }
     fn bytes(&mut self) -> Option<&'a [u8]> {
-        let n = u32::from_le_bytes(self.arr()?);
+        let n = self.u32()?;
         self.take(n as usize)
     }
 }
 
-/// Descodifica um bloco completo. `Err` se o guest violar o formato.
-pub fn decode(block: &[u8], mut f: impl FnMut(Event)) -> Result<(), &'static str> {
-    let mut r = R(block);
-    while !r.0.is_empty() {
-        f(event(&mut r).ok_or("bloco malformado")?);
-    }
-    Ok(())
+/// Lê a saída do parser, bloco a bloco e pela ordem. Não confia nela.
+#[derive(Default)]
+pub struct Decoder {
+    pub tables: Vec<Layout>,
+    ended: bool,
 }
-fn event(r: &mut R<'_>) -> Option<Event> {
-    match r.u8()? {
-        b'w' => Some(Event::Warn {
-            kind: r.u8()?,
-            page: u32::from_le_bytes(r.arr()?),
-            detail: u64::from_le_bytes(r.arr()?),
-        }),
-        b'c' => {
-            let name = r.text()?;
-            let mut columns = Some(Vec::new());
-            loop {
-                match r.u8()? {
-                    b'.' => break,
-                    b'?' if columns.as_ref().is_some_and(Vec::is_empty) => {
-                        columns = None;
-                        break;
+
+impl Decoder {
+    /// Só é verdade quando o parser chegou ao fim.
+    pub fn ended(&self) -> bool {
+        self.ended
+    }
+
+    /// Descodifica um bloco completo. `Err` se o guest violar o formato: o que já saiu continua dito, mas
+    /// não se continua.
+    pub fn decode(
+        &mut self,
+        block: &[u8],
+        mut f: impl FnMut(&[Layout], Event),
+    ) -> Result<(), &'static str> {
+        let mut r = R(block);
+        while !r.0.is_empty() {
+            let event = self.event(&mut r).ok_or("bloco malformado")?;
+            f(&self.tables, event);
+        }
+        Ok(())
+    }
+
+    fn known(&self, id: u32) -> Option<Option<usize>> {
+        match id {
+            NO_TABLE => Some(None),
+            id => Some(id as usize)
+                .filter(|i| *i < self.tables.len())
+                .map(Some),
+        }
+    }
+
+    fn event(&mut self, r: &mut R<'_>) -> Option<Event> {
+        if self.ended {
+            return None;
+        }
+        match r.u8()? {
+            b'c' => {
+                let flags = r.u8()?;
+                let name = r.text()?;
+                let mut columns = Vec::new();
+                loop {
+                    match r.u8()? {
+                        b'.' => break,
+                        b't' if columns.len() < MAX_COLUMNS => columns.push(r.text()?),
+                        _ => return None,
                     }
-                    b't' => columns.as_mut()?.push(r.text()?),
-                    _ => return None,
                 }
-            }
-            Some(Event::Table { name, columns })
-        }
-        b'r' => {
-            let byte = r.u8()?;
-            let known = [
-                Origin::Live,
-                Origin::WalOnly,
-                Origin::WalModified,
-                Origin::Superseded,
-                Origin::Recovered,
-            ];
-            let origin = known.into_iter().find(|o| *o as u8 == byte)?;
-            let flags = r.u8()?;
-            let rowid = i64::from_le_bytes(r.arr()?);
-            let (page, offset) = (u32::from_le_bytes(r.arr()?), u16::from_le_bytes(r.arr()?));
-            let table = r.text()?;
-            let mut values = Vec::new();
-            loop {
-                values.push(match r.u8()? {
-                    b'.' => break,
-                    b'n' => Owned::Null,
-                    b'a' => Owned::Absent,
-                    b'i' => Owned::Int(i64::from_le_bytes(r.arr()?)),
-                    b'f' => Owned::Real(u64::from_le_bytes(r.arr()?)),
-                    b't' => Owned::Text(r.bytes()?.to_vec()),
-                    b'b' => Owned::Blob(r.bytes()?.to_vec()),
+                let columns = match flags {
+                    0 | 1 if columns.is_empty() => None,
+                    2 | 3 => Some(columns),
                     _ => return None,
+                };
+                self.tables.push(Layout {
+                    name,
+                    previous: flags & 1 != 0,
+                    columns,
                 });
+                Some(Event::Table)
             }
-            Some(Event::Row {
-                origin,
-                table,
-                rowid: (flags & 2 != 0).then_some(rowid),
-                page,
-                offset,
-                truncated: flags & 1 != 0,
-                values,
-            })
+            b'w' => Some(Event::Warn {
+                kind: r.u8()?,
+                table: self.known(r.u32()?)?,
+                page: r.u32()?,
+                detail: r.u64()?,
+            }),
+            b'e' => {
+                self.ended = true;
+                Some(Event::End(Summary {
+                    page_size: r.u32()?,
+                    pages: r.u32()?,
+                    wal_frames_applied: r.u32()?,
+                    wal_frames_ignored: r.u32()?,
+                    rows: r.u64()?,
+                    warnings: r.u64()?,
+                    suppressed: r.u64()?,
+                }))
+            }
+            b'r' => {
+                let byte = r.u8()?;
+                let known = [
+                    Origin::Live,
+                    Origin::WalOnly,
+                    Origin::WalModified,
+                    Origin::Superseded,
+                    Origin::Recovered,
+                ];
+                let origin = known.into_iter().find(|o| *o as u8 == byte)?;
+                let flags = r.u8().filter(|f| *f < 4)?;
+                let rowid = i64::from_le_bytes(r.arr()?);
+                let (page, offset) = (r.u32()?, u16::from_le_bytes(r.arr()?));
+                let table = self.known(r.u32()?)?;
+                let layout = table.and_then(|t| self.tables.get(t));
+                // Uma linha viva tem sempre a sua tabela, e nunca a forma antiga dela.
+                let live = matches!(origin, Origin::Live | Origin::WalOnly | Origin::WalModified);
+                if live && layout.is_none_or(|t| t.previous) {
+                    return None;
+                }
+                let columns = layout.and_then(|t| t.columns.as_ref()).map(Vec::len);
+                let mut values = Vec::new();
+                loop {
+                    values.push(match r.u8()? {
+                        b'.' => break,
+                        b'n' => Owned::Null,
+                        b'a' => {
+                            let n = usize::from(u16::from_le_bytes(r.arr()?));
+                            if values.len() + n > MAX_COLUMNS {
+                                return None;
+                            }
+                            values.extend(std::iter::repeat_n(Owned::Absent, n));
+                            continue;
+                        }
+                        b'i' => Owned::Int(i64::from_le_bytes(r.arr()?)),
+                        b'f' => Owned::Real(r.u64()?),
+                        b't' => Owned::Text(r.bytes()?.to_vec()),
+                        b'b' => Owned::Blob(r.bytes()?.to_vec()),
+                        _ => return None,
+                    });
+                }
+                if values.len() > MAX_COLUMNS || columns.is_some_and(|n| n != values.len()) {
+                    return None;
+                }
+                Some(Event::Row {
+                    origin,
+                    table,
+                    rowid: (flags & 2 != 0).then_some(rowid),
+                    page,
+                    offset,
+                    truncated: flags & 1 != 0,
+                    values,
+                })
+            }
+            _ => None,
         }
-        _ => None,
     }
 }

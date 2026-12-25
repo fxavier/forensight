@@ -9,10 +9,6 @@ use parser_sqlite::Warn;
 
 const ENCODINGS: [&str; 3] = ["UTF-8", "UTF-16le", "UTF-16be"];
 
-fn warned(out: &Output, kind: Warn) -> bool {
-    out.warnings.contains_key(&(kind as u8))
-}
-
 /// As linhas recuperadas têm de ter existido. Uma coluna que se perdeu conta como certa.
 fn invented(fixture: &Fixture, out: &Output) -> usize {
     let existed = |values: &[String]| {
@@ -68,26 +64,37 @@ fn live(encoding: &'static str) {
 #[test]
 #[ignore = "medição"]
 fn many_databases_without_deletions() {
-    let folder = tempfile::tempdir().unwrap();
-    let (mut bases, mut recovered, mut bad) = (0, 0, 0);
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(45);
-    while std::time::Instant::now() < end {
-        let seed = 1000 + bases as u64;
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let measure = |thread: usize| {
+        let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("db");
-        let _ = std::fs::remove_file(&path);
-        let shape = Shape {
-            page_size: [512, 1024, 4096, 8192, 65536][bases % 5],
-            encoding: ENCODINGS[bases % 3],
-            auto_vacuum: bases % 2,
-            ..Shape::default()
-        };
-        drop(build(&path, &shape, &mut Rng(seed)));
-        let fixture = Fixture::take(&format!("{seed}"), &path);
-        let out = fixture.check();
-        bases += 1;
-        recovered += out.recovered.len();
-        bad += invented(&fixture, &out);
-    }
+        let (mut bases, mut recovered, mut bad) = (0, 0, 0);
+        while std::time::Instant::now() < end {
+            let i = bases * 4 + thread;
+            let _ = std::fs::remove_file(&path);
+            let shape = Shape {
+                page_size: [512, 1024, 4096, 8192, 65536][i % 5],
+                encoding: ENCODINGS[i % 3],
+                auto_vacuum: i % 2,
+                ..Shape::default()
+            };
+            drop(build(&path, &shape, &mut Rng(1000 + i as u64)));
+            let fixture = Fixture::take(&(1000 + i).to_string(), &path);
+            let out = fixture.check();
+            bases += 1;
+            recovered += out.recovered.len();
+            bad += invented(&fixture, &out);
+        }
+        (bases, recovered, bad)
+    };
+    let (mut bases, mut recovered, mut bad) = (0, 0, 0);
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4).map(|t| scope.spawn(move || measure(t))).collect();
+        for t in threads {
+            let (b, r, i) = t.join().unwrap();
+            (bases, recovered, bad) = (bases + b, recovered + r, bad + i);
+        }
+    });
     println!("{bases} bases, {recovered} recuperados, {bad} inventados");
 }
 
@@ -118,7 +125,7 @@ fn columns_come_with_their_names() {
         &mut Rng(1),
     ));
     let out = Fixture::take("nomes", &path).check();
-    let columns = |table: &str| out.columns[table].clone().unwrap();
+    let columns = |table: &str| out.columns(table).unwrap();
     assert_eq!(
         columns("sms"),
         ["_id", "address", "date", "body", "score", "read"]
@@ -165,7 +172,7 @@ fn wal(page_size: usize) {
     let out = Fixture::take(&format!("por confirmar {page_size}"), &path).check();
     // O SQLite só acerta o checksum de um frame reescrito quando confirma: até lá, pode ser inválido.
     // Com páginas de 64 KiB cabe tudo na cache, e nada chega ao WAL.
-    let declared = warned(&out, Warn::WalUncommittedFrames) || warned(&out, Warn::WalInvalidTail);
+    let declared = out.warned(Warn::WalUncommittedFrames) || out.warned(Warn::WalInvalidTail);
     assert_eq!(declared, out.summary.wal_frames_ignored > 0);
     assert!(declared || page_size == 65536);
     assert!(
@@ -189,13 +196,13 @@ fn wal(page_size: usize) {
         wal[32 + (frames - 9) * frame + 24 + 100] ^= 0x40;
     })
     .check();
-    assert!(warned(&out, Warn::WalInvalidTail));
+    assert!(out.warned(Warn::WalInvalidTail));
     let out = Fixture::take_with(&format!("outro salt {page_size}"), &path, |wal| {
         let frames = (wal.len() - 32) / frame;
         wal[32 + (frames / 2) * frame + 8] ^= 1;
     })
     .check();
-    assert!(warned(&out, Warn::WalInvalidTail));
+    assert!(out.warned(Warn::WalInvalidTail));
 
     // O WAL recomeçou por cima: a cauda antiga não se aplica, e diz-se que está lá.
     db.query_row("pragma wal_checkpoint(restart)", [], |_| Ok(()))
@@ -203,7 +210,7 @@ fn wal(page_size: usize) {
     db.execute_batch("insert into sms(address, body) values('depois', 'do reinício')")
         .unwrap();
     let out = Fixture::take(&format!("cauda antiga {page_size}"), &path).check();
-    assert!(warned(&out, Warn::WalInvalidTail));
+    assert!(out.warned(Warn::WalInvalidTail));
 
     let path = folder.path().join("so-wal");
     let _open = build(
@@ -263,16 +270,13 @@ fn what_is_not_read_is_declared() {
     assert!(!missing.is_empty() && !half.truncated.is_empty());
     assert!(extra.is_empty(), "{:?}", extra.first());
     assert!(
-        warned(&half, Warn::BadHeader) && warned(&half, Warn::PageUnreadable),
+        half.warned(Warn::BadHeader) && half.warned(Warn::PageUnreadable),
         "{:?}",
         half.warnings
     );
     // O que não é uma base também não passa por uma base vazia.
-    assert!(warned(
-        &common::parse(b"isto nao e uma base", None),
-        Warn::BadHeader
-    ));
-    assert!(warned(&common::parse(&[], None), Warn::BadHeader));
+    assert!(common::parse(b"isto nao e uma base", None).warned(Warn::BadHeader));
+    assert!(common::parse(&[], None).warned(Warn::BadHeader));
 }
 
 /// Controlo negativo: a comparação tem de conseguir falhar.

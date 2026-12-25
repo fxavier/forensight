@@ -6,7 +6,7 @@
 mod common;
 
 use common::{Fixture, Rng, Shape, build};
-use parser_sqlite::wire::{self, Encoder};
+use parser_sqlite::wire::{Decoder, Encoder};
 use parser_sqlite::{Limits, analyze};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
@@ -154,20 +154,24 @@ fn seeds() -> Vec<(usize, Vec<u8>, Option<Vec<u8>>)> {
 /// Um trabalho limitado: `max_steps` conta passos, e a saída não pode crescer sem relação com a entrada.
 fn run(db: &[u8], wal: Option<&[u8]>) -> u64 {
     let mut events = 0;
+    let mut decoder = Decoder::default();
     let mut encoder = Encoder::new(|block: &[u8]| {
-        wire::decode(block, |_| events += 1).expect("o formato é nosso")
+        decoder
+            .decode(block, |_, _| events += 1)
+            .expect("o formato é nosso")
     });
     analyze(
         db,
         wal,
         Limits {
             max_steps: 5_000_000,
-            ..Limits::default()
+            max_recovery_steps: 5_000_000,
+            ..Limits::for_input(0)
         },
         &mut encoder,
     );
-    encoder.finish();
     drop(encoder);
+    assert!(decoder.ended());
     events
 }
 
@@ -230,12 +234,12 @@ fn damaged_output_is_refused_without_stopping_the_host() {
     let (_, db, wal) = seeds().pop().unwrap();
     let mut blocks = Vec::new();
     let mut encoder = Encoder::new(|block: &[u8]| blocks.push(block.to_vec()));
-    analyze(&db[..], wal.as_deref(), Limits::default(), &mut encoder);
-    encoder.finish();
+    analyze(&db[..], wal.as_deref(), Limits::for_input(0), &mut encoder);
     drop(encoder);
     let block = &blocks[0];
-    assert!(wire::decode(block, |_| ()).is_ok());
-    assert!(wire::decode(&block[..block.len() - 1], |_| ()).is_err());
+    let read = |block: &[u8]| Decoder::default().decode(block, |_, _| ());
+    assert!(read(block).is_ok());
+    assert!(read(&block[..block.len() - 1]).is_err());
     let mut refused = 0;
     for i in 0..20_000 {
         let mut rng = Rng(i);
@@ -244,7 +248,7 @@ fn damaged_output_is_refused_without_stopping_the_host() {
             let at = rng.below(bad.len());
             bad[at] = rng.next() as u8;
         }
-        refused += u32::from(wire::decode(&bad, |_| ()).is_err());
+        refused += u32::from(read(&bad).is_err());
     }
     // A maioria das mudanças cai dentro de um texto, e aí a saída continua bem formada.
     assert!(refused > 1_000, "{refused}");

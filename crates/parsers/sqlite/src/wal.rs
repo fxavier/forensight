@@ -9,6 +9,8 @@ pub struct WalIndex {
     pub pages: BTreeMap<u32, u64>,
     pub page_size: u32,
     pub db_pages: u32,
+    /// Frames confirmados, incluindo os que outro mais recente substitui.
+    pub applied: u32,
 }
 
 fn sum(be: bool, data: &[u8], mut s: (u32, u32)) -> (u32, u32) {
@@ -104,6 +106,7 @@ pub fn index<W: ReadAt + ?Sized, S: Sink>(w: &W, cx: &mut Ctx<'_, S>) -> Option<
         cx.warn(Warn::WalInvalidTail, 0, total - valid);
     }
     cx.sum.wal_frames_applied = applied as u32;
+    out.applied = applied as u32;
     cx.sum.wal_frames_ignored = u32::try_from(total - applied).unwrap_or(u32::MAX);
     (applied > 0).then_some(out)
 }
