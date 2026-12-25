@@ -345,7 +345,7 @@ fn cipher(keys: Option<String>, file_key: String) -> Option<ObjectCipher> {
 mod tests {
     use super::{
         super::{
-            ArtifactNote, Batch, ImportChange,
+            ArtifactMedia, ArtifactNote, Batch, ImportChange, MediaFile,
             analyses::tests::{COMPLETED, batch, end, started},
             imports::tests::{STARTED, evidence, import},
             tests::{database, event},
@@ -442,6 +442,52 @@ mod tests {
         assert_eq!(paths("", true, 0, 9), (1, vec![files[2].path.clone()]));
         let record = db.backup("j1").unwrap().unwrap();
         assert_eq!((record.encrypted, record.files, record.lost), (false, 2, 1));
+    }
+
+    #[test]
+    fn a_message_finds_its_file_by_the_name_it_had_in_the_phone() {
+        let media = |path: &str| ArtifactMedia {
+            kind: "IMAGE".to_owned(),
+            path: Some(path.to_owned()),
+            name: None,
+            caption: None,
+            mime: None,
+            size: None,
+            sha256: Some("outro".to_owned()),
+            recovered: false,
+        };
+        let found = |db: &CaseDb, path: &str| {
+            let found = db.media_files("j1", &[&media("x"), &media(path)]).unwrap();
+            assert_eq!(found[0], MediaFile::Missing);
+            found[1].clone()
+        };
+        let present = |path: &str, confirmed| MediaFile::Found {
+            object_id: "o2".to_owned(),
+            path: path.to_owned(),
+            confirmed,
+        };
+        let name = "HomeDomain/Message/Media/a/b.jpg";
+        for (keys, confirmed) in [(None, Some(false)), (Some("chaves"), None)] {
+            let file = file("Message/Media/a/b.jpg", false, Some("o2"));
+            let (_folder, db) = opened(keys, &[file]);
+            // Do que está cifrado não se pode comparar o SHA-256.
+            assert_eq!(found(&db, "Media/a/b.jpg"), present(name, confirmed));
+            assert_eq!(
+                found(&db, "/Message/Media/a/b.jpg"),
+                present(name, confirmed)
+            );
+            assert_eq!(found(&db, "edia/a/b.jpg"), MediaFile::Missing);
+            assert_eq!(found(&db, "Media/z/b.jpg"), MediaFile::Missing);
+        }
+        // Um nome que já não estava na lista pode ter erros.
+        let lost = file("Message/Media/a/b.jpg", true, Some("o2"));
+        let (_folder, db) = opened(None, &[lost]);
+        assert_eq!(found(&db, "Media/a/b.jpg"), MediaFile::Missing);
+
+        let path = r"C:\w\Media\b.jpg";
+        let (_folder, mut db) = imported(["/w/msgstore.db", path]);
+        started(&mut db, "j1", "6").unwrap();
+        assert_eq!(found(&db, "Media/b.jpg"), present(path, Some(false)));
     }
 
     #[test]

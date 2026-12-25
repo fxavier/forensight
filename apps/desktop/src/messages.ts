@@ -15,6 +15,7 @@ import type {
   ImportItemView,
   ImportStatus,
   ImportView,
+  MediaView,
   IncidentView,
   JobView,
   Role,
@@ -324,6 +325,26 @@ const artifactStates = new Map([
   ["REJECTED", "rejeitada"],
   ["BLOCKED", "bloqueada"],
   ["ANSWERED_ELSEWHERE", "atendida noutro aparelho"],
+  ["CALL_NOTICE", "aviso de uma chamada, e não uma mensagem"],
+  ["REVOKED", "apagada para todos por quem a enviou, ou por um administrador do grupo"],
+  ["LOCATION", "localização"],
+  ["CONTACT_CARD", "cartão de contacto"],
+  ["POLL", "sondagem"],
+  ["OTHER_KIND", "de um tipo que ainda não se conhece"],
+  ["UNKNOWN_RESULT", "não se conhece o resultado"],
+  ["ADMIN", "administrador"],
+  ["NOT_ACTIVE", "já não está no grupo"],
+  ["SELF", "a pessoa deste telefone"],
+]);
+
+const mediaKinds = new Map([
+  ["IMAGE", "Imagem"],
+  ["VIDEO", "Vídeo"],
+  ["AUDIO", "Áudio"],
+  ["DOCUMENT", "Documento"],
+  ["GIF", "GIF"],
+  ["STICKER", "Autocolante"],
+  ["OTHER", "Ficheiro"],
 ]);
 
 /** Avisos normais numa base de telefone: dizem onde não se procurou, e não que algo está mal. */
@@ -891,16 +912,18 @@ export const messages = {
       `${notes.get(code) ?? problems.get(code) ?? code}${count > 1 ? ` (${number.format(count)} vezes)` : ""}.`,
     artifacts: "Mensagens e chamadas",
     noArtifacts: (completed: boolean) =>
-      `${completed ? "Não" : "Até onde a análise chegou, não"} se encontraram aqui mensagens nem chamadas. Por agora, reconhecem-se as SMS e as chamadas de Android, e as mensagens e as chamadas do iPhone. As linhas desta base estão nas tabelas, mais abaixo.`,
-    kinds: { MESSAGE: "Mensagens", CALL: "Chamadas" } satisfies Record<ArtifactKind, string>,
+      `${completed ? "Não" : "Até onde a análise chegou, não"} se encontraram aqui mensagens nem chamadas. Por agora, reconhecem-se as SMS e as chamadas de Android, as mensagens e as chamadas do iPhone, e o WhatsApp dos dois. As linhas desta base estão nas tabelas, mais abaixo.`,
+    kinds: {
+      MESSAGE: "Mensagens",
+      CALL: "Chamadas",
+      MEMBER: "Pessoas dos grupos",
+    } satisfies Record<ArtifactKind, string>,
     artifactCount: (counts: ArtifactCounts, kind: ArtifactKind, lost: boolean) =>
-      kind === "MESSAGE"
-        ? lost
-          ? counts.lostMessages
-          : counts.messages
-        : lost
-          ? counts.lostCalls
-          : counts.calls,
+      ({
+        MESSAGE: lost ? counts.lostMessages : counts.messages,
+        CALL: lost ? counts.lostCalls : counts.calls,
+        MEMBER: lost ? counts.lostMembers : counts.members,
+      })[kind],
     artifactsOf: (kind: ArtifactKind, lost: boolean): string =>
       `${messages.analysis.kinds[kind]}: ${lost ? "apagadas ou antigas" : "na base"}`,
     inBase: "Na base",
@@ -986,6 +1009,34 @@ export const messages = {
             : "Não se sabe";
       return state === null ? known : `${known}: ${artifactStates.get(state) ?? state}`;
     },
+    /** O WhatsApp junta ao número um fim igual para todos. */
+    person: (address: string) => address.replaceAll("@s.whatsapp.net", ""),
+    group: "Grupo",
+    inChat: (chat: string, name: string | null) =>
+      `Conversa: ${name === null ? chat : `${name} (${chat})`}`,
+    role: "Papel no grupo",
+    roleOf: (state: string | null) =>
+      state === null ? "membro" : (artifactStates.get(state) ?? state),
+    video: "Com vídeo",
+    mediaOf: ({ kind, name, path, size }: MediaView) => {
+      const title = name ?? path?.split("/").at(-1);
+      return `${mediaKinds.get(kind) ?? kind}${title === undefined ? "" : `: ${title}`}${size === null ? "" : ` (${bytes(size)})`}`;
+    },
+    mediaState: ({ state, path, file, confirmed }: MediaView) => {
+      if (state === "AMBIGUOUS")
+        return "Há neste caso vários ficheiros diferentes com este nome, e não se sabe qual é.";
+      if (state === "MISSING")
+        return path === null
+          ? "Em falta: a base não diz onde o telefone o guardou."
+          : `Em falta: não está neste caso. No telefone, estava em ${path}`;
+      const found = `Está neste caso: ${file ?? ""}`;
+      return confirmed === null
+        ? `${found}. Encontrado pelo nome.`
+        : confirmed
+          ? `${found}. O conteúdo é o que a mensagem diz.`
+          : `${found}. Atenção: tem este nome, mas o conteúdo não é o que a mensagem diz.`;
+    },
+    mediaRecovered: "O que se diz deste ficheiro veio de uma linha apagada, e pode não ser desta mensagem.",
     number: "Número",
     unknownNumber: "não se sabe",
     numberRecovered: "O número veio de uma linha apagada, e pode não ser o certo.",

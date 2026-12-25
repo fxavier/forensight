@@ -325,6 +325,18 @@ erDiagram
     int duration
     string text
     boolean text_unreadable
+    string chat
+    string chat_name
+    string name
+    boolean video
+    string media_kind
+    string media_path
+    string media_name
+    string media_caption
+    string media_mime
+    int media_size
+    string media_sha256
+    boolean media_recovered
   }
   ARTIFACT_NOTE {
     int job_number PK,FK
@@ -370,7 +382,7 @@ erDiagram
 
 `PROCESSING_JOB` is `RUNNING`, `COMPLETED` or `INCOMPLETE`, with the reason in `stop_reason`; a `RUNNING` one that is not the job in progress was cut by the death of the application, and is shown as interrupted. `wal` is `UNAVAILABLE` when the database came with a `-wal` that was not sealed, and `journal` says that it came with a `-journal`, which is not read. `PARSED_ROW` keeps what a parser read, without loss and in the format it came in (`content`), so a later reader of messages never has to run the parser again: `origin` is `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED` or `RECOVERED`, and `lost` marks the last two, which no query returns together with the others. A row with no `table_position` is one that nobody knows the table of. The parsed tables and rows are results and not evidence: they can be made again from the sealed object with the same module. No command changes them, and those of a voided import are not shown.
 
-`ARTIFACT` is a message or a call read from one `PARSED_ROW`, which holds its origin and its place; `NULL` always means that it is not known. `time_ms` counts from 1970 in UTC, is `NULL` for an impossible date, and `time_raw` keeps what the database has. `lost` follows the row. A recovered copy equal to one already kept is left out and counted. `ARTIFACT_NOTE` says what is not there: a table of an unknown version (`UNKNOWN_LAYOUT`), MMS (`MMS_NOT_SHOWN`), copies left out (`COPIES_HIDDEN`), numbers that could not be looked up (`NUMBERS_MISSING`), and recovered rows of no known table (`ROWS_WITHOUT_TABLE`). `READ` is the last one written, and says that every row was looked at: without it, as in a job cut short or made before migration 008, the app shows `NOT_READ` and never "nothing found". `recently_deleted` marks a message that the user deleted and the iPhone still keeps. Both are written before the job ends, and never change after it.
+`ARTIFACT` is a message, a call or a person of a group (`MEMBER`) read from one `PARSED_ROW`, which holds its origin and its place; `NULL` always means that it is not known. `time_ms` counts from 1970 in UTC, is `NULL` for an impossible date, and `time_raw` keeps what the database has. `lost` follows the row. A recovered copy equal to one already kept is left out and counted. `ARTIFACT_NOTE` says what is not there: a table of an unknown version (`UNKNOWN_LAYOUT`), MMS (`MMS_NOT_SHOWN`), copies left out (`COPIES_HIDDEN`), numbers that could not be looked up (`NUMBERS_MISSING`), and recovered rows of no known table (`ROWS_WITHOUT_TABLE`). `READ` is the last one written, and says that every row was looked at: without it, as in a job cut short or made before migration 008, the app shows `NOT_READ` and never "nothing found". `recently_deleted` marks a message that the user deleted and the iPhone still keeps. `chat` is the address of the conversation, when the application tells it from the person's, and `name` the person's name; addresses stay as the database has them. The `media_*` columns are what the application says of the file of a message: `media_kind` alone means that the database knows no file, and `media_recovered` that all of them, the caption included, came from a deleted row. Whether that file is in the case is not kept: it is looked up when the message is shown, because it can be imported later. Both are written before the job ends, and never change after it.
 
 `BACKUP` is an iPhone backup opened by an analysis of its `Manifest.db`, and `BACKUP_FILE` each file of its list, read from one `PARSED_ROW`. `domain` and `path` are the application and the place it had on the phone, `object_id` is `NULL` when the file is not sealed in the same import, and `lost` follows the row. Folders and links are only in the rows. `folded` is the domain and the path in lower case and without accents, for searching. `keys` and `file_key` are encrypted: the first with a key that only the broker derives, the second with one of the first, as the iPhone wrote it. `keys` is `NULL` if the backup is not encrypted. When a backup was opened more than once, the last list that was read whole gives the names. Neither table changes after the job ends.
 

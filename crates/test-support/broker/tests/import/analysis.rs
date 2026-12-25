@@ -1,8 +1,8 @@
 //! Analisar evidência selada, com o parser no seu processo.
 
 use app_services::{
-    ArtifactKind, ArtifactView, ArtifactsInput, JobInput, JobStatus, JobView, ParsedView, RowView,
-    RowsInput, StartProcessingInput, WalState,
+    ArtifactKind, ArtifactView, ArtifactsInput, JobInput, JobStatus, JobView, MediaState,
+    ParsedView, RowView, RowsInput, StartProcessingInput, WalState,
 };
 use rusqlite::Connection;
 
@@ -428,6 +428,173 @@ fn messages_and_calls_of_both_systems_are_what_was_written() {
             ),
         ]
     );
+}
+
+/// ART-001 e ART-002: as conversas do WhatsApp, e o ficheiro de cada mensagem, se está no caso.
+#[test]
+fn whatsapp_messages_come_with_their_people_and_files() {
+    const AT: i64 = 1_700_000_000_000;
+    let lab = Lab::new();
+    let origin = lab.folder.join("origem");
+    let folder = origin.join("com.whatsapp");
+    let images = folder.join("Media/WhatsApp Images");
+    fs::create_dir_all(images.join("Sent")).unwrap();
+    fs::write(images.join("a.jpg"), b"imagem").unwrap();
+    // O mesmo nome noutra pasta não é o mesmo ficheiro.
+    fs::write(images.join("Sent/a.jpg"), b"outra").unwrap();
+    fs::write(images.join("b.jpg"), b"trocada").unwrap();
+    fs::write(images.join("mudou-de-nome.jpg"), b"video").unwrap();
+    // Duas pastas com o mesmo nome e fotografias diferentes: não se escolhe uma.
+    for copy in ["um", "dois"] {
+        let folder = origin.join(copy).join("Media/WhatsApp Images");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("c.jpg"), copy).unwrap();
+    }
+    // Os SHA-256 de «imagem» e de «video», em base64.
+    let hash = |bytes: &[u8]| {
+        let hex = sha256(bytes);
+        base64(hex.strip_prefix("sha256:").unwrap_or(&hex))
+    };
+    let db = Connection::open(folder.join("msgstore.db")).unwrap();
+    db.execute_batch(&format!(
+        "PRAGMA secure_delete = off;
+         CREATE TABLE jid (_id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL,
+           server TEXT NOT NULL, raw_string TEXT);
+         CREATE TABLE jid_map (lid_row_id INTEGER PRIMARY KEY, jid_row_id INTEGER NOT NULL);
+         CREATE TABLE chat (_id INTEGER PRIMARY KEY AUTOINCREMENT, jid_row_id INTEGER UNIQUE,
+           subject TEXT);
+         CREATE TABLE message (_id INTEGER PRIMARY KEY AUTOINCREMENT, chat_row_id INTEGER NOT NULL,
+           from_me INTEGER NOT NULL, key_id TEXT NOT NULL, sender_jid_row_id INTEGER, status INTEGER,
+           timestamp INTEGER, message_type INTEGER, text_data TEXT);
+         CREATE TABLE message_media (message_row_id INTEGER PRIMARY KEY, chat_row_id INTEGER,
+           file_path TEXT, file_size INTEGER, mime_type TEXT, file_hash TEXT, media_name TEXT,
+           media_caption TEXT);
+         CREATE TABLE group_participant_user (_id INTEGER PRIMARY KEY, group_jid_row_id INTEGER,
+           user_jid_row_id INTEGER, rank INTEGER);
+         CREATE TABLE call_log (_id INTEGER PRIMARY KEY, jid_row_id INTEGER, from_me INTEGER,
+           timestamp INTEGER, video_call INTEGER, duration INTEGER, call_result INTEGER);
+         INSERT INTO jid VALUES (1, '841', 's.whatsapp.net', '841@s.whatsapp.net'),
+           (2, '77', 'lid', '77@lid'), (3, '842', 's.whatsapp.net', '842@s.whatsapp.net'),
+           (4, '120', 'g.us', '120@g.us');
+         INSERT INTO jid_map VALUES (2, 3);
+         INSERT INTO chat VALUES (1, 1, NULL), (2, 4, 'Família');
+         INSERT INTO message VALUES
+           (1, 1, 0, 'k1', 0, 0, {AT}, 0, 'esta apaga-se já a seguir'),
+           (2, 1, 0, 'k2', 0, 0, {AT} + 2, 0, 'olá'),
+           (3, 2, 0, 'k3', 2, 0, {AT} + 3, 1, NULL),
+           (4, 2, 1, 'k4', 0, 13, {AT} + 4, 3, NULL),
+           (5, 2, 1, 'k5', 0, 13, {AT} + 5, 1, NULL),
+           (6, 2, 1, 'k6', 0, 13, {AT} + 6, 2, NULL),
+           (7, 2, 1, 'k7', 0, 13, {AT} + 7, 1, NULL);
+         DELETE FROM message WHERE _id = 1;
+         INSERT INTO message_media VALUES
+           (3, 2, 'Media/WhatsApp Images/a.jpg', 6, 'image/jpeg', NULL, NULL, 'vê isto'),
+           (4, 2, 'Media/WhatsApp Video/v.mp4', 5, 'video/mp4', '{}', NULL, NULL),
+           (5, 2, 'Media/WhatsApp Images/b.jpg', 6, 'image/jpeg', '{}', NULL, NULL),
+           (6, 2, 'Media/WhatsApp Voice Notes/n.opus', 9, 'audio/ogg', NULL, NULL, NULL),
+           (7, 2, 'Media/WhatsApp Images/c.jpg', 2, 'image/jpeg', NULL, NULL, NULL);
+         INSERT INTO group_participant_user VALUES (1, 4, 3, 2), (2, 4, 1, 0);
+         INSERT INTO call_log VALUES (1, 1, 1, {AT}, 1, 61, 5);",
+        hash(b"video"),
+        hash(b"imagem original")
+    ))
+    .unwrap();
+    drop(db);
+    lab.import_all();
+
+    let view = lab.analysed("msgstore.db");
+    assert!(view.artifact_notes.is_empty(), "{:?}", view.artifact_notes);
+    let found = lab.artifacts(&view.job, ArtifactKind::Message, false);
+    let numbers: Vec<_> = found
+        .iter()
+        .rev()
+        .map(|found| (found.time_ms.unwrap() - AT, found.number.as_deref()))
+        .collect();
+    let known = [
+        (2, Some("841@s.whatsapp.net")),
+        (3, Some("842@s.whatsapp.net")),
+    ];
+    assert_eq!(numbers[..2], known);
+    assert_eq!(numbers[2..], [4, 5, 6, 7].map(|at| (at, None)));
+    assert_eq!(found[4].chat_name.as_deref(), Some("Família"));
+    let media: Vec<_> = found
+        .iter()
+        .rev()
+        .filter_map(|found| found.media.as_ref())
+        .map(|media| {
+            (
+                &*media.kind,
+                media.state,
+                media.confirmed,
+                media.object_id.clone(),
+            )
+        })
+        .collect();
+    let id = |name: &str| Some(lab.sealed(name));
+    assert_eq!(
+        media,
+        [
+            (
+                "IMAGE",
+                MediaState::Present,
+                None,
+                id("WhatsApp Images/a.jpg")
+            ),
+            // Pelo conteúdo, mesmo com outro nome.
+            (
+                "VIDEO",
+                MediaState::Present,
+                Some(true),
+                id("mudou-de-nome.jpg")
+            ),
+            ("IMAGE", MediaState::Present, Some(false), id("b.jpg")),
+            ("AUDIO", MediaState::Missing, None, None),
+            ("IMAGE", MediaState::Ambiguous, None, None),
+        ]
+    );
+    let caption = found[4].media.as_ref().unwrap().caption.as_deref();
+    assert_eq!(caption, Some("vê isto"));
+
+    let lost = lab.artifacts(&view.job, ArtifactKind::Message, true);
+    let mut texts = lost.iter().filter_map(|found| found.text.as_deref());
+    assert!(
+        texts.any(|text| text.starts_with("esta apaga-se")),
+        "{lost:?}"
+    );
+    let calls = lab.artifacts(&view.job, ArtifactKind::Call, false);
+    let call = (
+        calls[0].number.as_deref(),
+        calls[0].video,
+        calls[0].duration,
+    );
+    assert_eq!(call, (Some("841@s.whatsapp.net"), Some(true), Some(61)));
+    let members = lab.artifacts(&view.job, ArtifactKind::Member, false);
+    let members: Vec<_> = members
+        .iter()
+        .map(|found| (found.number.as_deref(), found.state.as_deref()))
+        .collect();
+    assert_eq!(
+        members,
+        [
+            (Some("842@s.whatsapp.net"), Some("ADMIN")),
+            (Some("841@s.whatsapp.net"), None)
+        ]
+    );
+    assert_eq!((view.artifacts.members, view.artifacts.calls), (2, 1));
+}
+
+fn base64(hex: &str) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bits: String = hex
+        .chars()
+        .map(|digit| format!("{:04b}", digit.to_digit(16).unwrap()))
+        .collect();
+    bits.push_str("00");
+    let letters = bits.as_bytes().chunks(6).map(|six| {
+        let six = std::str::from_utf8(six).unwrap();
+        char::from(LETTERS[usize::from_str_radix(six, 2).unwrap()])
+    });
+    letters.chain(['=']).collect()
 }
 
 /// PROC-002: nada do que acontece à análise toca na evidência ou na aplicação.

@@ -1,10 +1,13 @@
 //! Mensagens e chamadas tiradas das linhas de uma análise.
 
+use std::collections::HashMap;
+
 use rusqlite::{OptionalExtension as _, params};
 
 use super::{
     CaseDb,
     analyses::{STILL_LIVE, VISIBLE},
+    backups::ORIGINAL,
 };
 use crate::connection::StorageError;
 
@@ -20,10 +23,38 @@ pub struct RawRow {
     pub content: Vec<u8>,
 }
 
+/// O ficheiro de uma mensagem, como a aplicação do telefone o descreve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactMedia {
+    pub kind: String,
+    pub path: Option<String>,
+    pub name: Option<String>,
+    pub caption: Option<String>,
+    pub mime: Option<String>,
+    pub size: Option<u64>,
+    /// Em hexadecimal.
+    pub sha256: Option<String>,
+    pub recovered: bool,
+}
+
+/// O ficheiro de uma mensagem, procurado no que está selado.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MediaFile {
+    Missing,
+    /// Há vários com este nome, e são diferentes.
+    Ambiguous,
+    Found {
+        object_id: String,
+        path: String,
+        /// Se o conteúdo é o que a mensagem diz. `None` se não se sabe.
+        confirmed: Option<bool>,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewArtifact {
     pub row_id: i64,
-    /// `MESSAGE` ou `CALL`.
+    /// `MESSAGE`, `CALL` ou `MEMBER`.
     pub kind: &'static str,
     pub lost: bool,
     pub direction: Option<&'static str>,
@@ -37,6 +68,11 @@ pub struct NewArtifact {
     pub duration: Option<i64>,
     pub text: Option<String>,
     pub text_unreadable: bool,
+    pub chat: Option<String>,
+    pub chat_name: Option<String>,
+    pub name: Option<String>,
+    pub video: Option<bool>,
+    pub media: Option<ArtifactMedia>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +104,11 @@ pub struct ArtifactRecord {
     pub duration: Option<i64>,
     pub text: Option<String>,
     pub text_unreadable: bool,
+    pub chat: Option<String>,
+    pub chat_name: Option<String>,
+    pub name: Option<String>,
+    pub video: Option<bool>,
+    pub media: Option<ArtifactMedia>,
     pub table: String,
     pub origin: String,
     pub row_number: Option<i64>,
@@ -152,10 +193,13 @@ impl CaseDb {
             let mut insert = transaction.prepare(
                 "INSERT INTO artifact (job_number, row_id, kind, lost, direction, state, number,
                    number_recovered, service, time_raw, time_ms, duration, text, text_unreadable,
-                   recently_deleted)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                   recently_deleted, chat, chat_name, name, video, media_kind, media_path,
+                   media_name, media_caption, media_mime, media_size, media_sha256, media_recovered)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                   ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
             )?;
             for new in artifacts {
+                let media = new.media.as_ref();
                 insert.execute(params![
                     number,
                     new.row_id,
@@ -172,6 +216,18 @@ impl CaseDb {
                     new.text,
                     new.text_unreadable,
                     new.recently_deleted,
+                    new.chat,
+                    new.chat_name,
+                    new.name,
+                    new.video,
+                    media.map(|media| &media.kind),
+                    media.map(|media| &media.path),
+                    media.map(|media| &media.name),
+                    media.map(|media| &media.caption),
+                    media.map(|media| &media.mime),
+                    media.and_then(|media| media.size),
+                    media.map(|media| &media.sha256),
+                    media.is_some_and(|media| media.recovered),
                 ])?;
             }
             let mut insert = transaction.prepare(
@@ -260,11 +316,139 @@ impl CaseDb {
                 truncated: row.get(16)?,
                 still_live: row.get(17)?,
                 recently_deleted: row.get(18)?,
+                chat: row.get(19)?,
+                chat_name: row.get(20)?,
+                name: row.get(21)?,
+                video: row.get(22)?,
+                media: match row.get(23)? {
+                    None => None,
+                    Some(kind) => Some(ArtifactMedia {
+                        kind,
+                        path: row.get(24)?,
+                        name: row.get(25)?,
+                        caption: row.get(26)?,
+                        mime: row.get(27)?,
+                        size: row.get(28)?,
+                        sha256: row.get(29)?,
+                        recovered: row.get(30)?,
+                    }),
+                },
             })
         })?;
         Ok(found.collect::<Result<_, _>>()?)
     }
+
+    /// Procura os ficheiros destas mensagens no que está selado no caso: pelo conteúdo, e se não, pelo nome. Conta
+    /// primeiro o que veio na mesma importação que a análise.
+    ///
+    /// ponytail: sem o conteúdo, lê todos os nomes do caso uma vez por página. Se for lento com muitas
+    /// centenas de milhares, guarda-se o nome sem a pasta numa coluna com índice.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn media_files(
+        &self,
+        job_id: &str,
+        wanted: &[&ArtifactMedia],
+    ) -> Result<Vec<MediaFile>, StorageError> {
+        let mut found = vec![MediaFile::Missing; wanted.len()];
+        let mut by_content = self.connection.prepare(&format!(
+            "SELECT e.id, COALESCE({ORIGINAL}, e.source_path)
+             FROM evidence_object AS e
+             JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL
+             WHERE e.hash_value = ?2 AND e.state = 'SEALED'
+             ORDER BY e.session_id = {OWN_IMPORT} DESC, e.id LIMIT 1"
+        ))?;
+        let mut names: HashMap<&str, Vec<(usize, &str)>> = HashMap::new();
+        for (index, (media, found)) in wanted.iter().zip(&mut found).enumerate() {
+            if let Some(sha256) = &media.sha256 {
+                let same = by_content.query_row([job_id, sha256], |row| {
+                    Ok(MediaFile::Found {
+                        object_id: row.get(0)?,
+                        path: row.get(1)?,
+                        confirmed: Some(true),
+                    })
+                });
+                if let Some(same) = same.optional()? {
+                    *found = same;
+                    continue;
+                }
+            }
+            if let Some(path) = &media.path {
+                let path = path.trim_start_matches('/');
+                let name = path.rsplit('/').next().unwrap_or(path);
+                if !name.is_empty() {
+                    names.entry(name).or_default().push((index, path));
+                }
+            }
+        }
+        if names.is_empty() {
+            return Ok(found);
+        }
+        // Num backup cifrado, o que se selou é o ficheiro cifrado: o SHA-256 não se pode comparar.
+        let mut all = self.connection.prepare(&format!(
+            "SELECT e.id, e.source_path, e.source_path, e.hash_value, 0, e.session_id = {OWN_IMPORT}
+             FROM evidence_object AS e
+             JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL
+             WHERE e.state = 'SEALED'
+             UNION ALL
+             SELECT e.id, f.path, f.domain || '/' || f.path, e.hash_value, b.keys IS NOT NULL,
+                    e.session_id = {OWN_IMPORT}
+             FROM backup_file AS f JOIN backup AS b ON b.job_number = f.job_number
+             JOIN evidence_object AS e ON e.id = f.object_id AND e.state = 'SEALED'
+             JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL
+             WHERE f.lost = 0"
+        ))?;
+        let mut all = all.query([job_id])?;
+        // O SHA-256 do que se encontrou, e se veio na mesma importação.
+        let mut best: HashMap<usize, (String, bool)> = HashMap::new();
+        while let Some(row) = all.next()? {
+            let path: String = row.get(1)?;
+            let name = path.rsplit(['/', '\\']).next().unwrap_or(&path);
+            let Some(places) = names.get(name) else {
+                continue;
+            };
+            let path = path.replace('\\', "/");
+            let (hash, own): (String, bool) = (row.get(3)?, row.get(5)?);
+            for (index, wanted_path) in places {
+                let ends = path
+                    .strip_suffix(wanted_path)
+                    .is_some_and(|before| before.is_empty() || before.ends_with('/'));
+                let (Some(media), Some(file)) = (wanted.get(*index), found.get_mut(*index)) else {
+                    continue;
+                };
+                if !ends {
+                    continue;
+                }
+                match best.get(index) {
+                    Some((_, true)) if !own => continue,
+                    Some((known, known_own)) if *known_own == own => {
+                        if *known != hash {
+                            *file = MediaFile::Ambiguous;
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+                best.insert(*index, (hash.clone(), own));
+                let encrypted: bool = row.get(4)?;
+                *file = MediaFile::Found {
+                    object_id: row.get(0)?,
+                    path: row.get(2)?,
+                    // O mesmo conteúdo já se teria encontrado antes.
+                    confirmed: (media.sha256.is_some() && !encrypted).then_some(false),
+                };
+            }
+        }
+        Ok(found)
+    }
 }
+
+/// A importação de onde veio a base que a análise `?1` leu.
+const OWN_IMPORT: &str = "(
+     SELECT own.session_id FROM processing_job AS j
+     JOIN job_input AS i ON i.job_number = j.number AND i.role = 'DATABASE'
+     JOIN evidence_object AS own ON own.id = i.object_id WHERE j.id = ?1)";
 
 /// Os resultados de uma análise acabada não mudam: saltar um número deles dá sempre a mesma página.
 fn artifacts_query() -> String {
@@ -280,7 +464,8 @@ fn artifacts_query() -> String {
                  WHERE t.job_number = r.job_number AND t.position = r.table_position),
                 origin, row_number, page, page_offset, truncated,
                 CASE WHEN ?3 AND row_number IS NOT NULL THEN {STILL_LIVE} END,
-                recently_deleted
+                recently_deleted, chat, chat_name, a.name, video, media_kind, media_path, media_name,
+                media_caption, media_mime, media_size, media_sha256, media_recovered
          FROM shown CROSS JOIN artifact AS a ON a.id = artifact_id
          CROSS JOIN parsed_row AS r ON r.id = a.row_id
          ORDER BY time_ms DESC, a.id"
@@ -311,6 +496,11 @@ mod tests {
             duration: None,
             text: Some("Olá".to_owned()),
             text_unreadable: false,
+            chat: None,
+            chat_name: None,
+            name: None,
+            video: None,
+            media: None,
         }
     }
 
@@ -400,6 +590,32 @@ mod tests {
         ] {
             assert!(db.connection.execute_batch(change).is_err(), "{change}");
         }
+    }
+
+    #[test]
+    fn what_was_read_before_whatsapp_survives_the_new_table() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        for sql in &super::super::MIGRATIONS[..9] {
+            db.execute_batch(sql).unwrap();
+        }
+        db.pragma_update(None, "foreign_keys", false).unwrap();
+        db.execute_batch(
+            "DROP TRIGGER artifact_once;
+             INSERT INTO artifact VALUES
+               (3, 1, 2, 'CALL', 1, 'INCOMING', 'MISSED', 0, '84', 1, 's', 'r', 5, 6, NULL, 0);",
+        )
+        .unwrap();
+        db.execute_batch(super::super::MIGRATIONS[9]).unwrap();
+        let row: String = db
+            .query_row(
+                "SELECT concat_ws('|', id, job_number, row_id, kind, lost, direction, state,
+                   recently_deleted, number, number_recovered, service, time_raw, time_ms, duration,
+                   text_unreadable, media_recovered) FROM artifact",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(row, "3|1|2|CALL|1|INCOMING|MISSED|0|84|1|s|r|5|6|0|0");
     }
 
     #[test]
