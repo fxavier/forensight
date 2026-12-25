@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+mod common;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -49,7 +51,7 @@ impl Lab {
         fs::create_dir(folder.join("keystore")).unwrap();
         fs::create_dir(folder.join("origem")).unwrap();
         let program = Self::program(&folder);
-        fs::copy(env!("CARGO_BIN_EXE_test-broker"), program).unwrap();
+        common::copy_program(&program);
         let app = Self::open(&folder, StorageState::SetupRequired);
         let mut lab = Self {
             app,

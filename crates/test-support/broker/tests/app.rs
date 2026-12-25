@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+mod common;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -31,7 +33,7 @@ impl Machine {
         let folder = tempfile::tempdir().unwrap();
         fs::create_dir(folder.path().join("keystore")).unwrap();
         let machine = Self(folder);
-        fs::copy(env!("CARGO_BIN_EXE_test-broker"), machine.program()).unwrap();
+        common::copy_program(&machine.program());
         machine
     }
 
