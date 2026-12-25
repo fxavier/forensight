@@ -74,7 +74,8 @@ impl Person {
                     || has_all(&self.words, [address].into_iter())
                     || self.part.as_ref().is_some_and(|part| {
                         let digits: String = address.chars().filter(char::is_ascii_digit).collect();
-                        is_number(address) && digits.contains(part)
+                        // Os algarismos de um grupo, ou de um identificador, não são os de um número.
+                        !is_group(address) && !address.ends_with("@lid") && digits.contains(part)
                     })
             })
     }
@@ -83,12 +84,6 @@ impl Person {
 fn addresses<'a>(found: &ScannedArtifact<'a>) -> impl Iterator<Item = &'a str> {
     let lists = [found.number, found.chat, found.recipients];
     lists.into_iter().flatten().flat_map(|all| all.split(", "))
-}
-
-/// Os algarismos de um grupo, ou de um identificador, não são os de um número.
-fn is_number(address: &str) -> bool {
-    let number = address.strip_suffix("@s.whatsapp.net").unwrap_or(address);
-    !number.contains(|c: char| c == '@' || c.is_alphabetic())
 }
 
 fn is_group(address: &str) -> bool {
@@ -319,7 +314,7 @@ fn places(
             .and_then(|at| places.get_mut(*at))
         {
             view.repeated += u32::from(place.wanted);
-            if completeness(file, &record.id)? > completeness(file, &place.record.id)? {
+            if completeness(file, &record)? > completeness(file, &place.record)? {
                 *place = self::place(file, record, input)?;
             }
             continue;
@@ -331,20 +326,28 @@ fn places(
 }
 
 /// Quanto mais alto, mais se encontrou.
-fn completeness(file: &CaseDb, id: &str) -> Result<(bool, u64), CommandError> {
+fn completeness(file: &CaseDb, record: &AnalysisRecord) -> Result<Rank, CommandError> {
+    let id = &record.id;
     let counts = file.artifact_counts(id).map_err(change_error)?;
     let notes = file.artifact_notes(id).map_err(change_error)?;
-    Ok(rank(&notes, &counts))
+    let ended = record.status == "COMPLETED";
+    Ok(rank(
+        &notes,
+        &counts,
+        ended,
+        artifacts::whole(file, id, None)?,
+    ))
 }
+
+type Rank = (bool, u64, bool, bool);
 
 /// Uma análise que não diz que lhe falta alguma coisa pode ser de uma versão do programa que não sabia que faltava: o
 /// que conta é o que se encontrou. Só na base, porque do que foi apagado uma versão antiga repetia as cópias.
-fn rank(notes: &[ArtifactNote], counts: &[ArtifactCount]) -> (bool, u64) {
+/// Com o mesmo na base, ganha a que chegou ao fim: a outra pode não ter procurado o que foi apagado.
+fn rank(notes: &[ArtifactNote], counts: &[ArtifactCount], ended: bool, whole: bool) -> Rank {
     let live = counts.iter().filter(|found| !found.lost);
-    (
-        artifacts::was_read(notes),
-        live.map(|found| found.count).sum(),
-    )
+    let live = live.map(|found| found.count).sum();
+    (artifacts::was_read(notes), live, ended, whole)
 }
 
 /// A aplicação de uma base vê-se pelas tabelas dela.
@@ -455,6 +458,9 @@ mod tests {
         assert!(!Person::new("841234").matches(&of("120363841234000001@lid")));
         // O fim de um número também pode começar por zeros.
         assert!(Person::new("0012345").matches(&of("+258840012345")));
+        for near in ["+258841234567(smsft)", "tel:+258841234567"] {
+            assert!(Person::new("1234567").matches(&of(near)), "{near}");
+        }
         for group in ["chat841234567890", "120363841234000001@newsletter"] {
             assert!(!Person::new("841234").matches(&of(group)), "{group}");
         }
@@ -528,9 +534,11 @@ mod tests {
             count: 1,
         }];
         // A nova diz o que não conhece; a antiga nem sabia que não conhecia.
-        let new = rank(&[note("READ"), note("UNKNOWN_LAYOUT")], &live);
-        assert!(rank(&[note("READ")], &[]) < new);
-        assert!(rank(&[], &live) < new);
+        let new = rank(&[note("READ"), note("UNKNOWN_LAYOUT")], &live, true, false);
+        assert!(rank(&[note("READ")], &[], true, true) < new);
+        assert!(rank(&[], &live, true, false) < new);
+        // Uma repetição que se cancelou tem o mesmo na base, e pode não ter o que foi apagado.
+        assert!(rank(&[note("READ")], &live, false, false) < new);
     }
 
     #[test]
