@@ -76,6 +76,8 @@ pub(crate) struct Mms {
     read: RefCell<HashSet<i64>>,
     /// Partes apagadas iguais às que uma mensagem já mostra.
     copies: Cell<u64>,
+    /// A mensagem e o lugar das partes apagadas que já se viram na origem delas.
+    seen: RefCell<HashSet<(i64, usize)>>,
     people_budget: Budget,
     parts_budget: Budget,
 }
@@ -223,7 +225,7 @@ impl Mms {
         self.copies.get()
     }
 
-    /// Se uma mensagem já mostra o que esta linha apagada tem.
+    /// Se uma mensagem já mostra o que esta linha apagada tem. Conta as que são cópias.
     fn is_shown(
         &self,
         message: Option<i64>,
@@ -235,13 +237,24 @@ impl Mms {
         // versão antiga da linha fica no WAL com o outro.
         let now = row.and_then(|row| self.message_of.get(&row).copied());
         let read = self.read.borrow();
-        [message, now].into_iter().flatten().any(|message| {
-            read.contains(&message)
-                && self.parts.get(&message).is_some_and(|known| {
-                    let found = parts_of(columns, values, known.lost);
-                    !found.is_empty() && found.iter().all(|part| known.all.contains(part))
-                })
-        })
+        let shown = [message, now].into_iter().flatten().find_map(|message| {
+            let known = (self.parts.get(&message)).filter(|_| read.contains(&message))?;
+            let found = parts_of(columns, values, known.lost);
+            let all = found.iter().all(|part| known.all.contains(part));
+            let place = known
+                .all
+                .iter()
+                .position(|part| Some(part) == found.first())?;
+            all.then_some((message, place, known.lost))
+        });
+        let Some((message, place, lost)) = shown else {
+            return false;
+        };
+        // A primeira é a própria linha que deu a parte à mensagem.
+        if !(lost && self.seen.borrow_mut().insert((message, place))) {
+            self.copies.set(self.copies.get().saturating_add(1));
+        }
+        true
     }
 
     /// Uma linha de `part` que nenhuma mensagem mostra: a dela já não se encontra, ou tem agora outra coisa.
@@ -256,7 +269,6 @@ impl Mms {
         let message = integer(at(values, columns, 0));
         if lost {
             if self.is_shown(message, columns, row, values) {
-                self.copies.set(self.copies.get().saturating_add(1));
                 return None;
             }
         } else if message.is_some_and(|message| self.read.borrow().contains(&message)) {
@@ -539,6 +551,13 @@ mod tests {
         assert_eq!(lookup.copies(), 2);
         assert_eq!(found.text, Text::Known("segredo".to_owned()));
         assert_eq!((found.state, found.number), (Some("PART_ONLY"), None));
+
+        // A linha apagada que deu o texto a uma mensagem não é uma cópia, e a seguinte já é.
+        assert!(find(2, sent(0x84, AT)).is_some());
+        assert_eq!(alone(2, None, "apagado", true), None);
+        assert_eq!(lookup.copies(), 2);
+        assert_eq!(alone(2, None, "apagado", true), None);
+        assert_eq!(lookup.copies(), 3);
 
         // O que só se sabe de linhas apagadas pode não ser tudo.
         let found = find(5, sent(0x84, AT)).unwrap();
