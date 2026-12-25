@@ -13,13 +13,14 @@ use std::{
 
 use app_services::{
     AnchorCheckpointInput, ArtifactsInput, BackupFilesInput, BootstrapInput, Broker, CaseInput,
-    CheckpointInput, Command, CommandError, CommandErrorCode, CompareInput, CreateCaseInput,
-    CreateUserInput, CustodyInput, Dispatcher, ExportPackageInput, ImagesInput, ImportInput,
-    ImportItemsInput, JobInput, LoginInput, PrepareImportInput, PreviewExportInput,
-    ReadImagesInput, ReauthenticateInput, RecoverCaseInput, ReopenCaseInput, Reply,
-    RestoreCaseMemberInput, RowsInput, SelectSourceInput, SetCaseMemberInput, SetPasswordInput,
-    SetUserRoleInput, StartImportInput, StartProcessingInput, TestRecoveryKeyInput, Timeouts,
-    UserInput, VerifyEvidenceInput, VerifyUserKeyInput, VoidImportInput,
+    CheckpointInput, Command, CommandError, CommandErrorCode, CompareInput, ConversationInput,
+    ConversationsInput, CreateCaseInput, CreateUserInput, CustodyInput, Dispatcher,
+    ExportPackageInput, ImagesInput, ImportInput, ImportItemsInput, JobInput, LoginInput,
+    PrepareImportInput, PreviewExportInput, ReadImagesInput, ReauthenticateInput, RecoverCaseInput,
+    ReopenCaseInput, Reply, RestoreCaseMemberInput, RowsInput, SelectSourceInput,
+    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput, StartProcessingInput,
+    TestRecoveryKeyInput, Timeouts, UserInput, VerifyEvidenceInput, VerifyUserKeyInput,
+    VoidImportInput,
 };
 use components::{Refusal, confirm};
 use tauri::{Manager, RunEvent, State, WebviewWindow};
@@ -292,6 +293,16 @@ fn list_artifacts(dispatcher: State<'_, Dispatcher>, input: ArtifactsInput) -> A
 }
 
 #[tauri::command(async)]
+fn list_conversations(dispatcher: State<'_, Dispatcher>, input: ConversationsInput) -> Answer {
+    dispatcher.dispatch(Command::ListConversations(input))
+}
+
+#[tauri::command(async)]
+fn get_conversation(dispatcher: State<'_, Dispatcher>, input: ConversationInput) -> Answer {
+    dispatcher.dispatch(Command::GetConversation(input))
+}
+
+#[tauri::command(async)]
 fn compare_artifacts(dispatcher: State<'_, Dispatcher>, input: CompareInput) -> Answer {
     dispatcher.dispatch(Command::CompareArtifacts(input))
 }
@@ -442,6 +453,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             get_job,
             list_job_rows,
             list_artifacts,
+            list_conversations,
+            get_conversation,
             compare_artifacts,
             list_images,
             list_backup_files,
@@ -541,6 +554,8 @@ mod tests {
                 "allow-get-job",
                 "allow-list-job-rows",
                 "allow-list-artifacts",
+                "allow-list-conversations",
+                "allow-get-conversation",
                 "allow-compare-artifacts",
                 "allow-list-images",
                 "allow-list-backup-files",

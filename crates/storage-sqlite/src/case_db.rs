@@ -29,8 +29,8 @@ pub use analyses::{
     NewRow, NewTable, NewWarning, RowRecord, SourceObject, TableRecord, WarningRecord,
 };
 pub use artifacts::{
-    ArtifactCount, ArtifactMedia, ArtifactNote, ArtifactRecord, MediaFile, MissingArtifacts,
-    NewArtifact, RawRow,
+    ArtifactCount, ArtifactMedia, ArtifactNote, ArtifactRecord, ConversationRecord, MediaFile,
+    MissingArtifacts, NewArtifact, RawRow,
 };
 pub use backups::{BackupFileRecord, BackupRecord, NewBackupFile, ObjectCipher};
 pub use checkpoints::{AnchorRecord, CheckpointRecord, NewCheckpoint};
@@ -56,6 +56,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/case/010.sql"),
     include_str!("../migrations/case/011.sql"),
     include_str!("../migrations/case/012.sql"),
+    include_str!("../migrations/case/013.sql"),
 ];
 
 /// Pasta com uma pasta por caso.

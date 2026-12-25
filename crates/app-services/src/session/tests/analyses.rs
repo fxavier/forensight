@@ -833,5 +833,51 @@ fn a_finished_analysis_that_never_looked_for_messages_is_not_complete() {
     let view = app.job(&id, "antiga");
     assert_eq!(view.job.status, JobStatus::Completed);
     assert!(view.job.gaps && app.jobs(&id)[0].gaps);
-    assert_eq!(view.artifact_notes[0].code, "NOT_READ");
+    // Sem mensagens, não há conversas que faltem.
+    let codes: Vec<_> = view.artifact_notes.iter().map(|note| &*note.code).collect();
+    assert_eq!(codes, ["NOT_READ"]);
+}
+
+/// Uma análise de antes da migração 013, mesmo interrompida, não passa por ter as mensagens sem número.
+#[test]
+fn messages_without_their_conversations_say_so() {
+    let (app, id, objects) = App::with_evidence();
+    assert_eq!(app.code(analyse(&id, objects[0])), None);
+    let job_id = app.parsing();
+    // Bastante para se escrever antes do fim.
+    let long = "a".repeat(9 << 20);
+    app.output(job_id, &sms(&[(Origin::Live, Some(1), 1, &long)], false));
+    let job = String::from(job_id);
+    {
+        let mut work = lock(&app.core.work);
+        let db = app.core.db(&mut work.db).unwrap();
+        let mut file = app.core.open_case(db, &id).unwrap().file;
+        let row = file.raw_rows(&job, 0, false, 0, 1).unwrap().remove(0);
+        let old = storage_sqlite::NewArtifact {
+            row_id: row.id,
+            kind: "MESSAGE",
+            lost: false,
+            direction: None,
+            state: None,
+            recently_deleted: false,
+            number: Some("84".to_owned()),
+            number_recovered: false,
+            service: None,
+            time_raw: None,
+            time_ms: None,
+            duration: None,
+            text: None,
+            text_unreadable: false,
+            chat: None,
+            chat_name: None,
+            conversation: None,
+            name: None,
+            video: None,
+            media: None,
+        };
+        file.add_artifacts(&job, &[old], &[]).unwrap();
+    }
+    let view = app.job(&id, &job);
+    let codes: Vec<_> = view.artifact_notes.iter().map(|note| &*note.code).collect();
+    assert_eq!(codes, ["NOT_READ", "NO_CONVERSATIONS"]);
 }

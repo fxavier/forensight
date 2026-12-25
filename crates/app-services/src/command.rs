@@ -56,6 +56,8 @@ pub enum Command {
     ListJobRows(RowsInput),
     ListArtifacts(ArtifactsInput),
     CompareArtifacts(CompareInput),
+    ListConversations(ConversationsInput),
+    GetConversation(ConversationInput),
     ListBackupFiles(BackupFilesInput),
     ListImages(ImagesInput),
     CreateCheckpoint(CaseInput),
@@ -436,6 +438,8 @@ impl Command {
             | Self::ListJobRows(_)
             | Self::ListArtifacts(_)
             | Self::CompareArtifacts(_)
+            | Self::ListConversations(_)
+            | Self::GetConversation(_)
             | Self::ListBackupFiles(_)
             | Self::ListImages(_)
             | Self::VerifyCustody(..)
@@ -482,6 +486,7 @@ pub enum Reply {
     Job(Box<ParsedView>),
     JobRows(Vec<RowView>),
     Artifacts(Vec<ArtifactView>),
+    Conversations(ConversationsView),
     Comparison(ComparisonView),
     BackupFiles(BackupFilesView),
     Images(Vec<ImageView>),
@@ -1243,6 +1248,30 @@ pub struct ArtifactsInput {
     pub skip: u32,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ConversationsInput {
+    pub case_id: String,
+    pub job_id: String,
+    /// Quantas já se têm.
+    pub skip: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ConversationInput {
+    pub case_id: String,
+    pub job_id: String,
+    /// O `key` de `ConversationView`.
+    pub key: Option<String>,
+    /// As que já não estão na base, em vez das que estão. Nunca vêm juntas.
+    pub lost: bool,
+    /// Quantas já se têm.
+    pub skip: u32,
+}
+
 /// O que está na base de uma cópia e falta na de outra.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1273,7 +1302,7 @@ pub struct BackupFilesInput {
     pub skip: u32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub enum ArtifactKind {
@@ -1480,6 +1509,48 @@ pub struct ArtifactCounts {
     pub lost_members: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ConversationsView {
+    /// Quantas há, e não só nesta página.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub total: u64,
+    pub conversations: Vec<ConversationView>,
+}
+
+/// Uma conversa com uma pessoa ou um grupo, numa análise.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ConversationView {
+    /// Para a abrir. `null` junta as mensagens e chamadas sem conversa nem número.
+    pub key: Option<String>,
+    /// O endereço da pessoa ou do grupo, se se sabe.
+    pub address: Option<String>,
+    /// Não se sabe que conversa é: pode ser a dois ou de um grupo.
+    pub uncertain: bool,
+    pub name: Option<String>,
+    /// Os outros números que lá aparecem, só os primeiros, e quantos são.
+    pub people: Vec<String>,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub people_total: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub messages: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub calls: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub lost_messages: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub lost_calls: u64,
+    /// Milissegundos desde 1970, em UTC, do que está na base. Se já não está lá nada, do resto, e o
+    /// nome e os números também.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub first_ms: Option<i64>,
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub last_ms: Option<i64>,
+}
+
 /// O que não se conseguiu mostrar como mensagem ou chamada.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1535,6 +1606,7 @@ pub enum MediaState {
 pub struct ArtifactView {
     #[cfg_attr(test, ts(type = "number"))]
     pub id: i64,
+    pub kind: ArtifactKind,
     /// `INCOMING` ou `OUTGOING`.
     pub direction: Option<String>,
     pub state: Option<String>,

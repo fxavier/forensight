@@ -44,6 +44,8 @@
     "allow-get-job",
     "allow-list-job-rows",
     "allow-list-artifacts",
+    "allow-list-conversations",
+    "allow-get-conversation",
     "allow-compare-artifacts",
     "allow-list-images",
     "allow-list-backup-files",

@@ -718,6 +718,55 @@ readdressed: Array<number>,
  */
 otherRead: boolean, artifacts: Array<ArtifactView>, };
 
+export type ConversationsInput = { caseId: string, jobId: string, 
+/**
+ * Quantas já se têm.
+ */
+skip: number, };
+
+export type ConversationInput = { caseId: string, jobId: string, 
+/**
+ * O `key` de `ConversationView`.
+ */
+key: string | null, 
+/**
+ * As que já não estão na base, em vez das que estão. Nunca vêm juntas.
+ */
+lost: boolean, 
+/**
+ * Quantas já se têm.
+ */
+skip: number, };
+
+export type ConversationsView = { 
+/**
+ * Quantas há, e não só nesta página.
+ */
+total: number, conversations: Array<ConversationView>, };
+
+export type ConversationView = { 
+/**
+ * Para a abrir. `null` junta as mensagens e chamadas sem conversa nem número.
+ */
+key: string | null, 
+/**
+ * O endereço da pessoa ou do grupo, se se sabe.
+ */
+address: string | null, 
+/**
+ * Não se sabe que conversa é: pode ser a dois ou de um grupo.
+ */
+uncertain: boolean, name: string | null, 
+/**
+ * Os outros números que lá aparecem, só os primeiros, e quantos são.
+ */
+people: Array<string>, peopleTotal: number, messages: number, calls: number, lostMessages: number, lostCalls: number, 
+/**
+ * Milissegundos desde 1970, em UTC, do que está na base. Se já não está lá nada, do resto, e o
+ * nome e os números também.
+ */
+firstMs: number | null, lastMs: number | null, };
+
 export type VersionView = { 
 /**
  * `BASE_REPLACED`, `WAL_OLD`, `WAL_UNCOMMITTED` ou `JOURNAL`.
@@ -770,7 +819,7 @@ objectId: string | null, file: string | null,
  */
 confirmed: boolean | null, };
 
-export type ArtifactView = { id: number, 
+export type ArtifactView = { id: number, kind: ArtifactKind, 
 /**
  * `INCOMING` ou `OUTGOING`.
  */

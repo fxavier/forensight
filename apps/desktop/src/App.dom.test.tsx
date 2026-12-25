@@ -7,6 +7,7 @@ import { App } from "./App";
 import type {
   ArtifactView,
   ComparisonView,
+  ConversationView,
   BackupFilesView,
   Activity,
   AppStatus,
@@ -68,6 +69,7 @@ let backupFiles: BackupFilesView = { total: 0, files: [] };
 let images: ImageView[] = [];
 let rows: RowView[] = [];
 let artifacts: ArtifactView[] = [];
+let conversations: ConversationView[] = [];
 let copies: ComparisonView;
 let chosen = true;
 let exportCode: string | null = null;
@@ -306,6 +308,9 @@ beforeEach(async () => {
     if (command === "get_job") return Promise.resolve(parsed);
     if (command === "list_job_rows") return Promise.resolve(rows);
     if (command === "list_artifacts") return Promise.resolve(artifacts);
+    if (command === "list_conversations")
+      return Promise.resolve({ total: conversations.length + 1, conversations });
+    if (command === "get_conversation") return Promise.resolve(artifacts);
     if (command === "compare_artifacts") return Promise.resolve(copies);
     if (command === "list_images") return Promise.resolve(images);
     if (command === "list_backup_files") return Promise.resolve(backupFiles);
@@ -1816,6 +1821,7 @@ it("never mixes recovered rows with the ones in the database", async () => {
 
 const message = (changes: Partial<ArtifactView> = {}): ArtifactView => ({
   id: 1,
+  kind: "MESSAGE",
   direction: "INCOMING",
   state: null,
   recentlyDeleted: false,
@@ -1972,6 +1978,96 @@ it("shows messages and calls, and says what it could not take from the rows", as
     "99 (identificador do WhatsApp, e não um número de telefone), 841",
   );
   expect(seen()).toContain("Não se sabe se teve vídeo");
+});
+
+it("shows a conversation in order, with the deleted ones apart", async () => {
+  parsed = {
+    images: null,
+    job: analysis(),
+    tables: [],
+    warnings: [],
+    artifacts: { messages: 3, lostMessages: 1, calls: 1, lostCalls: 0, members: 0, lostMembers: 0 },
+    backup: null,
+    artifactNotes: [],
+  };
+  jobs = [parsed.job];
+  const one: ConversationView = {
+    key: "=+258841234567",
+    address: "+258841234567",
+    uncertain: false,
+    name: "Ana",
+    people: ["841234567"],
+    peopleTotal: 7,
+    messages: 2,
+    calls: 1,
+    lostMessages: 1,
+    lostCalls: 0,
+    firstMs: 1_700_000_000_000,
+    lastMs: 1_700_000_060_000,
+  };
+  conversations = [
+    one,
+    { ...one, key: "#7", address: null, name: null, people: ["84", "85"], peopleTotal: 2 },
+    { ...one, key: "?85", address: "85", uncertain: true, name: null, people: [], peopleTotal: 0 },
+    { ...one, key: null, uncertain: true, address: null, name: null, people: [], peopleTotal: 0, firstMs: null },
+  ];
+  await openCase("REVIEWER");
+  const seen = () => document.body.textContent;
+  await press("Ver resultados");
+  await press("Ver as conversas");
+  const row = (index: number) =>
+    document.querySelectorAll('[aria-label="Conversas"] tbody tr')[index]?.textContent;
+  expect(row(0)).toContain("Ana (+258841234567)Números: 841234567 e mais 6");
+  expect(row(0)).toContain("2 mensagens e 1 chamada1 mensagem");
+  // O número que o Android dá à conversa não se mostra.
+  expect(row(1)).toMatch(/^84, 85/);
+  expect(seen()).not.toContain("#7");
+  expect(row(2)).toMatch(/^85: não se sabe se a dois ou num grupo/);
+  expect(row(3)).toMatch(/^Sem número nem conversa que se saiba ao certosem data/);
+
+  const open = async (label: string) => {
+    await act(async () => {
+      document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)?.click();
+      await Promise.resolve();
+    });
+  };
+  artifacts = [
+    message({ id: 2, text: null, kind: "CALL", direction: "OUTGOING", duration: 61, service: "FaceTime" }),
+    message({ id: 1, text: "primeira" }),
+  ];
+  await open("Ana (+258841234567): na base");
+  expect(invoke).toHaveBeenCalledWith("get_conversation", {
+    input: { caseId: "c1", jobId: "j1", key: "=+258841234567", lost: false, skip: 0 },
+  });
+  const items = () => [...document.querySelectorAll(".talk li")].map((item) => item.textContent);
+  // Lê-se de cima para baixo, da mais antiga para a mais recente.
+  expect(items()[0]).toContain("Mensagem: recebida");
+  expect(items()[0]).toContain("primeira");
+  expect(items()[1]).toContain("Chamada: feita");
+  expect(items()[1]).toContain("00:01:01");
+  expect(items()[1]).toContain("Para: +258841234567");
+  expect(items()[1]).toContain("FaceTime");
+  expect(document.activeElement?.textContent).toBe("Ana (+258841234567): na base");
+  await press("Mostrar anteriores (faltam 1)");
+  expect(invoke).toHaveBeenCalledWith("get_conversation", {
+    input: { caseId: "c1", jobId: "j1", key: "=+258841234567", lost: false, skip: 2 },
+  });
+
+  artifacts = [message({ origin: "RECOVERED", stillLive: false, text: "apagada" })];
+  await open("Ana (+258841234567): apagadas ou antigas");
+  expect(items()).toHaveLength(1);
+  expect(items()[0]).toContain("Recuperada de espaço que a base já não usa");
+  expect(seen()).toContain("Podem ter erros: confirme cada uma");
+
+  await press("Mostrar mais (faltam 1)");
+  expect(invoke).toHaveBeenCalledWith("list_conversations", {
+    input: { caseId: "c1", jobId: "j1", skip: 4 },
+  });
+  await press("Fechar resultados");
+  parsed = { ...parsed, artifactNotes: [{ code: "NO_CONVERSATIONS", subject: "", count: 1 }] };
+  await press("Ver resultados");
+  expect(seen()).toContain("não juntava as mensagens em conversas");
+  expect(seen()).not.toContain("Ver as conversas");
 });
 
 it("compares two copies without promising that what is missing was deleted", async () => {
