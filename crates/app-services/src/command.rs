@@ -1638,6 +1638,15 @@ pub struct ArtifactView {
     /// Só nas chamadas.
     pub video: Option<bool>,
     pub media: Option<MediaView>,
+    /// Os outros ficheiros, numa mensagem com vários.
+    pub more: Vec<MediaView>,
+    /// O assunto de uma MMS.
+    pub subject: Option<String>,
+    /// As pessoas que a receberam, se foram várias. Uma delas pode ser a do telefone.
+    pub recipients: Option<String>,
+    /// `RECOVERED`: o texto veio de uma linha apagada. `PARTIAL`: falta uma parte. `UNKNOWN`: não se
+    /// sabe se tinha texto.
+    pub text_note: Option<String>,
     pub table: String,
     /// Como em `RowView`, e o mesmo para o que se segue.
     pub origin: String,

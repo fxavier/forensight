@@ -1840,6 +1840,10 @@ const message = (changes: Partial<ArtifactView> = {}): ArtifactView => ({
   name: null,
   video: null,
   media: null,
+  more: [],
+  subject: null,
+  recipients: null,
+  textNote: null,
   table: "sms",
   origin: "LIVE",
   rowNumber: "1",
@@ -1965,6 +1969,20 @@ it("shows messages and calls, and says what it could not take from the rows", as
   expect(seen()).not.toContain("(sem texto)");
   // Quem envia para um grupo não tem um destinatário por saber.
   expect(seen()).not.toContain("não se sabe");
+  // Uma MMS com vários ficheiros mostra-os todos.
+  artifacts = [
+    message({ subject: "Festa", text: null, media, more: [{ ...media, kind: "VIDEO", path: "x/v.3gp" }] }),
+  ];
+  await show("Mensagens: na base");
+  expect(seen()).toContain("Assunto: Festa");
+  expect(seen()).toContain("Imagem: a.jpg");
+  expect(seen()).toContain("Vídeo: v.3gp");
+  // O que não se encontrou não passa por não existir.
+  artifacts = [message({ text: null, textNote: "UNKNOWN", recipients: "84, 85" })];
+  await show("Mensagens: na base");
+  expect(seen()).toContain("não se sabe se tinha texto ou ficheiros");
+  expect(seen()).not.toContain("(sem texto)");
+  expect(seen()).toContain("Enviada a várias pessoas: 84, 85");
 
   artifacts = [message({ ...group, number: "841@s.whatsapp.net", state: "ADMIN", timeMs: null, timeRaw: null })];
   await show("Pessoas dos grupos: na base");
@@ -2021,6 +2039,7 @@ it("shows a conversation in order, with the deleted ones apart", async () => {
   expect(row(0)).toContain("3 mensagens e 1 chamada1 mensagem");
   // O número que o Android dá à conversa não se mostra.
   expect(row(1)).toMatch(/^84, 85/);
+  expect(row(1)).toContain("um destes números pode ser o deste telefone");
   expect(seen()).not.toContain("#7");
   expect(row(2)).toMatch(/^85: não se sabe se a dois ou num grupo/);
   expect(row(3)).toMatch(/^Sem número nem conversa que se saiba ao certosem data/);

@@ -147,6 +147,12 @@ function Who({ item }: { item: ArtifactView }) {
           {item.name}
         </>
       )}
+      {item.recipients !== null && (
+        <>
+          <br />
+          <small>{text.recipients(item.recipients)}</small>
+        </>
+      )}
     </>
   );
 }
@@ -155,15 +161,25 @@ function Who({ item }: { item: ArtifactView }) {
 function Body({ item, kind }: { item: ArtifactView; kind: ArtifactKind }) {
   return (
     <>
+      {item.subject !== null && (
+        <p>
+          <strong>{text.subject(item.subject)}</strong>
+        </p>
+      )}
       {kind === "CALL"
         ? text.durationOf(item.duration)
         : item.textUnreadable
           ? text.unreadable(item.truncated)
           : item.text !== null
             ? text.textOf(item.text)
-            : item.media === null && text.noText}
+            : item.textNote === null &&
+              item.media === null &&
+              item.subject === null &&
+              text.noText}
+      {text.textNote(item) !== null && <small> {text.textNote(item)}</small>}
       {item.cut && <small> {text.cut(item.size)}</small>}
-      {item.media !== null && <Media media={item.media} />}
+      {item.media !== null &&
+        [item.media, ...item.more].map((media, index) => <Media key={index} media={media} />)}
     </>
   );
 }

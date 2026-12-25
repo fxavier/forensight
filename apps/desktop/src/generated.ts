@@ -863,7 +863,24 @@ name: string | null,
 /**
  * Só nas chamadas.
  */
-video: boolean | null, media: MediaView | null, table: string, 
+video: boolean | null, media: MediaView | null, 
+/**
+ * Os outros ficheiros, numa mensagem com vários.
+ */
+more: Array<MediaView>, 
+/**
+ * O assunto de uma MMS.
+ */
+subject: string | null, 
+/**
+ * As pessoas que a receberam, se foram várias. Uma delas pode ser a do telefone.
+ */
+recipients: string | null, 
+/**
+ * `RECOVERED`: o texto veio de uma linha apagada. `PARTIAL`: falta uma parte. `UNKNOWN`: não se
+ * sabe se tinha texto.
+ */
+textNote: string | null, table: string, 
 /**
  * Como em `RowView`, e o mesmo para o que se segue.
  */

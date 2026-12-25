@@ -4,10 +4,14 @@
 //! Android no AOSP (`MmsSmsDatabaseHelper`, versão 69, e `CallLogDatabaseHelper`, versão 12), e as do
 //! iPhone no iLEAPP (iOS 12 a 26). O que não se sabe fica por dizer; nunca se adivinha.
 
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::{
+    cell::Cell,
+    collections::{HashMap, HashSet, hash_map::Entry},
+};
 
 use crate::{
     apple::attributed_text,
+    mms::{self, Mms},
     whatsapp::{self, Facts},
 };
 
@@ -126,6 +130,17 @@ pub struct Record {
     /// Só nas chamadas.
     pub video: Option<bool>,
     pub media: Option<Media>,
+    /// Os outros ficheiros, numa mensagem com vários.
+    pub more: Vec<Media>,
+    /// Só nas MMS.
+    pub subject: Option<String>,
+    /// As pessoas que a receberam, se foram várias: uma delas pode ser a deste telefone.
+    pub recipients: Option<String>,
+    /// `RECOVERED`: o texto só está em linhas apagadas. `PARTIAL`: falta uma parte. `UNKNOWN`: não se
+    /// encontrou onde ele estaria. `None` é o normal, e então uma mensagem sem texto não o tinha.
+    pub text_note: Option<&'static str>,
+    /// Numa parte que ficou sem a mensagem dela, o número que essa tinha.
+    pub message: Option<i64>,
     /// O que se sabe da conversa em que o telefone a pôs.
     pub thread: Thread,
 }
@@ -162,6 +177,18 @@ impl Chat {
 }
 
 impl Record {
+    /// O registo veio de uma linha que já não está na base.
+    pub fn recovered(&mut self) {
+        // O Android apaga o aviso de uma MMS quando a descarrega: encontrá-lo apagado não diz que ela falta.
+        if self.state == Some("NOT_DOWNLOADED") {
+            self.state = Some("NOTICE_ONLY");
+        }
+        // Tudo o que ele tem foi recuperado, e não só o texto. O que não se sabe é se era tudo.
+        if self.text_note == Some("RECOVERED") {
+            self.text_note = Some("PARTIAL");
+        }
+    }
+
     /// O que é igual em tudo o que o telefone mostrava junto. O primeiro carácter diz o que é o resto:
     /// `=` um endereço, `#` o número que o Android dá à conversa, `~` uma conversa de que não se sabe o
     /// endereço, e `?` a pessoa de uma mensagem que não se sabe em que conversa estava. `None` se não se
@@ -222,6 +249,9 @@ fn whole_number(number: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Format {
     AndroidSms,
+    AndroidMms,
+    /// As partes das que já não se encontram.
+    AndroidMmsParts,
     AndroidCalls,
     AppleMessages,
     AppleCalls,
@@ -237,7 +267,9 @@ impl From<whatsapp::Format> for Format {
 impl Format {
     const fn kind(self) -> Kind {
         match self {
-            Self::AndroidSms | Self::AppleMessages => Kind::Message,
+            Self::AndroidSms | Self::AndroidMms | Self::AndroidMmsParts | Self::AppleMessages => {
+                Kind::Message
+            }
             Self::AndroidCalls | Self::AppleCalls => Kind::Call,
             Self::WhatsApp(format) => format.kind(),
         }
@@ -247,6 +279,8 @@ impl Format {
     const fn columns(self) -> (&'static [&'static str], &'static [&'static str]) {
         match self {
             Self::AndroidSms => (&["address", "date", "type", "body"], &["thread_id"]),
+            Self::AndroidMms => mms::COLUMNS,
+            Self::AndroidMmsParts => mms::PARTS,
             Self::AndroidCalls => (&["number", "date", "duration", "type"], &[]),
             Self::AppleMessages => (
                 &["text", "handle_id", "date", "is_from_me"],
@@ -287,6 +321,10 @@ pub(crate) enum Help {
     ChatOf,
     /// O mesmo, para as que a pessoa apagou há pouco e o iPhone ainda guarda.
     RecentlyDeleted,
+    /// As pessoas de cada MMS.
+    MmsPeople,
+    /// O texto e os ficheiros de cada MMS.
+    MmsParts,
     WhatsApp(whatsapp::Help),
 }
 
@@ -311,8 +349,6 @@ pub struct Plan {
     pub helpers: Vec<Helper>,
     /// Tabelas com nome de mensagens ou de chamadas, mas de uma versão que não se conhece.
     pub unknown: Vec<usize>,
-    /// Tabelas de MMS do Android, que ainda não se leem.
-    pub mms: Vec<usize>,
     /// Uma tabela auxiliar não se percebe: há números que vão faltar.
     pub helper_missing: bool,
     /// O mesmo, com a tabela dos ficheiros das mensagens.
@@ -328,7 +364,14 @@ pub fn plan(tables: &[Table<'_>]) -> Plan {
     let has = |name: &str| tables.iter().any(|table| same(table.name, name));
     // `message` é um nome comum: só com `handle` é a base do iPhone.
     let apple = has("handle");
-    let mut plan = Plan::default();
+    // Também estes são nomes comuns.
+    let mms = has("sms") && has("pdu");
+    let mut plan = Plan {
+        helper_missing: mms && !has("addr"),
+        media_missing: mms && !has("part"),
+        ..Plan::default()
+    };
+    let mut parts = Vec::new();
     for (index, table) in tables.iter().enumerate() {
         let format = match table.name {
             name if same(name, "sms") => Format::AndroidSms,
@@ -342,8 +385,32 @@ pub fn plan(tables: &[Table<'_>]) -> Plan {
                 plan.unknown.push(index);
                 continue;
             }
-            name if same(name, "pdu") && has("sms") => {
-                plan.mms.push(index);
+            name if same(name, "pdu") && mms => Format::AndroidMms,
+            name if mms && (same(name, "addr") || same(name, "part")) => {
+                let (help, (wanted, optional)) = if same(name, "addr") {
+                    (Help::MmsPeople, mms::PEOPLE)
+                } else {
+                    (Help::MmsParts, mms::PARTS)
+                };
+                match find(table, wanted, optional) {
+                    Some(columns) => {
+                        if help == Help::MmsParts {
+                            parts.push(Source {
+                                table: index,
+                                kind: Kind::Message,
+                                old: false,
+                                format: Format::AndroidMmsParts,
+                                columns: columns.clone(),
+                            });
+                        }
+                        plan.helpers.push(Helper {
+                            table: index,
+                            help,
+                            columns,
+                        });
+                    }
+                    None => plan.unknown.push(index),
+                }
                 continue;
             }
             name => {
@@ -386,6 +453,8 @@ pub fn plan(tables: &[Table<'_>]) -> Plan {
             None => plan.unknown.push(index),
         }
     }
+    // Depois das mensagens: só então se sabe quais ficaram sozinhas.
+    plan.sources.extend(parts);
     plan
 }
 
@@ -433,18 +502,27 @@ pub struct Lookup {
     chat_of: HashMap<i64, (i64, bool)>,
     recently_deleted: HashSet<i64>,
     whatsapp: Facts,
+    mms: Mms,
     spent: usize,
     full: bool,
     media_spent: usize,
     media_full: bool,
+    reading_lost: Cell<bool>,
 }
 
 impl Lookup {
+    /// Se as linhas que [`read`] vai receber já não estão na base. As vivas têm de vir primeiro.
+    pub fn reading(&self, lost: bool) {
+        self.reading_lost.set(lost);
+    }
+
     /// Junta uma linha de uma tabela auxiliar. As vivas têm de vir primeiro: uma apagada nunca as troca.
     pub fn add(&mut self, helper: &Helper, row: Option<i64>, values: &[Value<'_>], lost: bool) {
         let first = at(values, &helper.columns, 0);
         let size = match (helper.help, first) {
-            (Help::WhatsApp(_), _) => Facts::size(values, &helper.columns),
+            (Help::WhatsApp(_) | Help::MmsPeople | Help::MmsParts, _) => {
+                Facts::size(values, &helper.columns)
+            }
             (_, Value::Text(text) | Value::Blob(text)) => text.len(),
             _ => 0,
         };
@@ -457,6 +535,7 @@ impl Lookup {
             _ => size,
         };
         let (spent, full, most) = match helper.help {
+            Help::MmsParts => (&mut self.media_spent, &mut self.media_full, MAX_MEDIA),
             Help::WhatsApp(help) if help.is_media() => {
                 (&mut self.media_spent, &mut self.media_full, MAX_MEDIA)
             }
@@ -472,6 +551,8 @@ impl Lookup {
             Help::WhatsApp(help) => {
                 self.whatsapp.add(help, &helper.columns, row, values, lost);
             }
+            Help::MmsPeople => self.mms.add_person(&helper.columns, values, lost),
+            Help::MmsParts => self.mms.add_part(&helper.columns, row, values, lost),
             Help::Handles | Help::Chats => {
                 let map = match helper.help {
                     Help::Handles => &mut self.handles,
@@ -505,14 +586,20 @@ impl Lookup {
 
     /// Ficaram números por saber.
     #[must_use]
-    pub const fn is_full(&self) -> bool {
-        self.full
+    pub fn is_full(&self) -> bool {
+        self.full || self.mms.people_cut()
     }
 
     /// Ficaram por saber os ficheiros de algumas mensagens.
     #[must_use]
-    pub const fn is_media_full(&self) -> bool {
-        self.media_full
+    pub fn is_media_full(&self) -> bool {
+        self.media_full || self.mms.parts_cut()
+    }
+
+    /// Linhas apagadas iguais ao que uma mensagem já mostra, que [`read`] não deu.
+    #[must_use]
+    pub const fn copies(&self) -> u64 {
+        self.mms.copies()
     }
 
     /// Chamadas que o iPhone juntou com outras: as pessoas são as de todas.
@@ -566,6 +653,16 @@ pub fn read(
             truncated,
             &lookup.whatsapp,
         )?,
+        Format::AndroidMmsParts => lookup.mms.read_part(
+            &source.columns,
+            row,
+            values,
+            truncated,
+            lookup.reading_lost.get(),
+        )?,
+        Format::AndroidMms => lookup
+            .mms
+            .read(&source.columns, row, values, lookup.media_full)?,
         Format::AndroidSms => {
             let (direction, state) = match integer(value(2)) {
                 Some(1) => (Some(Direction::Incoming), None),
@@ -687,6 +784,7 @@ pub fn read(
     };
     let empty = record.number.is_none()
         && record.media.is_none()
+        && record.subject.is_none()
         && (source.kind != Kind::Member || record.chat.is_none())
         && record.time_raw.is_none()
         && record.text == Text::None
@@ -1086,7 +1184,7 @@ mod tests {
             table("message", Some(&short)),
         ]);
         assert!(found.sources.is_empty());
-        assert_eq!((found.unknown, found.mms), (vec![0, 1], vec![2]));
+        assert_eq!(found.unknown, [0, 1, 2]);
         let found = plan(&[table("message", Some(&short)), table("handle", None)]);
         assert_eq!(found.unknown, [0]);
         // Sem os contactos, faltam números, e isso diz-se.

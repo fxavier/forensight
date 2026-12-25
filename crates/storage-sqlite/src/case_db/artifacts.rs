@@ -79,6 +79,13 @@ pub struct NewArtifact {
     pub name: Option<String>,
     pub video: Option<bool>,
     pub media: Option<ArtifactMedia>,
+    /// Os outros ficheiros, numa mensagem com vários.
+    pub more: Vec<ArtifactMedia>,
+    pub subject: Option<String>,
+    /// Se foram várias, separadas por vírgulas.
+    pub recipients: Option<String>,
+    /// `RECOVERED`, `PARTIAL` ou `UNKNOWN`.
+    pub text_note: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,6 +123,11 @@ pub struct ArtifactRecord {
     pub name: Option<String>,
     pub video: Option<bool>,
     pub media: Option<ArtifactMedia>,
+    /// Os outros ficheiros, numa mensagem com vários.
+    pub more: Vec<ArtifactMedia>,
+    pub subject: Option<String>,
+    pub recipients: Option<String>,
+    pub text_note: Option<String>,
     pub table: String,
     pub origin: String,
     pub row_number: Option<i64>,
@@ -237,9 +249,14 @@ impl CaseDb {
                    number_recovered, service, time_raw, time_ms, duration, text, text_unreadable,
                    recently_deleted, chat, chat_name, name, video, media_kind, media_path,
                    media_name, media_caption, media_mime, media_size, media_sha256, media_recovered,
-                   conversation)
+                   conversation, subject, recipients, text_note)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                   ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
+                   ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)",
+            )?;
+            let mut insert_file = transaction.prepare(
+                "INSERT INTO artifact_file (artifact_id, position, kind, path, name, caption, mime,
+                   size, sha256, recovered)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             )?;
             for new in artifacts {
                 let media = new.media.as_ref();
@@ -272,7 +289,25 @@ impl CaseDb {
                     media.map(|media| &media.sha256),
                     media.is_some_and(|media| media.recovered),
                     new.conversation,
+                    new.subject,
+                    new.recipients,
+                    new.text_note,
                 ])?;
+                let id = transaction.last_insert_rowid();
+                for (index, media) in new.more.iter().enumerate() {
+                    insert_file.execute(params![
+                        id,
+                        index + 1,
+                        media.kind,
+                        media.path,
+                        media.name,
+                        media.caption,
+                        media.mime,
+                        media.size,
+                        media.sha256,
+                        media.recovered,
+                    ])?;
+                }
             }
             let mut insert = transaction.prepare(
                 "INSERT INTO artifact_note (job_number, code, subject, count)
@@ -340,7 +375,7 @@ impl CaseDb {
     ) -> Result<Vec<ArtifactRecord>, StorageError> {
         let mut found = self.connection.prepare(&artifacts_query())?;
         let found = found.query_map(params![id, kind, lost, skip, limit], artifact)?;
-        Ok(found.collect::<Result<_, _>>()?)
+        self.with_files(found.collect::<Result<_, _>>()?)
     }
 
     /// Quantas conversas há, e uma página delas: primeiro as que têm alguma coisa na base, da mais
@@ -396,7 +431,9 @@ impl CaseDb {
                     name = row.get(2)?;
                 }
                 // Uma chamada pode ter várias pessoas.
-                for number in numbers.iter().flat_map(|all| all.split(", ")) {
+                let recipients: Option<String> = row.get(5)?;
+                let all = numbers.iter().chain(&recipients);
+                for number in all.flat_map(|all| all.split(", ")) {
                     if Some(number) == address || seen.contains(number) {
                         continue;
                     }
@@ -426,7 +463,7 @@ impl CaseDb {
     ) -> Result<Vec<ArtifactRecord>, StorageError> {
         let mut found = self.connection.prepare(&conversation_query())?;
         let found = found.query_map(params![id, key, lost, skip, limit], artifact)?;
-        Ok(found.collect::<Result<_, _>>()?)
+        self.with_files(found.collect::<Result<_, _>>()?)
     }
 
     /// As mensagens ou as chamadas que estão na base da análise `older` sem uma igual na base de `newer`.
@@ -508,8 +545,35 @@ impl CaseDb {
             "a.id",
         ))?;
         let found = found.query_map([serde_json::json!(page).to_string()], artifact)?;
-        missing.page = found.collect::<Result<_, _>>()?;
+        missing.page = self.with_files(found.collect::<Result<_, _>>()?)?;
         Ok(missing)
+    }
+
+    /// Junta a cada mensagem os ficheiros além do primeiro.
+    fn with_files(
+        &self,
+        mut found: Vec<ArtifactRecord>,
+    ) -> Result<Vec<ArtifactRecord>, StorageError> {
+        let mut files = self.connection.prepare(
+            "SELECT kind, path, name, caption, mime, size, sha256, recovered FROM artifact_file
+             WHERE artifact_id = ?1 ORDER BY position",
+        )?;
+        for record in found.iter_mut().filter(|record| record.media.is_some()) {
+            let more = files.query_map([record.id], |row| {
+                Ok(ArtifactMedia {
+                    kind: row.get(0)?,
+                    path: row.get(1)?,
+                    name: row.get(2)?,
+                    caption: row.get(3)?,
+                    mime: row.get(4)?,
+                    size: row.get(5)?,
+                    sha256: row.get(6)?,
+                    recovered: row.get(7)?,
+                })
+            })?;
+            record.more = more.collect::<Result<_, _>>()?;
+        }
+        Ok(found)
     }
 
     /// Procura os ficheiros destas mensagens no que está selado no caso: pelo conteúdo, e se não, pelo nome. Conta
@@ -632,6 +696,11 @@ fn artifact(row: &Row<'_>) -> rusqlite::Result<ArtifactRecord> {
     Ok(ArtifactRecord {
         id: row.get(0)?,
         kind: row.get(33)?,
+        subject: row.get(34)?,
+        recipients: row.get(35)?,
+        text_note: row.get(36)?,
+        // Vêm de outra tabela.
+        more: Vec::new(),
         direction: row.get(1)?,
         state: row.get(2)?,
         number: row.get(3)?,
@@ -711,7 +780,7 @@ fn conversations_query() -> String {
 fn people_query() -> String {
     format!(
         "SELECT number, chat_name, name, chat IS NULL OR number IS chat,
-                number_recovered AND NOT lost
+                number_recovered AND NOT lost, recipients
          FROM artifact
          WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind <> 'MEMBER'
            AND conversation IS ?2 AND lost = ?3
@@ -744,7 +813,7 @@ fn records_query(shown: &str, tie: &str) -> String {
                 CASE WHEN a.lost AND row_number IS NOT NULL THEN {STILL_LIVE} END,
                 recently_deleted, chat, chat_name, a.name, video, media_kind, media_path, media_name,
                 media_caption, media_mime, media_size, media_sha256, media_recovered,
-                version_place, version_offset, a.kind
+                version_place, version_offset, a.kind, subject, recipients, text_note
          FROM shown CROSS JOIN artifact AS a ON a.id = artifact_id
          CROSS JOIN parsed_row AS r ON r.id = a.row_id
          ORDER BY time_ms DESC, {tie}"
@@ -781,6 +850,10 @@ mod tests {
             name: None,
             video: None,
             media: None,
+            more: Vec::new(),
+            subject: None,
+            recipients: None,
+            text_note: None,
         }
     }
 
@@ -801,9 +874,27 @@ mod tests {
             kind: "CALL",
             ..message(live[0], false, None)
         };
+        let file = |path: &str| ArtifactMedia {
+            kind: "IMAGE".to_owned(),
+            path: Some(path.to_owned()),
+            name: None,
+            caption: None,
+            mime: None,
+            size: None,
+            sha256: None,
+            recovered: false,
+        };
+        let several = NewArtifact {
+            media: Some(file("a")),
+            more: vec![file("b"), file("c")],
+            subject: Some("Assunto".to_owned()),
+            recipients: Some("85, 86".to_owned()),
+            text_note: Some("PARTIAL"),
+            ..message(live[1], false, Some(5))
+        };
         let new = [
             message(live[0], false, None),
-            message(live[1], false, Some(5)),
+            several,
             message(live[0], false, Some(9)),
             call,
             message(lost[0], true, Some(7)),
@@ -827,6 +918,19 @@ mod tests {
             .collect();
         assert_eq!(times, [Some(9), Some(5), None]);
         assert_eq!(read(false, 1, 1)[0].time_ms, Some(5));
+        // Os ficheiros pela ordem em que estavam, e só na mensagem deles.
+        let one = &read(false, 1, 1)[0];
+        assert_eq!(one.subject.as_deref(), Some("Assunto"));
+        assert_eq!(one.recipients.as_deref(), Some("85, 86"));
+        assert_eq!(one.text_note.as_deref(), Some("PARTIAL"));
+        // Quem mais a recebeu conta como pessoa da conversa.
+        assert_eq!(
+            db.conversations("j1", 0, 9).unwrap().1[0].people,
+            ["84", "85", "86"]
+        );
+        assert_eq!(one.media, Some(file("a")));
+        assert_eq!(one.more, [file("b"), file("c")]);
+        assert!(read(false, 0, 1)[0].more.is_empty());
         let found = read(true, 0, 9);
         let states: Vec<_> = found
             .iter()
@@ -863,6 +967,9 @@ mod tests {
             "UPDATE artifact SET text = 'x'",
             "DELETE FROM artifact",
             "INSERT OR REPLACE INTO artifact SELECT * FROM artifact",
+            "UPDATE artifact_file SET path = 'x'",
+            "DELETE FROM artifact_file",
+            "INSERT OR REPLACE INTO artifact_file SELECT * FROM artifact_file",
             "UPDATE artifact_note SET count = 0",
             "DELETE FROM artifact_note",
             "INSERT OR REPLACE INTO artifact_note SELECT * FROM artifact_note",

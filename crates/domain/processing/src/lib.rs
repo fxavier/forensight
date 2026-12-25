@@ -4,5 +4,6 @@
 
 mod apple;
 pub mod images;
+mod mms;
 pub mod records;
 mod whatsapp;
