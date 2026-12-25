@@ -43,9 +43,13 @@ impl Lab {
     fn analysed(&self, name: &str) -> ParsedView {
         self.analyse(name).unwrap();
         self.wait();
+        self.job(&self.jobs().remove(0).id)
+    }
+
+    fn job(&self, job_id: &str) -> ParsedView {
         let get = Command::GetJob(JobInput {
             case_id: self.case_id.clone(),
-            job_id: self.jobs().remove(0).id,
+            job_id: job_id.to_owned(),
         });
         match self.app.dispatch(get) {
             Ok(Reply::Job(job)) => job,
@@ -53,21 +57,29 @@ impl Lab {
         }
     }
 
+    fn page(&self, job_id: &str, table: Option<u32>, lost: bool, after: i64) -> Vec<RowView> {
+        let input = RowsInput {
+            case_id: self.case_id.clone(),
+            job_id: job_id.to_owned(),
+            table,
+            lost,
+            after,
+        };
+        match self.app.dispatch(Command::ListJobRows(input)) {
+            Ok(Reply::JobRows(rows)) => rows,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
     fn rows(&self, job: &JobView, table: Option<u32>, lost: bool) -> Vec<RowView> {
         let mut all: Vec<RowView> = Vec::new();
         loop {
-            let input = RowsInput {
-                case_id: self.case_id.clone(),
-                job_id: job.id.clone(),
-                table,
-                lost,
-                after: all.last().map_or(0, |row| row.id),
-            };
-            match self.app.dispatch(Command::ListJobRows(input)) {
-                Ok(Reply::JobRows(rows)) if rows.is_empty() => return all,
-                Ok(Reply::JobRows(rows)) => all.extend(rows),
-                other => panic!("unexpected {other:?}"),
+            let after = all.last().map_or(0, |row| row.id);
+            let rows = self.page(&job.id, table, lost, after);
+            if rows.is_empty() {
+                return all;
             }
+            all.extend(rows);
         }
     }
 }
@@ -145,7 +157,7 @@ fn a_sealed_database_gives_its_rows_and_the_deleted_ones() {
     assert!(live.iter().all(|row| row.origin == "LIVE" && row.page > 0));
     // As apagadas voltam, e nunca no meio das vivas.
     let lost = lab.rows(job, table.position, true);
-    assert_eq!(lost.len() as u64, table.recovered);
+    assert_eq!(lost.len() as u64, table.lost);
     assert!(lost.iter().all(|row| row.origin == "RECOVERED"));
     let back = lost.iter().filter(|row| {
         let number = row.values[2].text.strip_prefix("mensagem número ");
@@ -312,6 +324,42 @@ fn altered_evidence_is_not_analysed() {
     fs::remove_file(lab.object(&lab.sealed("outra.db"))).unwrap();
     let view = lab.analysed("outra.db");
     assert_eq!(view.job.stop_reason.as_deref(), Some("MISSING"));
+}
+
+/// Medição, e não verificação: `FORENSIGHT_LARGE_FILE` é o caminho de uma base SQLite grande.
+#[test]
+#[ignore = "precisa de uma base grande e demora"]
+fn measure_a_large_database() {
+    let lab = Lab::new();
+    let path = PathBuf::from(std::env::var_os("FORENSIGHT_LARGE_FILE").unwrap());
+    let plan = lab.plan(&path);
+    lab.start(&plan).unwrap();
+    lab.wait();
+    lab.enter("rui", &phrase("rui"));
+    let started = Instant::now();
+    lab.analyse(path.file_name().unwrap().to_str().unwrap())
+        .unwrap();
+    println!("começou em {:?}", started.elapsed());
+    while lab.importing() {
+        thread::sleep(Duration::from_secs(1));
+    }
+    println!("{} bytes em {:?}", plan.size_bytes, started.elapsed());
+    lab.enter("rui", &phrase("rui"));
+    let size = fs::metadata(lab.case_folder().join("case.db"))
+        .unwrap()
+        .len();
+    println!("case.db com {size} bytes");
+    let started = Instant::now();
+    let job = lab.jobs().remove(0);
+    println!("{job:?}\nlista em {:?}", started.elapsed());
+    let started = Instant::now();
+    let view = lab.job(&job.id);
+    println!("{:?}\ntabelas em {:?}", view.tables, started.elapsed());
+    for lost in [false, true] {
+        let started = Instant::now();
+        let rows = lab.page(&job.id, view.tables[0].position, lost, 0);
+        println!("{} linhas em {:?}", rows.len(), started.elapsed());
+    }
 }
 
 fn kill(pid: &str) {

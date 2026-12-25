@@ -566,13 +566,10 @@ columns: Array<string> | null, hiddenColumns: number,
  */
 live: number, 
 /**
- * Versões que o WAL substituiu ou apagou.
+ * As que já não estão na base: versões que o WAL substituiu ou apagou, e o que se encontrou em
+ * espaço livre.
  */
-superseded: number, 
-/**
- * Encontradas em espaço livre.
- */
-recovered: number, };
+lost: number, };
 
 export type WarningView = { code: string, count: number, detail: number, };
 

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "A janela principal só pode ler o estado da aplicação e gerir a sessão, as contas, a chave de recuperação, os casos, as importações, as verificações, os checkpoints e a exportação.",
+  "description": "A janela principal só pode ler o estado da aplicação e gerir a sessão, as contas, a chave de recuperação, os casos, as importações, as verificações, as análises, os checkpoints e a exportação.",
   "windows": ["main"],
   "permissions": [
     "allow-get-app-status",
@@ -37,6 +37,11 @@
     "allow-list-import-items",
     "allow-verify-evidence",
     "allow-cancel-verification",
+    "allow-start-processing",
+    "allow-cancel-job",
+    "allow-list-jobs",
+    "allow-get-job",
+    "allow-list-job-rows",
     "allow-create-checkpoint",
     "allow-anchor-checkpoint",
     "allow-save-checkpoint",

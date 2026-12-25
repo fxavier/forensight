@@ -134,7 +134,7 @@ fn an_analysis_keeps_every_row_and_where_it_came_from() {
     let found: Vec<_> = view
         .tables
         .iter()
-        .map(|table| (table.name.as_deref(), table.live, table.recovered))
+        .map(|table| (table.name.as_deref(), table.live, table.lost))
         .collect();
     assert_eq!(found, [(Some("sms"), 1, 1), (None, 0, 1)]);
     assert_eq!(view.warnings[0].code, "WAL_OLD_FRAMES");

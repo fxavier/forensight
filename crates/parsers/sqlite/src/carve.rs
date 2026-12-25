@@ -78,6 +78,8 @@ struct Scan {
     slots: Vec<Slot>,
     /// Um bit por cada `Shape` que ainda serve.
     left: Vec<u64>,
+    /// Onde acaba o cabeçalho com cada número de colunas possível, em `beheaded`.
+    ends: Vec<(usize, usize)>,
     work: u64,
 }
 
@@ -206,14 +208,21 @@ impl Layouts {
 
     fn left<'a>(&'a self, left: &'a [u64]) -> impl Iterator<Item = &'a Shape> {
         left.iter().enumerate().flat_map(move |(i, word)| {
-            let bits = (0..64).filter(move |b| word & (1u64 << b) != 0);
+            let mut word = *word;
+            let bits = std::iter::from_fn(move || {
+                let bit = word.trailing_zeros() as usize;
+                word &= word.checked_sub(1)?;
+                Some(bit)
+            });
             bits.filter_map(move |b| self.shapes.get(i * 64 + b))
         })
     }
 
     /// As tabelas onde cabe um registo que já passou por `narrow`.
     fn owner(&self, scan: &mut Scan) -> Option<Owner> {
-        let Scan { slots, left, work } = scan;
+        let Scan {
+            slots, left, work, ..
+        } = scan;
         *work += left.len() as u64;
         let mut tables = self.left(left).filter(|s| s.accepts(slots, work));
         let first = tables.next()?.table;
@@ -398,8 +407,10 @@ fn intact(
     while p < end {
         let i = scan.slots.len();
         if i == PREFIX {
-            let left = layouts.left(&scan.left).map(|s| s.stored.len());
-            widest = left.max().unwrap_or(0);
+            let Scan { left, work, .. } = scan;
+            *work += left.len() as u64;
+            let left = layouts.left(left).inspect(|_| *work += 1);
+            widest = left.map(|s| s.stored.len()).max().unwrap_or(0);
         }
         if i >= widest {
             return None;
@@ -430,7 +441,9 @@ fn intact(
                 .is_some_and(|block| closes_block(b, last, block))
         });
     if !anchored {
-        let Scan { slots, left, work } = scan;
+        let Scan {
+            slots, left, work, ..
+        } = scan;
         let count = slots.len();
         *work += 9;
         // Sem nada disso, só se acredita com todas as colunas, e com valores que não caibam em qualquer uma.
@@ -460,11 +473,11 @@ fn beheaded(
     scan: &mut Scan,
 ) -> Option<usize> {
     scan.slots.clear();
+    scan.ends.clear();
+    scan.work += 4;
     if skip {
         scan.slots.push(slot(0)?);
     }
-    // Onde acaba o cabeçalho com cada número de colunas possível.
-    let mut ends = Vec::new();
     let mut p = o;
     for (aff, alias) in shape.stored.iter().skip(usize::from(skip)) {
         let Some((serial, n)) = varint(b, p) else {
@@ -477,12 +490,12 @@ fn beheaded(
         scan.slots.push(slot);
         p = n;
         if scan.slots.len() >= shape.least {
-            ends.push((scan.slots.len(), p));
+            scan.ends.push((scan.slots.len(), p));
         }
     }
     let mut total: usize = scan.slots.iter().map(|s| s.len).sum();
     let mut found = None;
-    for (count, header) in ends.into_iter().rev() {
+    while let Some((count, header)) = scan.ends.pop() {
         while scan.slots.len() > count {
             total -= scan.slots.pop().map_or(0, |s| s.len);
         }
@@ -545,7 +558,7 @@ fn region<S: Sink>(
     let mut other = Scan::default();
     let mut o = start;
     while o < end {
-        scan.work = 1;
+        scan.work = 4;
         let mut hit =
             intact(b, o, page.usable, layouts, enc, &mut scan).map(|(e, t)| (e, Some(e - o), t));
         if let (None, Some(block)) = (hit, freeblock_end(b, o, page.usable)) {

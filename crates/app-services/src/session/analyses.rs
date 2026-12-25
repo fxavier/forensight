@@ -486,8 +486,7 @@ fn table_view(record: TableRecord) -> Result<TableView, CommandError> {
         columns: columns.map(|columns| columns.into_iter().take(COLUMNS_SHOWN).collect()),
         hidden_columns: hidden,
         live: record.live,
-        superseded: record.superseded,
-        recovered: record.recovered,
+        lost: record.lost,
     })
 }
 

@@ -138,8 +138,7 @@ pub struct TableRecord {
     pub columns: Option<String>,
     /// Linhas na base tal como estava, com o WAL.
     pub live: u64,
-    pub superseded: u64,
-    pub recovered: u64,
+    pub lost: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -327,17 +326,16 @@ impl CaseDb {
             "WITH job AS (SELECT j.number AS number {VISIBLE} WHERE j.id = ?1),
              counted AS (
                SELECT table_position AS position,
-                      COUNT(*) FILTER (WHERE origin IN ('LIVE', 'WAL_ONLY', 'WAL_MODIFIED')) AS live,
-                      COUNT(*) FILTER (WHERE origin = 'SUPERSEDED') AS superseded,
-                      COUNT(*) FILTER (WHERE origin = 'RECOVERED') AS recovered
+                      COUNT(*) FILTER (WHERE lost = 0) AS live,
+                      COUNT(*) FILTER (WHERE lost = 1) AS lost
                FROM parsed_row WHERE job_number = (SELECT number FROM job)
                GROUP BY table_position)
              SELECT t.position, name, previous, columns_json, COALESCE(live, 0),
-                    COALESCE(superseded, 0), COALESCE(recovered, 0)
+                    COALESCE(lost, 0)
              FROM parsed_table AS t LEFT JOIN counted AS c ON c.position = t.position
              WHERE job_number = (SELECT number FROM job)
              UNION ALL
-             SELECT NULL, NULL, 0, NULL, live, superseded, recovered
+             SELECT NULL, NULL, 0, NULL, live, lost
              FROM counted WHERE position IS NULL"
         ))?;
         let found = found.query_map([id], |row| {
@@ -347,8 +345,7 @@ impl CaseDb {
                 previous: row.get(2)?,
                 columns: row.get(3)?,
                 live: row.get(4)?,
-                superseded: row.get(5)?,
-                recovered: row.get(6)?,
+                lost: row.get(5)?,
             })
         })?;
         Ok(found.collect::<Result<_, _>>()?)
@@ -398,11 +395,11 @@ impl CaseDb {
                       JOIN parsed_row AS alive ON alive.job_number = own.job_number
                         AND alive.table_position = now.position
                         AND alive.row_number = r.row_number
-                        AND alive.origin IN ('LIVE', 'WAL_ONLY', 'WAL_MODIFIED')
+                        AND alive.lost = 0
                       WHERE own.job_number = r.job_number AND own.position = r.table_position)
              FROM parsed_row AS r
              WHERE job_number = (SELECT number FROM job) AND table_position IS ?2
-               AND (origin IN ('SUPERSEDED', 'RECOVERED')) = ?3 AND r.id > ?4
+               AND r.lost = ?3 AND r.id > ?4
              ORDER BY r.id LIMIT ?5"
         ))?;
         let found = found.query_map(params![id, table, lost, after, limit], |row| {
@@ -608,12 +605,9 @@ mod tests {
         let tables = db.parsed_tables("j1").unwrap();
         let counts: Vec<_> = tables
             .iter()
-            .map(|t| (t.position, t.live, t.superseded, t.recovered))
+            .map(|t| (t.position, t.live, t.lost))
             .collect();
-        assert_eq!(
-            counts,
-            [(Some(0), 2, 0, 3), (Some(1), 0, 1, 0), (None, 0, 0, 1)]
-        );
+        assert_eq!(counts, [(Some(0), 2, 3), (Some(1), 0, 1), (None, 0, 1)]);
 
         let rows = |table, lost| -> Vec<_> {
             let rows = db.parsed_rows("j1", table, lost, 0, 9).unwrap().into_iter();

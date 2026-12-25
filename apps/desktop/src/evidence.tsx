@@ -137,10 +137,11 @@ export function ImportSourceForm(props: {
   if (props.activity !== null) {
     return (
       <>
-        {/* O progresso de uma verificação já se vê no seu sítio. */}
-        {props.activity.kind !== "VERIFICATION" && (
-          <Progress activity={props.activity} />
-        )}
+        {/* O progresso de uma verificação ou de uma análise já se vê no seu sítio. */}
+        {props.activity.kind !== "VERIFICATION" &&
+          props.activity.kind !== "ANALYSIS" && (
+            <Progress activity={props.activity} />
+          )}
         {props.current?.status === "CANCELLING" && (
           <p role="status">{text.cancelling}</p>
         )}
@@ -278,6 +279,9 @@ export function ImportSourceForm(props: {
   );
 }
 
+/** Estes vão com a base a que pertencem, e não se analisam sozinhos. */
+const COMPANION = /-(wal|shm|journal)$/i;
+
 const isRunning = ({ status }: ImportView) =>
   status === "RUNNING" || status === "CANCELLING";
 
@@ -338,6 +342,8 @@ export function EvidenceList(props: {
   onMore: (item: ImportView) => void;
   /** Verificar só este objeto. */
   onVerify: (objectId: string) => void;
+  /** Analisar este objeto. `null` se esta pessoa não o pode fazer neste caso. */
+  onAnalyse: ((objectId: string) => void) | null;
   /** Só para o responsável, que é quem pode anular. */
   voiding: { caseId: string; run: Run; onChanged: () => Promise<void> } | null;
 }) {
@@ -414,6 +420,24 @@ export function EvidenceList(props: {
                         {text.verify}
                       </button>
                     )}
+                    {file.evidence &&
+                      !file.evidence.quarantined &&
+                      !active &&
+                      !item.voided &&
+                      props.onAnalyse &&
+                      !COMPANION.test(file.path) && (
+                        <button
+                          type="button"
+                          aria-label={`${messages.analysis.analyse} ${file.path}`}
+                          onClick={() => {
+                            if (file.evidence) {
+                              props.onAnalyse?.(file.evidence.objectId);
+                            }
+                          }}
+                        >
+                          {messages.analysis.analyse}
+                        </button>
+                      )}
                   </td>
                 </tr>
               ))}

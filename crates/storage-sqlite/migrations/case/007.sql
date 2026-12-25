@@ -62,13 +62,17 @@ CREATE TABLE parsed_row (
   truncated      INTEGER NOT NULL CHECK (truncated IN (0, 1)),
   -- No formato do parser, sem perder nada: `parser-sqlite`, `wire`.
   content        BLOB NOT NULL,
+  -- Não está na base tal como ela se abre: nunca se mostra no meio das que estão.
+  lost           INTEGER NOT NULL GENERATED ALWAYS AS (origin IN ('SUPERSEDED', 'RECOVERED')) VIRTUAL,
   -- Uma linha viva tem sempre a sua tabela.
   CHECK (table_position IS NOT NULL OR origin IN ('SUPERSEDED', 'RECOVERED'))
 ) STRICT;
 
-CREATE INDEX parsed_row_table ON parsed_row (job_number, table_position, origin);
+-- Acaba no `id`: cada página de linhas lê-se sem ordenar as outras.
+CREATE INDEX parsed_row_table ON parsed_row (job_number, table_position, lost);
 -- Para saber se uma linha recuperada é uma cópia antiga de uma que ainda existe.
-CREATE INDEX parsed_row_number ON parsed_row (job_number, table_position, row_number);
+CREATE INDEX parsed_row_number ON parsed_row (job_number, table_position, row_number)
+  WHERE lost = 0;
 
 CREATE TABLE parser_warning (
   id             INTEGER PRIMARY KEY,

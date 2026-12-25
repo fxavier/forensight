@@ -133,7 +133,7 @@ Neither vault nor disk encryption protects data while a session is unlocked on a
 ## 6. Process isolation
 
 - No elevation. Broker, acquisition and parsing are separate processes.
-- Parsers run in Wasmtime with no WASI and three host functions, limited in memory, instructions and wall time.
+- Parsers run in Wasmtime with no WASI and three host functions, limited in memory, instructions, time and output. Each analysis has its own process, which holds no key, path or object identifier, and the broker kills it from outside when asked. The module is inside `forensight-runtime`, so the signed component manifest covers it.
 - Platform sandboxes (AppContainer, seccomp/Landlock, macOS sandbox) are a second layer, added in 0.4.
 - Tauri: minimal capabilities, strict CSP, no remote content, no arbitrary navigation.
 - Child processes: absolute paths, fixed arguments, sanitized environment, verified binaries.

@@ -1242,12 +1242,10 @@ pub struct TableView {
     /// Linhas na base, tal como estava.
     #[cfg_attr(test, ts(type = "number"))]
     pub live: u64,
-    /// Versões que o WAL substituiu ou apagou.
+    /// As que já não estão na base: versões que o WAL substituiu ou apagou, e o que se encontrou em
+    /// espaço livre.
     #[cfg_attr(test, ts(type = "number"))]
-    pub superseded: u64,
-    /// Encontradas em espaço livre.
-    #[cfg_attr(test, ts(type = "number"))]
-    pub recovered: u64,
+    pub lost: u64,
 }
 
 /// Avisos iguais, juntos.

@@ -17,9 +17,12 @@ import type {
   ImportPlanView,
   ImportView,
   IncidentView,
+  JobView,
+  ParsedView,
   RecoverableCases,
   RecoveryKeyStatus,
   Role,
+  RowView,
   UserSummary,
 } from "./generated";
 
@@ -54,6 +57,9 @@ let exporting = false;
 let unrecorded: number | null = null;
 let verifications: CaseView["verifications"] = [];
 let imports: ImportView[] = [];
+let jobs: JobView[] = [];
+let parsed: ParsedView | null = null;
+let rows: RowView[] = [];
 let chosen = true;
 let exportCode: string | null = null;
 let unresolved: number | null = 0;
@@ -144,6 +150,9 @@ beforeEach(async () => {
   signed = true;
   exportPreview = { custodySeq: 7, included: [], excluded: [], unanchored: 3 };
   imports = [];
+  jobs = [];
+  parsed = null;
+  rows = [];
   chosen = true;
   exportCode = null;
   comparison = null;
@@ -279,6 +288,9 @@ beforeEach(async () => {
     }
     if (command === "list_import_items") return Promise.resolve(moreItems);
     if (command === "list_evidence") return Promise.resolve(imports);
+    if (command === "list_jobs") return Promise.resolve(jobs);
+    if (command === "get_job") return Promise.resolve(parsed);
+    if (command === "list_job_rows") return Promise.resolve(rows);
     if (command === "select_import_source") {
       return Promise.resolve(
         chosen ? { selectionId: "s1", name: "chat.db", files: 1, sizeBytes: 2048 } : null,
@@ -1617,4 +1629,146 @@ it.each([
   const alert = alerts.map((item) => item.textContent).join();
   expect(alert).toContain(said);
   expect(alert).not.toContain("não ficou nenhum ficheiro");
+});
+
+const analysis = (changes: Partial<JobView> = {}): JobView => ({
+  id: "j1",
+  objectId: "o1",
+  path: "/origem/chat.db",
+  status: "COMPLETED",
+  stopReason: null,
+  parser: "sqlite",
+  parserVersion: "0.1.0",
+  moduleSha256: "cd".repeat(32),
+  wal: "INCLUDED",
+  warnings: 0,
+  startedBy: "Ana (ana)",
+  startedAt: "2026-12-23T10:00:00Z",
+  finishedAt: "2026-12-23T10:01:00Z",
+  ...changes,
+});
+
+it("lets only those who may analyse start and stop an analysis", async () => {
+  const first = sealed();
+  const [item] = first.items;
+  if (!item) throw new Error("no file");
+  imports = [
+    { ...first, items: [item, { ...item, path: "/origem/chat.db-wal" }] },
+  ];
+  await openCase("OPERATOR");
+  expect(document.body.textContent).not.toContain("Analisar");
+  await openCase("EXAMINER");
+  const starts = [...document.querySelectorAll("button")].filter(
+    (item) => item.textContent === "Analisar",
+  );
+  // O `-wal` vai com a sua base, e não sozinho.
+  expect(starts.map((item) => item.getAttribute("aria-label"))).toEqual([
+    "Analisar /origem/chat.db",
+  ]);
+  activity = { kind: "ANALYSIS", percent: 40 };
+  jobs = [analysis({ status: "RUNNING", finishedAt: null })];
+  await press("Analisar");
+  expect(invoke).toHaveBeenCalledWith("start_processing", {
+    input: { caseId: "c1", objectId: "o1" },
+  });
+  await wait(2000);
+  expect(document.body.textContent).toContain("já leu 40%");
+  // Os resultados só se abrem quando acaba.
+  expect(document.body.textContent).not.toContain("Ver resultados");
+  await press("Cancelar a análise");
+  expect(invoke).toHaveBeenCalledWith("cancel_job", { input: { caseId: "c1" } });
+  activity = null;
+  jobs = [analysis({ status: "INCOMPLETE", stopReason: "CANCELLED" })];
+  await wait(4000);
+  expect(document.body.textContent).toContain(
+    "Incompleta: alguém cancelou. O que se vê aqui não é tudo.",
+  );
+});
+
+it("never mixes recovered rows with the ones in the database", async () => {
+  const table = {
+    position: 0,
+    name: "sms",
+    previous: false,
+    columns: ["_id", "body"],
+    hiddenColumns: 0,
+    live: 1,
+    lost: 51,
+  };
+  const lost = { ...table, position: null, name: null, columns: null, live: 0, lost: 1 };
+  parsed = {
+    job: analysis(),
+    tables: [table, lost],
+    warnings: [
+      { code: "WAL_OLD_FRAMES", count: 1, detail: 3 },
+      { code: "BAD_CELL", count: 2, detail: 0 },
+    ],
+  };
+  jobs = [parsed.job, analysis({ id: "j2", wal: "UNAVAILABLE", status: "INTERRUPTED" })];
+  const row = (changes: Partial<RowView>): RowView => ({
+    id: 7,
+    origin: "LIVE",
+    number: "1",
+    page: 2,
+    offset: 40,
+    truncated: false,
+    stillLive: true,
+    values: [
+      { kind: "NULL", text: "", cut: false, size: 0 },
+      { kind: "TEXT", text: "olá", cut: false, size: 4 },
+    ],
+    hiddenValues: 0,
+    ...changes,
+  });
+  await openCase("REVIEWER");
+  const seen = () => document.body.textContent;
+  const alerts = () =>
+    [...document.querySelectorAll("[role=alert]")].map((item) => item.textContent).join();
+  expect(alerts()).toContain("a aplicação ou o serviço de evidência pararam a meio");
+  expect(alerts()).toContain("Podem faltar as últimas mensagens");
+  await press("Ver resultados");
+  expect(seen()).toContain("cd".repeat(32));
+  // O que é normal num telefone não é um alarme.
+  expect(alerts()).toContain("não se leu (2 vezes)");
+  expect(alerts()).not.toContain("onde não se procuraram");
+  expect(seen()).toContain("onde não se procuraram");
+
+  rows = [row({})];
+  const show = async (label: string) => {
+    const found = document.querySelector<HTMLButtonElement>(
+      `button[aria-label="${label}"]`,
+    );
+    await act(async () => {
+      found?.click();
+      await Promise.resolve();
+    });
+  };
+  await show("sms: linhas na base");
+  expect(invoke).toHaveBeenCalledWith("list_job_rows", {
+    input: { caseId: "c1", jobId: "j1", table: 0, lost: false, after: 0 },
+  });
+  expect(seen()).toContain("olá");
+  expect(seen()).toContain("(vazio)");
+  expect(seen()).not.toContain("Mostrar mais");
+
+  rows = [row({ id: 9, origin: "RECOVERED", number: "5", stillLive: false })];
+  await show("sms: apagadas ou antigas");
+  expect(seen()).not.toContain("Na base.");
+  expect(seen()).toContain("Recuperada: já não há na base uma linha com este número.");
+  rows = [row({ id: 10, origin: "RECOVERED", truncated: true })];
+  await press("Mostrar mais (faltam 50)");
+  expect(invoke).toHaveBeenCalledWith("list_job_rows", {
+    input: { caseId: "c1", jobId: "j1", table: 0, lost: true, after: 9 },
+  });
+  expect(seen()).toContain("Recuperada: ainda há na base uma linha com este número");
+  expect(seen()).toContain("Falta uma parte.");
+  expect(seen()).toContain("já não há na base uma linha");
+
+  rows = [row({ id: 11, origin: "RECOVERED", number: null, stillLive: false })];
+  await show("Não se sabe de que tabela: apagadas ou antigas");
+  expect(invoke).toHaveBeenCalledWith("list_job_rows", {
+    input: { caseId: "c1", jobId: "j1", table: null, lost: true, after: 0 },
+  });
+  expect(seen()).toContain("não se sabe se ainda está na base");
+  expect(seen()).toContain("Valor 2");
 });

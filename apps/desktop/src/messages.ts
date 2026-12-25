@@ -4,6 +4,7 @@ import type {
   ActivityKind,
   BreakKind,
   CaseStatus,
+  CellView,
   CheckpointView,
   CommandErrorCode,
   CustodyEntry,
@@ -11,10 +12,14 @@ import type {
   ImportStatus,
   ImportView,
   IncidentView,
+  JobView,
   Role,
+  RowView,
   StorageState,
+  TableView,
   VerificationView,
   VoidView,
+  WarningView,
 } from "./generated";
 
 const retry = (seconds: number | null) => {
@@ -105,7 +110,9 @@ const errors: Record<
   PLAN_CHANGED:
     "Este plano já não serve, e nada foi importado. Cancele, escolha outra vez o que quer importar e reveja o plano novo.",
   IMPORT_RUNNING:
-    "Já há uma importação, uma verificação ou uma exportação a correr. Espere que acabe e tente de novo.",
+    "Já há uma importação, uma verificação, uma análise ou uma exportação a correr. Espere que acabe e tente de novo.",
+  NOTHING_TO_ANALYSE:
+    "Não há aqui o que analisar: pode não estar selado neste caso, ou a importação foi anulada entretanto. Volte a abrir o caso e tente de novo.",
   NOTHING_TO_VERIFY:
     "Não há aqui evidência selada para verificar. Volte a abrir o caso e tente de novo.",
   CUSTODY_REGRESSED:
@@ -211,6 +218,9 @@ const custodyActions = new Map([
   ["VERIFICATION_FAILED", "Verificação terminada, com incidentes"],
   ["VERIFICATION_CANCELLED", "Verificação cancelada antes do fim"],
   ["VERIFICATION_INTERRUPTED", "Verificação interrompida antes do fim"],
+  ["ANALYSIS_STARTED", "Análise começada"],
+  ["ANALYSIS_COMPLETED", "Análise terminada"],
+  ["ANALYSIS_INCOMPLETE", "Análise parada antes do fim"],
   ["CHECKPOINT_ANCHORED", "Declarou onde guardou um ponto de controlo"],
 ]);
 
@@ -260,6 +270,61 @@ const packageFailure = (reason: string | null, objectId: string | null) => {
   const why = packageReasons.get(reason ?? "") ?? reasons.get(reason ?? "");
   return `${why ?? reason ?? "motivo desconhecido"}${objectId === null ? "" : `, no objeto ${objectId}`}`;
 };
+
+/** Porque uma análise parou antes do fim (`ParseStop`, em `crates/protocol`, e a aplicação). */
+const stops = new Map([
+  ["CRASHED", "o leitor falhou com este ficheiro"],
+  ["MEMORY", "o ficheiro pediu mais memória do que se permite"],
+  ["INSTRUCTIONS", "o ficheiro deu mais trabalho do que se permite"],
+  ["TIME", "demorou mais tempo do que se permite"],
+  ["OUTPUT", "o ficheiro deu mais resultados do que se permite"],
+  ["WORKER_FAILED", "o processo que lê o ficheiro falhou"],
+  ["CANCELLED", "alguém cancelou"],
+  ["ALTERED", "o que está no cofre já não é o que foi selado. Verifique este ficheiro"],
+  ["MISSING", "o objeto já não está no cofre. Verifique este ficheiro"],
+  ["UNREADABLE", "o disco não deixou ler o objeto até ao fim"],
+  ["MALFORMED", "o leitor deu uma resposta que não se percebe"],
+  ["NOT_STORED", "não se conseguiu guardar tudo. O disco pode estar cheio"],
+  ["NO_END", "o leitor não confirmou que chegou ao fim"],
+  ["INTERRUPTED", "a aplicação ou o serviço de evidência pararam a meio"],
+]);
+
+/** Avisos normais numa base de telefone: dizem onde não se procurou, e não que algo está mal. */
+const notes = new Map([
+  ["WAL_OLD_FRAMES", "Há versões mais antigas no ficheiro «-wal» onde não se procuraram linhas apagadas"],
+  ["BASE_PAGES_REPLACED", "Há zonas da base já substituídas onde não se procuraram linhas apagadas"],
+  ["WAL_INVALID_TAIL", "O fim do ficheiro «-wal» é de uma utilização anterior, e não conta"],
+  ["WAL_UNCOMMITTED_FRAMES", "O ficheiro «-wal» tem alterações que o telefone não chegou a confirmar, e não contam"],
+  ["VIRTUAL_TABLE_SKIPPED", "Uma tabela virtual não tem linhas próprias, e não se leu"],
+  ["BYTES_AFTER_END", "Há dados depois do fim da base, onde não se procurou nada"],
+]);
+
+/** Avisos de que pode faltar alguma coisa (`Warn`, em `crates/parsers/sqlite`). */
+const problems = new Map([
+  ["BAD_HEADER", "Não é uma base de dados SQLite, ou está cifrada ou estragada no princípio"],
+  ["PAGE_UNREADABLE", "Uma parte da base não se conseguiu ler"],
+  ["PAGE_REVISITED", "Uma parte da base aparece em dois sítios"],
+  ["BAD_PAGE_TYPE", "Uma parte da base não é do tipo esperado"],
+  ["BAD_CELL", "Uma linha está num sítio impossível, e não se leu"],
+  ["CELLS_OVERLAP", "Há linhas umas por cima das outras"],
+  ["OVERFLOW_BROKEN", "Falta a continuação de uma linha grande"],
+  ["RECORD_TOO_LARGE", "Uma linha é grande de mais, e não se leu"],
+  ["BAD_RECORD", "Uma linha está estragada"],
+  ["TOO_DEEP", "A base está organizada de uma forma impossível"],
+  ["SCHEMA_NOT_INTERPRETED", "Não se percebeu a declaração de uma tabela: os valores vêm sem o nome das colunas"],
+  ["WAL_HEADER_INVALID", "O ficheiro «-wal» não é válido, e não se usou. Podem faltar as alterações mais recentes"],
+  ["WAL_TOO_MANY_FRAMES", "O ficheiro «-wal» é grande de mais. Podem faltar as alterações mais recentes"],
+  ["FREELIST_BROKEN", "A lista do espaço livre está estragada: podem faltar linhas apagadas"],
+  ["PAGES_UNACCOUNTED", "Há partes da base que não pertencem a nada, e onde podem faltar linhas"],
+  ["BUDGET_EXHAUSTED", "A leitura parou antes do fim: podem faltar linhas que estão na base"],
+  ["BASE_VIEW_UNREADABLE", "Não se conseguiu ler a base sem as alterações mais recentes, e não se sabe o que elas mudaram"],
+  ["ROWID_DISORDER", "Há linhas fora de ordem"],
+  ["WAL_LABEL_LIMIT", "Uma tabela tem linhas a mais para comparar com a versão anterior"],
+  ["RECOVERY_BUDGET_EXHAUSTED", "A procura de linhas apagadas parou antes do fim. As linhas da base estão todas"],
+  ["SCHEMA_TOO_LARGE", "A base tem tabelas ou colunas a mais: as últimas vêm sem o nome das colunas"],
+  ["WARNINGS_SUPPRESSED", "Há mais avisos iguais que não se mostram"],
+  ["EXTRA_VALUES", "Uma linha tem mais valores do que a tabela tem colunas, e os que sobram não se mostram"],
+]);
 
 const number = new Intl.NumberFormat("pt-PT");
 const bytes = (size: number) =>
@@ -638,6 +703,11 @@ export const messages = {
         name: "A exportar",
         running: (percent) => `Há um pacote a ser exportado: ${String(percent)}%.`,
       },
+      ANALYSIS: {
+        name: "A analisar",
+        running: (percent) =>
+          `Há uma análise a correr: já leu ${String(percent)}% do ficheiro.`,
+      },
     } satisfies Record<
       ActivityKind,
       { name: string; running: (percent: number) => string }
@@ -732,6 +802,101 @@ export const messages = {
         ? "Interrompida antes de acabar. Este ficheiro não conta como evidência."
         : "Não importado: não se chegou a tentar.";
     },
+  },
+  analysis: {
+    heading: "Análises",
+    empty: "Ainda não foi analisado nada.",
+    emptyHint:
+      "Ainda não foi analisado nada. Escolha «Analisar» num ficheiro da lista de evidência. Por agora, só se leem bases de dados SQLite, onde as aplicações dos telefones guardam as mensagens e as chamadas.",
+    analyse: "Analisar",
+    cancel: "Cancelar a análise",
+    cancelHint:
+      "O que já foi lido fica guardado, e a análise fica como incompleta. A evidência não muda.",
+    open: "Ver resultados",
+    close: "Fechar resultados",
+    title: (job: JobView) =>
+      `${job.path}, ${dateTime.format(new Date(job.startedAt))}`,
+    statusOf: (job: JobView) => {
+      const by = `Começada por ${job.startedBy}.`;
+      switch (job.status) {
+        case "RUNNING":
+          return `A analisar. ${by}`;
+        case "COMPLETED":
+          return `Completa. ${by}`;
+        case "INCOMPLETE":
+          return `Incompleta: ${stops.get(job.stopReason ?? "") ?? job.stopReason ?? "motivo desconhecido"}. O que se vê aqui não é tudo. ${by}`;
+        case "INTERRUPTED":
+          return `Incompleta: ${stops.get("INTERRUPTED") ?? ""}. O que se vê aqui não é tudo. ${by}`;
+      }
+    },
+    walUnavailable:
+      "Este ficheiro tinha um companheiro «-wal», com as alterações mais recentes, que não ficou selado. Podem faltar as últimas mensagens.",
+    readBy: (job: JobView) =>
+      `${job.wal === "INCLUDED" ? "Lido com o seu ficheiro «-wal», que tem as alterações mais recentes, pelo" : "Lido pelo"} leitor de ${job.parser === "sqlite" ? "SQLite" : job.parser} ${job.parserVersion}, SHA-256:`,
+    warnings: "Atenção: não se conseguiu ler tudo.",
+    notes: "Observações sobre a leitura",
+    harmless: (code: string) => notes.has(code),
+    warning: ({ code, count }: WarningView) =>
+      `${notes.get(code) ?? problems.get(code) ?? code}${count > 1 ? ` (${number.format(count)} vezes)` : ""}.`,
+    noTables: "Não se encontraram tabelas.",
+    table: "Tabela",
+    live: "Linhas na base",
+    lost: "Apagadas ou antigas",
+    count: (count: number) => number.format(count),
+    tableName: (table: TableView) =>
+      table.name === null
+        ? "Não se sabe de que tabela"
+        : table.previous
+          ? `${table.name} (como era antes das últimas alterações)`
+          : table.name,
+    rowsOf: (table: TableView, lost: boolean): string =>
+      `${messages.analysis.tableName(table)}: ${lost ? "apagadas ou antigas" : "linhas na base"}`,
+    lostHint:
+      "Foram encontradas em espaço que a base já não usa, ou substituídas por alterações mais recentes. A mesma linha pode aparecer mais do que uma vez, e uma linha recuperada pode ter erros. Confirme cada uma antes de tirar conclusões.",
+    hidden: (count: number) =>
+      `Há mais ${number.format(count)} ${count === 1 ? "coluna que não se mostra" : "colunas que não se mostram"}.`,
+    row: "Linha",
+    origin: "Situação",
+    noNumber: "sem número",
+    value: (position: number) => `Valor ${String(position)}`,
+    more: (left: number) => `Mostrar mais (faltam ${number.format(left)})`,
+    originOf: (row: RowView) => {
+      const cut = row.truncated ? " Falta uma parte." : "";
+      const known: Record<string, string> = {
+        LIVE: "Na base",
+        WAL_ONLY: "Na base, só nas alterações mais recentes",
+        WAL_MODIFIED: "Na base, alterada há pouco",
+      };
+      const live = known[row.origin];
+      if (live !== undefined) return `${live}.${cut}`;
+      const found =
+        row.origin === "SUPERSEDED"
+          ? "Versão antiga"
+          : row.origin === "RECOVERED"
+            ? "Recuperada"
+            : row.origin;
+      const now = row.stillLive
+        ? "ainda há na base uma linha com este número, e esta pode ser uma cópia dela"
+        : row.number === null
+          ? "não se sabe se ainda está na base"
+          : "já não há na base uma linha com este número";
+      return `${found}: ${now}.${cut}`;
+    },
+    place: (row: RowView) =>
+      `Página ${number.format(row.page)}, byte ${number.format(row.offset)}`,
+    cell: (value: CellView) => {
+      switch (value.kind) {
+        case "NULL":
+          return "(vazio)";
+        case "ABSENT":
+          return "(não gravado)";
+        case "BLOB":
+          return `(binário, ${bytes(value.size)}) ${value.text}`;
+        default:
+          return value.text;
+      }
+    },
+    cut: (size: number) => `… (cortado: tem ${bytes(size)})`,
   },
   users: {
     title: "Utilizadores",

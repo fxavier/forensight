@@ -14,11 +14,11 @@ use std::{
 use app_services::{
     AnchorCheckpointInput, BootstrapInput, Broker, CaseInput, CheckpointInput, Command,
     CommandError, CommandErrorCode, CreateCaseInput, CreateUserInput, CustodyInput, Dispatcher,
-    ExportPackageInput, ImportInput, ImportItemsInput, LoginInput, PrepareImportInput,
+    ExportPackageInput, ImportInput, ImportItemsInput, JobInput, LoginInput, PrepareImportInput,
     PreviewExportInput, ReauthenticateInput, RecoverCaseInput, ReopenCaseInput, Reply,
-    RestoreCaseMemberInput, SelectSourceInput, SetCaseMemberInput, SetPasswordInput,
-    SetUserRoleInput, StartImportInput, TestRecoveryKeyInput, Timeouts, UserInput,
-    VerifyEvidenceInput, VerifyUserKeyInput, VoidImportInput,
+    RestoreCaseMemberInput, RowsInput, SelectSourceInput, SetCaseMemberInput, SetPasswordInput,
+    SetUserRoleInput, StartImportInput, StartProcessingInput, TestRecoveryKeyInput, Timeouts,
+    UserInput, VerifyEvidenceInput, VerifyUserKeyInput, VoidImportInput,
 };
 use components::{Refusal, confirm};
 use tauri::{Manager, RunEvent, State, WebviewWindow};
@@ -256,6 +256,31 @@ fn verify_evidence(dispatcher: State<'_, Dispatcher>, input: VerifyEvidenceInput
 }
 
 #[tauri::command(async)]
+fn start_processing(dispatcher: State<'_, Dispatcher>, input: StartProcessingInput) -> Answer {
+    dispatcher.dispatch(Command::StartProcessing(input))
+}
+
+#[tauri::command(async)]
+fn cancel_job(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
+    dispatcher.dispatch(Command::CancelJob(input))
+}
+
+#[tauri::command(async)]
+fn list_jobs(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
+    dispatcher.dispatch(Command::ListJobs(input))
+}
+
+#[tauri::command(async)]
+fn get_job(dispatcher: State<'_, Dispatcher>, input: JobInput) -> Answer {
+    dispatcher.dispatch(Command::GetJob(input))
+}
+
+#[tauri::command(async)]
+fn list_job_rows(dispatcher: State<'_, Dispatcher>, input: RowsInput) -> Answer {
+    dispatcher.dispatch(Command::ListJobRows(input))
+}
+
+#[tauri::command(async)]
 fn create_checkpoint(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
     dispatcher.dispatch(Command::CreateCheckpoint(input))
 }
@@ -384,6 +409,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             list_import_items,
             verify_evidence,
             cancel_verification,
+            start_processing,
+            cancel_job,
+            list_jobs,
+            get_job,
+            list_job_rows,
             create_checkpoint,
             anchor_checkpoint,
             save_checkpoint,

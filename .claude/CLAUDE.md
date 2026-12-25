@@ -6,7 +6,7 @@ ForenSight is an offline desktop platform for authorised acquisition and forensi
 
 ## Current state
 
-**DF-001.1, the Windows installer (DF-001.2; the final certificate is still missing, #21; proved on Windows 11 x64), DF-002, DF-005.1, the recovery key and the recovery of a case on another machine (DF-003.1), cases with their members, status and custody (DF-004.2, part of DF-004.1, and DF-005.2), and the import of files and folders, their voiding and their verification (part of DF-003.2, and DF-007), and the export of a JSON report or of an evidence package with its verifier (DF-008): the workspace, CI, the IPC protocol, a supervised broker, the encrypted `app.db`, the session, the accounts, the recovery key, one encrypted `case.db` per case with its members and custody chain, the vault with its seal journal and its reconciliation after an interruption, the verification of sealed evidence with its incidents, signed checkpoints of the custody and where they were kept, the export of a JSON report and of a signed evidence package, `forensight-verify`, the acquisition worker, and the signed component manifest that the app checks before starting the broker.** Slice 0.2 (analysis, #50) has started: `parsers/sqlite` reads SQLite with WAL and recovers deleted rows, but nothing in the product uses it yet. Crates follow `docs/05-MONOREPO.md` but, except for `protocol`, `keys`, `vault`, `platform/keystore`, `platform/durability`, `platform/process`, `storage-sqlite`, `app-services`, `domain/identity`, `domain/cases`, `domain/custody`, `domain/acquisition`, `package-format`, `components`, `parsers/parser-api`, `parsers/sqlite`, `test-support/broker`, `apps/runtime`, `apps/verify` and `apps/desktop`, are empty placeholders. `forensight-runtime parse` exits with an error on purpose until it is implemented. The spike in `spikes/` has its own Cargo workspace.
+**DF-001.1, the Windows installer (DF-001.2; the final certificate is still missing, #21; proved on Windows 11 x64), DF-002, DF-005.1, the recovery key and the recovery of a case on another machine (DF-003.1), cases with their members, status and custody (DF-004.2, part of DF-004.1, and DF-005.2), and the import of files and folders, their voiding and their verification (part of DF-003.2, and DF-007), and the export of a JSON report or of an evidence package with its verifier (DF-008): the workspace, CI, the IPC protocol, a supervised broker, the encrypted `app.db`, the session, the accounts, the recovery key, one encrypted `case.db` per case with its members and custody chain, the vault with its seal journal and its reconciliation after an interruption, the verification of sealed evidence with its incidents, signed checkpoints of the custody and where they were kept, the export of a JSON report and of a signed evidence package, `forensight-verify`, the acquisition worker, and the signed component manifest that the app checks before starting the broker.** Slice 0.2 (analysis, #50) has started: a sealed SQLite database, with its WAL, is read in Wasmtime in a process of its own, and its rows, with the recovered ones apart, stay in `case.db` and show on the screen (DF-011.1, DF-011.2). Nothing recognises messages or calls yet. Crates follow `docs/05-MONOREPO.md` but, except for `protocol`, `keys`, `vault`, `platform/keystore`, `platform/durability`, `platform/process`, `storage-sqlite`, `app-services`, `domain/identity`, `domain/cases`, `domain/custody`, `domain/acquisition`, `package-format`, `components`, `parsers/parser-api`, `parsers/sqlite`, `wasm-host`, `test-support/broker`, `apps/runtime`, `apps/verify` and `apps/desktop`, are empty placeholders. The spike in `spikes/` has its own Cargo workspace.
 
 Decisions and gates (see `backlog/README.md`):
 - Spike 001 is **approved**, including C10 on a GitHub Windows Server runner (`.github/workflows/spike-001.yml`). That does not certify the product: the installer and the real key store were proved on Windows 11 x64 (#21), and USB still needs a real Windows.
@@ -18,7 +18,7 @@ Decisions and gates (see `backlog/README.md`):
 
 ## Commands
 
-From the repository root. Needs rustup and Node 24 (`.nvmrc`); `rust-toolchain.toml` pins the compiler. Run `npm ci` and `npm run build` before any Cargo command: Tauri embeds the built frontend. On Windows, building SQLCipher's OpenSSL also needs Strawberry Perl, with `OPENSSL_SRC_PERL` set to its `perl.exe` when Git's perl comes first in `PATH`.
+From the repository root. Needs rustup and Node 24 (`.nvmrc`); `rust-toolchain.toml` pins the compiler and adds the `wasm32-unknown-unknown` target, for which `crates/wasm-host/build.rs` compiles the parsers. Run `npm ci` and `npm run build` before any Cargo command: Tauri embeds the built frontend. On Windows, building SQLCipher's OpenSSL also needs Strawberry Perl, with `OPENSSL_SRC_PERL` set to its `perl.exe` when Git's perl comes first in `PATH`.
 
 ```bash
 npm run lint && npm run typecheck && npm run test
@@ -35,6 +35,13 @@ npm run tauri -- build --no-bundle                # release binary, no installer
 A release build needs `FORENSIGHT_COMPONENT_KEY` and a signed `components.json` next to it, or it never starts the broker, on purpose. The installer is made only on Windows, with `node scripts/build-installer.mjs` (`docs/10-RELEASE.md`). `scripts/test-installer.ps1` and `scripts/test-journey.ps1` start the real product: run them only on a throwaway Windows.
 
 To measure an import with a large file or a folder: `FORENSIGHT_LARGE_FILE=<path> cargo test --release -p test-broker --test import -- --ignored --nocapture measure_a_large_file`.
+
+To measure the analysis of a large database, in full or only the parser over a folder of them:
+
+```bash
+FORENSIGHT_LARGE_FILE=<path> cargo test --release -p test-broker --test import -- --ignored --nocapture measure_a_large_database
+FORENSIGHT_DATABASES=<folder> cargo test --release -p wasm-host -- --ignored --nocapture measure
+```
 
 To fuzz the SQLite parser with the 1 million cases that a release needs: `FUZZ_SQLITE=1000000 cargo test --release -p parser-sqlite --test hostile`.
 

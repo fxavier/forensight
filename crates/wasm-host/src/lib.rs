@@ -66,13 +66,15 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// Cresce com o tamanho das fontes, e com mais nada.
+    /// Cresce com o tamanho das fontes, e com mais nada. Uma base normal gasta umas 100 instruções por
+    /// byte. O parser tem o seu próprio limite, que chega primeiro e avisa sem perder o que já leu: numa
+    /// base feita para isso, são umas 7 000 por byte. Aqui há o triplo, e tempo para uma máquina lenta.
     #[must_use]
     pub const fn for_input(bytes: u64) -> Self {
         Self {
             memory: 64 << 20,
-            instructions: bytes.saturating_mul(4_000).saturating_add(100_000_000_000),
-            time: Duration::from_secs(600_u64.saturating_add(bytes >> 19)),
+            instructions: bytes.saturating_mul(20_000).saturating_add(100_000_000_000),
+            time: Duration::from_secs(600_u64.saturating_add(bytes >> 17)),
             output: bytes.saturating_mul(4).saturating_add(256 << 20),
         }
     }
@@ -151,6 +153,17 @@ impl ResourceLimiter for State {
 /// # Errors
 /// Se o módulo não chegar ao fim.
 pub fn run(module: &[u8], sources: Sources, limits: Limits, output: Output) -> Result<(), Stop> {
+    counted(module, sources, limits, output, &mut 0)
+}
+
+/// O mesmo, e diz as instruções que sobraram.
+fn counted(
+    module: &[u8],
+    sources: Sources,
+    limits: Limits,
+    output: Output,
+    left: &mut u64,
+) -> Result<(), Stop> {
     let mut config = Config::new();
     config
         .consume_fuel(true)
@@ -182,6 +195,7 @@ pub fn run(module: &[u8], sources: Sources, limits: Limits, output: Output) -> R
         .instantiate(&mut store, &module)
         .and_then(|instance| instance.get_typed_func::<(i32, i32), i32>(&mut store, "main"))
         .and_then(|main| main.call(&mut store, (0, 0)));
+    *left = store.get_fuel().unwrap_or(0);
     match result {
         Ok(0) => Ok(()),
         Ok(_) => Err(Stop::Crashed),
@@ -468,5 +482,65 @@ mod tests {
         // Sem nenhuma fonte não há nada a dizer.
         let limits = Limits::for_input(0);
         assert_eq!(run(SQLITE, Vec::new(), limits, Box::new(|_| false)), Ok(()));
+    }
+
+    /// Medição, e não verificação: `FORENSIGHT_DATABASES` é uma pasta com bases SQLite, cada uma com o
+    /// seu `-wal` se o tiver.
+    #[test]
+    #[ignore = "precisa de bases grandes e demora"]
+    fn measure_databases() {
+        use std::{fs::File, io::Read as _, io::Seek as _, io::SeekFrom, time::Instant};
+
+        struct Disk(File, u64);
+        impl Source for Disk {
+            fn size(&self) -> u64 {
+                self.1
+            }
+            fn read(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), SourceLost> {
+                self.0.seek(SeekFrom::Start(offset)).unwrap();
+                self.0.read_exact(buffer).map_err(|_| SourceLost)
+            }
+        }
+
+        let folder = std::env::var_os("FORENSIGHT_DATABASES").unwrap();
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            if name.ends_with("-wal") {
+                continue;
+            }
+            let open = |path: &std::path::Path| {
+                let file = File::open(path).ok()?;
+                let size = file.metadata().unwrap().len();
+                Some((Box::new(Disk(file, size)) as Box<dyn Source + Send>, size))
+            };
+            let wal = open(&path.with_file_name(format!("{name}-wal")));
+            let (database, size) = open(&path).unwrap();
+            let size = size + wal.as_ref().map_or(0, |(_, size)| *size);
+            let limits = Limits::for_input(size);
+            let written = Arc::new(Mutex::new(0));
+            let copy = Arc::clone(&written);
+            let output = move |block: &[u8]| {
+                *copy.lock().unwrap() += block.len();
+                true
+            };
+            let mut left = 0;
+            let started = Instant::now();
+            let result = counted(
+                SQLITE,
+                vec![Some(database), wal.map(|(wal, _)| wal)],
+                limits,
+                Box::new(output),
+                &mut left,
+            );
+            println!(
+                "{name}: {result:?}, {size} bytes, {:?}, {} de {} instruções, saíram {} de {}",
+                started.elapsed(),
+                limits.instructions - left,
+                limits.instructions,
+                written.lock().unwrap(),
+                limits.output
+            );
+        }
     }
 }
