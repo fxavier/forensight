@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use domain_processing::records::{self, Kind, Table, person_key};
-use storage_sqlite::{AnalysisRecord, CaseDb, ScannedArtifact};
+use storage_sqlite::{AnalysisRecord, ArtifactCount, ArtifactNote, CaseDb, ScannedArtifact};
 
 use super::{Core, Work, analyses, artifacts, backups::fold, cases::change_error};
 use crate::command::{
@@ -48,7 +48,8 @@ impl Person {
         let digits: String = written.chars().filter(char::is_ascii_digit).collect();
         Self {
             // Um número inteiro só é ele próprio, e não o fim de outro mais comprido.
-            part: (number && !digits.is_empty() && !key.starts_with('+')).then_some(digits),
+            part: (number && !digits.is_empty() && !person_key(written).starts_with('+'))
+                .then_some(digits),
             words: if number { Vec::new() } else { words(written) },
             key,
             named: HashSet::new(),
@@ -69,11 +70,11 @@ impl Person {
                     // Sem o `+`, que há quem não escreva.
                     || self.key.strip_prefix('+') == Some(&*key)
                     || self.named.contains(&key)
+                    || self.named.contains(&format!("+{key}"))
                     || has_all(&self.words, [address].into_iter())
                     || self.part.as_ref().is_some_and(|part| {
                         let digits: String = address.chars().filter(char::is_ascii_digit).collect();
-                        // Os algarismos de um grupo, ou de um identificador, não são os de um número.
-                        !address.ends_with("@g.us") && !address.ends_with("@lid") && digits.contains(part)
+                        is_number(address) && digits.contains(part)
                     })
             })
     }
@@ -84,15 +85,37 @@ fn addresses<'a>(found: &ScannedArtifact<'a>) -> impl Iterator<Item = &'a str> {
     lists.into_iter().flatten().flat_map(|all| all.split(", "))
 }
 
+/// Os algarismos de um grupo, ou de um identificador, não são os de um número.
+fn is_number(address: &str) -> bool {
+    let number = address.strip_suffix("@s.whatsapp.net").unwrap_or(address);
+    !number.contains(|c: char| c == '@' || c.is_alphabetic())
+}
+
+fn is_group(address: &str) -> bool {
+    let groups = ["@g.us", "@newsletter", "@broadcast"];
+    groups.iter().any(|end| address.ends_with(end))
+        // O iPhone.
+        || address.strip_prefix("chat").is_some_and(|rest| {
+            !rest.is_empty() && rest.bytes().all(|digit| digit.is_ascii_digit())
+        })
+}
+
 /// Se não se sabe ao certo de quem é: pode ser da pessoa que se procura, por nome ou por número.
 fn is_anonymous(found: &ScannedArtifact<'_>, by_name: bool) -> bool {
+    // Pode ter um nome, que não é o que os contactos dão ao número que não se conhece.
+    if addresses(found).any(|address| address.ends_with("@lid")) {
+        return true;
+    }
     if by_name && found.name.is_some() {
         return false;
     }
-    // De uma enviada para um grupo só há o grupo, e isso é dito no ecrã.
-    let sent = found.outgoing && found.chat.is_some();
-    found.number.is_none() && found.recipients.is_none() && !sent
-        || addresses(found).any(|address| address.ends_with("@lid"))
+    if found.outgoing {
+        // De uma enviada para um grupo só há o grupo, e isso é dito no ecrã.
+        addresses(found).next().is_none()
+    } else {
+        // Sem o número de quem a escreveu, pode estar lá o do grupo.
+        found.number.or(found.chat).is_none_or(is_group)
+    }
 }
 
 /// Como em `conversation`, e com `00` igual a `+`: aqui não se junta nada, e o número vê-se.
@@ -260,6 +283,8 @@ fn tell_what_is_missing(
     let partial = place.wanted
         && (!artifacts::whole(file, id, input.kind)?
             // Chamadas em que pode ter estado a pessoa que se procura.
+            // De uma versão do programa que não conhecia tudo o que esta conhece, nem o dizia.
+            || !has(artifacts::CONTACTS)?
             || person.is_some() && has("GROUP_CALL_PEOPLE")?);
     if partial || without_names {
         view.partial.push(shown_path(&place.record));
@@ -306,14 +331,20 @@ fn places(
 }
 
 /// Quanto mais alto, mais se encontrou.
-fn completeness(file: &CaseDb, id: &str) -> Result<(bool, bool, u64), CommandError> {
+fn completeness(file: &CaseDb, id: &str) -> Result<(bool, u64), CommandError> {
     let counts = file.artifact_counts(id).map_err(change_error)?;
     let notes = file.artifact_notes(id).map_err(change_error)?;
-    Ok((
-        artifacts::whole(file, id, None)?,
-        artifacts::was_read(&notes),
-        counts.iter().map(|found| found.count).sum(),
-    ))
+    Ok(rank(&notes, &counts))
+}
+
+/// Uma análise que não diz que lhe falta alguma coisa pode ser de uma versão do programa que não sabia que faltava: o
+/// que conta é o que se encontrou. Só na base, porque do que foi apagado uma versão antiga repetia as cópias.
+fn rank(notes: &[ArtifactNote], counts: &[ArtifactCount]) -> (bool, u64) {
+    let live = counts.iter().filter(|found| !found.lost);
+    (
+        artifacts::was_read(notes),
+        live.map(|found| found.count).sum(),
+    )
 }
 
 /// A aplicação de uma base vê-se pelas tabelas dela.
@@ -422,6 +453,11 @@ mod tests {
         }
         assert!(!Person::new("841234").matches(&of("120363841234000001@g.us")));
         assert!(!Person::new("841234").matches(&of("120363841234000001@lid")));
+        // O fim de um número também pode começar por zeros.
+        assert!(Person::new("0012345").matches(&of("+258840012345")));
+        for group in ["chat841234567890", "120363841234000001@newsletter"] {
+            assert!(!Person::new("841234").matches(&of(group)), "{group}");
+        }
         let part = Person::new("1234");
         assert!(part.matches(&of("+258841234567")));
         assert!(!part.matches(&of("+258820000000")));
@@ -445,6 +481,56 @@ mod tests {
         }));
         person.named.insert(person_key("841"));
         assert!(person.matches(&of("841")));
+        person.named.insert("+27841234567".to_owned());
+        assert!(person.matches(&of("27841234567")));
+    }
+
+    #[test]
+    fn who_is_not_known_is_told_from_who_is() {
+        let none = ScannedArtifact::default();
+        let named = |number| ScannedArtifact {
+            name: Some("Aninha"),
+            ..of(number)
+        };
+        let sent = |chat| ScannedArtifact {
+            chat: Some(chat),
+            outgoing: true,
+            ..none
+        };
+        let received = ScannedArtifact {
+            recipients: Some("841, 842"),
+            ..none
+        };
+        for unknown in [
+            none,
+            received,
+            of("chat841234567890"),
+            of("1@g.us"),
+            named("1@lid"),
+        ] {
+            assert!(is_anonymous(&unknown, true), "{unknown:?}");
+        }
+        for known in [of("841"), named("841"), sent("1@g.us")] {
+            assert!(!is_anonymous(&known, true), "{known:?}");
+        }
+    }
+
+    #[test]
+    fn an_old_analysis_that_found_nothing_does_not_hide_a_new_one() {
+        let note = |code: &str| ArtifactNote {
+            code: code.to_owned(),
+            subject: String::new(),
+            count: 1,
+        };
+        let live = [ArtifactCount {
+            kind: "MESSAGE".to_owned(),
+            lost: false,
+            count: 1,
+        }];
+        // A nova diz o que não conhece; a antiga nem sabia que não conhecia.
+        let new = rank(&[note("READ"), note("UNKNOWN_LAYOUT")], &live);
+        assert!(rank(&[note("READ")], &[]) < new);
+        assert!(rank(&[], &live) < new);
     }
 
     #[test]

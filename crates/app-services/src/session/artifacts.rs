@@ -31,7 +31,7 @@ const READ: &str = "READ";
 /// A de que se sabe a conversa de cada uma. As análises de versões anteriores do programa não a têm.
 const CONVERSATIONS: &str = "CONVERSATIONS";
 /// A de que se procuraram contactos. As análises de versões anteriores do programa não os procuravam.
-const CONTACTS: &str = "CONTACTS";
+pub(super) const CONTACTS: &str = "CONTACTS";
 /// Números de cada registo de que se procura o nome. Ninguém escreve a tantos: é para uma base feita para isto.
 const NUMBERS: usize = 200;
 /// Conversas de cada vez no ecrã.
