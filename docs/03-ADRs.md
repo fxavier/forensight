@@ -294,3 +294,25 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 - Se a única pessoa verificada que pode verificar uma chave estiver ausente, espera-se por ela, repõe-se a sua conta, ou desativa-se, o que hoje não se pode desfazer.
 - Cada administrador que repõe contas deixa de as poder verificar, para sempre. Numa equipa pequena, convém que seja sempre o mesmo a repor. Quem repuser a primeira conta entra na cadeia de todas as que ela criou, e deixa também de as poder verificar.
 - A regra é mais restritiva do que o ADR-021 e não o contradiz. O código aplica-a em `verify_key` (a cadeia e o verificador verificado) e em `set_user_role`.
+
+## ADR-024 — Licença e período experimental
+
+**Status:** Proposed (2026-12-25). As duas primeiras regras são decisão de Xavier; falta aceitar o resto.
+
+**Contexto.** O cliente paga uma licença anual. O produto não tem Internet, e guarda provas que não podem ficar reféns de um pagamento.
+
+**Decisão.**
+- Sem licença, tudo funciona durante 30 dias, contados da criação da primeira conta. Depois é precisa uma licença anual.
+- Sem licença válida não se criam casos, importações nem extrações. Abrir, verificar, analisar o que já foi importado, recuperar com a chave offline e exportar continua sempre possível.
+- A licença é um ficheiro assinado com Ed25519, com o nome do cliente, o identificador da instalação e a validade. A aplicação traz a chave pública e verifica-a sem Internet. A chave privada fica com Xavier e não é a do manifesto de componentes.
+- O prazo usa a hora mais tardia que a aplicação já viu, guardada na `app.db`. Atrasar o relógio não o prolonga.
+- O ecrã avisa nos últimos 30 dias. Uma extração já começada acaba, mesmo que o prazo termine a meio.
+
+**Alternativas.**
+- Ativação pela Internet: contradiz o funcionamento offline.
+- Bloquear tudo no fim do prazo: impediria o acesso a provas.
+- Licença sem ligação à instalação: mais simples, mas uma só serviria para qualquer número de computadores.
+
+**Consequências.**
+- Um computador novo precisa de uma licença nova para esse identificador.
+- Quem apagar os dados da aplicação recomeça os 30 dias, e perde as contas. Quem controlar o computador consegue contornar a licença: protege contra o descuido, não contra a fraude.

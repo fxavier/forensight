@@ -23,7 +23,7 @@ Equipas de investigação necessitam de:
 
 ## 3. Objetivos e métricas
 
-### Objetivos do MVP (0.1 + 0.2)
+### Objetivos do MVP (0.1 a 0.3)
 - Importar ficheiros, backups e exportações com hash, cifra e custódia.
 - Registar operador, âmbito, finalidade e referência da autorização, em texto livre.
 - Identificar dispositivos Android e mostrar capacidades observadas sem iniciar aquisição.
@@ -31,9 +31,9 @@ Equipas de investigação necessitam de:
 - Selar evidência num repositório local cifrado e verificá-la posteriormente.
 - Produzir relatório JSON com metodologia, limitações, hashes e custódia, verificável por uma ferramenta independente.
 
-### Objetivos da 0.3
-- Analisar SQLite (com WAL), JSON, XML, plist e EXIF.
-- Pesquisar artefactos, construir timeline e gerar relatório PDF.
+- Adquirir iPhone por backup, com o telefone desbloqueado.
+- Analisar SMS, chamadas e WhatsApp, com imagens e vídeos, e recuperar registos apagados onde for possível.
+- Organizar tudo em conversas, contactos e timeline, com pesquisa, notas e relatório PDF.
 
 ### Métricas de qualidade
 - 100% das aquisições com operador identificado e plano aprovado.
@@ -64,7 +64,7 @@ Equipas de investigação necessitam de:
 | Armazenamento partilhado (fotos, vídeos, documentos, downloads) | Sim |
 | Propriedades, pacotes instalados, `dumpsys`, bugreport | Sim, varia por fabricante |
 | SMS, chamadas e contactos por content providers | Incerto; validar em laboratório |
-| Dados privados de apps (WhatsApp, Signal, etc.) | Não |
+| Dados privados de apps (WhatsApp, Signal, etc.) | Não. A cópia local do WhatsApp vem cifrada e só se abre com a chave do utilizador |
 | Exportações feitas pelo utilizador ou titular | Sim, por importação |
 
 Desde o Android 12, `adb backup` exclui os dados das apps com target API 31 ou superior, salvo se forem `debuggable` ([Android Developers](https://developer.android.com/about/versions/12/behavior-changes-12)). Esta tabela deve acompanhar o material comercial.
@@ -117,32 +117,36 @@ Destinatários fora do sistema: quem recebe os relatórios e pacotes exportados,
 |---|---|---|---|
 | FR-001 | Criar, consultar, fechar, reabrir com motivo e arquivar casos | P0 | 0.1 |
 | FR-002 | Autenticação local e perfis Operator, Examiner, Lab Manager, Reviewer, Admin | P0 | 0.1 |
-| FR-003 | Descoberta de dispositivo sem aquisição automática | P0 | 0.2 |
-| FR-004 | Matriz de capacidades e compatibilidade versionada | P0 | 0.2 |
+| FR-003 | Descoberta de dispositivo sem aquisição automática | P0 | 0.3 |
+| FR-004 | Matriz de capacidades e compatibilidade versionada | P0 | 0.3 |
 | FR-005 | Registo de operador, âmbito, finalidade e referência da autorização (texto livre, sem validação) | P0 | 0.1 |
-| FR-006 | Plano de aquisição imutável, aprovado antes da execução | P0 | 0.2 |
-| FR-007 | Aquisição Android por métodos autorizados suportados | P0 | 0.2 |
+| FR-006 | Plano de aquisição imutável, aprovado antes da execução | P0 | 0.3 |
+| FR-007 | Aquisição Android por métodos autorizados suportados | P0 | 0.3 |
 | FR-008 | Importação de backups, exportações e ficheiros | P0 | 0.1 |
 | FR-009 | Hash SHA-256, staging cifrado e preservação imutável | P0 | 0.1 |
 | FR-010 | Cadeia de custódia append-only com sequência por caso | P0 | 0.1 |
 | FR-011 | Cifra do vault e das bases, com chaves por caso | P0 | 0.1 |
-| FR-012 | Análise de SQLite com WAL, JSON, XML, plist e EXIF | P1 | 0.3 |
-| FR-013 | Pesquisa e filtros de artefactos, incluindo conteúdo | P1 | 0.3 |
-| FR-014 | Timeline com timezone, precisão, desvio e origem explícitos | P1 | 0.3 |
-| FR-015 | Relatório: JSON canónico (P0, 0.1) e PDF (P1, 0.3) | P0/P1 | 0.1/0.3 |
+| FR-012 | Análise de SQLite com WAL, JSON, XML, plist e EXIF | P0 | 0.2 |
+| FR-013 | Pesquisa e filtros de artefactos, incluindo conteúdo | P0 | 0.2 |
+| FR-014 | Timeline com timezone, precisão, desvio e origem explícitos | P0 | 0.2 |
+| FR-015 | Relatório: JSON canónico (0.1) e PDF (0.2) | P0 | 0.1/0.2 |
 | FR-016 | Verificação de integridade on-demand | P0 | 0.1 |
-| FR-017 | Aquisição iOS por pairing/backups/serviços suportados | P2 | 1.x |
+| FR-017 | Aquisição iOS por pairing/backups/serviços suportados | P0 | 0.3 |
 | FR-018 | Gestão de políticas e retenção | P2 | 0.4 |
 | FR-019 | Exportação interoperável em CASE/UCO | P2 | 1.x |
-| FR-021 | Resultado por item do plano, incluindo `NOT_ATTEMPTED` | P0 | 0.2 |
-| FR-022 | Registo de todas as interações com o dispositivo e impacto conhecido | P0 | 0.2 |
-| FR-023 | Registo do desvio de relógio no início e no fim da sessão | P0 | 0.2 |
+| FR-021 | Resultado por item do plano, incluindo `NOT_ATTEMPTED` | P0 | 0.3 |
+| FR-022 | Registo de todas as interações com o dispositivo e impacto conhecido | P0 | 0.3 |
+| FR-023 | Registo do desvio de relógio no início e no fim da sessão | P0 | 0.3 |
 | FR-024 | Recuperação de chave offline, gerada e testada por um responsável de laboratório antes do primeiro caso | P0 | 0.1 |
 | FR-025 | Checkpoint assinado em selagem de sessão, exportação e fecho; ancoragem externa declarada pelo utilizador, com os eventos por ancorar sempre visíveis | P0 | 0.1 |
-| FR-026 | Backup e restauro de caso com verificação | P1 | 0.3 |
+| FR-026 | Backup e restauro de caso com verificação | P1 | 0.4 |
 | FR-027 | Verificador independente do pacote exportado (CLI separada) | P0 | 0.1 |
-| FR-028 | Bookmarks e notas do examinador, separados da evidência | P1 | 0.3 |
+| FR-028 | Bookmarks e notas do examinador, separados da evidência | P0 | 0.2 |
 | FR-032 | Anular uma importação feita por engano, com motivo e sem apagar nada; reversível | P0 | 0.1 |
+| FR-033 | SMS, chamadas e WhatsApp, com os seus ficheiros, de Android e de iPhone | P0 | 0.2 |
+| FR-034 | Recuperar registos apagados onde o material o permite, sempre rotulados | P0 | 0.2 |
+| FR-035 | Abrir backups de iPhone, cifrados ou não, com a palavra-passe dada pelo utilizador | P0 | 0.2 |
+| FR-036 | 30 dias experimentais e licença anual, sem Internet | P0 | 0.3 |
 
 Os IDs FR-020, FR-029, FR-030 e FR-031 foram retirados na versão 2.1 e não são reutilizados.
 
@@ -215,10 +219,10 @@ Valores propostos, a confirmar com o hardware do cliente. Hardware mínimo: 16 G
 | Release | Conteúdo |
 |---|---|
 | **0.1** | Login, caso, importação, vault, custódia ancorada, relatório JSON, verificador |
-| **0.2** | Descoberta e aquisição Android. Fecha o MVP e permite piloto controlado |
-| **0.3** | Parsers, pesquisa, timeline, PDF, backup de caso |
-| **0.4** | macOS e Linux certificados, retenção, pentest externo |
+| **0.2** | Análise e organização: SMS, chamadas, WhatsApp, apagados, backups de iPhone, pesquisa, timeline, PDF |
+| **0.3** | Aquisição Android e iPhone, e licença. Fecha o MVP e permite piloto controlado |
+| **0.4** | Backup de caso, macOS e Linux certificados, retenção, pentest externo |
 | **1.0** | Estabilidade, documentação operacional, validação independente |
-| **1.x** | iOS, CASE/UCO |
+| **1.x** | CASE/UCO |
 
 Assinatura do instalador e SBOM existem desde a 0.1.

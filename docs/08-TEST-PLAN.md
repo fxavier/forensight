@@ -79,6 +79,12 @@ Wine results do not count as Windows certification. Windows 10 is not supported 
 - `PROC-003`: death of app or broker leaves no orphan worker.
 - `SQL-001`: live rows equal to official SQLite, with and without WAL; original hashes unchanged.
 - `SQL-002`: recovered rows always labelled; false rate measured on every fixture, including databases without deletions, UTF-16, 64 KiB pages and random data.
+- `ART-001`: messages and calls equal to the ground truth of each fixture database, for every supported schema; an unknown schema gives a warning, never an empty result.
+- `ART-002`: each WhatsApp attachment is linked to its message, or shown as missing.
+- `REC-001`: each recovered record says how it was found, and none is shown as live.
+- `IOS-001`: files of an encrypted and of an unencrypted iPhone backup equal to the originals; a wrong password is refused.
+- `LIC-001`: after the trial or the licence ends, nothing new is created, and existing cases still open, verify and export.
+- `LIC-002`: an altered, foreign or expired licence is refused, and setting the clock back does not extend it.
 - `SEARCH-001`: search and filters over content return source and origin label.
 - `TL-001`: timeline shows timezone source, precision and offset.
 
@@ -93,7 +99,7 @@ Wine results do not count as Windows certification. Windows 10 is not supported 
 
 Inventory records manufacturer, exact model, chipset, OS build, patch level, lock and setup state, USB mode, provider version, expected and observed result, date and operator.
 
-**Initial target for 0.2:** 3 manufacturers × 2 Android versions, chosen from the client's list of most frequently seized models. Only synthetic data or consented devices.
+**Initial target for 0.3:** 3 manufacturers × 2 Android versions, chosen from the client's list of most frequently seized models. Only synthetic data or consented devices.
 
 ## 5. Parser validation
 
