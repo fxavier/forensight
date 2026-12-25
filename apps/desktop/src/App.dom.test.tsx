@@ -114,6 +114,8 @@ const imported = (
     },
   ],
   backups: [],
+  copies: [],
+  keyFiles: [],
   voided: null,
 });
 
@@ -1680,7 +1682,7 @@ it("lets only those who may analyse start and stop an analysis", async () => {
   jobs = [analysis({ status: "RUNNING", finishedAt: null })];
   await press("Analisar");
   expect(invoke).toHaveBeenCalledWith("start_processing", {
-    input: { caseId: "c1", objectId: "o1", password: null },
+    input: { caseId: "c1", objectId: "o1", password: null, keyObjectId: null },
   });
   await wait(2000);
   expect(document.body.textContent).toContain("já leu 40%");
@@ -1954,7 +1956,7 @@ it("opens an iPhone backup and shows its files with their names", async () => {
   jobs = [analysis({ path, status: "INCOMPLETE", stopReason: "PASSWORD_WRONG" })];
   await press("Abrir o backup");
   expect(invoke).toHaveBeenCalledWith("start_processing", {
-    input: { caseId: "c1", objectId: "o9", password: "segredo" },
+    input: { caseId: "c1", objectId: "o9", password: "segredo", keyObjectId: null },
   });
   expect(document.body.textContent).toContain("a palavra-passe não é a deste backup");
   expect(document.body.innerHTML).not.toContain("segredo");
@@ -1971,7 +1973,7 @@ it("opens an iPhone backup and shows its files with their names", async () => {
   // Um backup sem cifra não precisa dela.
   await press("Abrir o backup");
   expect(invoke).toHaveBeenCalledWith("start_processing", {
-    input: { caseId: "c1", objectId: "o9", password: null },
+    input: { caseId: "c1", objectId: "o9", password: null, keyObjectId: null },
   });
   await press("Ver resultados");
   const seen = () => document.body.textContent;
@@ -2013,6 +2015,39 @@ it("opens an iPhone backup and shows its files with their names", async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
   expect(invoke).toHaveBeenCalledWith("start_processing", {
-    input: { caseId: "c1", objectId: "o7", password: null },
+    input: { caseId: "c1", objectId: "o7", password: null, keyObjectId: null },
+  });
+});
+
+it("opens an encrypted WhatsApp copy only with one key that a person gave", async () => {
+  imports = [
+    {
+      ...sealed(),
+      copies: [{ objectId: "o7", path: "/w/msgstore.db.crypt15" }],
+      keyFiles: [{ objectId: "o8", path: "/w/key" }],
+    },
+  ];
+  await openCase("REVIEWER");
+  expect(document.body.textContent).not.toContain("Abrir a cópia");
+  await openCase("EXAMINER");
+  const digits = "ab".repeat(32);
+  const choose = (name: string, value: string) => {
+    const select = document.querySelector<HTMLSelectElement>(`select[name=${name}]`);
+    if (!select) throw new Error(`no ${name}`);
+    select.value = value;
+  };
+  choose("copy", "o7");
+  await press("Abrir a cópia");
+  expect(document.body.textContent).toContain("uma das duas coisas, e só uma");
+  fill("Abrir a cópia", "key", digits);
+  await press("Abrir a cópia");
+  expect(invoke).toHaveBeenCalledWith("start_processing", {
+    input: { caseId: "c1", objectId: "o7", password: digits, keyObjectId: null },
+  });
+  choose("copy", "o7");
+  choose("keyFile", "o8");
+  await press("Abrir a cópia");
+  expect(invoke).toHaveBeenCalledWith("start_processing", {
+    input: { caseId: "c1", objectId: "o7", password: null, keyObjectId: "o8" },
   });
 });

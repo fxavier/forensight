@@ -475,7 +475,7 @@ at: string, reason: string, };
 
 export type BackupSource = { 
 /**
- * O do `Manifest.db`.
+ * Num backup de iPhone, o do `Manifest.db`.
  */
 objectId: string, path: string, };
 
@@ -505,6 +505,10 @@ items: Array<ImportItemView>,
  */
 backups: Array<BackupSource>, 
 /**
+ * As bases em cópias cifradas do WhatsApp, e os ficheiros que podem ser a chave delas.
+ */
+copies: Array<BackupSource>, keyFiles: Array<BackupSource>, 
+/**
  * Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
  * aconteceu.
  */
@@ -528,9 +532,14 @@ objectId: string | null, };
 
 export type StartProcessingInput = { caseId: string, objectId: string, 
 /**
- * A de um backup de iPhone cifrado, para o seu `Manifest.db`. Não se guarda.
+ * A de um backup de iPhone cifrado, para o seu `Manifest.db`, ou os 64 algarismos de uma cópia do
+ * WhatsApp. Não se guarda.
  */
-password: string | null, };
+password: string | null, 
+/**
+ * O ficheiro da chave de uma cópia do WhatsApp, selado neste caso.
+ */
+keyObjectId: string | null, };
 
 export type JobInput = { caseId: string, jobId: string, };
 

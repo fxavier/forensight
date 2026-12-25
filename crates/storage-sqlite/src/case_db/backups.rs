@@ -41,6 +41,9 @@ pub struct BackupFileRecord {
     pub origin: String,
 }
 
+/// Objetos, com o caminho de cada um.
+type Sources = Vec<(String, String)>;
+
 /// O que decifra um ficheiro de um backup cifrado: as chaves do backup e a do ficheiro.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectCipher {
@@ -110,6 +113,30 @@ impl CaseDb {
         )?;
         let found = found.query_map([session_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(found.collect::<Result<_, _>>()?)
+    }
+
+    /// As bases em cópias cifradas do WhatsApp seladas numa importação, com a atual primeiro, e os ficheiros com
+    /// o nome e o tamanho de uma chave.
+    pub(super) fn copy_sources(
+        &self,
+        session_id: &str,
+    ) -> Result<(Sources, Sources), StorageError> {
+        let mut found = self.connection.prepare(
+            "WITH sealed AS (
+               SELECT id, source_path, size_bytes, replace(lower(source_path), '\', '/') AS path
+               FROM evidence_object WHERE session_id = ?1 AND state = 'SEALED')
+             SELECT id, source_path, path GLOB '*.crypt1[45]' AS copy FROM sealed
+             WHERE path GLOB '*.db.crypt1[45]'
+                OR size_bytes <= 1024 AND (path GLOB '*/key' OR path GLOB '*/encrypted_backup.key')
+             ORDER BY path GLOB '*/msgstore.db.crypt1[45]' DESC, source_path",
+        )?;
+        let mut found = found.query([session_id])?;
+        let (mut copies, mut keys) = (Vec::new(), Vec::new());
+        while let Some(row) = found.next()? {
+            let list = if row.get(2)? { &mut copies } else { &mut keys };
+            list.push((row.get(0)?, row.get(1)?));
+        }
+        Ok((copies, keys))
     }
 
     /// Regista que uma análise que ainda corre abriu um backup.
@@ -416,6 +443,29 @@ mod tests {
             let sources = db.backup_sources("s").unwrap();
             assert_eq!(sources, if found { expected } else { &[] }, "{paths:?}");
         }
+    }
+
+    #[test]
+    fn copies_and_their_keys_are_known_by_name() {
+        for (path, copy, key) in [
+            ("/w/msgstore.db.crypt15", true, false),
+            ("/w/WA.DB.CRYPT14", true, false),
+            ("/w/msgstore.db.crypt12", false, false),
+            ("/w/backup_settings.json.crypt15", false, false),
+            (r"C:\w\files\key", false, true),
+            ("/w/encrypted_backup.key", false, true),
+            ("/w/monkey", false, false),
+        ] {
+            let (_folder, db) = imported(["/w/nota.txt", path]);
+            let found = db.copy_sources("s").unwrap();
+            assert_eq!(
+                (found.0.len(), found.1.len()),
+                (copy.into(), key.into()),
+                "{path}"
+            );
+        }
+        let (_folder, db) = imported(["/w/msgstore-1.db.crypt14", "/w/msgstore.db.crypt14"]);
+        assert_eq!(db.copy_sources("s").unwrap().0[0].0, "o2");
     }
 
     #[test]

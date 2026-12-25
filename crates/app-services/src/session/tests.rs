@@ -790,6 +790,7 @@ fn every_command() -> Vec<Command> {
             case_id: "x".to_owned(),
             object_id: "x".to_owned(),
             password: None,
+            key_object_id: None,
         })),
         Command::StartProcessing(_) => Some(Command::CancelJob(case("x"))),
         Command::CancelJob(_) => Some(Command::ListJobs(case("x"))),

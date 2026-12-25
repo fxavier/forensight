@@ -1,5 +1,5 @@
 use parser_sqlite::{Meta, Origin, Sink as _, Summary, Table, Value as Cell, Warn, wire::Encoder};
-use protocol::{PARSE_FINISHED, PARSE_OUTPUT, ParseFinished, ParseOutput, ParseStop};
+use protocol::{OpenedCopy, PARSE_FINISHED, PARSE_OUTPUT, ParseFinished, ParseOutput, ParseStop};
 
 use storage_sqlite::{AnalysisChange, AnalysisEnd, Batch, CustodyEvent, NewAnalysis};
 
@@ -13,6 +13,7 @@ fn analyse(case_id: &str, object_id: Id) -> Command {
         case_id: case_id.to_owned(),
         object_id: String::from(object_id),
         password: None,
+        key_object_id: None,
     })
 }
 
@@ -82,6 +83,7 @@ impl App {
                 job_id,
                 stop,
                 backup: None,
+                copy: None,
             },
         );
         self.end(job_id);
@@ -182,6 +184,70 @@ fn an_analysis_keeps_every_row_and_where_it_came_from() {
     let forbidden = Some(CommandErrorCode::Forbidden);
     assert_eq!(app.code(analyse(&id, objects[0])), forbidden);
     assert_eq!(app.code(Command::CancelJob(case(&id))), forbidden);
+}
+
+/// A custódia diz que se deu uma chave e que base estava na cópia, e nunca a chave.
+#[test]
+fn custody_says_that_a_copy_was_opened_and_never_with_what() {
+    let names = ["key", "msgstore.db.crypt15"].map(str::to_owned);
+    let (app, id, objects) = App::with_sealed(|app, id| app.import_names(id, names.into_iter()));
+    let open = |object: Id, key: Option<&str>, file: Option<Id>| {
+        app.code(Command::StartProcessing(StartProcessingInput {
+            case_id: id.clone(),
+            object_id: String::from(object),
+            password: key.map(|key| key.to_owned().into()),
+            key_object_id: file.map(String::from),
+        }))
+    };
+    let (file, copy) = (objects[0], objects[1]);
+    let refused = Some(CommandErrorCode::NotABackup);
+    assert_eq!(open(file, Some("segredo"), None), refused);
+    assert_eq!(open(file, None, Some(file)), refused);
+    let missing = Some(CommandErrorCode::NothingToAnalyse);
+    assert_eq!(open(copy, None, Some(Id::random())), missing);
+
+    let sha256 = Sha256Hex::from_digest(&[5; 32]);
+    for (key, file) in [(Some("segredo"), None), (None, Some(file))] {
+        assert_eq!(open(copy, key, file), None);
+        let job_id = app.parsing();
+        let asked = lock(&app.broker)
+            .parses
+            .last()
+            .unwrap()
+            .copy
+            .clone()
+            .unwrap();
+        assert_eq!(asked.key.as_ref().map(|key| key.expose()), key);
+        assert_eq!(asked.key_file.map(|file| file.object_id), file);
+        app.output(job_id, &block(true));
+        let finished = ParseFinished {
+            job_id,
+            stop: None,
+            backup: None,
+            copy: Some(OpenedCopy {
+                sha256: sha256.clone(),
+                size_bytes: 9,
+            }),
+        };
+        app.event(PARSE_FINISHED, &finished);
+        app.end(job_id);
+
+        let mut work = lock(&app.core.work);
+        let case = app.core.open_case(app.core.db(&mut work.db).unwrap(), &id);
+        let (events, _) = case.unwrap().file.custody().unwrap();
+        let details: Vec<_> = events
+            .iter()
+            .map(|event| &event.payload["detail"])
+            .collect();
+        let [.., started, completed] = &details[..] else {
+            panic!("no events");
+        };
+        assert_eq!(started["copy"]["keyGiven"], key.is_some());
+        let named = &started["copy"]["keyFile"]["objectId"];
+        assert_eq!(named.as_str(), file.map(String::from).as_deref());
+        assert_eq!(completed["copy"]["sha256"], *sha256.as_str());
+        assert!(!format!("{events:?}").contains("segredo"));
+    }
 }
 
 /// Só está completa se o parser o disse e o broker também.

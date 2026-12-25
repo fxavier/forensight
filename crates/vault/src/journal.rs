@@ -266,6 +266,17 @@ impl Vault {
         Ok(())
     }
 
+    /// Um ficheiro sem nome, que desaparece quando se fecha, no disco dos casos: é o que tem espaço. Quem o
+    /// pede só lá escreve cifrado.
+    ///
+    /// # Errors
+    /// Se o disco falhar.
+    pub fn scratch(&self, case_id: Id) -> Result<File, VaultError> {
+        let folder = self.case(case_id).join("staging");
+        create_dir_all(&folder)?;
+        Ok(tempfile::tempfile_in(folder)?)
+    }
+
     /// Bytes que um objeto ocupa, onde quer que esteja. Zero se não existir.
     #[must_use]
     pub fn stored_size(&self, entry: &Entry) -> u64 {

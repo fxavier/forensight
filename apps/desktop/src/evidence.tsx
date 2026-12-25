@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 
-import { CredentialsForm, TextField, focus } from "./form";
+import { ChoiceField, CredentialsForm, TextField, focus } from "./form";
 import type {
   Activity,
+  BackupSource,
   CaseView,
   ImportPlanView,
   ImportSource,
@@ -347,8 +348,12 @@ export function EvidenceList(props: {
   onVerify: (objectId: string) => void;
   /** Analisar este objeto. `null` se esta pessoa não o pode fazer neste caso. */
   onAnalyse: ((objectId: string) => void) | null;
-  /** Abrir um backup de iPhone. Devolve o erro, ou `null`. Só se oferece com `onAnalyse`. */
-  onOpenBackup: (objectId: string, password: string | null) => Promise<string | null>;
+  /** Abrir um backup de iPhone, ou uma cópia do WhatsApp. Devolve o erro, ou `null`. Só com `onAnalyse`. */
+  onOpenBackup: (
+    objectId: string,
+    password: string | null,
+    keyObjectId: string | null,
+  ) => Promise<string | null>;
   /** Só para o responsável, que é quem pode anular. */
   voiding: { caseId: string; run: Run; onChanged: () => Promise<void> } | null;
 }) {
@@ -366,6 +371,9 @@ export function EvidenceList(props: {
     if (was.current && !active) void onSettled();
     was.current = active;
   }, [active, onSettled]);
+
+  const options = (files: BackupSource[]) =>
+    files.map(({ objectId, path }) => ({ id: objectId, label: path }));
 
   return (
     <>
@@ -398,7 +406,7 @@ export function EvidenceList(props: {
                 onValues={(values) => {
                   // Vazia é não a ter: um backup sem cifra não a pede.
                   const password = values.get("password") ?? "";
-                  return props.onOpenBackup(objectId, password === "" ? null : password);
+                  return props.onOpenBackup(objectId, password === "" ? null : password, null);
                 }}
               >
                 <p className="free">{text.backupHint(path)}</p>
@@ -410,6 +418,38 @@ export function EvidenceList(props: {
                 />
               </CredentialsForm>
             ))}
+          {!active && props.onAnalyse && item.copies.length > 0 && (
+            <CredentialsForm
+              title={text.copy}
+              submit={text.openCopy}
+              onValues={(values) => {
+                const get = (name: string) => values.get(name) || null;
+                const copy = get("copy");
+                if (copy === null) return Promise.resolve(text.chooseCopy);
+                const [digits, file] = [get("key"), get("keyFile")];
+                // Uma das duas: dizer qual conta seria escolher por quem a deu.
+                if ((digits === null) === (file === null)) return Promise.resolve(text.oneKey);
+                return props.onOpenBackup(copy, digits, file);
+              }}
+            >
+              <p>{text.copyHint}</p>
+              <ChoiceField
+                name="copy"
+                label={text.copyFile}
+                choose={text.chooseCopy}
+                hint={text.copyFileHint}
+                options={options(item.copies)}
+              />
+              <ChoiceField
+                name="keyFile"
+                label={text.keyFile}
+                choose={text.noKeyFile}
+                hint={text.keyFileHint}
+                options={options(imports.flatMap(({ keyFiles }) => keyFiles))}
+              />
+              <TextField name="key" label={text.key} hint={text.keyHint} password="off" />
+            </CredentialsForm>
+          )}
           <table>
             <thead>
               <tr>

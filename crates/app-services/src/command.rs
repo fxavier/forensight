@@ -1065,17 +1065,20 @@ pub struct ImportView {
     pub items: Vec<ImportItemView>,
     /// Os backups de iPhone que vieram nela. Nenhum, se foi anulada.
     pub backups: Vec<BackupSource>,
+    /// As bases em cópias cifradas do WhatsApp, e os ficheiros que podem ser a chave delas.
+    pub copies: Vec<BackupSource>,
+    pub key_files: Vec<BackupSource>,
     /// Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
     /// aconteceu.
     pub voided: Option<VoidView>,
 }
 
-/// Um backup de iPhone que se pode abrir com `StartProcessing`.
+/// Um backup ou uma cópia que se pode abrir com `StartProcessing`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct BackupSource {
-    /// O do `Manifest.db`.
+    /// Num backup de iPhone, o do `Manifest.db`.
     pub object_id: String,
     pub path: String,
 }
@@ -1166,9 +1169,12 @@ pub struct IncidentView {
 pub struct StartProcessingInput {
     pub case_id: String,
     pub object_id: String,
-    /// A de um backup de iPhone cifrado, para o seu `Manifest.db`. Não se guarda.
+    /// A de um backup de iPhone cifrado, para o seu `Manifest.db`, ou os 64 algarismos de uma cópia do
+    /// WhatsApp. Não se guarda.
     #[cfg_attr(test, ts(type = "string | null"))]
     pub password: Option<Secret>,
+    /// O ficheiro da chave de uma cópia do WhatsApp, selado neste caso.
+    pub key_object_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

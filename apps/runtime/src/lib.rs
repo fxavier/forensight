@@ -6,6 +6,7 @@ mod acquire;
 mod backup;
 mod broker;
 mod checkpoint;
+mod copy;
 mod identity;
 mod ingest;
 mod package;

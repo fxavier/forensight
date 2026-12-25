@@ -529,6 +529,7 @@ dependencies = [
  "block-buffer 0.12.3",
  "crypto-common 0.2.2",
  "inout",
+ "zeroize",
 ]
 
 [[package]]
@@ -1431,8 +1432,10 @@ dependencies = [
  "aes",
  "app-services",
  "domain-custody",
+ "getrandom 0.4.4",
  "hex",
  "keys",
+ "miniz_oxide 0.9.1",
  "package-format",
  "parser-sqlite",
  "platform-durability",
@@ -1955,6 +1958,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bddab54b28b8a2c2c8b5c976a5a325b3f166910cf5b0f64f0a415e9317072a89"
 dependencies = [
  "typenum",
+ "zeroize",
 ]
 
 [[package]]
@@ -2303,7 +2307,9 @@ dependencies = [
  "aes-gcm",
  "aes-kw",
  "argon2",
+ "ctr",
  "getrandom 0.4.4",
+ "ghash",
  "hex",
  "hkdf",
  "pbkdf2",
@@ -4449,10 +4455,13 @@ name = "test-broker"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "aes-gcm",
  "aes-kw",
  "app-services",
  "forensight-runtime",
  "forensight-verify",
+ "hkdf",
+ "miniz_oxide 0.9.1",
  "pbkdf2",
  "platform-keystore",
  "plist",

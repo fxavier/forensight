@@ -31,6 +31,7 @@ impl Lab {
             case_id: self.case_id.clone(),
             object_id: self.sealed(name),
             password: None,
+            key_object_id: None,
         }))
     }
 
@@ -74,7 +75,12 @@ impl Lab {
     }
 
     /// Todas as mensagens ou chamadas, da mais recente para a mais antiga.
-    fn artifacts(&self, job: &JobView, kind: ArtifactKind, lost: bool) -> Vec<ArtifactView> {
+    pub(super) fn artifacts(
+        &self,
+        job: &JobView,
+        kind: ArtifactKind,
+        lost: bool,
+    ) -> Vec<ArtifactView> {
         let mut all: Vec<ArtifactView> = Vec::new();
         loop {
             let input = ArtifactsInput {

@@ -475,10 +475,18 @@ fn a_result_that_cannot_be_recorded_is_not_a_success() {
 impl App {
     /// Uma pasta com `count` ficheiros, já a ser importada.
     pub(super) fn import_folder(&self, case_id: &str, count: usize) -> ImportPlan {
+        self.import_names(case_id, (0..count).map(|index| format!("{index:0100}")))
+    }
+
+    pub(super) fn import_names(
+        &self,
+        case_id: &str,
+        names: impl Iterator<Item = String>,
+    ) -> ImportPlan {
         let folder = self.folder.path().join("origem");
         fs::create_dir(&folder).unwrap();
-        for index in 0..count {
-            fs::write(folder.join(format!("{index:0100}")), "x").unwrap();
+        for name in names {
+            fs::write(folder.join(name), "x").unwrap();
         }
         let source = self.select(&folder).unwrap();
         let plan = self.prepare(case_id, &source, "Pasta");

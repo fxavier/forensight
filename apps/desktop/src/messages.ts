@@ -117,7 +117,7 @@ const errors: Record<
   IMPORT_RUNNING:
     "Já há uma importação, uma verificação, uma análise ou uma exportação a correr. Espere que acabe e tente de novo.",
   NOT_A_BACKUP:
-    "A palavra-passe só serve para abrir um backup de iPhone, e faltam aqui o «Manifest.db» ou o «Manifest.plist». Importe a pasta inteira do backup.",
+    "Uma palavra-passe ou uma chave só servem para abrir um backup de iPhone ou uma cópia cifrada do WhatsApp. Num backup, podem faltar o «Manifest.db» ou o «Manifest.plist»: importe a pasta inteira.",
   NOTHING_TO_ANALYSE:
     "Não há aqui o que analisar: pode não estar selado neste caso, ou a importação foi anulada entretanto. Volte a abrir o caso e tente de novo.",
   NOTHING_TO_VERIFY:
@@ -303,6 +303,9 @@ const stops = new Map([
   ["PASSWORD_NEEDED", "este backup está cifrado, e falta a palavra-passe. Abra-o outra vez com ela"],
   ["PASSWORD_WRONG", "a palavra-passe não é a deste backup. É a que se definiu ao cifrá-lo, e pode não ser o código do telefone"],
   ["NOT_A_BACKUP", "as chaves do «Manifest.plist» não são as de um backup de iPhone que se saiba ler"],
+  ["COPY_KEY_NEEDED", "é uma cópia cifrada do WhatsApp, e falta a chave. Abra-a em «Cópia cifrada do WhatsApp», na importação de onde veio"],
+  ["COPY_KEY_WRONG", "a chave não abre esta cópia, ou a cópia está estragada. Uma «crypt14» só se abre com o ficheiro «key» do mesmo telefone"],
+  ["NOT_A_COPY", "não é uma cópia do WhatsApp que se saiba ler"],
   ["KEY_MISSING", "o backup não tem a chave deste ficheiro, ou ela está estragada"],
 ]);
 
@@ -711,6 +714,22 @@ export const messages = {
     backupPasswordHint:
       "A que se definiu ao cifrar o backup no computador. Não fica guardada. Um backup recente pode demorar alguns segundos a abrir.",
     openBackup: "Abrir o backup",
+    copy: "Cópia cifrada do WhatsApp",
+    copyHint:
+      "Esta importação tem cópias que o WhatsApp guarda cifradas no telefone. Só se abrem com a chave delas: a aplicação não a procura nem a tenta adivinhar.",
+    copyFile: "Cópia",
+    chooseCopy: "Escolha a cópia",
+    copyFileHint:
+      "«msgstore.db» é a mais recente. As que têm uma data são de dias anteriores, e podem ter mensagens que já foram apagadas.",
+    keyFile: "Ficheiro da chave",
+    noKeyFile: "Nenhum: escrevo a chave",
+    keyFileHint:
+      "Para «crypt14», o ficheiro «key» do WhatsApp; para «crypt15», o «encrypted_backup.key». Só aparecem aqui se já estiverem importados neste caso.",
+    key: "Ou a chave de 64 algarismos e letras",
+    keyHint:
+      "Só para «crypt15». É a que o WhatsApp mostra quando se liga a cópia cifrada de ponta a ponta com uma chave. Não fica guardada. Uma cópia protegida com palavra-passe ou com uma chave de acesso não se abre aqui.",
+    oneKey: "Escolha o ficheiro da chave, ou escreva a chave: uma das duas coisas, e só uma.",
+    openCopy: "Abrir a cópia",
     heading: "Evidência",
     empty: "Ainda não foi importado nada.",
     file: "Ficheiro",

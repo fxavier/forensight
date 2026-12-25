@@ -28,7 +28,10 @@ pub(crate) struct Input {
 }
 
 impl Input {
-    fn new(reader: ObjectReader<File>, key: Option<BackupFileKey>) -> Result<Self, VaultError> {
+    pub(crate) fn new(
+        reader: ObjectReader<File>,
+        key: Option<BackupFileKey>,
+    ) -> Result<Self, VaultError> {
         let mut input = Self {
             size: reader.size(),
             reader,
@@ -98,7 +101,7 @@ pub(crate) struct CaseVault<'a> {
 }
 
 impl CaseVault<'_> {
-    fn reader(&self, source: &ParseSource) -> Result<ObjectReader<File>, ParseStop> {
+    pub(crate) fn reader(&self, source: &ParseSource) -> Result<ObjectReader<File>, ParseStop> {
         let reader = self.vault.open(self.case_id, source.object_id, self.key);
         let reader = reader.map_err(parse::lost)?;
         // Outro tamanho é outro objeto.
