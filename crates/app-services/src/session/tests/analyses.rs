@@ -12,6 +12,7 @@ fn analyse(case_id: &str, object_id: Id) -> Command {
     Command::StartProcessing(StartProcessingInput {
         case_id: case_id.to_owned(),
         object_id: String::from(object_id),
+        password: None,
     })
 }
 
@@ -75,7 +76,14 @@ impl App {
     }
 
     fn finish(&self, job_id: Id, stop: Option<ParseStop>) {
-        self.event(PARSE_FINISHED, &ParseFinished { job_id, stop });
+        self.event(
+            PARSE_FINISHED,
+            &ParseFinished {
+                job_id,
+                stop,
+                backup: None,
+            },
+        );
         self.end(job_id);
     }
 

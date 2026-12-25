@@ -151,6 +151,7 @@ mod tests {
         command::{
             Activity, ActivityKind, AnchorCheckpointInput, AnchorView, AnchoringView, AppStatus,
             ArtifactCounts, ArtifactKind, ArtifactNoteView, ArtifactView, ArtifactsInput,
+            BackupFileView, BackupFilesInput, BackupFilesView, BackupSource, BackupView,
             BootstrapInput, BreakKind, CaseCreated, CaseHeader, CaseInput, CaseMember, CaseSummary,
             CaseView, CellKind, CellView, CheckpointInput, CheckpointView, CommandError,
             CommandErrorCode, ComparisonResult, Coverage, CreateCaseInput, CreateUserInput,
@@ -271,6 +272,7 @@ mod tests {
             EvidenceView::decl(&config),
             ImportItemView::decl(&config),
             VoidView::decl(&config),
+            BackupSource::decl(&config),
             ImportView::decl(&config),
             ImportInput::decl(&config),
             VoidImportInput::decl(&config),
@@ -293,6 +295,10 @@ mod tests {
             ArtifactCounts::decl(&config),
             ArtifactNoteView::decl(&config),
             ArtifactView::decl(&config),
+            BackupView::decl(&config),
+            BackupFilesInput::decl(&config),
+            BackupFilesView::decl(&config),
+            BackupFileView::decl(&config),
         ];
         let mut generated = "// Gerado a partir de crates/app-services. Não editar.\n".to_owned();
         for declaration in types {

@@ -12,6 +12,8 @@ import { messages } from "./messages";
 import type { Run } from "./run";
 
 const text = messages.evidence;
+/** Com cerca de 200 000 ficheiros, um relatório passa os 256 MiB que o verificador aceita. */
+const LARGE = 150_000;
 
 function Facts({ facts }: { facts: [string, string][] }) {
   return (
@@ -190,6 +192,7 @@ export function ImportSourceForm(props: {
             [text.planHash, plan.planHash],
           ]}
         />
+        {plan.files > LARGE && <p role="alert">{text.planLarge}</p>}
         {plan.groups > 0 && <p>{text.groups(plan.groups)}</p>}
         {plan.rejected > 0 && (
           <div role="alert">
@@ -280,7 +283,7 @@ export function ImportSourceForm(props: {
 }
 
 /** São partes de uma base, e não se analisam sozinhos. O `-wal` vai com ela. */
-const COMPANION = /-(wal|shm|journal)$/i;
+export const COMPANION = /-(wal|shm|journal)$/i;
 
 const isRunning = ({ status }: ImportView) =>
   status === "RUNNING" || status === "CANCELLING";
@@ -344,6 +347,8 @@ export function EvidenceList(props: {
   onVerify: (objectId: string) => void;
   /** Analisar este objeto. `null` se esta pessoa não o pode fazer neste caso. */
   onAnalyse: ((objectId: string) => void) | null;
+  /** Abrir um backup de iPhone. Devolve o erro, ou `null`. Só se oferece com `onAnalyse`. */
+  onOpenBackup: (objectId: string, password: string | null) => Promise<string | null>;
   /** Só para o responsável, que é quem pode anular. */
   voiding: { caseId: string; run: Run; onChanged: () => Promise<void> } | null;
 }) {
@@ -383,6 +388,28 @@ export function EvidenceList(props: {
               [text.reference, item.authorizationReference ?? text.notGiven],
             ]}
           />
+          {!active &&
+            props.onAnalyse &&
+            item.backups.map(({ objectId, path }) => (
+              <CredentialsForm
+                key={objectId}
+                title={text.backup}
+                submit={text.openBackup}
+                onValues={(values) => {
+                  // Vazia é não a ter: um backup sem cifra não a pede.
+                  const password = values.get("password") ?? "";
+                  return props.onOpenBackup(objectId, password === "" ? null : password);
+                }}
+              >
+                <p className="free">{text.backupHint(path)}</p>
+                <TextField
+                  name="password"
+                  label={text.backupPassword}
+                  hint={text.backupPasswordHint}
+                  password="off"
+                />
+              </CredentialsForm>
+            ))}
           <table>
             <thead>
               <tr>
@@ -394,6 +421,12 @@ export function EvidenceList(props: {
               {item.items.map((file, index) => (
                 <tr key={index}>
                   <th scope="row" className="free">
+                    {file.original !== null && (
+                      <>
+                        {file.original}
+                        <br />
+                      </>
+                    )}
                     {file.path}
                     <br />
                     <small>{text.bytes(file.sizeBytes)}</small>
@@ -412,7 +445,7 @@ export function EvidenceList(props: {
                     {file.evidence && !file.evidence.quarantined && !active && (
                       <button
                         type="button"
-                        aria-label={`${text.verify} ${file.path}`}
+                        aria-label={`${text.verify} ${file.original ?? file.path}`}
                         onClick={() => {
                           if (file.evidence) props.onVerify(file.evidence.objectId);
                         }}
@@ -425,10 +458,10 @@ export function EvidenceList(props: {
                       !active &&
                       !item.voided &&
                       props.onAnalyse &&
-                      !COMPANION.test(file.path) && (
+                      !COMPANION.test(file.original ?? file.path) && (
                         <button
                           type="button"
-                          aria-label={`${messages.analysis.analyse} ${file.path}`}
+                          aria-label={`${messages.analysis.analyse} ${file.original ?? file.path}`}
                           onClick={() => {
                             if (file.evidence) {
                               props.onAnalyse?.(file.evidence.objectId);

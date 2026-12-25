@@ -82,7 +82,7 @@ Wine results do not count as Windows certification. Windows 10 is not supported 
 - `ART-001`: messages and calls equal to the ground truth of each fixture database, for every supported schema; an unknown schema gives a warning, never an empty result. SMS and calls of Android and iPhone are tested with the real processes in `import/analysis.rs`, in databases made with the columns of AOSP and of iLEAPP, and each reader in `crates/domain/processing`; the text of `attributedBody`, against what `NSArchiver` writes on macOS. No real phone database was tested.
 - `ART-002`: each WhatsApp attachment is linked to its message, or shown as missing.
 - `REC-001`: each recovered record says how it was found, and none is shown as live.
-- `IOS-001`: files of an encrypted and of an unencrypted iPhone backup equal to the originals; a wrong password is refused.
+- `IOS-001`: files of an encrypted and of an unencrypted iPhone backup equal to the originals; a wrong password is refused. Tested with the real processes in `import/backup.rs`, over a backup made by the test in the format of Apple; an independent open tool (`iphone-backup-decrypt`) opened the encrypted one and got the same files. The key derivation and the property lists are tested in `crates/keys` and `crates/parsers/structured-text`. No real iPhone backup was tested.
 - `LIC-001`: after the trial or the licence ends, nothing new is created, and existing cases still open, verify and export.
 - `LIC-002`: an altered, foreign or expired licence is refused, and setting the clock back does not extend it.
 - `SEARCH-001`: search and filters over content return source and origin label.

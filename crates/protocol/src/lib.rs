@@ -61,9 +61,10 @@ pub use package::{
     WritePackageRequest,
 };
 pub use parse::{
-    OUTPUT_PART, PARSE_FINISHED, PARSE_OUTPUT, PARSE_RUN, PARSE_START, ParseFinished, ParseOutput,
-    ParseRan, ParseSource, ParseStop, Parser, ReadSegmentRequest, RunParseRequest, SEGMENT,
-    SEGMENT_READ, StartParseRequest, StartParseResponse,
+    BackupCipher, OUTPUT_PART, OpenBackupRequest, OpenedBackup, PARSE_FINISHED, PARSE_OUTPUT,
+    PARSE_RUN, PARSE_START, ParseFinished, ParseOutput, ParseRan, ParseSource, ParseStop, Parser,
+    ReadSegmentRequest, RunParseRequest, SEGMENT, SEGMENT_READ, StartParseRequest,
+    StartParseResponse,
 };
 pub use session::{
     CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN, CaseKeyRecipient, CheckPasswordRequest,

@@ -20,7 +20,8 @@ export function TextField(props: {
   name: string;
   label: string;
   hint?: string;
-  password?: "current-password" | "new-password";
+  /** `off` para a de outra coisa, que ninguém deve sugerir nem guardar. */
+  password?: "current-password" | "new-password" | "off";
   autoFocus?: boolean;
 }) {
   const id = useId();

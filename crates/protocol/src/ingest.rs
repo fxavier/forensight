@@ -53,7 +53,7 @@ pub const ITEM_READ: &str = "item.read";
 pub const IMPORT_PROVIDER: &str = "import.local";
 
 /// Tamanho máximo do texto de um plano. O broker não guarda mais do que isto.
-pub const MAX_PLAN: usize = 64 * 1024 * 1024;
+pub const MAX_PLAN: usize = 256 * 1024 * 1024;
 
 /// O que se vai importar e porquê. O seu hash é o que o operador confirma: mudar um campo dá outro
 /// plano.

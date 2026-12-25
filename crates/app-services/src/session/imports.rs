@@ -37,9 +37,9 @@ use super::{
 use crate::{
     broker::RequestError,
     command::{
-        Activity, ActivityKind, CommandError, CommandErrorCode, EvidenceView, ImportItemView,
-        ImportItemsInput, ImportPlanView, ImportSource, ImportView, PrepareImportInput,
-        RejectedItem, StartImportInput, VoidView,
+        Activity, ActivityKind, BackupSource, CommandError, CommandErrorCode, EvidenceView,
+        ImportItemView, ImportItemsInput, ImportPlanView, ImportSource, ImportView,
+        PrepareImportInput, RejectedItem, StartImportInput, VoidView,
     },
     keys::ask,
 };
@@ -972,6 +972,11 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
         acquired: u32::try_from(acquired).unwrap_or(u32::MAX),
         failed: u32::try_from(failed).unwrap_or(u32::MAX),
         items: import.items.into_iter().map(item_view).collect(),
+        backups: import
+            .backups
+            .into_iter()
+            .map(|(object_id, path)| BackupSource { object_id, path })
+            .collect(),
         voided: import.voided.map(|mark| VoidView {
             by: mark.voided_by,
             at: mark.voided_at,
@@ -983,6 +988,7 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
 fn item_view(item: ImportItemRecord) -> ImportItemView {
     ImportItemView {
         path: item.path,
+        original: item.original,
         size_bytes: item.size_bytes,
         outcome: item.outcome,
         reason_code: item.reason_code,

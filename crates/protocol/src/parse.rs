@@ -3,7 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::values::{Id, Sha256Hex};
+use crate::{
+    session::Secret,
+    values::{Id, Sha256Hex},
+};
 
 /// Analisa um objeto selado. Responde logo, com a identidade do módulo; a saída chega em eventos
 /// com a mesma correlação. Pára-se com `ingest.cancel`, e `ingest.finished` leva o `jobId`.
@@ -27,6 +30,8 @@ pub const OUTPUT_PART: usize = 512 * 1024;
 #[serde(rename_all = "lowercase")]
 pub enum Parser {
     Sqlite,
+    /// Property lists da Apple.
+    Plist,
 }
 
 impl Parser {
@@ -35,6 +40,7 @@ impl Parser {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Sqlite => "sqlite",
+            Self::Plist => "plist",
         }
     }
 }
@@ -50,6 +56,18 @@ pub struct StartParseRequest {
     pub parser: Parser,
     /// Pela ordem que o parser espera: para `sqlite`, a base e depois o WAL, ou `null`.
     pub sources: Vec<Option<ParseSource>>,
+    /// Só para o `Manifest.db` de um backup de iPhone, que é então a primeira fonte.
+    pub backup: Option<OpenBackupRequest>,
+}
+
+/// Abrir um backup de iPhone antes de ler a lista dos seus ficheiros.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct OpenBackupRequest {
+    /// O `Manifest.plist`, que diz se está cifrado e tem as chaves.
+    pub manifest: ParseSource,
+    /// A que a pessoa deu, se deu alguma. Não se guarda.
+    pub password: Option<Secret>,
 }
 
 /// Um objeto selado, como o caso o registou.
@@ -58,6 +76,18 @@ pub struct StartParseRequest {
 pub struct ParseSource {
     pub object_id: Id,
     pub size_bytes: u64,
+    /// Só para um ficheiro de um backup cifrado: o parser recebe-o já decifrado.
+    pub cipher: Option<BackupCipher>,
+}
+
+/// O que decifra um ficheiro de um backup de iPhone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackupCipher {
+    /// As de [`OpenedBackup`].
+    pub keys: String,
+    /// A chave do ficheiro, como está no backup, em hexadecimal.
+    pub file_key: String,
 }
 
 /// O que vai analisar. Fica com cada resultado (`PROC-001`).
@@ -84,6 +114,17 @@ pub struct ParseFinished {
     pub job_id: Id,
     /// `null` se o módulo chegou ao fim. Se a saída está completa, só ela o diz.
     pub stop: Option<ParseStop>,
+    /// Só se se pediu para abrir um backup, e ele se abriu. Se o `Manifest.plist` não se percebeu, o
+    /// `Manifest.db` lê-se à mesma, como uma base qualquer.
+    pub backup: Option<OpenedBackup>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedBackup {
+    /// As chaves das classes, cifradas para o broker as abrir outra vez neste caso. `None` se o backup
+    /// não está cifrado.
+    pub keys: Option<String>,
 }
 
 /// Porque uma análise parou antes do fim. O que já tinha saído continua a servir.
@@ -105,6 +146,13 @@ pub enum ParseStop {
     Missing,
     /// O disco não o deixou ler.
     Unreadable,
+    /// As chaves do `Manifest.plist` não são as de um backup de iPhone que se saiba ler.
+    NotABackup,
+    /// O backup está cifrado, e não se deu a palavra-passe.
+    PasswordNeeded,
+    PasswordWrong,
+    /// Não há chave para este ficheiro do backup.
+    KeyMissing,
 }
 
 impl ParseStop {
@@ -122,6 +170,10 @@ impl ParseStop {
             Self::Altered => "ALTERED",
             Self::Missing => "MISSING",
             Self::Unreadable => "UNREADABLE",
+            Self::NotABackup => "NOT_A_BACKUP",
+            Self::PasswordNeeded => "PASSWORD_NEEDED",
+            Self::PasswordWrong => "PASSWORD_WRONG",
+            Self::KeyMissing => "KEY_MISSING",
         }
     }
 }
@@ -195,6 +247,10 @@ mod tests {
             ParseStop::Altered,
             ParseStop::Missing,
             ParseStop::Unreadable,
+            ParseStop::NotABackup,
+            ParseStop::PasswordNeeded,
+            ParseStop::PasswordWrong,
+            ParseStop::KeyMissing,
         ] {
             assert_eq!(serde_json::to_value(stop).unwrap(), stop.as_str());
         }

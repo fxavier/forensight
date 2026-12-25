@@ -2,7 +2,7 @@
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
-use super::{CaseDb, CustodyEvent, IncidentRecord};
+use super::{CaseDb, CustodyEvent, IncidentRecord, backups::ORIGINAL};
 use crate::connection::StorageError;
 
 /// Uma importação que o operador acabou de confirmar.
@@ -118,6 +118,8 @@ pub struct ImportRecord {
     pub counts: ImportCounts,
     /// Os primeiros.
     pub items: Vec<ImportItemRecord>,
+    /// Os backups de iPhone que se podem abrir: o objeto e o caminho de cada `Manifest.db`.
+    pub backups: Vec<(String, String)>,
     pub voided: Option<VoidRecord>,
 }
 
@@ -167,6 +169,8 @@ pub struct ImportCounts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportItemRecord {
     pub path: String,
+    /// O domínio e o caminho que tinha no telefone, se é de um backup já aberto.
+    pub original: Option<String>,
     pub size_bytes: u64,
     pub outcome: String,
     pub reason_code: Option<String>,
@@ -354,7 +358,7 @@ impl CaseDb {
         offset: u32,
         limit: u32,
     ) -> Result<Vec<ImportItemRecord>, StorageError> {
-        let mut items = self.connection.prepare(
+        let mut items = self.connection.prepare(&format!(
             // Primeiro a página, só com o que a ordena: o resto só se lê para esses itens.
             "WITH page AS (
                SELECT plan_item.id AS item_id, position,
@@ -372,14 +376,14 @@ impl CaseDb {
                     -- Recusado ao planear, e parou-se antes de o dizer.
                     COALESCE(plan_item.reason_code, json_extract(descriptor_json, '$.rejected')),
                     e.id, e.state, e.hash_value, e.acquired_at,
-                    i.reason_code, detected_by_name, detected_at
+                    i.reason_code, detected_by_name, detected_at, {ORIGINAL}
              FROM page JOIN plan_item ON plan_item.id = item_id
              LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id
              LEFT JOIN integrity_incident AS i ON i.id =
                (SELECT id FROM integrity_incident WHERE object_id = e.id
                 ORDER BY detected_at DESC, id DESC LIMIT 1)
-             ORDER BY rank, page.position",
-        )?;
+             ORDER BY rank, page.position"
+        ))?;
         let items = items.query_map(params![session_id, offset, limit], |row| {
             let evidence = match row.get::<_, Option<String>>(4)? {
                 Some(object_id) => Some(EvidenceRecord {
@@ -403,6 +407,7 @@ impl CaseDb {
                 size_bytes: row.get(1)?,
                 outcome: row.get(2)?,
                 reason_code: row.get(3)?,
+                original: row.get(11)?,
                 evidence,
             })
         })?;
@@ -413,7 +418,7 @@ impl CaseDb {
     ///
     /// # Errors
     /// Se a leitura falhar.
-    // ponytail: até 100 000 de uma vez, o limite de uma importação.
+    // ponytail: até 500 000 de uma vez, o limite de uma importação.
     pub fn full_items(&self, session_id: &str) -> Result<Vec<FullItemRecord>, StorageError> {
         let mut items = self.connection.prepare(
             "SELECT plan_item.id, json_extract(descriptor_json, '$.path'),
@@ -491,6 +496,7 @@ impl CaseDb {
                         total: 0,
                     },
                     items: Vec::new(),
+                    backups: Vec::new(),
                     voided: match row.get(10)? {
                         Some(voided_by) => Some(VoidRecord {
                             voided_by,
@@ -505,6 +511,9 @@ impl CaseDb {
         for record in &mut records {
             record.counts = self.import_counts(&record.session_id)?;
             record.items = self.import_items(&record.session_id, 0, items)?;
+            if record.voided.is_none() {
+                record.backups = self.backup_sources(&record.session_id)?;
+            }
         }
         Ok(records)
     }

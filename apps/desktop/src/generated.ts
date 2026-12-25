@@ -42,7 +42,7 @@ export type AppStatus = { version: string, broker: BrokerState, storage: Storage
  */
 activity: Activity | null, };
 
-export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "NOTHING_TO_VERIFY" | "NOTHING_TO_ANALYSE" | "CUSTODY_REGRESSED" | "CUSTODY_BROKEN" | "CHECKPOINTS_DAMAGED" | "INVALID_LOCATION" | "INVALID_CHECKPOINT" | "CHECKPOINT_OF_ANOTHER_CASE" | "FILE_NOT_SAVED" | "EXPORT_LEFT_BEHIND" | "TOO_MANY_OBJECTS" | "NOTHING_TO_EXPORT" | "EXPORT_CANCELLED" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
+export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "NOTHING_TO_VERIFY" | "NOTHING_TO_ANALYSE" | "NOT_A_BACKUP" | "CUSTODY_REGRESSED" | "CUSTODY_BROKEN" | "CHECKPOINTS_DAMAGED" | "INVALID_LOCATION" | "INVALID_CHECKPOINT" | "CHECKPOINT_OF_ANOTHER_CASE" | "FILE_NOT_SAVED" | "EXPORT_LEFT_BEHIND" | "TOO_MANY_OBJECTS" | "NOTHING_TO_EXPORT" | "EXPORT_CANCELLED" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
 
 export type CommandError = { code: CommandErrorCode, 
 /**
@@ -457,7 +457,11 @@ acquiredAt: string,
  */
 incident: IncidentView | null, };
 
-export type ImportItemView = { path: string, sizeBytes: number, 
+export type ImportItemView = { path: string, 
+/**
+ * O nome que tinha no telefone, se é de um backup de iPhone já aberto.
+ */
+original: string | null, sizeBytes: number, 
 /**
  * Um dos valores de `PLAN_ITEM.outcome` (`docs/04-ERD.md`).
  */
@@ -468,6 +472,12 @@ export type VoidView = { by: string,
  * RFC 3339, em UTC.
  */
 at: string, reason: string, };
+
+export type BackupSource = { 
+/**
+ * O do `Manifest.db`.
+ */
+objectId: string, path: string, };
 
 export type ImportView = { sessionId: string, status: ImportStatus, sourceDescription: string, purpose: string | null, authorizationReference: string | null, 
 /**
@@ -491,6 +501,10 @@ failed: number,
  */
 items: Array<ImportItemView>, 
 /**
+ * Os backups de iPhone que vieram nela. Nenhum, se foi anulada.
+ */
+backups: Array<BackupSource>, 
+/**
  * Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
  * aconteceu.
  */
@@ -512,7 +526,11 @@ export type VerifyEvidenceInput = { caseId: string,
  */
 objectId: string | null, };
 
-export type StartProcessingInput = { caseId: string, objectId: string, };
+export type StartProcessingInput = { caseId: string, objectId: string, 
+/**
+ * A de um backup de iPhone cifrado, para o seu `Manifest.db`. Não se guarda.
+ */
+password: string | null, };
 
 export type JobInput = { caseId: string, jobId: string, };
 
@@ -534,7 +552,11 @@ export type JobStatus = "RUNNING" | "COMPLETED" | "INCOMPLETE" | "INTERRUPTED";
 
 export type WalState = "NONE" | "INCLUDED" | "UNAVAILABLE";
 
-export type JobView = { id: string, objectId: string, path: string, status: JobStatus, 
+export type JobView = { id: string, objectId: string, path: string, 
+/**
+ * O nome que tinha no telefone, se é de um backup de iPhone já aberto.
+ */
+original: string | null, status: JobStatus, 
 /**
  * Porque ficou incompleta.
  */
@@ -581,7 +603,11 @@ export type WarningView = { code: string, count: number, detail: number,
  */
 gap: boolean, };
 
-export type ParsedView = { job: JobView, tables: Array<TableView>, warnings: Array<WarningView>, artifacts: ArtifactCounts, artifactNotes: Array<ArtifactNoteView>, };
+export type ParsedView = { job: JobView, tables: Array<TableView>, warnings: Array<WarningView>, artifacts: ArtifactCounts, artifactNotes: Array<ArtifactNoteView>, 
+/**
+ * Só na análise do `Manifest.db` de um backup de iPhone que se abriu.
+ */
+backup: BackupView | null, };
 
 export type CellKind = "NULL" | "ABSENT" | "INTEGER" | "REAL" | "TEXT" | "BLOB";
 
@@ -671,3 +697,51 @@ cut: boolean, size: number, table: string,
  * Como em `RowView`, e o mesmo para o que se segue.
  */
 origin: string, rowNumber: string | null, page: number, offset: number, truncated: boolean, stillLive: boolean | null, };
+
+export type BackupView = { encrypted: boolean, files: number, 
+/**
+ * Os que já não estavam na lista.
+ */
+lostFiles: number, };
+
+export type BackupFilesInput = { caseId: string, 
+/**
+ * A análise do `Manifest.db`.
+ */
+jobId: string, 
+/**
+ * Uma parte do nome. Vazio para todos.
+ */
+search: string, 
+/**
+ * Os que já não estavam na lista do backup, em vez dos que estão. Nunca vêm juntos.
+ */
+lost: boolean, 
+/**
+ * Quantos já se têm.
+ */
+skip: number, };
+
+export type BackupFilesView = { 
+/**
+ * Quantos há com este nome, e não só nesta página.
+ */
+total: number, files: Array<BackupFileView>, };
+
+export type BackupFileView = { id: number, 
+/**
+ * A aplicação, ou a parte do telefone, a que pertence.
+ */
+domain: string, path: string, 
+/**
+ * `null` se o ficheiro não está selado na mesma importação.
+ */
+objectId: string | null, sizeBytes: number | null, 
+/**
+ * Milissegundos desde 1970, em UTC.
+ */
+modifiedMs: number | null, 
+/**
+ * Como em `RowView`: de onde veio a linha da lista.
+ */
+origin: string, };

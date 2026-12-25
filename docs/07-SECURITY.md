@@ -58,7 +58,7 @@ Case actions also require case membership. Commands for later releases are added
 | `restore_case_member` | ✓ | ✓ | ✓ | ✓ | – |
 | `select_import_source`, `prepare_import`, `start_import`, `cancel_import` | ✓ | – | ✓ | – | – |
 | `void_import`, `restore_voided_import` | – | – | ✓ | – | – |
-| `get_case`, `list_evidence`, `list_import_items`, `get_evidence`, `verify_evidence`, `cancel_verification`, `list_jobs`, `get_job`, `list_job_rows`, `list_artifacts`, `list_custody`, `verify_custody` | ✓ | ✓ | ✓ | ✓ | – |
+| `get_case`, `list_evidence`, `list_import_items`, `get_evidence`, `verify_evidence`, `cancel_verification`, `list_jobs`, `get_job`, `list_job_rows`, `list_artifacts`, `list_backup_files`, `list_custody`, `verify_custody` | ✓ | ✓ | ✓ | ✓ | – |
 | `start_processing`, `cancel_job` | – | ✓ | ✓ | – | – |
 | `create_checkpoint`, `anchor_checkpoint`, `save_checkpoint` | ✓ | ✓ | ✓ | – | – |
 | `preview_export`, `export_package` (`REPORT`) | ✓ | ✓ | ✓ | – | – |
@@ -107,6 +107,8 @@ CaseKey ──HKDF──► K_db ──► case.db
 - Each copy of a case key is wrapped with HPKE in base mode ([RFC 9180](https://www.rfc-editor.org/rfc/rfc9180): X25519, HKDF-SHA256, AES-256-GCM). The case, the version of its key, the recipient and the version of theirs are bound to the copy, so it does not open as another. Base mode does not authenticate who made the copy.
 - Removing a member prevents future unwraps. It does not erase keys that person already obtained; rotate the case key when required.
 - `app.db` is encrypted with a key held by the OS key store. It contains no case content.
+- The password of an iPhone backup goes to the broker once, to open the keys of that backup, and is not stored, logged or put in custody. The product never tries to guess one. The keys stay in `case.db`, encrypted with AES-256-GCM under a key derived from the vault key of the case, so later analyses do not ask again and the app never sees them in clear. Whoever may analyse the case can from then on read the whole backup without the password.
+- The format of Apple does not authenticate what it encrypts: that a file is the one that was imported comes from the vault, which authenticates every segment before it is decrypted a second time. That a name belongs to a file comes only from the list of the backup, and the app says when the two do not match. The broker decrypts in memory, one segment at a time, and writes no decrypted copy. It refuses a backup that asks for more than 20 million rounds of key derivation, twice what an iPhone uses, because the derivation cannot be cancelled.
 - Algorithm and version identifiers are stored with every object. No secrets in logs.
 - Key material is erased from memory when dropped. This does not reach copies made by JSON decoding, the pipe between the processes or the webview.
 

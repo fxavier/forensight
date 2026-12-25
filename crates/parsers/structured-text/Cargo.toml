@@ -3,3 +3,12 @@ name = "parser-structured-text"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+parser-api = { path = "../parser-api" }
+# O formato de saída e os avisos são os mesmos: quem os guarda não distingue os leitores.
+parser-sqlite = { path = "../sqlite" }
+
+[dev-dependencies]
+# Um leitor e escritor independente, que o Tauri já traz, como verdade.
+plist = "1.11.0"

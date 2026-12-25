@@ -29,7 +29,14 @@ const READ: &str = "READ";
 ///
 /// ponytail: corre de uma vez, com os comandos à espera. Se bases maiores do que as dos telefones o
 /// tornarem lento, faz-se por partes à medida que as linhas chegam.
-pub(super) fn derive(file: &mut CaseDb, id: &str, layouts: &[Layout]) -> Result<(), CommandError> {
+///
+/// `notes` é o que já ficou por dizer, e guarda-se com o resto.
+pub(super) fn derive(
+    file: &mut CaseDb,
+    id: &str,
+    layouts: &[Layout],
+    mut notes: Vec<ArtifactNote>,
+) -> Result<(), CommandError> {
     let tables: Vec<_> = layouts
         .iter()
         .map(|layout| Table {
@@ -108,7 +115,6 @@ pub(super) fn derive(file: &mut CaseDb, id: &str, layouts: &[Layout]) -> Result<
         }
     }
 
-    let mut notes: Vec<ArtifactNote> = Vec::new();
     let mut note = |code: &str, subject: &str, count: u64| {
         let same = notes
             .iter_mut()
@@ -148,7 +154,7 @@ pub(super) fn derive(file: &mut CaseDb, id: &str, layouts: &[Layout]) -> Result<
     file.add_artifacts(id, &[], &notes).map_err(change_error)
 }
 
-fn each_batch(
+pub(super) fn each_batch(
     file: &mut CaseDb,
     id: &str,
     table: usize,
@@ -167,7 +173,7 @@ fn each_batch(
     }
 }
 
-fn content(row: &RawRow) -> Result<Vec<Owned>, CommandError> {
+pub(super) fn content(row: &RawRow) -> Result<Vec<Owned>, CommandError> {
     wire::values(&row.content).ok_or_else(|| CommandErrorCode::CaseUnreadable.into())
 }
 

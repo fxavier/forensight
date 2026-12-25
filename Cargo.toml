@@ -46,3 +46,16 @@ opt-level = 3
 # Os testes comparam milhares de linhas e milhares de bases estragadas. Mantém as verificações de overflow.
 [profile.dev.package.parser-sqlite]
 opt-level = 3
+
+[profile.dev.package.parser-structured-text]
+opt-level = 3
+
+# Cada análise de um teste compila o parser outra vez, e decifra tudo o que lê.
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+
+[profile.dev.package.regalloc2]
+opt-level = 3
+
+[profile.dev.package.aes]
+opt-level = 3

@@ -54,6 +54,7 @@ pub enum Command {
     GetJob(JobInput),
     ListJobRows(RowsInput),
     ListArtifacts(ArtifactsInput),
+    ListBackupFiles(BackupFilesInput),
     CreateCheckpoint(CaseInput),
     AnchorCheckpoint(AnchorCheckpointInput),
     /// A pasta vem do diálogo nativo, aberto pelo host, e nunca da interface.
@@ -430,6 +431,7 @@ impl Command {
             | Self::GetJob(_)
             | Self::ListJobRows(_)
             | Self::ListArtifacts(_)
+            | Self::ListBackupFiles(_)
             | Self::VerifyCustody(..)
             | Self::RestoreCaseMember(_) => only(&[
                 Role::Operator,
@@ -474,6 +476,7 @@ pub enum Reply {
     Job(ParsedView),
     JobRows(Vec<RowView>),
     Artifacts(Vec<ArtifactView>),
+    BackupFiles(BackupFilesView),
     SavedCheckpoint(SavedCheckpoint),
     CustodyComparison(CustodyComparison),
     ExportPreview(ExportPreview),
@@ -1060,9 +1063,21 @@ pub struct ImportView {
     pub failed: u32,
     /// Os primeiros itens: antes de todos, os que não foram adquiridos.
     pub items: Vec<ImportItemView>,
+    /// Os backups de iPhone que vieram nela. Nenhum, se foi anulada.
+    pub backups: Vec<BackupSource>,
     /// Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
     /// aconteceu.
     pub voided: Option<VoidView>,
+}
+
+/// Um backup de iPhone que se pode abrir com `StartProcessing`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BackupSource {
+    /// O do `Manifest.db`.
+    pub object_id: String,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1109,6 +1124,8 @@ impl From<IngestStatus> for ImportStatus {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ImportItemView {
     pub path: String,
+    /// O nome que tinha no telefone, se é de um backup de iPhone já aberto.
+    pub original: Option<String>,
     #[cfg_attr(test, ts(type = "number"))]
     pub size_bytes: u64,
     /// Um dos valores de `PLAN_ITEM.outcome` (`docs/04-ERD.md`).
@@ -1149,6 +1166,9 @@ pub struct IncidentView {
 pub struct StartProcessingInput {
     pub case_id: String,
     pub object_id: String,
+    /// A de um backup de iPhone cifrado, para o seu `Manifest.db`. Não se guarda.
+    #[cfg_attr(test, ts(type = "string | null"))]
+    pub password: Option<Secret>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1187,6 +1207,21 @@ pub struct ArtifactsInput {
     pub skip: u32,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BackupFilesInput {
+    pub case_id: String,
+    /// A análise do `Manifest.db`.
+    pub job_id: String,
+    /// Uma parte do nome. Vazio para todos.
+    pub search: String,
+    /// Os que já não estavam na lista do backup, em vez dos que estão. Nunca vêm juntos.
+    pub lost: bool,
+    /// Quantos já se têm.
+    pub skip: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1203,6 +1238,8 @@ pub struct JobView {
     pub id: String,
     pub object_id: String,
     pub path: String,
+    /// O nome que tinha no telefone, se é de um backup de iPhone já aberto.
+    pub original: Option<String>,
     pub status: JobStatus,
     /// Porque ficou incompleta.
     pub stop_reason: Option<String>,
@@ -1252,6 +1289,51 @@ pub struct ParsedView {
     pub warnings: Vec<WarningView>,
     pub artifacts: ArtifactCounts,
     pub artifact_notes: Vec<ArtifactNoteView>,
+    /// Só na análise do `Manifest.db` de um backup de iPhone que se abriu.
+    pub backup: Option<BackupView>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BackupView {
+    pub encrypted: bool,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub files: u64,
+    /// Os que já não estavam na lista.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub lost_files: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BackupFilesView {
+    /// Quantos há com este nome, e não só nesta página.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub total: u64,
+    pub files: Vec<BackupFileView>,
+}
+
+/// Um ficheiro como estava no telefone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BackupFileView {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub id: i64,
+    /// A aplicação, ou a parte do telefone, a que pertence.
+    pub domain: String,
+    pub path: String,
+    /// `null` se o ficheiro não está selado na mesma importação.
+    pub object_id: Option<String>,
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub size_bytes: Option<u64>,
+    /// Milissegundos desde 1970, em UTC.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub modified_ms: Option<i64>,
+    /// Como em `RowView`: de onde veio a linha da lista.
+    pub origin: String,
 }
 
 /// Mensagens e chamadas na base, e as que já não estão lá.
@@ -1491,6 +1573,9 @@ pub enum CommandErrorCode {
     NothingToVerify,
     /// O objeto não é evidência selada deste caso, ou a importação de que veio foi anulada.
     NothingToAnalyse,
+    /// Deu-se uma palavra-passe, mas isto não é o `Manifest.db` de um backup de iPhone, ou falta o
+    /// `Manifest.plist`.
+    NotABackup,
     /// A custódia já não tem o que o broker assinou: não se assina por cima.
     CustodyRegressed,
     /// A cadeia de custódia está partida: não se assina.

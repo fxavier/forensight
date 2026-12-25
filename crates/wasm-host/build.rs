@@ -6,6 +6,11 @@
 use std::{env, error::Error, path::PathBuf, process::Command};
 
 const TARGET: &str = "wasm32-unknown-unknown";
+/// A variável com que cada um chega ao código, e a sua crate.
+const PARSERS: [(&str, &str); 2] = [
+    ("PARSER_SQLITE", "parser-sqlite"),
+    ("PARSER_STRUCTURED_TEXT", "parser-structured-text"),
+];
 
 fn main() -> Result<(), Box<dyn Error>> {
     let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR")?).join("../..");
@@ -23,7 +28,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     cargo
         .current_dir(&root)
         .args(["build", "--release", "--locked", "--target", TARGET])
-        .args(["--package", "parser-sqlite", "--bin", "parser-sqlite"])
+        .args(PARSERS.iter().flat_map(|(_, name)| ["--package", name]))
+        .arg("--bins")
         .arg("--target-dir")
         .arg(&output);
     // O que é só da compilação de fora, como o clippy, não pode mudar o módulo.
@@ -49,7 +55,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             format!("the parsers were not built; is the {TARGET} target installed?").into(),
         );
     }
-    let module = output.join(TARGET).join("release/parser-sqlite.wasm");
-    println!("cargo::rustc-env=PARSER_SQLITE={}", module.display());
+    for (variable, name) in PARSERS {
+        let module = output.join(TARGET).join("release").join(name);
+        println!("cargo::rustc-env={variable}={}.wasm", module.display());
+    }
     Ok(())
 }

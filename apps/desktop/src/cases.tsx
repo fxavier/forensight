@@ -619,7 +619,10 @@ export function CasesPanel({
     setLeft(false);
     setError(null);
     setBusy(true);
-    const failure = await run(command, { caseId, objectId });
+    const failure =
+      command === "start_processing"
+        ? await run(command, { caseId, objectId, password: null })
+        : await run(command, { caseId, objectId });
     if (failure === null) await reopen(caseId);
     else setError(failure);
     setBusy(false);
@@ -796,6 +799,13 @@ export function CasesPanel({
                       }
                     : null
                 }
+                onOpenBackup={async (objectId, password) => {
+                  const caseId = opened.view.id;
+                  const input = { caseId, objectId, password };
+                  const failure = await run("start_processing", input);
+                  if (failure === null) await reopen(caseId);
+                  return failure;
+                }}
                 voiding={
                   session.role === "LAB_MANAGER"
                     ? {
@@ -815,6 +825,14 @@ export function CasesPanel({
                 jobs={opened.jobs}
                 activity={activity}
                 canAnalyse={ANALYSTS.includes(session.role)}
+                onAnalyse={
+                  ANALYSTS.includes(session.role) &&
+                  opened.view.status === "OPEN"
+                    ? (objectId) => {
+                        void begin("start_processing", opened.view.id, objectId);
+                      }
+                    : null
+                }
                 run={run}
                 onCancelled={() => update(opened.view.id)}
               />

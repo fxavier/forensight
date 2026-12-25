@@ -108,13 +108,15 @@ const errors: Record<
   SOURCE_NOT_USABLE:
     "Não há aqui nada que se possa importar. Escolha um ficheiro normal, ou uma pasta que tenha algum, que não seja um atalho, e confirme que os consegue abrir.",
   TOO_MANY_FILES:
-    "Esta pasta tem mais ficheiros do que cabem numa importação: o máximo é 100 000. Importe as subpastas, uma de cada vez.",
+    "Esta pasta tem mais ficheiros do que cabem numa importação: o máximo é 500 000. Importe as subpastas, uma de cada vez.",
   INVALID_IMPORT_DETAILS:
     "Escreva a descrição da origem, com 500 caracteres no máximo. A finalidade e a referência podem ficar vazias, e têm no máximo 10 000 caracteres.",
   PLAN_CHANGED:
     "Este plano já não serve, e nada foi importado. Cancele, escolha outra vez o que quer importar e reveja o plano novo.",
   IMPORT_RUNNING:
     "Já há uma importação, uma verificação, uma análise ou uma exportação a correr. Espere que acabe e tente de novo.",
+  NOT_A_BACKUP:
+    "A palavra-passe só serve para abrir um backup de iPhone, e faltam aqui o «Manifest.db» ou o «Manifest.plist». Importe a pasta inteira do backup.",
   NOTHING_TO_ANALYSE:
     "Não há aqui o que analisar: pode não estar selado neste caso, ou a importação foi anulada entretanto. Volte a abrir o caso e tente de novo.",
   NOTHING_TO_VERIFY:
@@ -297,6 +299,15 @@ const stops = new Map([
   ["NOT_STORED", "não se conseguiu guardar tudo. O disco pode estar cheio"],
   ["NO_END", "o leitor não confirmou que chegou ao fim"],
   ["INTERRUPTED", "a aplicação ou o serviço de evidência pararam a meio"],
+  ["PASSWORD_NEEDED", "este backup está cifrado, e falta a palavra-passe. Abra-o outra vez com ela"],
+  ["PASSWORD_WRONG", "a palavra-passe não é a deste backup. É a que se definiu ao cifrá-lo, e pode não ser o código do telefone"],
+  ["NOT_A_BACKUP", "as chaves do «Manifest.plist» não são as de um backup de iPhone que se saiba ler"],
+  ["KEY_MISSING", "o backup não tem a chave deste ficheiro, ou ela está estragada"],
+]);
+
+const readers = new Map([
+  ["sqlite", "SQLite"],
+  ["plist", "property lists"],
 ]);
 
 /** O que aconteceu a uma mensagem ou a uma chamada, se não foi o normal. */
@@ -350,6 +361,7 @@ const problems = new Map([
   ["SCHEMA_TOO_LARGE", "A base tem tabelas ou colunas a mais: algumas vêm sem o nome das colunas, ou não se leram"],
   ["WARNINGS_SUPPRESSED", "Há mais avisos iguais que não se mostram"],
   ["WAL_BROKEN", "O ficheiro «-wal» está cortado ou estragado a partir de certo ponto. Podem faltar as alterações mais recentes"],
+  ["PLIST_BROKEN", "Não é uma property list da Apple, ou está estragada a partir de certo sítio. O que se mostra é o que se leu antes disso"],
   ["EXTRA_VALUES", "Uma linha tem mais valores do que a tabela tem colunas, e os que sobram não se mostram"],
 ]);
 
@@ -671,6 +683,13 @@ export const messages = {
     },
   },
   evidence: {
+    backup: "Backup de iPhone",
+    backupHint: (path: string) =>
+      `Esta importação tem um backup de iPhone, em ${path.replace(/[/\\]Manifest\.db$/, "")}. Abra-o para ver os ficheiros com o nome que tinham no telefone.`,
+    backupPassword: "Palavra-passe do backup, se estiver cifrado",
+    backupPasswordHint:
+      "A que se definiu ao cifrar o backup no computador. Não fica guardada. Um backup recente pode demorar alguns segundos a abrir.",
+    openBackup: "Abrir o backup",
     heading: "Evidência",
     empty: "Ainda não foi importado nada.",
     file: "Ficheiro",
@@ -707,6 +726,8 @@ export const messages = {
     notGiven: "Não indicada",
     review: "Rever o plano",
     plan: "Plano da importação",
+    planLarge:
+      "São muitos ficheiros. A importação pode demorar horas, e é provável que o caso fique grande demais para se exportar num só pacote de evidência ou relatório. Se puder, importe só as pastas de que precisa.",
     planHint:
       "Confirme que é isto que quer importar e que os dados estão certos: depois não se podem corrigir. Os ficheiros originais só são lidos, nunca alterados. Fica registado que foi você quem confirmou, e não que outra pessoa aprovou.",
     planHash: "Código do plano",
@@ -834,7 +855,7 @@ export const messages = {
     heading: "Análises",
     empty: "Ainda não foi analisado nada.",
     emptyHint:
-      "Ainda não foi analisado nada. Escolha «Analisar» num ficheiro da lista de evidência. Por agora, só se leem bases de dados SQLite, onde as aplicações dos telefones guardam as mensagens e as chamadas.",
+      "Ainda não foi analisado nada. Escolha «Analisar» num ficheiro da lista de evidência. Leem-se bases de dados SQLite, onde as aplicações dos telefones guardam as mensagens e as chamadas, e property lists da Apple («.plist»). Se importou a pasta de um backup de iPhone, abra-o primeiro.",
     analyse: "Analisar",
     cancel: "Cancelar a análise",
     cancelHint:
@@ -842,7 +863,7 @@ export const messages = {
     open: "Ver resultados",
     close: "Fechar resultados",
     title: (job: JobView) =>
-      `${job.path}, ${dateTime.format(new Date(job.startedAt))}`,
+      `${job.original ?? job.path}, ${dateTime.format(new Date(job.startedAt))}`,
     statusOf: (job: JobView) => {
       const by = `Começada por ${job.startedBy}.`;
       switch (job.status) {
@@ -859,11 +880,11 @@ export const messages = {
       }
     },
     walUnavailable:
-      "Este ficheiro tinha um companheiro «-wal», com as alterações mais recentes, que não ficou selado. Podem faltar as últimas mensagens.",
+      "Este ficheiro tinha, ou pode ter tido, um companheiro «-wal», com as alterações mais recentes, que não se leu. Podem faltar as últimas mensagens. Se veio de um backup de iPhone, abra primeiro o backup e volte a analisar.",
     journal:
       "Este ficheiro tinha um companheiro «-journal», que ainda não se lê. Se o telefone parou a meio de uma alteração, podem aparecer aqui linhas que ela não chegou a gravar, e outras que ainda existem podem aparecer só como recuperadas.",
     readBy: (job: JobView) =>
-      `${job.wal === "INCLUDED" ? "Lido com o seu ficheiro «-wal», que tem as alterações mais recentes, pelo" : "Lido pelo"} leitor de ${job.parser === "sqlite" ? "SQLite" : job.parser} ${job.parserVersion}, SHA-256:`,
+      `${job.wal === "INCLUDED" ? "Lido com o seu ficheiro «-wal», que tem as alterações mais recentes, pelo" : "Lido pelo"} leitor de ${readers.get(job.parser) ?? job.parser} ${job.parserVersion}, SHA-256:`,
     warnings: "Atenção: não se conseguiu ler tudo.",
     notes: "Observações sobre a leitura",
     warning: ({ code, count }: WarningView) =>
@@ -897,12 +918,49 @@ export const messages = {
           return "Esta análise não procurou mensagens e chamadas em todas as linhas. Podem faltar algumas, ou todas: analise o ficheiro outra vez.";
         case "ROWS_WITHOUT_TABLE":
           return `Há ${number.format(count)} linhas recuperadas que não se sabe de que tabela são, e algumas podem ser mensagens ou chamadas. Estão mais abaixo, em «Não se sabe de que tabela».`;
+        case "BACKUP_LIST_UNKNOWN":
+          return "A lista de ficheiros deste backup é de uma versão que ainda não se conhece. O que ela tem está nas tabelas, mais abaixo.";
+        case "BACKUP_LIST_PARTIAL":
+          return "A lista de ficheiros deste backup não se leu toda. Podem faltar ficheiros: volte a abri-lo.";
+        case "BACKUP_NOT_OPENED":
+          return "O «Manifest.plist» deste backup não se percebe, e o «Manifest.db» foi lido como uma base qualquer. Os ficheiros não aparecem com o nome que tinham no telefone. Se o backup está cifrado, não se consegue ler.";
+        case "BACKUP_NAMES_MISMATCH":
+          return `${files(count)} da lista não têm no disco o nome que um iPhone lhes daria. A lista pode ter sido alterada: confirme o conteúdo antes de confiar no nome.`;
+        case "BACKUP_FILES_MISSING":
+          return `${files(count, "da lista não está selado", "da lista não estão selados")} nesta importação. Ou não vieram na pasta, ou não se conseguiram importar.`;
+        case "BACKUP_DETAILS_UNREADABLE":
+          return `Não se conseguiu ler o tamanho, a data ou a chave de ${files(count)}. Se o backup está cifrado, não se abrem.`;
         case "COPIES_HIDDEN":
           return `${number.format(count)} linhas recuperadas são cópias iguais do que já se mostra, e não se repetem aqui. Continuam nas tabelas, mais abaixo.`;
         default:
           return `${code} ${subject}`;
       }
     },
+    backupFiles: "Ficheiros do backup",
+    backupSummary: (encrypted: boolean, count: number) =>
+      `Backup ${encrypted ? "cifrado, aberto com a palavra-passe que foi dada" : "sem cifra"}, com ${files(count)}.`,
+    findFiles: "Procurar ficheiros",
+    find: "Procurar",
+    fileName: "Parte do nome, da pasta ou da aplicação",
+    fileNameHint: "Deixe vazio para ver todos. Não distingue maiúsculas nem acentos.",
+    /** Onde o iPhone guarda o que mais se procura. */
+    shortcuts: [
+      ["Mensagens", "Library/SMS/sms.db"],
+      ["Chamadas", "CallHistory.storedata"],
+      ["WhatsApp", "ChatStorage.sqlite"],
+      ["Fotografias e vídeos", "Media/DCIM/"],
+    ] as const,
+    backupShown: (search: string, lost: boolean, total: number) =>
+      `${files(total, lost ? "que já não estava na lista" : "", lost ? "que já não estavam na lista" : "")}${search === "" ? "" : ` com «${search}» no nome`}.`,
+    lostFiles: (count: number) => `Já não estavam na lista (${number.format(count)})`,
+    lostFilesHint:
+      "Foram encontrados em espaço que a lista já não usa. Dizem que estes ficheiros existiram num backup anterior, mas o conteúdo normalmente já não está cá. Podem ter erros.",
+    domain: "Aplicação ou parte do telefone",
+    modified: "Alterado em",
+    size: "Tamanho",
+    bytes,
+    fileMissing: "Não está nesta importação",
+    fileEmpty: "Ficheiro vazio",
     /** Normal numa base em uso, e não um alarme. */
     isInformation: ({ code }: ArtifactNoteView) =>
       code === "COPIES_HIDDEN" || code === "ROWS_WITHOUT_TABLE",
@@ -992,7 +1050,9 @@ export const messages = {
       return `${found}: ${now}.${cut}`;
     },
     place: (row: Pick<RowView, "page" | "offset">) =>
-      `Página ${number.format(row.page)}, byte ${number.format(row.offset)}`,
+      row.page === 0
+        ? ""
+        : `Página ${number.format(row.page)}, byte ${number.format(row.offset)}`,
     cell: (value: CellView) => {
       switch (value.kind) {
         case "NULL":

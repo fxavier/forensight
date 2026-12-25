@@ -2,7 +2,11 @@
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
-use super::{CaseDb, CustodyEvent, imports::one};
+use super::{
+    CaseDb, CustodyEvent,
+    backups::{ORIGINAL, ObjectCipher},
+    imports::one,
+};
 use crate::connection::StorageError;
 
 /// Um objeto que se pode analisar, e o WAL que veio com ele.
@@ -13,6 +17,12 @@ pub struct AnalysisSource {
     pub wal: WalRecord,
     /// Veio também um `-journal` com conteúdo.
     pub journal: bool,
+    /// O domínio e o caminho que tinha no telefone, se é de um backup já aberto.
+    pub original: Option<String>,
+    /// Esse nome veio de uma linha recuperada da lista do backup, e pode ter erros.
+    pub original_recovered: bool,
+    /// O `Manifest.plist` que está ao lado, se isto é o `Manifest.db` de um backup de iPhone.
+    pub manifest: Option<SourceObject>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -20,6 +30,8 @@ pub struct SourceObject {
     pub object_id: String,
     pub sha256: String,
     pub size_bytes: u64,
+    /// Só num ficheiro de um backup cifrado.
+    pub cipher: Option<ObjectCipher>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,7 +39,7 @@ pub enum WalRecord {
     /// Não veio nenhum, ou veio vazio.
     None,
     Sealed(SourceObject),
-    /// Estava na mesma importação, mas não ficou selado.
+    /// Estava na mesma importação, mas não ficou selado; ou pode lá estar, e não se sabe qual é.
     Unavailable,
 }
 
@@ -117,6 +129,8 @@ pub struct AnalysisRecord {
     pub id: String,
     pub object_id: String,
     pub path: String,
+    /// Como em [`AnalysisSource`].
+    pub original: Option<String>,
     /// `RUNNING`, `COMPLETED` ou `INCOMPLETE`.
     pub status: String,
     pub stop_reason: Option<String>,
@@ -206,6 +220,7 @@ impl CaseDb {
                             object_id: object_id.to_owned(),
                             sha256: row.get(0)?,
                             size_bytes: row.get(1)?,
+                            cipher: None,
                         },
                         row.get::<_, String>(2)?,
                         row.get::<_, Option<String>>(3)?,
@@ -214,9 +229,28 @@ impl CaseDb {
                 },
             )
             .optional()?;
-        let Some((object, path, group, plan)) = found else {
+        let Some((mut object, path, group, plan)) = found else {
             return Ok(None);
         };
+        // Num backup, os companheiros só se conhecem pelo nome que tinham no telefone.
+        if let Some(entry) = self.backup_entry(object_id)? {
+            object.cipher.clone_from(&entry.cipher);
+            let not_found = if entry.whole && !entry.lost {
+                WalRecord::None
+            } else {
+                WalRecord::Unavailable
+            };
+            let journal = self.beside_in_backup(&entry, "-journal")?;
+            return Ok(Some(AnalysisSource {
+                path,
+                object,
+                wal: self.beside_in_backup(&entry, "-wal")?.unwrap_or(not_found),
+                journal: journal.is_some_and(|found| found != WalRecord::None),
+                original_recovered: entry.lost,
+                original: Some(entry.name()),
+                manifest: None,
+            }));
+        }
         let (mut wal, mut journal) = (WalRecord::None, false);
         if let Some(group) = group {
             let beside = |suffix: &str| {
@@ -239,6 +273,7 @@ impl CaseDb {
                             object_id: row.get(0)?,
                             sha256: row.get(1)?,
                             size_bytes: row.get(2)?,
+                            cipher: None,
                         }))
                     })
                     .optional()
@@ -247,12 +282,42 @@ impl CaseDb {
             wal = beside("-wal")?;
             journal = beside("-journal")? != WalRecord::None;
         }
+        if self.is_in_backup(object_id, &path)? {
+            wal = WalRecord::Unavailable;
+        }
+        let manifest = self.manifest(object_id, &path)?;
         Ok(Some(AnalysisSource {
             path,
             object,
             wal,
             journal,
+            original: None,
+            original_recovered: false,
+            manifest,
         }))
+    }
+
+    /// O `Manifest.plist` da mesma pasta e da mesma importação, se `path` é o de um `Manifest.db`.
+    fn manifest(&self, object_id: &str, path: &str) -> Result<Option<SourceObject>, StorageError> {
+        let folder = path.strip_suffix("Manifest.db");
+        let Some(folder) = folder.filter(|folder| folder.ends_with(['/', '\\'])) else {
+            return Ok(None);
+        };
+        let found = self.connection.query_row(
+            "SELECT id, hash_value, size_bytes FROM evidence_object
+             WHERE session_id = (SELECT session_id FROM evidence_object WHERE id = ?1)
+               AND source_path = ?2 AND state = 'SEALED'",
+            [object_id, &format!("{folder}Manifest.plist")],
+            |row| {
+                Ok(SourceObject {
+                    object_id: row.get(0)?,
+                    sha256: row.get(1)?,
+                    size_bytes: row.get(2)?,
+                    cipher: None,
+                })
+            },
+        );
+        Ok(found.optional()?)
     }
 
     /// Regista o princípio ou o fim de uma análise.
@@ -314,7 +379,7 @@ impl CaseDb {
         let mut found = self.connection.prepare(&format!(
             "SELECT j.id, e.id, e.source_path, j.status, stop_reason, parser_name, parser_version,
                     parser_module_hash, wal, journal, started_by_name, j.started_at,
-                    j.finished_at
+                    j.finished_at, {ORIGINAL}
              {VISIBLE} WHERE ?1 IS NULL OR j.id = ?1 ORDER BY j.number DESC"
         ))?;
         let found = found.query_map([only], |row| {
@@ -332,6 +397,7 @@ impl CaseDb {
                 started_by: row.get(10)?,
                 started_at: row.get(11)?,
                 finished_at: row.get(12)?,
+                original: row.get(13)?,
             })
         })?;
         Ok(found.collect::<Result<_, _>>()?)
