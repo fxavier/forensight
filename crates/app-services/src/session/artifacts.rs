@@ -1,0 +1,285 @@
+//! Mensagens e chamadas, tiradas das linhas que uma análise acabou de guardar.
+
+use std::{
+    collections::{HashSet, hash_map::RandomState},
+    hash::BuildHasher as _,
+};
+
+use domain_processing::records::{self, Kind, Lookup, Table, Text, Value};
+use parser_sqlite::wire::{self, Layout, Owned};
+use storage_sqlite::{ArtifactNote, ArtifactRecord, CaseDb, NewArtifact, RawRow};
+
+use super::{Core, Work, analyses, cases::change_error, imports::count};
+use crate::command::{
+    ArtifactCounts, ArtifactKind, ArtifactNoteView, ArtifactView, ArtifactsInput, CommandError,
+    CommandErrorCode,
+};
+
+/// Linhas de cada vez, a ler e a escrever.
+const BATCH: u32 = 5_000;
+/// Mensagens de cada vez no ecrã.
+const PAGE: u32 = 50;
+/// Caracteres de uma mensagem no ecrã. O que não cabe é dito.
+const TEXT_SHOWN: usize = 5_000;
+
+/// A nota de que se procuraram mensagens e chamadas em todas as linhas.
+const READ: &str = "READ";
+
+/// Tira as mensagens e as chamadas das linhas guardadas, antes de se registar o fim da análise.
+///
+/// ponytail: corre de uma vez, com os comandos à espera. Se bases maiores do que as dos telefones o
+/// tornarem lento, faz-se por partes à medida que as linhas chegam.
+pub(super) fn derive(file: &mut CaseDb, id: &str, layouts: &[Layout]) -> Result<(), CommandError> {
+    let tables: Vec<_> = layouts
+        .iter()
+        .map(|layout| Table {
+            name: &layout.name,
+            columns: layout.columns.as_deref(),
+        })
+        .collect();
+    let plan = records::plan(&tables);
+    let name = |table: usize| layouts.get(table).map_or("", |layout| &*layout.name);
+
+    let mut lookup = Lookup::default();
+    for lost in [false, true] {
+        for helper in &plan.helpers {
+            each_batch(file, id, helper.table, lost, |_, rows| {
+                for row in rows {
+                    let values = content(&row)?;
+                    lookup.add(helper, row.row_number, &borrowed(&values), lost);
+                }
+                Ok(())
+            })?;
+        }
+    }
+
+    // A mesma mensagem volta muitas vezes do espaço livre: mostra-se uma vez, e conta-se o resto. A
+    // chave é ao acaso, para ninguém fabricar uma mensagem que esconda outra.
+    let hasher = RandomState::new();
+    let mut seen = HashSet::new();
+    let mut copies = 0;
+    for lost in [false, true] {
+        for source in &plan.sources {
+            each_batch(file, id, source.table, lost, |file, rows| {
+                let mut found = Vec::new();
+                for row in rows {
+                    let values = content(&row)?;
+                    let values = borrowed(&values);
+                    let Some(record) =
+                        records::read(source, row.row_number, &values, row.truncated, &lookup)
+                    else {
+                        continue;
+                    };
+                    let text_unreadable = record.text == Text::Unreadable;
+                    // Se falta alguma coisa, duas que parecem iguais podem ser mesmo duas.
+                    if record.time_ms.is_some()
+                        && record.number.is_some()
+                        && !text_unreadable
+                        && !row.truncated
+                    {
+                        let new = seen.insert(hasher.hash_one((source.kind.as_str(), &record)));
+                        if lost && !new {
+                            copies += 1;
+                            continue;
+                        }
+                    }
+                    found.push(NewArtifact {
+                        row_id: row.id,
+                        kind: source.kind.as_str(),
+                        lost,
+                        direction: record.direction.map(records::Direction::as_str),
+                        state: record.state,
+                        recently_deleted: record.recently_deleted,
+                        number: record.number,
+                        number_recovered: record.number_recovered,
+                        service: record.service,
+                        time_raw: record.time_raw,
+                        time_ms: record.time_ms,
+                        duration: record.duration,
+                        text: match record.text {
+                            Text::Known(text) => Some(text),
+                            Text::None | Text::Unreadable => None,
+                        },
+                        text_unreadable,
+                    });
+                }
+                file.add_artifacts(id, &found, &[]).map_err(change_error)
+            })?;
+        }
+    }
+
+    let mut notes: Vec<ArtifactNote> = Vec::new();
+    let mut note = |code: &str, subject: &str, count: u64| {
+        let same = notes
+            .iter_mut()
+            .find(|note| note.code == code && note.subject == subject);
+        match same {
+            Some(note) => note.count += count,
+            None => notes.push(ArtifactNote {
+                code: code.to_owned(),
+                subject: subject.to_owned(),
+                count,
+            }),
+        }
+    };
+    for table in &plan.unknown {
+        note("UNKNOWN_LAYOUT", name(*table), 1);
+    }
+    for table in &plan.mms {
+        let rows = file.count_rows(id, Some(*table)).map_err(change_error)?;
+        if rows > 0 {
+            note("MMS_NOT_SHOWN", "", rows);
+        }
+    }
+    if copies > 0 {
+        note("COPIES_HIDDEN", "", copies);
+    }
+    if !plan.sources.is_empty() || !plan.unknown.is_empty() {
+        let rows = file.count_rows(id, None).map_err(change_error)?;
+        if rows > 0 {
+            note("ROWS_WITHOUT_TABLE", "", rows);
+        }
+    }
+    if lookup.is_full() || plan.helper_missing {
+        note("NUMBERS_MISSING", "", 1);
+    }
+    // A última coisa: sem isto, não se sabe se se procurou em tudo.
+    note(READ, "", 1);
+    file.add_artifacts(id, &[], &notes).map_err(change_error)
+}
+
+fn each_batch(
+    file: &mut CaseDb,
+    id: &str,
+    table: usize,
+    lost: bool,
+    mut work: impl FnMut(&mut CaseDb, Vec<RawRow>) -> Result<(), CommandError>,
+) -> Result<(), CommandError> {
+    let mut after = 0;
+    loop {
+        let rows = file.raw_rows(id, table, lost, after, BATCH);
+        let rows = rows.map_err(change_error)?;
+        let Some(last) = rows.last() else {
+            return Ok(());
+        };
+        after = last.id;
+        work(file, rows)?;
+    }
+}
+
+fn content(row: &RawRow) -> Result<Vec<Owned>, CommandError> {
+    wire::values(&row.content).ok_or_else(|| CommandErrorCode::CaseUnreadable.into())
+}
+
+fn borrowed(values: &[Owned]) -> Vec<Value<'_>> {
+    let value = |value| match value {
+        &Owned::Null => Value::Null,
+        &Owned::Absent => Value::Absent,
+        &Owned::Int(number) => Value::Int(number),
+        &Owned::Real(bits) => Value::Real(f64::from_bits(bits)),
+        Owned::Text(text) => Value::Text(text),
+        Owned::Blob(bytes) => Value::Blob(bytes),
+    };
+    values.iter().map(value).collect()
+}
+
+/// Se se procurou em todas as linhas.
+pub(super) fn was_read(notes: &[ArtifactNote]) -> bool {
+    notes.iter().any(|note| note.code == READ)
+}
+
+/// Quantas há de cada, e o que ficou por dizer.
+pub(super) fn summary(
+    file: &CaseDb,
+    id: &str,
+) -> Result<(ArtifactCounts, Vec<ArtifactNoteView>), CommandError> {
+    let counts = file.artifact_counts(id).map_err(change_error)?;
+    let of = |kind: Kind, lost| {
+        let mut counts = counts.iter();
+        let found = counts.find(|found| found.kind == kind.as_str() && found.lost == lost);
+        found.map_or(0, |found| found.count)
+    };
+    let mut notes = file.artifact_notes(id).map_err(change_error)?;
+    // Uma análise interrompida, ou feita antes de se saber procurar.
+    if !was_read(&notes) {
+        notes.push(ArtifactNote {
+            code: "NOT_READ".to_owned(),
+            subject: String::new(),
+            count: 1,
+        });
+    }
+    let notes = notes
+        .into_iter()
+        .filter(|note| note.code != READ)
+        .map(|note| ArtifactNoteView {
+            code: note.code,
+            subject: note.subject,
+            count: note.count,
+        });
+    Ok((
+        ArtifactCounts {
+            messages: of(Kind::Message, false),
+            lost_messages: of(Kind::Message, true),
+            calls: of(Kind::Call, false),
+            lost_calls: of(Kind::Call, true),
+        },
+        notes.collect(),
+    ))
+}
+
+impl Core {
+    /// Uma página de mensagens ou de chamadas: as que estão na base, ou as outras.
+    pub(super) fn job_artifacts(
+        &self,
+        work: &mut Work,
+        input: &ArtifactsInput,
+    ) -> Result<Vec<ArtifactView>, CommandError> {
+        let db = self.db(&mut work.db)?;
+        let case = self.open_case(db, &input.case_id)?;
+        let kind = match input.kind {
+            ArtifactKind::Message => Kind::Message,
+            ArtifactKind::Call => Kind::Call,
+        };
+        let found = case
+            .file
+            .artifacts(&input.job_id, kind.as_str(), input.lost, input.skip, PAGE);
+        let found = found.map_err(change_error)?;
+        let read_all = analyses::read_all(&case.file, &input.job_id)?;
+        let views = found.into_iter().map(|record| view(record, read_all));
+        Ok(views.collect())
+    }
+}
+
+fn view(record: ArtifactRecord, read_all: bool) -> ArtifactView {
+    let size = record.text.as_ref().map_or(0, |text| count(text.len()));
+    let shown = record
+        .text
+        .map(|text| match text.char_indices().nth(TEXT_SHOWN) {
+            Some((end, _)) => (text.get(..end).unwrap_or_default().to_owned(), true),
+            None => (text, false),
+        });
+    let cut = shown.as_ref().is_some_and(|(_, cut)| *cut);
+    ArtifactView {
+        id: record.id,
+        direction: record.direction,
+        state: record.state,
+        recently_deleted: record.recently_deleted,
+        number: record.number,
+        number_recovered: record.number_recovered,
+        service: record.service,
+        time_raw: record.time_raw,
+        time_ms: record.time_ms,
+        duration: record.duration,
+        text: shown.map(|(text, _)| text),
+        text_unreadable: record.text_unreadable,
+        cut,
+        size,
+        table: record.table,
+        origin: record.origin,
+        row_number: record.row_number.map(|number| number.to_string()),
+        page: record.page,
+        offset: record.offset,
+        truncated: record.truncated,
+        still_live: record.still_live.filter(|live| *live || read_all),
+    }
+}

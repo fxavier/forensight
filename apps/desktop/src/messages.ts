@@ -1,4 +1,8 @@
 import type {
+  ArtifactCounts,
+  ArtifactKind,
+  ArtifactNoteView,
+  ArtifactView,
   ExportImport,
   ExportKind,
   ActivityKind,
@@ -170,6 +174,12 @@ const dateTime = new Intl.DateTimeFormat("pt-PT", {
   timeStyle: "short",
 });
 
+/** A hora de uma mensagem conta ao segundo. */
+const exactTime = new Intl.DateTimeFormat("pt-PT", {
+  dateStyle: "short",
+  timeStyle: "medium",
+});
+
 /** Um texto que não seja uma data mostra-se como está. */
 const when = (at: string) =>
   Number.isNaN(Date.parse(at)) ? at : dateTime.format(new Date(at));
@@ -287,6 +297,22 @@ const stops = new Map([
   ["NOT_STORED", "não se conseguiu guardar tudo. O disco pode estar cheio"],
   ["NO_END", "o leitor não confirmou que chegou ao fim"],
   ["INTERRUPTED", "a aplicação ou o serviço de evidência pararam a meio"],
+]);
+
+/** O que aconteceu a uma mensagem ou a uma chamada, se não foi o normal. */
+const artifactStates = new Map([
+  ["DRAFT", "rascunho, não enviada"],
+  ["WAITING", "à espera de ser enviada"],
+  ["NOT_SENT", "o envio falhou"],
+  ["NOT_MARKED_SENT", "o telefone não a marca como enviada"],
+  ["GROUP_EVENT", "alteração do grupo, e não uma mensagem"],
+  ["OTHER_EVENT", "acontecimento da conversa, e não uma mensagem"],
+  ["MISSED", "não atendida"],
+  ["NOT_ANSWERED", "não atendida"],
+  ["VOICEMAIL", "correio de voz"],
+  ["REJECTED", "rejeitada"],
+  ["BLOCKED", "bloqueada"],
+  ["ANSWERED_ELSEWHERE", "atendida noutro aparelho"],
 ]);
 
 /** Avisos normais numa base de telefone: dizem onde não se procurou, e não que algo está mal. */
@@ -842,6 +868,85 @@ export const messages = {
     notes: "Observações sobre a leitura",
     warning: ({ code, count }: WarningView) =>
       `${notes.get(code) ?? problems.get(code) ?? code}${count > 1 ? ` (${number.format(count)} vezes)` : ""}.`,
+    artifacts: "Mensagens e chamadas",
+    noArtifacts: (completed: boolean) =>
+      `${completed ? "Não" : "Até onde a análise chegou, não"} se encontraram aqui mensagens nem chamadas. Por agora, reconhecem-se as SMS e as chamadas de Android, e as mensagens e as chamadas do iPhone. As linhas desta base estão nas tabelas, mais abaixo.`,
+    kinds: { MESSAGE: "Mensagens", CALL: "Chamadas" } satisfies Record<ArtifactKind, string>,
+    artifactCount: (counts: ArtifactCounts, kind: ArtifactKind, lost: boolean) =>
+      kind === "MESSAGE"
+        ? lost
+          ? counts.lostMessages
+          : counts.messages
+        : lost
+          ? counts.lostCalls
+          : counts.calls,
+    artifactsOf: (kind: ArtifactKind, lost: boolean): string =>
+      `${messages.analysis.kinds[kind]}: ${lost ? "apagadas ou antigas" : "na base"}`,
+    inBase: "Na base",
+    lostArtifactsHint:
+      "Foram encontradas em espaço que a base já não usa, ou substituídas por alterações mais recentes. Podem ter erros: confirme cada uma antes de tirar conclusões.",
+    artifactNote: ({ code, subject, count }: ArtifactNoteView) => {
+      switch (code) {
+        case "UNKNOWN_LAYOUT":
+          return `A tabela «${subject}» é de uma versão que ainda não se conhece. O que ela tem não se mostra aqui como mensagens ou chamadas, mas as linhas estão nas tabelas, mais abaixo.`;
+        case "MMS_NOT_SHOWN":
+          return `Há ${number.format(count)} linhas de mensagens MMS, que ainda não se mostram aqui. Estão na tabela «pdu», mais abaixo.`;
+        case "NUMBERS_MISSING":
+          return "Não se conseguiram ler todos os contactos ou conversas, e algumas mensagens podem aparecer sem número.";
+        case "NOT_READ":
+          return "Esta análise não procurou mensagens e chamadas em todas as linhas. Podem faltar algumas, ou todas: analise o ficheiro outra vez.";
+        case "ROWS_WITHOUT_TABLE":
+          return `Há ${number.format(count)} linhas recuperadas que não se sabe de que tabela são, e algumas podem ser mensagens ou chamadas. Estão mais abaixo, em «Não se sabe de que tabela».`;
+        case "COPIES_HIDDEN":
+          return `${number.format(count)} linhas recuperadas são cópias iguais do que já se mostra, e não se repetem aqui. Continuam nas tabelas, mais abaixo.`;
+        default:
+          return `${code} ${subject}`;
+      }
+    },
+    /** Normal numa base em uso, e não um alarme. */
+    isInformation: ({ code }: ArtifactNoteView) =>
+      code === "COPIES_HIDDEN" || code === "ROWS_WITHOUT_TABLE",
+    recentlyDeleted: "Apagada no telefone, que ainda a guarda por uns dias.",
+    time: "Data e hora neste computador",
+    /** Se falta uma parte da linha, a data podia estar lá. */
+    noTime: (truncated: boolean) => (truncated ? "não se sabe" : "sem data"),
+    badTime: (raw: string) => `data impossível: ${raw}`,
+    timeOf: (ms: number) => exactTime.format(new Date(ms)),
+    utc: (ms: number) => `${new Date(ms).toISOString().replace("T", " ").replace("Z", "")} UTC`,
+    direction: "Sentido",
+    directionOf: ({ direction, state }: ArtifactView, kind: ArtifactKind) => {
+      const call = kind === "CALL";
+      const known =
+        direction === "INCOMING"
+          ? "Recebida"
+          : direction === "OUTGOING"
+            ? call
+              ? "Feita"
+              : state === null
+                ? "Enviada"
+                : "De saída"
+            : "Não se sabe";
+      return state === null ? known : `${known}: ${artifactStates.get(state) ?? state}`;
+    },
+    number: "Número",
+    unknownNumber: "não se sabe",
+    numberRecovered: "O número veio de uma linha apagada, e pode não ser o certo.",
+    text: "Texto",
+    noText: "(sem texto)",
+    /** O iPhone marca com este carácter o sítio de cada anexo. */
+    textOf: (value: string) => value.replaceAll("\ufffc", "[anexo]"),
+    unreadable: (truncated: boolean) =>
+      truncated
+        ? "Pode ter um texto, que estava na parte que falta ou que não se conseguiu ler."
+        : "Tem um texto que não se conseguiu ler.",
+    duration: "Duração",
+    durationOf: (seconds: number | null) =>
+      seconds === null
+        ? "não se sabe"
+        : [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+            .map((part) => String(part).padStart(2, "0"))
+            .join(":"),
+    allTables: "Todas as tabelas",
     noTables: "Não se encontraram tabelas.",
     table: "Tabela",
     live: "Linhas na base",
@@ -864,7 +969,7 @@ export const messages = {
     noNumber: "sem número",
     value: (position: number) => `Valor ${String(position)}`,
     more: (left: number) => `Mostrar mais (faltam ${number.format(left)})`,
-    originOf: (row: RowView) => {
+    originOf: (row: Pick<RowView, "origin" | "stillLive" | "truncated">) => {
       const cut = row.truncated ? " Falta uma parte." : "";
       const known: Record<string, string> = {
         LIVE: "Na base",
@@ -880,13 +985,13 @@ export const messages = {
             ? "Recuperada"
             : row.origin;
       const now = row.stillLive
-        ? "ainda há na base uma linha com este número, e esta pode ser uma cópia dela"
+        ? "ainda há na base uma linha com este número de linha, e esta pode ser uma cópia dela"
         : row.stillLive === null
           ? "não se sabe se ainda está na base"
-          : "não se encontrou na base uma linha com este número";
+          : "não se encontrou na base uma linha com este número de linha";
       return `${found}: ${now}.${cut}`;
     },
-    place: (row: RowView) =>
+    place: (row: Pick<RowView, "page" | "offset">) =>
       `Página ${number.format(row.page)}, byte ${number.format(row.offset)}`,
     cell: (value: CellView) => {
       switch (value.kind) {

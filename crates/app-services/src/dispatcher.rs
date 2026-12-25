@@ -150,6 +150,7 @@ mod tests {
         broker::BrokerState,
         command::{
             Activity, ActivityKind, AnchorCheckpointInput, AnchorView, AnchoringView, AppStatus,
+            ArtifactCounts, ArtifactKind, ArtifactNoteView, ArtifactView, ArtifactsInput,
             BootstrapInput, BreakKind, CaseCreated, CaseHeader, CaseInput, CaseMember, CaseSummary,
             CaseView, CellKind, CellView, CheckpointInput, CheckpointView, CommandError,
             CommandErrorCode, ComparisonResult, Coverage, CreateCaseInput, CreateUserInput,
@@ -287,6 +288,11 @@ mod tests {
             CellKind::decl(&config),
             CellView::decl(&config),
             RowView::decl(&config),
+            ArtifactsInput::decl(&config),
+            ArtifactKind::decl(&config),
+            ArtifactCounts::decl(&config),
+            ArtifactNoteView::decl(&config),
+            ArtifactView::decl(&config),
         ];
         let mut generated = "// Gerado a partir de crates/app-services. Não editar.\n".to_owned();
         for declaration in types {

@@ -42,6 +42,7 @@
     "allow-list-jobs",
     "allow-get-job",
     "allow-list-job-rows",
+    "allow-list-artifacts",
     "allow-create-checkpoint",
     "allow-anchor-checkpoint",
     "allow-save-checkpoint",

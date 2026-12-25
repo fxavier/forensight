@@ -17,6 +17,7 @@ use crate::{
 };
 
 mod analyses;
+mod artifacts;
 mod checkpoints;
 mod imports;
 mod verifications;
@@ -25,6 +26,7 @@ pub use analyses::{
     AnalysisChange, AnalysisEnd, AnalysisRecord, AnalysisSource, Batch, NewAnalysis, NewRow,
     NewTable, NewWarning, RowRecord, SourceObject, TableRecord, WalRecord, WarningRecord,
 };
+pub use artifacts::{ArtifactCount, ArtifactNote, ArtifactRecord, NewArtifact, RawRow};
 pub use checkpoints::{AnchorRecord, CheckpointRecord, NewCheckpoint};
 pub use imports::{
     EvidenceRecord, FullItemRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord,
@@ -42,6 +44,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/case/005.sql"),
     include_str!("../migrations/case/006.sql"),
     include_str!("../migrations/case/007.sql"),
+    include_str!("../migrations/case/008.sql"),
 ];
 
 /// Pasta com uma pasta por caso.

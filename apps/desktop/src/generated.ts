@@ -581,7 +581,7 @@ export type WarningView = { code: string, count: number, detail: number,
  */
 gap: boolean, };
 
-export type ParsedView = { job: JobView, tables: Array<TableView>, warnings: Array<WarningView>, };
+export type ParsedView = { job: JobView, tables: Array<TableView>, warnings: Array<WarningView>, artifacts: ArtifactCounts, artifactNotes: Array<ArtifactNoteView>, };
 
 export type CellKind = "NULL" | "ABSENT" | "INTEGER" | "REAL" | "TEXT" | "BLOB";
 
@@ -613,3 +613,61 @@ truncated: boolean,
  * pode saber, ou se a linha está viva.
  */
 stillLive: boolean | null, values: Array<CellView>, hiddenValues: number, };
+
+export type ArtifactsInput = { caseId: string, jobId: string, kind: ArtifactKind, 
+/**
+ * As que já não estão na base, em vez das que estão. Nunca vêm juntas.
+ */
+lost: boolean, 
+/**
+ * Quantas já se têm.
+ */
+skip: number, };
+
+export type ArtifactKind = "MESSAGE" | "CALL";
+
+export type ArtifactCounts = { messages: number, lostMessages: number, calls: number, lostCalls: number, };
+
+export type ArtifactNoteView = { code: string, 
+/**
+ * O nome da tabela, ou vazio.
+ */
+subject: string, count: number, };
+
+export type ArtifactView = { id: number, 
+/**
+ * `INCOMING` ou `OUTGOING`.
+ */
+direction: string | null, state: string | null, 
+/**
+ * Apagada no telefone, que ainda a guarda por uns dias.
+ */
+recentlyDeleted: boolean, number: string | null, 
+/**
+ * O número veio de uma linha apagada, e pode não ser o certo.
+ */
+numberRecovered: boolean, service: string | null, 
+/**
+ * A data como está na base.
+ */
+timeRaw: string | null, 
+/**
+ * Milissegundos desde 1970, em UTC.
+ */
+timeMs: number | null, 
+/**
+ * Segundos.
+ */
+duration: number | null, text: string | null, 
+/**
+ * Há um texto, mas num formato que não se conseguiu ler.
+ */
+textUnreadable: boolean, 
+/**
+ * Há mais texto do que se mostra: tem `size` bytes.
+ */
+cut: boolean, size: number, table: string, 
+/**
+ * Como em `RowView`, e o mesmo para o que se segue.
+ */
+origin: string, rowNumber: string | null, page: number, offset: number, truncated: boolean, stillLive: boolean | null, };

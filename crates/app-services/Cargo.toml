@@ -9,6 +9,7 @@ domain-acquisition = { path = "../domain/acquisition" }
 domain-cases = { path = "../domain/cases" }
 domain-custody = { path = "../domain/custody" }
 domain-identity = { path = "../domain/identity" }
+domain-processing = { path = "../domain/processing" }
 package-format = { path = "../package-format" }
 parser-sqlite = { path = "../parsers/sqlite" }
 platform-durability = { path = "../platform/durability" }

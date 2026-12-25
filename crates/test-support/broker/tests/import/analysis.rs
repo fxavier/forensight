@@ -1,7 +1,8 @@
 //! Analisar evidência selada, com o parser no seu processo.
 
 use app_services::{
-    JobInput, JobStatus, JobView, ParsedView, RowView, RowsInput, StartProcessingInput, WalState,
+    ArtifactKind, ArtifactView, ArtifactsInput, JobInput, JobStatus, JobView, ParsedView, RowView,
+    RowsInput, StartProcessingInput, WalState,
 };
 use rusqlite::Connection;
 
@@ -68,6 +69,28 @@ impl Lab {
         match self.app.dispatch(Command::ListJobRows(input)) {
             Ok(Reply::JobRows(rows)) => rows,
             other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// Todas as mensagens ou chamadas, da mais recente para a mais antiga.
+    fn artifacts(&self, job: &JobView, kind: ArtifactKind, lost: bool) -> Vec<ArtifactView> {
+        let mut all: Vec<ArtifactView> = Vec::new();
+        loop {
+            let input = ArtifactsInput {
+                case_id: self.case_id.clone(),
+                job_id: job.id.clone(),
+                kind,
+                lost,
+                skip: u32::try_from(all.len()).unwrap(),
+            };
+            let page = match self.app.dispatch(Command::ListArtifacts(input)) {
+                Ok(Reply::Artifacts(found)) => found,
+                other => panic!("unexpected {other:?}"),
+            };
+            if page.is_empty() {
+                return all;
+            }
+            all.extend(page);
         }
     }
 
@@ -206,6 +229,204 @@ fn a_sealed_database_gives_its_rows_and_the_deleted_ones() {
         .iter()
         .filter(|action| *action == "ANALYSIS_COMPLETED");
     assert_eq!(analyses.count(), 3);
+}
+
+/// O que se vê de uma mensagem ou de uma chamada: sentido, estado, número, hora, duração e texto.
+type Seen<'a> = (
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<&'a str>,
+    Option<i64>,
+    Option<i64>,
+    Option<&'a str>,
+);
+
+fn seen(found: &ArtifactView) -> Seen<'_> {
+    (
+        found.direction.as_deref(),
+        found.state.as_deref(),
+        found.number.as_deref(),
+        found.time_ms,
+        found.duration,
+        found.text.as_deref(),
+    )
+}
+
+/// ART-001: as mensagens e as chamadas do Android e do iPhone, iguais ao que se escreveu.
+#[test]
+fn messages_and_calls_of_both_systems_are_what_was_written() {
+    const AT: i64 = 1_700_000_000;
+    /// A mesma hora, contada como o iPhone conta.
+    const APPLE: i64 = AT - 978_307_200;
+    let lab = Lab::new();
+    let origin = lab.folder.join("origem");
+    let open = |name: &str, sql: &str| {
+        let db = Connection::open(origin.join(name)).unwrap();
+        db.execute_batch(sql).unwrap();
+    };
+    // As colunas e a ordem delas são as do AOSP.
+    open(
+        "mmssms.db",
+        &format!(
+            "PRAGMA secure_delete = off;
+             CREATE TABLE sms (_id INTEGER PRIMARY KEY, thread_id INTEGER, address TEXT,
+               person INTEGER, date INTEGER, date_sent INTEGER DEFAULT 0, protocol INTEGER,
+               read INTEGER DEFAULT 0, status INTEGER DEFAULT -1, type INTEGER,
+               reply_path_present INTEGER, subject TEXT, body TEXT, service_center TEXT,
+               locked INTEGER DEFAULT 0, sub_id INTEGER DEFAULT -1, error_code INTEGER DEFAULT 0,
+               creator TEXT, seen INTEGER DEFAULT 0);
+             CREATE TABLE pdu (_id INTEGER PRIMARY KEY, m_id TEXT);
+             INSERT INTO pdu VALUES (1, 'x');
+             WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 120)
+             INSERT INTO sms (_id, address, date, type, body)
+               SELECT i, '+25884' || (1000000 + i), ({AT} + i) * 1000, 1 + i % 2, 'olá ' || i
+               FROM n;
+             DELETE FROM sms WHERE _id > 60;"
+        ),
+    );
+    open(
+        "calllog.db",
+        &format!(
+            "CREATE TABLE calls (_id INTEGER PRIMARY KEY AUTOINCREMENT, number TEXT,
+               presentation INTEGER NOT NULL DEFAULT 1, date INTEGER, duration INTEGER,
+               type INTEGER);
+             INSERT INTO calls (number, date, duration, type) VALUES
+               ('841', {AT}000, 61, 1), ('842', {AT}000 - 1, 0, 3), ('843', {AT}000 - 2, 5, 2);"
+        ),
+    );
+    open(
+        "sms.db",
+        &format!(
+            "CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT, text TEXT,
+               handle_id INTEGER DEFAULT 0, service TEXT, date INTEGER, is_from_me INTEGER,
+               attributedBody BLOB, item_type INTEGER DEFAULT 0);
+             CREATE TABLE handle (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT);
+             CREATE TABLE chat (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, chat_identifier TEXT);
+             CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER,
+               PRIMARY KEY (chat_id, message_id));
+             INSERT INTO handle VALUES (3, '+258861');
+             INSERT INTO chat VALUES (8, '+258862');
+             INSERT INTO chat_message_join VALUES (8, 2);
+             INSERT INTO message VALUES
+               (1, 'a', 'recebida', 3, 'SMS', {APPLE}000000000, 0, NULL, 0),
+               (2, 'b', NULL, 0, 'iMessage', {APPLE}000000000 - 1000000, 1,
+                 CAST(x'040b' || 'streamtyped' || x'84084E53537472696E67019484012B07'
+                   || 'enviada' || x'86' AS BLOB), 0);"
+        ),
+    );
+    open(
+        "CallHistory.storedata",
+        &format!(
+            "CREATE TABLE ZCALLRECORD (Z_PK INTEGER PRIMARY KEY, ZANSWERED INTEGER,
+               ZORIGINATED INTEGER, ZDATE TIMESTAMP, ZDURATION FLOAT, ZADDRESS VARCHAR,
+               ZSERVICE_PROVIDER VARCHAR);
+             INSERT INTO ZCALLRECORD VALUES
+               (1, 1, 0, {APPLE}.25, 12.7, '+258863', 'com.apple.Telephony'),
+               (2, 0, 0, {APPLE} - 1, 0, '+258864', 'com.apple.FaceTime'),
+               (3, 0, 1, {APPLE} - 2, 30, '+258865', 'com.apple.Telephony');"
+        ),
+    );
+    lab.import_all();
+
+    let view = lab.analysed("mmssms.db");
+    let live = lab.artifacts(&view.job, ArtifactKind::Message, false);
+    assert_eq!((live.len(), view.artifacts.messages), (60, 60));
+    for (found, i) in live.iter().zip((1..=60).rev()) {
+        let direction = if i % 2 == 0 { "INCOMING" } else { "OUTGOING" };
+        let (number, text) = (format!("+25884{}", 1_000_000 + i), format!("olá {i}"));
+        let time = (AT + i) * 1000;
+        let expected = (
+            Some(direction),
+            None,
+            Some(&*number),
+            Some(time),
+            None,
+            Some(&*text),
+        );
+        assert_eq!(seen(found), expected);
+    }
+    let lost = lab.artifacts(&view.job, ArtifactKind::Message, true);
+    assert_eq!(lost.len() as u64, view.artifacts.lost_messages);
+    assert!(lost.len() > 50, "{}", lost.len());
+    assert!(lost.iter().all(|found| found.origin == "RECOVERED"));
+    let codes: Vec<_> = view.artifact_notes.iter().map(|note| &*note.code).collect();
+    assert!(codes.contains(&"MMS_NOT_SHOWN"), "{codes:?}");
+
+    let ms = AT * 1000;
+    let (incoming, outgoing) = (Some("INCOMING"), Some("OUTGOING"));
+    let all = |name: &str, kind| {
+        let view = lab.analysed(name);
+        assert!(view.artifact_notes.is_empty(), "{:?}", view.artifact_notes);
+        lab.artifacts(&view.job, kind, false)
+    };
+    let found = all("calllog.db", ArtifactKind::Call);
+    assert_eq!(
+        found.iter().map(seen).collect::<Vec<_>>(),
+        [
+            (incoming, None, Some("841"), Some(ms), Some(61), None),
+            (
+                incoming,
+                Some("MISSED"),
+                Some("842"),
+                Some(ms - 1),
+                Some(0),
+                None
+            ),
+            (outgoing, None, Some("843"), Some(ms - 2), Some(5), None),
+        ]
+    );
+    let found = all("sms.db", ArtifactKind::Message);
+    assert_eq!(
+        found.iter().map(seen).collect::<Vec<_>>(),
+        [
+            (
+                incoming,
+                None,
+                Some("+258861"),
+                Some(ms),
+                None,
+                Some("recebida")
+            ),
+            (
+                outgoing,
+                None,
+                Some("+258862"),
+                Some(ms - 1),
+                None,
+                Some("enviada")
+            ),
+        ]
+    );
+    let found = all("CallHistory.storedata", ArtifactKind::Call);
+    assert_eq!(
+        found.iter().map(seen).collect::<Vec<_>>(),
+        [
+            (
+                incoming,
+                None,
+                Some("+258863"),
+                Some(ms + 250),
+                Some(12),
+                None
+            ),
+            (
+                incoming,
+                Some("NOT_ANSWERED"),
+                Some("+258864"),
+                Some(ms - 1000),
+                Some(0),
+                None
+            ),
+            (
+                outgoing,
+                None,
+                Some("+258865"),
+                Some(ms - 2000),
+                Some(30),
+                None
+            ),
+        ]
+    );
 }
 
 /// PROC-002: nada do que acontece à análise toca na evidência ou na aplicação.
@@ -359,6 +580,22 @@ fn measure_a_large_database() {
         let started = Instant::now();
         let rows = lab.page(&job.id, view.tables[0].position, lost, 0);
         println!("{} linhas em {:?}", rows.len(), started.elapsed());
+    }
+    println!("{:?} {:?}", view.artifacts, view.artifact_notes);
+    for lost in [false, true] {
+        for skip in [0, 100_000] {
+            let input = ArtifactsInput {
+                case_id: lab.case_id.clone(),
+                job_id: job.id.clone(),
+                kind: ArtifactKind::Message,
+                lost,
+                skip,
+            };
+            let started = Instant::now();
+            let found = lab.app.dispatch(Command::ListArtifacts(input));
+            assert!(found.is_ok());
+            println!("mensagens {lost} {skip} em {:?}", started.elapsed());
+        }
     }
 }
 

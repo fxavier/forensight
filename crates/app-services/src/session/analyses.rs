@@ -15,12 +15,12 @@ use protocol::{
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use storage_sqlite::{
-    AnalysisChange, AnalysisEnd, AnalysisRecord, Batch, NewAnalysis, NewRow, NewTable, NewWarning,
-    RowRecord, SourceObject, TableRecord, WalRecord, WarningRecord,
+    AnalysisChange, AnalysisEnd, AnalysisRecord, Batch, CaseDb, NewAnalysis, NewRow, NewTable,
+    NewWarning, RowRecord, SourceObject, TableRecord, WalRecord, WarningRecord,
 };
 
 use super::{
-    Core, Work, action,
+    Core, Work, action, artifacts,
     cases::{change_error, person},
     imports::{Job, Running, new_id, parse_id},
     report,
@@ -299,6 +299,24 @@ impl Core {
             (None, Some(summary)) => Ok(summary),
         };
         let cancelled_by = analysis.cancelled_by.clone();
+        let layouts = std::mem::take(&mut analysis.decoder.tables);
+        let read = analysis.finished && analysis.stop != Some("NOT_STORED");
+        let id = String::from(running.session_id);
+        // As linhas ficam primeiro: é delas que se tiram as mensagens, e sem elas não há nenhuma.
+        let stored = running.file.add_parsed(&id, &batch).map_err(change_error);
+        let (batch, result) = match stored {
+            Ok(()) => {
+                // Se falhar, falta a nota de que se procurou em tudo, e é isso que se mostra.
+                if read && let Err(error) = artifacts::derive(&mut running.file, &id, &layouts) {
+                    report("messages not derived", &error);
+                }
+                (Batch::default(), result)
+            }
+            Err(error) => {
+                report("analysis not stored", &error);
+                (Batch::default(), Err("NOT_STORED"))
+            }
+        };
         let recorded = self.record_analysis(running, &batch, result, &hash, cancelled_by.as_ref());
         let Err(error) = recorded else { return };
         report("analysis not stored", &error);
@@ -364,11 +382,9 @@ impl Core {
         let db = self.db(&mut work.db)?;
         let case = self.open_case(db, case_id)?;
         let found = case.file.analyses(None).map_err(change_error)?;
-        let views = found.into_iter().map(|record| {
-            let warnings = case.file.parser_warnings(&record.id);
-            let worst = worst(&warnings.map_err(change_error)?);
-            job_view(record, worst, current.as_deref())
-        });
+        let views = found
+            .into_iter()
+            .map(|record| job_view(&case.file, record, current.as_deref()));
         views.collect()
     }
 
@@ -388,8 +404,11 @@ impl Core {
         let record = record.ok_or(CommandErrorCode::NothingToAnalyse)?;
         let tables = file.parsed_tables(&input.job_id).map_err(change_error)?;
         let warnings = file.parser_warnings(&input.job_id).map_err(change_error)?;
+        let (artifacts, artifact_notes) = artifacts::summary(file, &input.job_id)?;
         Ok(ParsedView {
-            job: job_view(record, worst(&warnings), current.as_deref())?,
+            artifacts,
+            artifact_notes,
+            job: job_view(file, record, current.as_deref())?,
             tables: tables
                 .into_iter()
                 .map(table_view)
@@ -425,13 +444,7 @@ impl Core {
             .file
             .parsed_rows(job_id, *table, *lost, *after, ROWS_PAGE)
             .map_err(change_error)?;
-        let record = case.file.analyses(Some(job_id)).map_err(change_error)?;
-        let warnings = case.file.parser_warnings(job_id).map_err(change_error)?;
-        // Só se diz que uma linha já não está na base se a base se leu toda.
-        let read_all = worst(&warnings) < Severity::MayMissLive
-            && record
-                .first()
-                .is_some_and(|record| record.status == "COMPLETED" && !beside_unread(record));
+        let read_all = read_all(&case.file, job_id)?;
         rows.into_iter()
             .map(|row| {
                 let still_live = row.still_live.filter(|live| *live || read_all);
@@ -464,14 +477,22 @@ fn worst(warnings: &[WarningRecord]) -> Severity {
         .unwrap_or(Severity::Note)
 }
 
+/// Se a base se leu toda. Só então se pode dizer que uma linha já não está lá.
+pub(super) fn read_all(file: &CaseDb, job_id: &str) -> Result<bool, CommandError> {
+    let record = file.analyses(Some(job_id)).map_err(change_error)?;
+    let warnings = file.parser_warnings(job_id).map_err(change_error)?;
+    let ended = |record: &AnalysisRecord| record.status == "COMPLETED" && !beside_unread(record);
+    Ok(worst(&warnings) < Severity::MayMissLive && record.first().is_some_and(ended))
+}
+
 /// Veio com a base um ficheiro com alterações, que não se leu.
 fn beside_unread(record: &AnalysisRecord) -> bool {
     record.journal || record.wal == "UNAVAILABLE"
 }
 
 fn job_view(
+    file: &CaseDb,
     record: AnalysisRecord,
-    worst: Severity,
     current: Option<&str>,
 ) -> Result<JobView, CommandError> {
     let status = match &*record.status {
@@ -488,7 +509,11 @@ fn job_view(
         "UNAVAILABLE" => WalState::Unavailable,
         _ => return Err(CommandErrorCode::CaseUnreadable.into()),
     };
-    let gaps = worst > Severity::Note || beside_unread(&record);
+    let warnings = file.parser_warnings(&record.id).map_err(change_error)?;
+    let notes = file.artifact_notes(&record.id).map_err(change_error)?;
+    let gaps = worst(&warnings) > Severity::Note
+        || beside_unread(&record)
+        || (status == JobStatus::Completed && !artifacts::was_read(&notes));
     Ok(JobView {
         id: record.id,
         object_id: record.object_id,

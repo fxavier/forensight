@@ -1,0 +1,858 @@
+//! Mensagens e chamadas, tiradas das linhas que um parser leu.
+//!
+//! Cada formato foi visto no código que o escreve ou que já o lê: as mensagens e as chamadas do
+//! Android no AOSP (`MmsSmsDatabaseHelper`, versão 69, e `CallLogDatabaseHelper`, versão 12), e as do
+//! iPhone no iLEAPP (iOS 12 a 26). O que não se sabe fica por dizer; nunca se adivinha.
+
+use std::collections::{HashMap, HashSet};
+
+use crate::apple::attributed_text;
+
+/// Um valor de uma coluna.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Value<'a> {
+    Null,
+    /// A coluna não está gravada: foi criada depois da linha, ou está na parte que falta dela.
+    Absent,
+    Int(i64),
+    Real(f64),
+    Text(&'a [u8]),
+    Blob(&'a [u8]),
+}
+
+/// Uma tabela que o parser leu.
+#[derive(Debug, Clone, Copy)]
+pub struct Table<'a> {
+    pub name: &'a str,
+    /// `None` se não se percebeu a declaração.
+    pub columns: Option<&'a [String]>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Message,
+    Call,
+}
+
+impl Kind {
+    /// O texto da base.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Message => "MESSAGE",
+            Self::Call => "CALL",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Direction {
+    Incoming,
+    Outgoing,
+}
+
+impl Direction {
+    /// O texto da base.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Incoming => "INCOMING",
+            Self::Outgoing => "OUTGOING",
+        }
+    }
+}
+
+/// O texto de uma mensagem.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Text {
+    None,
+    Known(String),
+    /// Há um, mas num formato que não se conseguiu ler.
+    Unreadable,
+}
+
+/// Uma mensagem ou uma chamada. `None` é sempre «não se sabe».
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Record {
+    pub direction: Option<Direction>,
+    /// O que lhe aconteceu, se não foi o normal.
+    pub state: Option<&'static str>,
+    /// Apagada no telefone, que ainda a guarda por uns dias.
+    pub recently_deleted: bool,
+    /// O número, ou o endereço, da outra pessoa ou do grupo.
+    pub number: Option<String>,
+    /// O número veio de uma linha apagada, e pode não ser o certo.
+    pub number_recovered: bool,
+    /// `SMS`, `iMessage` ou a aplicação que fez a chamada, como está na base.
+    pub service: Option<String>,
+    /// A data como está na base.
+    pub time_raw: Option<String>,
+    /// Milissegundos desde 1970, em UTC. `None` se não houver data ou se ela for impossível.
+    pub time_ms: Option<i64>,
+    /// Segundos.
+    pub duration: Option<i64>,
+    pub text: Text,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    AndroidSms,
+    AndroidCalls,
+    AppleMessages,
+    AppleCalls,
+}
+
+impl Format {
+    const fn kind(self) -> Kind {
+        match self {
+            Self::AndroidSms | Self::AppleMessages => Kind::Message,
+            Self::AndroidCalls | Self::AppleCalls => Kind::Call,
+        }
+    }
+
+    /// As colunas sem as quais não se conhece esta versão, e as que só algumas versões têm.
+    const fn columns(self) -> (&'static [&'static str], &'static [&'static str]) {
+        match self {
+            Self::AndroidSms => (&["address", "date", "type", "body"], &[]),
+            Self::AndroidCalls => (&["number", "date", "duration", "type"], &[]),
+            Self::AppleMessages => (
+                &["text", "handle_id", "date", "is_from_me"],
+                &["service", "attributedBody", "item_type", "is_sent", "error"],
+            ),
+            Self::AppleCalls => (
+                &["ZDATE", "ZDURATION", "ZADDRESS", "ZORIGINATED"],
+                &["ZANSWERED", "ZSERVICE_PROVIDER"],
+            ),
+        }
+    }
+}
+
+/// Onde estão as colunas de uma tabela, pela ordem de [`Format::columns`].
+type Columns = Vec<Option<usize>>;
+
+/// Uma tabela com mensagens ou chamadas.
+#[derive(Debug)]
+pub struct Source {
+    /// Posição na lista de tabelas.
+    pub table: usize,
+    pub kind: Kind,
+    format: Format,
+    columns: Columns,
+}
+
+/// Para que serve uma tabela que só ajuda a ler as mensagens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Help {
+    /// Os endereços: `ROWID` e `id`.
+    Handles,
+    /// As conversas: `ROWID` e `chat_identifier`.
+    Chats,
+    /// A conversa de cada mensagem.
+    ChatOf,
+    /// O mesmo, para as que a pessoa apagou há pouco e o iPhone ainda guarda.
+    RecentlyDeleted,
+}
+
+#[derive(Debug)]
+pub struct Helper {
+    pub table: usize,
+    help: Help,
+    columns: Columns,
+}
+
+/// O que há numa base que se saiba ler.
+#[derive(Debug, Default)]
+pub struct Plan {
+    pub sources: Vec<Source>,
+    /// Leem-se antes das outras.
+    pub helpers: Vec<Helper>,
+    /// Tabelas com nome de mensagens ou de chamadas, mas de uma versão que não se conhece.
+    pub unknown: Vec<usize>,
+    /// Tabelas de MMS do Android, que ainda não se leem.
+    pub mms: Vec<usize>,
+    /// Uma tabela auxiliar não se percebe: há números que vão faltar.
+    pub helper_missing: bool,
+}
+
+/// O que se pode ler destas tabelas, incluindo as formas que tinham antes do WAL.
+#[must_use]
+pub fn plan(tables: &[Table<'_>]) -> Plan {
+    let has = |name: &str| tables.iter().any(|table| same(table.name, name));
+    // `message` é um nome comum: só com `handle` é a base do iPhone.
+    let apple = has("handle");
+    let mut plan = Plan::default();
+    for (index, table) in tables.iter().enumerate() {
+        let format = match table.name {
+            name if same(name, "sms") => Format::AndroidSms,
+            name if same(name, "calls") => Format::AndroidCalls,
+            name if same(name, "message") && apple => Format::AppleMessages,
+            name if same(name, "ZCALLRECORD") => Format::AppleCalls,
+            // Versões antigas do iPhone, que se reconhecem mas não se sabem ler.
+            name if same(name, "message") && maybe(table, &["address", "text", "flags"])
+                || same(name, "call") && maybe(table, &["address", "duration", "flags"]) =>
+            {
+                plan.unknown.push(index);
+                continue;
+            }
+            name if same(name, "pdu") && has("sms") => {
+                plan.mms.push(index);
+                continue;
+            }
+            name => {
+                let (help, wanted): (_, &[_]) = match name {
+                    name if same(name, "handle") => (Help::Handles, &["id"]),
+                    name if same(name, "chat") => (Help::Chats, &["chat_identifier"]),
+                    name if same(name, "chat_message_join") => {
+                        (Help::ChatOf, &["message_id", "chat_id"])
+                    }
+                    name if same(name, "chat_recoverable_message_join") => {
+                        (Help::RecentlyDeleted, &["message_id", "chat_id"])
+                    }
+                    _ => continue,
+                };
+                match find(table, wanted, &[]) {
+                    Some(columns) if apple => plan.helpers.push(Helper {
+                        table: index,
+                        help,
+                        columns,
+                    }),
+                    Some(_) => {}
+                    None => plan.helper_missing |= apple,
+                }
+                continue;
+            }
+        };
+        let (wanted, optional) = format.columns();
+        match find(table, wanted, optional) {
+            Some(columns) => plan.sources.push(Source {
+                table: index,
+                kind: format.kind(),
+                format,
+                columns,
+            }),
+            None => plan.unknown.push(index),
+        }
+    }
+    plan
+}
+
+/// O SQLite não distingue maiúsculas nos nomes.
+fn same(name: &str, known: &str) -> bool {
+    name.eq_ignore_ascii_case(known)
+}
+
+/// Se tem estas colunas, ou se não se sabe quais tem.
+fn maybe(table: &Table<'_>, wanted: &[&str]) -> bool {
+    table.columns.is_none() || find(table, wanted, &[]).is_some()
+}
+
+fn find(table: &Table<'_>, wanted: &[&str], optional: &[&str]) -> Option<Columns> {
+    let columns = table.columns?;
+    let place = |name: &&str| columns.iter().position(|column| same(column, name));
+    let found: Columns = wanted.iter().map(place).collect();
+    if found.contains(&None) {
+        return None;
+    }
+    Some(
+        found
+            .into_iter()
+            .chain(optional.iter().map(place))
+            .collect(),
+    )
+}
+
+/// Bytes que as tabelas auxiliares podem ocupar, para uma máquina básica.
+const MAX_LOOKUP: usize = 100 << 20;
+
+/// Um endereço, e se veio de uma linha apagada.
+type Address = (String, bool);
+
+/// O que as tabelas auxiliares dizem.
+#[derive(Debug, Default)]
+pub struct Lookup {
+    handles: HashMap<i64, Address>,
+    chats: HashMap<i64, Address>,
+    /// A conversa, e se a ligação veio de uma linha apagada.
+    chat_of: HashMap<i64, (i64, bool)>,
+    recently_deleted: HashSet<i64>,
+    spent: usize,
+    full: bool,
+}
+
+impl Lookup {
+    /// Junta uma linha de uma tabela auxiliar. As vivas têm de vir primeiro: uma apagada nunca as troca.
+    pub fn add(&mut self, helper: &Helper, row: Option<i64>, values: &[Value<'_>], lost: bool) {
+        let first = at(values, &helper.columns, 0);
+        let size = match first {
+            Value::Text(text) | Value::Blob(text) => text.len(),
+            _ => 0,
+        };
+        let spent = self.spent.saturating_add(size).saturating_add(64);
+        if spent > MAX_LOOKUP {
+            self.full = true;
+            return;
+        }
+        self.spent = spent;
+        match helper.help {
+            Help::Handles | Help::Chats => {
+                let map = match helper.help {
+                    Help::Handles => &mut self.handles,
+                    _ => &mut self.chats,
+                };
+                if let (Some(row), Some(address)) = (row, string(first)) {
+                    map.entry(row).or_insert((address, lost));
+                }
+            }
+            Help::ChatOf | Help::RecentlyDeleted => {
+                let (Some(message), Some(chat)) =
+                    (integer(first), integer(at(values, &helper.columns, 1)))
+                else {
+                    return;
+                };
+                self.chat_of.entry(message).or_insert((chat, lost));
+                if helper.help == Help::RecentlyDeleted && !lost {
+                    self.recently_deleted.insert(message);
+                }
+            }
+        }
+    }
+
+    /// Ficaram números por saber.
+    #[must_use]
+    pub const fn is_full(&self) -> bool {
+        self.full
+    }
+
+    fn address(&self, handle: Option<i64>, message: Option<i64>) -> Option<Address> {
+        if let Some(found) = handle.and_then(|handle| self.handles.get(&handle)) {
+            return Some(found.clone());
+        }
+        let (chat, link_lost) = self.chat_of.get(&message?)?;
+        let (address, lost) = self.chats.get(chat)?;
+        // Basta que um dos dois passos venha de uma linha apagada.
+        Some((address.clone(), *lost || *link_lost))
+    }
+}
+
+/// A mensagem ou a chamada de uma linha. `None` se a linha não tem nada do que se procura, como um
+/// resto de uma linha recuperada. `truncated` se à linha falta uma parte.
+#[must_use]
+pub fn read(
+    source: &Source,
+    row: Option<i64>,
+    values: &[Value<'_>],
+    truncated: bool,
+    lookup: &Lookup,
+) -> Option<Record> {
+    let value = |position| at(values, &source.columns, position);
+    // Um texto que ficou na parte que falta não é uma mensagem sem texto.
+    let cut = |position| truncated && value(position) == Value::Absent;
+    let record = match source.format {
+        Format::AndroidSms => {
+            let (direction, state) = match integer(value(2)) {
+                Some(1) => (Some(Direction::Incoming), None),
+                Some(2) => (Some(Direction::Outgoing), None),
+                Some(3) => (Some(Direction::Outgoing), Some("DRAFT")),
+                Some(4 | 6) => (Some(Direction::Outgoing), Some("WAITING")),
+                Some(5) => (Some(Direction::Outgoing), Some("NOT_SENT")),
+                _ => (None, None),
+            };
+            Record {
+                direction,
+                state,
+                recently_deleted: false,
+                number: string(value(0)),
+                number_recovered: false,
+                service: None,
+                time_raw: raw(value(1)),
+                time_ms: integer(value(1)).and_then(possible),
+                duration: None,
+                text: if cut(3) {
+                    Text::Unreadable
+                } else {
+                    plain(value(3))
+                },
+            }
+        }
+        Format::AndroidCalls => {
+            let (direction, state) = match integer(value(3)) {
+                Some(1) => (Some(Direction::Incoming), None),
+                Some(2) => (Some(Direction::Outgoing), None),
+                Some(3) => (Some(Direction::Incoming), Some("MISSED")),
+                Some(4) => (Some(Direction::Incoming), Some("VOICEMAIL")),
+                Some(5) => (Some(Direction::Incoming), Some("REJECTED")),
+                Some(6) => (Some(Direction::Incoming), Some("BLOCKED")),
+                Some(7) => (Some(Direction::Incoming), Some("ANSWERED_ELSEWHERE")),
+                _ => (None, None),
+            };
+            Record {
+                direction,
+                state,
+                recently_deleted: false,
+                // Versões antigas escreviam um número negativo em vez de um número escondido.
+                number: string(value(0)).filter(|n| !matches!(n.as_str(), "-1" | "-2" | "-3")),
+                number_recovered: false,
+                service: None,
+                time_raw: raw(value(1)),
+                time_ms: integer(value(1)).and_then(possible),
+                duration: integer(value(2)).filter(|seconds| *seconds >= 0),
+                text: Text::None,
+            }
+        }
+        Format::AppleMessages => {
+            let address = lookup.address(integer(value(1)), row);
+            let direction = from_me(value(3));
+            let sent = direction == Some(Direction::Outgoing);
+            let state = match integer(value(6)) {
+                // Alguém entrou ou saiu do grupo, ou o nome dele mudou.
+                Some(1..=3) => Some("GROUP_EVENT"),
+                // Por exemplo, começar a partilhar a localização.
+                Some(kind) if kind != 0 => Some("OTHER_EVENT"),
+                _ if sent && integer(value(8)).is_some_and(|error| error != 0) => Some("NOT_SENT"),
+                _ if sent && integer(value(7)) == Some(0) => Some("NOT_MARKED_SENT"),
+                _ => None,
+            };
+            let (number, number_recovered) =
+                address.map_or((None, false), |(address, lost)| (Some(address), lost));
+            Record {
+                direction,
+                state,
+                recently_deleted: row.is_some_and(|row| lookup.recently_deleted.contains(&row)),
+                number,
+                number_recovered,
+                service: string(value(4)),
+                time_raw: raw(value(2)),
+                time_ms: integer(value(2)).and_then(apple_message_time),
+                duration: None,
+                text: match (plain(value(0)), value(5)) {
+                    (Text::None, Value::Blob(body)) if !body.is_empty() => attributed_text(body)
+                        .map_or(Text::Unreadable, |text| {
+                            if text.is_empty() {
+                                Text::None
+                            } else {
+                                Text::Known(text)
+                            }
+                        }),
+                    (Text::None, _) if cut(0) || cut(5) => Text::Unreadable,
+                    (text, _) => text,
+                },
+            }
+        }
+        Format::AppleCalls => {
+            let direction = from_me(value(3));
+            // Numa chamada feita, o iPhone diz sempre que não foi atendida: não quer dizer nada.
+            let missed = direction == Some(Direction::Incoming) && integer(value(4)) == Some(0);
+            Record {
+                direction,
+                state: missed.then_some("NOT_ANSWERED"),
+                recently_deleted: false,
+                number: string(value(2)),
+                number_recovered: false,
+                service: string(value(5)),
+                time_raw: raw(value(0)),
+                time_ms: seconds(value(0)).and_then(apple_seconds),
+                duration: seconds(value(1))
+                    .filter(|seconds| (0.0..1e9).contains(seconds))
+                    .map(|seconds| seconds as i64),
+                text: Text::None,
+            }
+        }
+    };
+    let empty = record.number.is_none()
+        && record.time_raw.is_none()
+        && record.text == Text::None
+        && record.duration.is_none();
+    (!empty).then_some(record)
+}
+
+fn at<'a>(values: &[Value<'a>], columns: &Columns, position: usize) -> Value<'a> {
+    let column = columns.get(position).copied().flatten();
+    let value = column.and_then(|column| values.get(column));
+    value.copied().unwrap_or(Value::Null)
+}
+
+fn integer(value: Value<'_>) -> Option<i64> {
+    match value {
+        Value::Int(number) => Some(number),
+        // Um inteiro numa coluna sem tipo certo pode vir como texto.
+        Value::Text(text) => std::str::from_utf8(text).ok()?.parse().ok(),
+        _ => None,
+    }
+}
+
+fn seconds(value: Value<'_>) -> Option<f64> {
+    match value {
+        Value::Int(number) => Some(number as f64),
+        Value::Real(number) if number.is_finite() => Some(number),
+        _ => None,
+    }
+}
+
+/// Um texto com alguma coisa. O iPhone também guarda números em binário.
+fn string(value: Value<'_>) -> Option<String> {
+    match value {
+        Value::Text(text) | Value::Blob(text) if !text.is_empty() => {
+            Some(String::from_utf8_lossy(text).into_owned())
+        }
+        Value::Int(number) => Some(number.to_string()),
+        _ => None,
+    }
+}
+
+fn plain(value: Value<'_>) -> Text {
+    string(value).map_or(Text::None, Text::Known)
+}
+
+fn raw(value: Value<'_>) -> Option<String> {
+    match value {
+        // Zero é o que lá está quando não há data.
+        Value::Int(0) => None,
+        Value::Real(number) => Some(number.to_string()),
+        value => string(value),
+    }
+}
+
+fn from_me(value: Value<'_>) -> Option<Direction> {
+    match integer(value) {
+        Some(0) => Some(Direction::Incoming),
+        Some(1) => Some(Direction::Outgoing),
+        _ => None,
+    }
+}
+
+/// Entre 1990 e 2100. Fora disso é lixo de uma linha recuperada, e o valor bruto continua a ver-se.
+fn possible(ms: i64) -> Option<i64> {
+    (631_152_000_000..4_102_444_800_000)
+        .contains(&ms)
+        .then_some(ms)
+}
+
+/// 1 de janeiro de 2001, em milissegundos.
+const APPLE_EPOCH: i64 = 978_307_200_000;
+
+/// Segundos até ao iOS 10, e nanossegundos depois.
+fn apple_message_time(value: i64) -> Option<i64> {
+    let ms = if value.unsigned_abs() > 100_000_000_000 {
+        value / 1_000_000
+    } else {
+        value.checked_mul(1000)?
+    };
+    possible(ms.checked_add(APPLE_EPOCH)?).filter(|_| value != 0)
+}
+
+fn apple_seconds(value: f64) -> Option<i64> {
+    let ms = (value * 1000.0).round();
+    if value == 0.0 || ms.abs() > 1e13 {
+        return None;
+    }
+    possible(ms as i64 + APPLE_EPOCH)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(columns: &[&str]) -> Vec<String> {
+        columns.iter().map(|name| (*name).to_owned()).collect()
+    }
+
+    fn single(name: &str, columns: &[&str]) -> Plan {
+        let columns = names(columns);
+        plan(&[Table {
+            name,
+            columns: Some(&columns),
+        }])
+    }
+
+    #[test]
+    fn android_messages_say_who_when_and_what() {
+        // Por outra ordem, e com uma coluna que não interessa.
+        let plan = single("sms", &["_id", "body", "type", "date", "read", "address"]);
+        let read = |kind, date| {
+            let values = [
+                Value::Null,
+                Value::Text("Olá".as_bytes()),
+                Value::Int(kind),
+                Value::Int(date),
+                Value::Int(1),
+                Value::Text(b"+258841234567"),
+            ];
+            read(
+                &plan.sources[0],
+                Some(4),
+                &values,
+                false,
+                &Lookup::default(),
+            )
+            .unwrap()
+        };
+        let record = read(1, 1_700_000_000_123);
+        assert_eq!(record.direction, Some(Direction::Incoming));
+        assert_eq!(record.number.as_deref(), Some("+258841234567"));
+        assert_eq!(record.time_ms, Some(1_700_000_000_123));
+        assert_eq!(record.text, Text::Known("Olá".to_owned()));
+        for (kind, direction, state) in [
+            (2, Some(Direction::Outgoing), None),
+            (3, Some(Direction::Outgoing), Some("DRAFT")),
+            (5, Some(Direction::Outgoing), Some("NOT_SENT")),
+            (99, None, None),
+        ] {
+            let record = read(kind, 1);
+            assert_eq!((record.direction, record.state), (direction, state));
+            // Uma data impossível não se mostra como data, mas o que lá está vê-se.
+            assert_eq!(record.time_ms, None);
+            assert_eq!(record.time_raw.as_deref(), Some("1"));
+        }
+    }
+
+    #[test]
+    fn android_calls_say_how_they_ended() {
+        let plan = single("calls", &["_id", "number", "date", "duration", "type"]);
+        let read = |number: &'static str, kind| {
+            let values = [
+                Value::Null,
+                Value::Text(number.as_bytes()),
+                Value::Int(1_700_000_000_000),
+                Value::Int(61),
+                Value::Int(kind),
+            ];
+            read(&plan.sources[0], None, &values, false, &Lookup::default()).unwrap()
+        };
+        let record = read("841234567", 3);
+        assert_eq!(record.state, Some("MISSED"));
+        assert_eq!(record.duration, Some(61));
+        assert_eq!(record.number.as_deref(), Some("841234567"));
+        assert_eq!(read("-2", 1).number, None);
+    }
+
+    /// As tabelas do iPhone, e o que elas dizem.
+    fn apple() -> (Plan, Lookup) {
+        let message = names(&[
+            "ROWID",
+            "text",
+            "handle_id",
+            "service",
+            "date",
+            "is_from_me",
+            "attributedBody",
+            "item_type",
+            "is_sent",
+            "error",
+        ]);
+        let id = names(&["ROWID", "id"]);
+        let chat = names(&["ROWID", "chat_identifier"]);
+        let join = names(&["chat_id", "message_id"]);
+        let table = |name, columns| Table {
+            name,
+            columns: Some(columns),
+        };
+        let plan = plan(&[
+            table("message", &message),
+            table("handle", &id),
+            table("chat", &chat),
+            table("chat_message_join", &join),
+            table("chat_recoverable_message_join", &join),
+        ]);
+        let mut lookup = Lookup::default();
+        let text = |text: &'static str| [Value::Null, Value::Text(text.as_bytes())];
+        lookup.add(&plan.helpers[0], Some(1), &text("+258840000001"), false);
+        // Uma apagada não troca a que lá está, e fica marcada.
+        lookup.add(&plan.helpers[0], Some(1), &text("outra pessoa"), true);
+        lookup.add(&plan.helpers[0], Some(2), &text("+258840000002"), true);
+        lookup.add(&plan.helpers[1], Some(9), &text("chat123"), false);
+        lookup.add(
+            &plan.helpers[2],
+            None,
+            &[Value::Int(9), Value::Int(50)],
+            false,
+        );
+        lookup.add(
+            &plan.helpers[3],
+            None,
+            &[Value::Int(9), Value::Int(51)],
+            false,
+        );
+        lookup.add(
+            &plan.helpers[2],
+            None,
+            &[Value::Int(9), Value::Int(52)],
+            true,
+        );
+        (plan, lookup)
+    }
+
+    fn message<'a>(text: Value<'a>, handle: i64, date: i64, body: Value<'a>) -> [Value<'a>; 10] {
+        let service = Value::Text(b"iMessage");
+        let mine = Value::Int(i64::from(handle == 0));
+        let date = Value::Int(date);
+        [
+            Value::Null,
+            text,
+            Value::Int(handle),
+            service,
+            date,
+            mine,
+            body,
+            Value::Int(0),
+            Value::Int(1),
+            Value::Int(0),
+        ]
+    }
+
+    #[test]
+    fn iphone_messages_find_the_number_the_date_and_the_text() {
+        let (plan, lookup) = apple();
+        let read = |row, values: [Value<'_>; 10]| {
+            read(&plan.sources[0], Some(row), &values, false, &lookup).unwrap()
+        };
+        let hello = Value::Text(b"Ola");
+        let record = read(1, message(hello, 1, 721_692_800_000_000_000, Value::Null));
+        assert_eq!(record.number.as_deref(), Some("+258840000001"));
+        assert!(!record.number_recovered);
+        assert_eq!(record.time_ms, Some(1_700_000_000_000));
+        assert_eq!(record.direction, Some(Direction::Incoming));
+        assert_eq!(record.service.as_deref(), Some("iMessage"));
+        // Em segundos, como nos antigos.
+        let record = read(1, message(hello, 2, 721_692_800, Value::Null));
+        assert_eq!(record.time_ms, Some(1_700_000_000_000));
+        assert!(record.number_recovered);
+        // Enviada: o número é o da conversa.
+        let record = read(50, message(hello, 0, 0, Value::Null));
+        assert_eq!(record.number.as_deref(), Some("chat123"));
+        assert_eq!((record.time_ms, record.time_raw), (None, None));
+        assert_eq!(record.direction, Some(Direction::Outgoing));
+        let record = read(51, message(hello, 0, 0, Value::Null));
+        assert!(record.recently_deleted);
+        // A ligação à conversa também pode vir de uma linha apagada.
+        let record = read(52, message(hello, 0, 0, Value::Null));
+        assert_eq!(record.number.as_deref(), Some("chat123"));
+        assert!(record.number_recovered && !record.recently_deleted);
+        for (item, sent, error, state) in [
+            (0, 1, 0, None),
+            (0, 0, 0, Some("NOT_MARKED_SENT")),
+            (0, 0, 22, Some("NOT_SENT")),
+            (2, 0, 0, Some("GROUP_EVENT")),
+            (4, 0, 0, Some("OTHER_EVENT")),
+        ] {
+            let mut values = message(hello, 0, 0, Value::Null);
+            for (place, value) in values[7..].iter_mut().zip([item, sent, error]) {
+                *place = Value::Int(value);
+            }
+            assert_eq!(read(1, values).state, state);
+        }
+
+        // O texto pode estar só no outro campo. Um que não se lê não passa por vazio.
+        let body = b"\x04\x0bstreamtyped\x08NSString\x01\x94\x84\x01+\x02ok\x86";
+        let record = read(1, message(Value::Null, 1, 1, Value::Blob(body)));
+        assert_eq!(record.text, Text::Known("ok".to_owned()));
+        let record = read(1, message(Value::Null, 1, 1, Value::Blob(b"bplist")));
+        assert_eq!(record.text, Text::Unreadable);
+    }
+
+    #[test]
+    fn iphone_calls_only_say_unanswered_of_the_ones_received() {
+        let columns = [
+            "Z_PK",
+            "ZANSWERED",
+            "ZORIGINATED",
+            "ZDATE",
+            "ZDURATION",
+            "ZADDRESS",
+            "ZSERVICE_PROVIDER",
+        ];
+        let plan = single("ZCALLRECORD", &columns);
+        let read = |originated| {
+            let values = [
+                Value::Null,
+                Value::Int(0),
+                Value::Int(originated),
+                Value::Real(721_692_800.5),
+                Value::Real(61.9),
+                Value::Blob(b"+258840000001"),
+                Value::Text(b"com.apple.Telephony"),
+            ];
+            read(&plan.sources[0], None, &values, false, &Lookup::default()).unwrap()
+        };
+        let record = read(0);
+        assert_eq!(record.state, Some("NOT_ANSWERED"));
+        assert_eq!(record.time_ms, Some(1_700_000_000_500));
+        assert_eq!(record.duration, Some(61));
+        assert_eq!(record.number.as_deref(), Some("+258840000001"));
+        assert_eq!(read(1).state, None);
+    }
+
+    /// ART-001: uma versão que não se conhece diz-se, e nunca parece uma lista vazia.
+    #[test]
+    fn an_unknown_version_is_named_and_other_applications_are_left_alone() {
+        let short = names(&["_id", "body"]);
+        let table = |name, columns| Table { name, columns };
+        let found = plan(&[
+            table("sms", Some(&short)),
+            table("calls", None),
+            table("pdu", Some(&short)),
+            // Sem `handle`, é a `message` de outra aplicação.
+            table("message", Some(&short)),
+        ]);
+        assert!(found.sources.is_empty());
+        assert_eq!((found.unknown, found.mms), (vec![0, 1], vec![2]));
+        let found = plan(&[table("message", Some(&short)), table("handle", None)]);
+        assert_eq!(found.unknown, [0]);
+        // Sem os contactos, faltam números, e isso diz-se.
+        assert!(found.helper_missing);
+        // As do iPhone antes do iOS 6 e do iOS 8.
+        let message = names(&["ROWID", "address", "date", "text", "flags"]);
+        let call = names(&["ROWID", "address", "date", "duration", "flags"]);
+        let found = plan(&[table("message", Some(&message)), table("call", Some(&call))]);
+        assert_eq!(found.unknown, [0, 1]);
+    }
+
+    #[test]
+    fn a_text_in_the_missing_part_is_not_an_empty_one() {
+        let sms = single("sms", &["address", "date", "type", "body"]);
+        let number = Value::Text(b"84");
+        let text = |body, truncated| {
+            let values = [number, Value::Int(1), Value::Int(1), body];
+            let lookup = Lookup::default();
+            read(&sms.sources[0], None, &values, truncated, &lookup)
+                .unwrap()
+                .text
+        };
+        assert_eq!(text(Value::Absent, true), Text::Unreadable);
+        assert_eq!(text(Value::Null, true), Text::None);
+        assert_eq!(text(Value::Absent, false), Text::None);
+        let (apple, lookup) = apple();
+        let values = message(Value::Null, 1, 1, Value::Absent);
+        let record = read(&apple.sources[0], None, &values, true, &lookup).unwrap();
+        assert_eq!(record.text, Text::Unreadable);
+    }
+
+    #[test]
+    fn hostile_values_give_nothing_false() {
+        let (apple, lookup) = apple();
+        let calls = single(
+            "ZCALLRECORD",
+            &["ZDATE", "ZDURATION", "ZADDRESS", "ZORIGINATED"],
+        );
+        let sms = single("sms", &["address", "date", "type", "body"]);
+        let odd = [
+            Value::Null,
+            Value::Int(i64::MIN),
+            Value::Int(i64::MAX),
+            Value::Real(f64::NAN),
+            Value::Real(f64::INFINITY),
+            Value::Real(-1e300),
+            Value::Text(b"\xff"),
+            Value::Blob(b""),
+        ];
+        for value in odd {
+            let values = [value; 10];
+            for source in [&apple.sources[0], &calls.sources[0], &sms.sources[0]] {
+                let record = read(source, Some(1), &values, true, &lookup);
+                assert!(record.is_none_or(|record| record.time_ms.is_none()));
+                // Faltam colunas à linha.
+                let _ = read(source, None, &values[..1], true, &lookup);
+            }
+        }
+        assert_eq!(read(&sms.sources[0], None, &[], false, &lookup), None);
+    }
+}

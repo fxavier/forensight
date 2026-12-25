@@ -53,6 +53,7 @@ pub enum Command {
     ListJobs(CaseInput),
     GetJob(JobInput),
     ListJobRows(RowsInput),
+    ListArtifacts(ArtifactsInput),
     CreateCheckpoint(CaseInput),
     AnchorCheckpoint(AnchorCheckpointInput),
     /// A pasta vem do diálogo nativo, aberto pelo host, e nunca da interface.
@@ -428,6 +429,7 @@ impl Command {
             | Self::ListJobs(_)
             | Self::GetJob(_)
             | Self::ListJobRows(_)
+            | Self::ListArtifacts(_)
             | Self::VerifyCustody(..)
             | Self::RestoreCaseMember(_) => only(&[
                 Role::Operator,
@@ -471,6 +473,7 @@ pub enum Reply {
     Jobs(Vec<JobView>),
     Job(ParsedView),
     JobRows(Vec<RowView>),
+    Artifacts(Vec<ArtifactView>),
     SavedCheckpoint(SavedCheckpoint),
     CustodyComparison(CustodyComparison),
     ExportPreview(ExportPreview),
@@ -1171,6 +1174,27 @@ pub struct RowsInput {
     pub after: i64,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ArtifactsInput {
+    pub case_id: String,
+    pub job_id: String,
+    pub kind: ArtifactKind,
+    /// As que já não estão na base, em vez das que estão. Nunca vêm juntas.
+    pub lost: bool,
+    /// Quantas já se têm.
+    pub skip: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum ArtifactKind {
+    Message,
+    Call,
+}
+
 /// Uma análise e como acabou.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1226,6 +1250,75 @@ pub struct ParsedView {
     pub job: JobView,
     pub tables: Vec<TableView>,
     pub warnings: Vec<WarningView>,
+    pub artifacts: ArtifactCounts,
+    pub artifact_notes: Vec<ArtifactNoteView>,
+}
+
+/// Mensagens e chamadas na base, e as que já não estão lá.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ArtifactCounts {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub messages: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub lost_messages: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub calls: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub lost_calls: u64,
+}
+
+/// O que não se conseguiu mostrar como mensagem ou chamada.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ArtifactNoteView {
+    pub code: String,
+    /// O nome da tabela, ou vazio.
+    pub subject: String,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub count: u64,
+}
+
+/// Uma mensagem ou uma chamada. `null` é sempre «não se sabe».
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ArtifactView {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub id: i64,
+    /// `INCOMING` ou `OUTGOING`.
+    pub direction: Option<String>,
+    pub state: Option<String>,
+    /// Apagada no telefone, que ainda a guarda por uns dias.
+    pub recently_deleted: bool,
+    pub number: Option<String>,
+    /// O número veio de uma linha apagada, e pode não ser o certo.
+    pub number_recovered: bool,
+    pub service: Option<String>,
+    /// A data como está na base.
+    pub time_raw: Option<String>,
+    /// Milissegundos desde 1970, em UTC.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub time_ms: Option<i64>,
+    /// Segundos.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub duration: Option<i64>,
+    pub text: Option<String>,
+    /// Há um texto, mas num formato que não se conseguiu ler.
+    pub text_unreadable: bool,
+    /// Há mais texto do que se mostra: tem `size` bytes.
+    pub cut: bool,
+    pub size: u32,
+    pub table: String,
+    /// Como em `RowView`, e o mesmo para o que se segue.
+    pub origin: String,
+    pub row_number: Option<String>,
+    pub page: u32,
+    pub offset: u32,
+    pub truncated: bool,
+    pub still_live: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

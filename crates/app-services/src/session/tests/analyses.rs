@@ -1,8 +1,12 @@
 use parser_sqlite::{Meta, Origin, Sink as _, Summary, Table, Value as Cell, Warn, wire::Encoder};
 use protocol::{PARSE_FINISHED, PARSE_OUTPUT, ParseFinished, ParseOutput, ParseStop};
 
+use storage_sqlite::{AnalysisChange, AnalysisEnd, Batch, CustodyEvent, NewAnalysis};
+
 use super::*;
-use crate::command::{ActivityKind, JobStatus, JobView, ParsedView, RowView};
+use crate::command::{
+    ActivityKind, ArtifactKind, ArtifactsInput, JobStatus, JobView, ParsedView, RowView,
+};
 
 fn analyse(case_id: &str, object_id: Id) -> Command {
     Command::StartProcessing(StartProcessingInput {
@@ -364,4 +368,172 @@ fn an_analysis_that_did_not_start_leaves_nothing_behind() {
     lock(&app.broker).failure = None;
     app.enter("rui", PASSWORD);
     assert_eq!(app.jobs(&id), []);
+}
+
+/// ART-001, com as linhas de uma base de SMS.
+#[test]
+fn messages_come_out_of_the_rows_with_the_deleted_ones_apart() {
+    let (app, id, objects) = App::with_evidence();
+    let mut data = Vec::new();
+    let mut out = Encoder::new(|bytes: &[u8]| data.extend_from_slice(bytes));
+    let mut columns = ["_id", "address", "date", "type", "body"].iter().copied();
+    out.table(Table {
+        name: "sms",
+        previous: false,
+        columns: Some(&mut columns),
+    });
+    let mut columns = ["_id", "quem"].iter().copied();
+    out.table(Table {
+        name: "calls",
+        previous: false,
+        columns: Some(&mut columns),
+    });
+    let rows = [
+        (Origin::Live, Some(1), 1_700_000_000_000, "primeira"),
+        (Origin::Live, Some(2), 1_700_000_060_000, "segunda"),
+        // Uma cópia antiga de uma que está na base, e a mesma apagada duas vezes.
+        (Origin::Recovered, Some(2), 1_700_000_060_000, "segunda"),
+        (Origin::Recovered, Some(3), 1_700_000_090_000, "apagada"),
+        (Origin::Superseded, Some(3), 1_700_000_090_000, "apagada"),
+    ];
+    for (origin, rowid, date, text) in rows {
+        let meta = Meta {
+            origin,
+            table: Some(0),
+            rowid,
+            page: 3,
+            offset: 7,
+            truncated: false,
+        };
+        let mut cells = [
+            Cell::Null,
+            Cell::Text(b"+258841234567".into()),
+            Cell::Int(date),
+            Cell::Int(1),
+            Cell::Text(text.as_bytes().into()),
+        ]
+        .into_iter();
+        out.row(&meta, &mut cells);
+    }
+    out.end(&Summary {
+        rows: 5,
+        ..Summary::default()
+    });
+    assert_eq!(app.code(analyse(&id, objects[0])), None);
+    let job_id = app.parsing();
+    app.output(job_id, &data);
+    app.finish(job_id, None);
+
+    let job_id = String::from(job_id);
+    let view = app.job(&id, &job_id);
+    assert_eq!(view.job.status, JobStatus::Completed);
+    let counts = view.artifacts;
+    assert_eq!((counts.messages, counts.lost_messages), (2, 1));
+    assert_eq!((counts.calls, counts.lost_calls), (0, 0));
+    let notes: Vec<_> = view
+        .artifact_notes
+        .iter()
+        .map(|note| (&*note.code, &*note.subject, note.count))
+        .collect();
+    assert_eq!(
+        notes,
+        [("COPIES_HIDDEN", "", 2), ("UNKNOWN_LAYOUT", "calls", 1)]
+    );
+    let list = |lost, skip| {
+        let input = ArtifactsInput {
+            case_id: id.clone(),
+            job_id: job_id.clone(),
+            kind: ArtifactKind::Message,
+            lost,
+            skip,
+        };
+        match app.core.dispatch(Command::ListArtifacts(input)) {
+            Ok(Reply::Artifacts(found)) => found,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let live = list(false, 0);
+    let texts: Vec<_> = live.iter().map(|found| found.text.as_deref()).collect();
+    assert_eq!(texts, [Some("segunda"), Some("primeira")]);
+    assert_eq!(list(false, 1)[0].text.as_deref(), Some("primeira"));
+    assert_eq!(live[0].number.as_deref(), Some("+258841234567"));
+    assert_eq!(live[0].time_ms, Some(1_700_000_060_000));
+    let lost = &list(true, 0)[0];
+    assert_eq!(lost.text.as_deref(), Some("apagada"));
+    assert_eq!((lost.still_live, &*lost.origin), (Some(false), "RECOVERED"));
+}
+
+/// Uma análise que o broker não acabou não finge que procurou as mensagens.
+#[test]
+fn an_interrupted_analysis_says_the_messages_were_not_read() {
+    let (app, id, objects) = App::with_evidence();
+    assert_eq!(app.code(analyse(&id, objects[0])), None);
+    let job_id = app.parsing();
+    app.output(job_id, &block(true));
+    app.end(job_id);
+    let codes = |job_id| {
+        let view = app.job(&id, &String::from(job_id));
+        let notes = view.artifact_notes.into_iter();
+        (
+            view.job.gaps,
+            notes.map(|note| note.code).collect::<Vec<_>>(),
+        )
+    };
+    assert_eq!(codes(job_id).1, ["NOT_READ"]);
+    // Uma que acabou.
+    app.enter("rui", PASSWORD);
+    assert_eq!(app.code(analyse(&id, objects[0])), None);
+    let job_id = app.parsing();
+    app.output(job_id, &block(true));
+    app.finish(job_id, None);
+    // A tabela desta base não tem as colunas que se conhecem, e há uma linha sem tabela.
+    assert_eq!(
+        codes(job_id),
+        (
+            false,
+            vec!["ROWS_WITHOUT_TABLE".to_owned(), "UNKNOWN_LAYOUT".to_owned()]
+        )
+    );
+}
+
+/// Como as que acabaram antes da migração 008, ou em que tirar as mensagens falhou.
+#[test]
+fn a_finished_analysis_that_never_looked_for_messages_is_not_complete() {
+    let (app, id, objects) = App::with_evidence();
+    {
+        let mut work = lock(&app.core.work);
+        let db = app.core.db(&mut work.db).unwrap();
+        let mut file = app.core.open_case(db, &id).unwrap().file;
+        let source = file.analysis_source(&String::from(objects[0]));
+        let source = source.unwrap().unwrap();
+        let event = |event: &str| CustodyEvent {
+            id: event.to_owned(),
+            actor_id: "a".to_owned(),
+            actor_name: "a".to_owned(),
+            action: "ANALYSIS_STARTED",
+            detail: serde_json::json!({}),
+            occurred_at: "2026-12-25T10:00:00Z".to_owned(),
+        };
+        let started = AnalysisChange::Started(NewAnalysis {
+            id: "antiga",
+            parser_name: "sqlite",
+            parser_version: "0.1.0",
+            module_hash: "x",
+            source: &source,
+        });
+        file.change_analysis(&started, &event("e1")).unwrap();
+        let end = AnalysisEnd::Completed {
+            rows: 0,
+            warnings: 0,
+            output_hash: "x",
+        };
+        let rest = &Batch::default();
+        let id = "antiga";
+        let ended = AnalysisChange::Ended { id, rest, end };
+        file.change_analysis(&ended, &event("e2")).unwrap();
+    }
+    let view = app.job(&id, "antiga");
+    assert_eq!(view.job.status, JobStatus::Completed);
+    assert!(view.job.gaps && app.jobs(&id)[0].gaps);
+    assert_eq!(view.artifact_notes[0].code, "NOT_READ");
 }

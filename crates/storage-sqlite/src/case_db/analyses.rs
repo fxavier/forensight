@@ -167,8 +167,19 @@ pub struct RowRecord {
     pub still_live: Option<bool>,
 }
 
+/// Se há uma linha viva, na mesma tabela, com o número da linha `r`. Se o WAL mudou a tabela, as vivas
+/// estão na forma nova. `NULL` se já não há uma tabela com aquele nome.
+pub(super) const STILL_LIVE: &str = "(
+     SELECT MAX(EXISTS (
+       SELECT 1 FROM parsed_row AS alive
+       WHERE alive.job_number = now.job_number AND alive.table_position = now.position
+         AND alive.row_number = r.row_number AND alive.lost = 0))
+     FROM parsed_table AS own CROSS JOIN parsed_table AS now
+       ON now.job_number = own.job_number AND now.name = own.name AND now.previous = 0
+     WHERE own.job_number = r.job_number AND own.position = r.table_position)";
+
 /// O que vem de uma importação anulada não se abre.
-const VISIBLE: &str = "FROM processing_job AS j
+pub(super) const VISIBLE: &str = "FROM processing_job AS j
      JOIN job_input AS i ON i.job_number = j.number AND i.role = 'DATABASE'
      JOIN evidence_object AS e ON e.id = i.object_id
      JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL";
@@ -415,18 +426,7 @@ fn rows_query() -> String {
     format!(
         "WITH job AS (SELECT j.number AS number {VISIBLE} WHERE j.id = ?1)
              SELECT r.id, origin, row_number, page, page_offset, truncated, content,
-                    CASE WHEN ?3 AND row_number IS NOT NULL THEN (
-                      -- Se o WAL mudou a tabela, as vivas estão na forma nova.
-                      SELECT MAX(EXISTS (
-                        SELECT 1 FROM parsed_row AS alive
-                        WHERE alive.job_number = now.job_number
-                          AND alive.table_position = now.position
-                          AND alive.row_number = r.row_number AND alive.lost = 0))
-                      FROM parsed_table AS own CROSS JOIN parsed_table AS now
-                        ON now.job_number = own.job_number AND now.name = own.name
-                          AND now.previous = 0
-                      WHERE own.job_number = r.job_number AND own.position = r.table_position)
-                    END
+                    CASE WHEN ?3 AND row_number IS NOT NULL THEN {STILL_LIVE} END
              FROM parsed_row AS r
              WHERE job_number = (SELECT number FROM job) AND table_position IS ?2
                AND r.lost = ?3 AND r.id > ?4
@@ -529,7 +529,7 @@ fn add(transaction: &Transaction<'_>, id: &str, batch: &Batch) -> Result<(), Sto
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::{
         super::{
             CaseFileChange, ImportChange,
@@ -542,7 +542,11 @@ mod tests {
 
     const HASH: &str = "sha256:00";
 
-    fn started(db: &mut CaseDb, id: &str, at: &str) -> Result<(), StorageError> {
+    pub(in super::super) fn started(
+        db: &mut CaseDb,
+        id: &str,
+        at: &str,
+    ) -> Result<(), StorageError> {
         let source = db.analysis_source("o1").unwrap().unwrap();
         let analysis = NewAnalysis {
             id,
@@ -566,7 +570,7 @@ mod tests {
         }
     }
 
-    fn batch() -> Batch {
+    pub(in super::super) fn batch() -> Batch {
         let table = |position, name: &str, previous| NewTable {
             position,
             name: name.to_owned(),
@@ -606,13 +610,17 @@ mod tests {
         }
     }
 
-    const COMPLETED: AnalysisEnd<'_> = AnalysisEnd::Completed {
+    pub(in super::super) const COMPLETED: AnalysisEnd<'_> = AnalysisEnd::Completed {
         rows: 7,
         warnings: 2,
         output_hash: HASH,
     };
 
-    fn end<'a>(id: &'a str, rest: &'a Batch, end: AnalysisEnd<'a>) -> AnalysisChange<'a> {
+    pub(in super::super) fn end<'a>(
+        id: &'a str,
+        rest: &'a Batch,
+        end: AnalysisEnd<'a>,
+    ) -> AnalysisChange<'a> {
         AnalysisChange::Ended { id, rest, end }
     }
 

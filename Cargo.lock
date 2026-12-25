@@ -107,6 +107,7 @@ dependencies = [
  "domain-cases",
  "domain-custody",
  "domain-identity",
+ "domain-processing",
  "package-format",
  "parser-sqlite",
  "platform-durability",

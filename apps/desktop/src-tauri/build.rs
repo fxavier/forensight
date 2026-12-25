@@ -41,6 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "list_jobs",
         "get_job",
         "list_job_rows",
+        "list_artifacts",
         "create_checkpoint",
         "anchor_checkpoint",
         "save_checkpoint",
