@@ -347,3 +347,85 @@ fn a_renamed_column_does_not_pass_as_the_old_one() {
     assert_eq!(previous(&out, "t"), ["a", "b"]);
     assert_eq!(values(&out.rows, 'S', "t"), [["t:x", "t:y"]]);
 }
+
+/// Que tabela é, que tamanho têm os textos e os números das linhas, e por que ordem se apagou: nada disto
+/// pode fazer perder os apagados de uma página em uso.
+#[test]
+fn what_comes_back_does_not_depend_on_the_kind_of_table() {
+    let tables = [
+        ("lida int, quando integer", "1, 1700000000", ""),
+        ("dados blob", "x'0102030405'", ""),
+        ("quando datetime", "1700000000", ""),
+        ("lida, estado", "1, 'ok'", ""),
+        (
+            "lida int",
+            "1",
+            "alter table m add column nova int default 0;",
+        ),
+    ];
+    let folder = tempfile::tempdir().unwrap();
+    let mut worst = Vec::new();
+    for (i, (columns, extra, change)) in tables.into_iter().enumerate() {
+        for (length, first) in [
+            (20, 1000),
+            (20, 20_000),
+            (200, 1000),
+            (200, 20_000),
+            (200, 3_000_000),
+        ] {
+            for (chosen, order) in [("id % 2 = 0", ""), ("id / 5 % 10 = 3", "seguidas")] {
+                let path = folder.path().join(format!("{i}-{length}-{first}-{order}"));
+                let db = open(
+                    &path,
+                    &format!(
+                        "create table m(id integer primary key, corpo text, {columns});
+                         with recursive n(i) as (select 0 union all select i+1 from n where i<1499)
+                         insert into m select {first}+i, 'T' || ({first}+i) || '-' ||
+                             substr(replace(hex(zeroblob(200)), '0', 'ab '), 1, {length}), {extra} from n;
+                         {change}"
+                    ),
+                );
+                let ids: Vec<i64> = db
+                    .prepare(&format!("select id from m where {chosen}"))
+                    .unwrap()
+                    .query_map([], |r| r.get(0))
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                // Uma a uma, como faz uma aplicação.
+                db.execute_batch("begin").unwrap();
+                for id in &ids {
+                    db.execute("delete from m where id = ?", [id]).unwrap();
+                }
+                db.execute_batch("commit").unwrap();
+                drop(db);
+                let out = Fixture::take("apagadas", &path);
+                let out = parse(&out.db, None);
+                let texts: std::collections::BTreeSet<_> = out
+                    .recovered
+                    .iter()
+                    .flat_map(|r| &r.values)
+                    .filter_map(|v| {
+                        v.strip_prefix("t:T")?
+                            .split_once('-')?
+                            .0
+                            .parse::<i64>()
+                            .ok()
+                    })
+                    .collect();
+                let found = ids.iter().filter(|id| texts.contains(id)).count();
+                worst.push((
+                    found * 100 / ids.len(),
+                    columns,
+                    change,
+                    length,
+                    first,
+                    order,
+                ));
+            }
+        }
+    }
+    worst.sort_unstable();
+    println!("{worst:#?}");
+    assert!(worst[0].0 >= 85, "{:?}", worst[0]);
+}

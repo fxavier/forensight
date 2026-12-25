@@ -69,7 +69,8 @@ pub enum Origin {
     WalModified = b'M',
     /// Não viva: versão da base substituída ou apagada pelo WAL.
     Superseded = b'S',
-    /// Não viva: recuperada de espaço livre.
+    /// Recuperada de espaço livre. Pode ser uma cópia antiga de uma linha que ainda está viva: o SQLite
+    /// muda as linhas de página sem limpar o sítio onde estavam.
     Recovered = b'R',
 }
 

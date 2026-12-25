@@ -385,6 +385,7 @@ fn body(
 fn intact(
     b: &[u8],
     o: usize,
+    usable: usize,
     layouts: &Layouts,
     enc: Enc,
     scan: &mut Scan,
@@ -417,13 +418,31 @@ fn intact(
         return None;
     }
     let owner = layouts.owner(scan)?;
-    let count = scan.slots.len();
-    let convinces = |s: &Shape| s.stored.len() == count && s.convinces(&scan.slots);
-    // Com menos colunas do que a tabela, ou valores que cabem em qualquer coluna, só se acredita com o
-    // tamanho e o rowid antes.
-    if !layouts.left(&scan.left).any(convinces) {
-        let size: usize = scan.slots.iter().map(|s| s.len).sum();
-        rowid_before(b, o, end - o + size)?;
+    let size: usize = scan.slots.iter().map(|s| s.len).sum();
+    let last = end + size;
+    // O tamanho e o rowid, se ainda lá estão; senão, o bloco livre onde a linha ficou, que começa 4 a 12
+    // bytes antes (é o que eles ocupavam) e acaba com ela.
+    let anchored = rowid_before(b, o, last - o).is_some()
+        || (4..=12).any(|back| {
+            let block = o.checked_sub(back - 4);
+            block
+                .and_then(|at| freeblock_end(b, at, usable))
+                .is_some_and(|block| closes_block(b, last, block))
+        });
+    if !anchored {
+        let Scan { slots, left, work } = scan;
+        let count = slots.len();
+        *work += 9;
+        // Sem nada disso, só se acredita com todas as colunas, e com valores que não caibam em qualquer uma.
+        let convinces = |s: &Shape| {
+            s.stored.len() == count && s.accepts(slots, work) && {
+                *work += count as u64;
+                s.convinces(slots)
+            }
+        };
+        if !layouts.left(left).any(convinces) {
+            return None;
+        }
     }
     let end = body(b, end, 80, enc, &mut scan.slots, &mut scan.work)?;
     Some((end, owner))
@@ -468,14 +487,7 @@ fn beheaded(
             total -= scan.slots.pop().map_or(0, |s| s.len);
         }
         scan.work += 1;
-        let at = header.saturating_add(total);
-        // Com menos colunas do que a tabela, tem de acabar mesmo no fim do bloco.
-        let closes = if count == shape.stored.len() {
-            closes_block(b, at, block)
-        } else {
-            at <= block && block - at <= 3
-        };
-        if closes && shape.convinces(&scan.slots) {
+        if closes_block(b, header.saturating_add(total), block) {
             found = body(b, header, 0, enc, &mut scan.slots, &mut scan.work);
             if found.is_some() {
                 break;
@@ -534,7 +546,8 @@ fn region<S: Sink>(
     let mut o = start;
     while o < end {
         scan.work = 1;
-        let mut hit = intact(b, o, layouts, enc, &mut scan).map(|(e, t)| (e, Some(e - o), t));
+        let mut hit =
+            intact(b, o, page.usable, layouts, enc, &mut scan).map(|(e, t)| (e, Some(e - o), t));
         if let (None, Some(block)) = (hit, freeblock_end(b, o, page.usable)) {
             // Numa página viva, só se cortam cabeçalhos da tabela dela: procurar também os das outras
             // inventava linhas. Os restos de outra tabela vêm de páginas libertadas, com o cabeçalho inteiro.
