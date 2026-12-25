@@ -54,6 +54,7 @@ pub enum Command {
     GetJob(JobInput),
     ListJobRows(RowsInput),
     ListArtifacts(ArtifactsInput),
+    CompareArtifacts(CompareInput),
     ListBackupFiles(BackupFilesInput),
     CreateCheckpoint(CaseInput),
     AnchorCheckpoint(AnchorCheckpointInput),
@@ -431,6 +432,7 @@ impl Command {
             | Self::GetJob(_)
             | Self::ListJobRows(_)
             | Self::ListArtifacts(_)
+            | Self::CompareArtifacts(_)
             | Self::ListBackupFiles(_)
             | Self::VerifyCustody(..)
             | Self::RestoreCaseMember(_) => only(&[
@@ -476,6 +478,7 @@ pub enum Reply {
     Job(ParsedView),
     JobRows(Vec<RowView>),
     Artifacts(Vec<ArtifactView>),
+    Comparison(ComparisonView),
     BackupFiles(BackupFilesView),
     SavedCheckpoint(SavedCheckpoint),
     CustodyComparison(CustodyComparison),
@@ -1213,6 +1216,21 @@ pub struct ArtifactsInput {
     pub skip: u32,
 }
 
+/// O que está na base de uma cópia e falta na de outra.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CompareInput {
+    pub case_id: String,
+    /// A análise da cópia onde se vai buscar o que se mostra.
+    pub job_id: String,
+    /// A análise da cópia onde se procura.
+    pub other_job_id: String,
+    pub kind: ArtifactKind,
+    /// Quantas já se têm.
+    pub skip: u32,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1254,9 +1272,11 @@ pub struct JobView {
     pub parser: String,
     pub parser_version: String,
     pub module_sha256: String,
-    pub wal: WalState,
-    /// Veio também um `-journal` com conteúdo, que não se lê.
-    pub journal: bool,
+    pub wal: BesideState,
+    /// O mesmo para o `-journal`.
+    pub journal: BesideState,
+    /// Procurou nas versões antigas das páginas. As análises de versões anteriores do programa não o faziam.
+    pub versions_searched: bool,
     /// Há avisos de que não se leu tudo, mesmo que tenha chegado ao fim.
     pub gaps: bool,
     pub started_by: String,
@@ -1280,10 +1300,11 @@ pub enum JobStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[cfg_attr(test, derive(ts_rs::TS))]
-pub enum WalState {
+pub enum BesideState {
+    /// Não veio, ou veio vazio.
     None,
     Included,
-    /// Veio um WAL, mas não ficou selado: faltam as alterações mais recentes.
+    /// Veio, mas não se leu: no caso do WAL, faltam as alterações mais recentes.
     Unavailable,
 }
 
@@ -1457,7 +1478,43 @@ pub struct ArtifactView {
     pub page: u32,
     pub offset: u32,
     pub truncated: bool,
+    pub version: Option<VersionView>,
     pub still_live: Option<bool>,
+}
+
+/// O que se encontrou ao comparar duas cópias.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ComparisonView {
+    /// Quantas faltam na outra, e não só nesta página.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub total: u64,
+    /// Quantas há na base da outra. Se nenhuma, pode ser de outra aplicação.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub other_total: u64,
+    /// Das que faltam, quantas têm na outra uma com a mesma data, sentido, texto e tipo de ficheiro, mas com
+    /// outro número ou conversa. O WhatsApp muda o endereço de conversas inteiras.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub readdressed_total: u64,
+    /// O `id` de cada uma dessas, nesta página.
+    #[cfg_attr(test, ts(type = "Array<number>"))]
+    pub readdressed: Vec<i64>,
+    /// A outra cópia leu-se toda. Se não, o que falta pode estar lá na mesma.
+    pub other_read: bool,
+    pub artifacts: Vec<ArtifactView>,
+}
+
+/// A versão antiga de uma página de onde se recuperou uma linha.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct VersionView {
+    /// `BASE_REPLACED`, `WAL_OLD`, `WAL_UNCOMMITTED` ou `JOURNAL`.
+    pub place: String,
+    /// O byte desse ficheiro onde a página começa.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub offset: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1509,6 +1566,8 @@ pub struct RowView {
     pub offset: u32,
     /// Falta uma parte.
     pub truncated: bool,
+    /// `null` se estava nas páginas da base tal como ela se abre.
+    pub version: Option<VersionView>,
     /// Há uma linha viva com o mesmo número: esta pode ser uma versão antiga dela. `null` se não se
     /// pode saber, ou se a linha está viva.
     pub still_live: Option<bool>,

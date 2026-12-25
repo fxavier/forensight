@@ -266,7 +266,7 @@ impl<W: Write + Send + 'static> Ingests<W> {
         request: StartParseRequest,
         vault_key: VaultKey,
     ) -> Result<StartParseResponse, ErrorCode> {
-        // Uma base e o seu WAL, uma cópia, ou uma property list. Só há backup numa base.
+        // Uma base com o seu WAL e o seu `-journal`, uma cópia, ou uma property list. Só há backup numa base.
         let known = matches!(
             (
                 request.parser,
@@ -274,8 +274,8 @@ impl<W: Write + Send + 'static> Ingests<W> {
                 &request.backup,
                 &request.copy
             ),
-            (Parser::Sqlite, [Some(_), _], _, None)
-                | (Parser::Sqlite, [Some(_), None], None, Some(_))
+            (Parser::Sqlite, [Some(_), _, _], _, None)
+                | (Parser::Sqlite, [Some(_), None, None], None, Some(_))
                 | (Parser::Plist, [Some(_)], None, None)
         );
         if self.busy.load(Ordering::Acquire) || !known {

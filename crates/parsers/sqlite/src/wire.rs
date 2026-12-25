@@ -1,5 +1,5 @@
 //! Formato guest -> host. O host trata cada byte como não confiável.
-use crate::{MAX_COLUMNS, Meta, Origin, Sink, Summary, Table, Value, Warn};
+use crate::{MAX_COLUMNS, Meta, Origin, Place, Sink, Summary, Table, Value, Version, Warn};
 
 /// Serializa para um buffer e descarrega-o em blocos.
 pub struct Encoder<F: FnMut(&[u8])> {
@@ -52,14 +52,21 @@ impl<F: FnMut(&[u8])> Sink for Encoder<F> {
     fn row(&mut self, m: &Meta, values: &mut dyn Iterator<Item = Value<'_>>) {
         self.buf.push(b'r');
         self.buf.push(m.origin as u8);
-        self.buf
-            .push(u8::from(m.truncated) | u8::from(m.rowid.is_some()) << 1);
+        self.buf.push(
+            u8::from(m.truncated)
+                | u8::from(m.rowid.is_some()) << 1
+                | u8::from(m.version.is_some()) << 2,
+        );
         self.buf
             .extend_from_slice(&m.rowid.unwrap_or(0).to_le_bytes());
         self.buf.extend_from_slice(&m.page.to_le_bytes());
         self.buf.extend_from_slice(&m.offset.to_le_bytes());
         self.buf
             .extend_from_slice(&m.table.unwrap_or(NO_TABLE).to_le_bytes());
+        if let Some(version) = m.version {
+            self.buf.push(version.place as u8);
+            self.buf.extend_from_slice(&version.offset.to_le_bytes());
+        }
         // Milhares de colunas por gravar em cada linha não podem multiplicar a saída.
         let mut absent = 0u16;
         for v in values {
@@ -141,6 +148,7 @@ pub enum Event<'a> {
         page: u32,
         offset: u16,
         truncated: bool,
+        version: Option<Version>,
         values: Vec<Owned>,
         /// Os mesmos valores, como vieram: guardam-se assim e leem-se com [`values`].
         content: &'a [u8],
@@ -353,10 +361,28 @@ impl Decoder {
                     Origin::Recovered,
                 ];
                 let origin = known.into_iter().find(|o| *o as u8 == byte)?;
-                let flags = r.u8().filter(|f| *f < 4)?;
+                let flags = r.u8().filter(|f| *f < 8)?;
                 let rowid = i64::from_le_bytes(r.arr()?);
                 let (page, offset) = (r.u32()?, u16::from_le_bytes(r.arr()?));
                 let table = self.known(r.u32()?)?;
+                let version = if flags & 4 != 0 {
+                    let byte = r.u8()?;
+                    let known = [
+                        Place::BaseReplaced,
+                        Place::WalOld,
+                        Place::WalUncommitted,
+                        Place::Journal,
+                    ];
+                    let place = known.into_iter().find(|place| *place as u8 == byte)?;
+                    let offset = r.u64()?;
+                    Some(Version { place, offset })
+                } else {
+                    None
+                };
+                // Só uma recuperada pode vir de uma versão antiga.
+                if version.is_some() && origin != Origin::Recovered {
+                    return None;
+                }
                 let layout = table.and_then(|t| self.tables.get(t));
                 // Uma linha viva tem sempre a sua tabela, e nunca a forma antiga dela.
                 let live = matches!(origin, Origin::Live | Origin::WalOnly | Origin::WalModified);
@@ -378,6 +404,7 @@ impl Decoder {
                     page,
                     offset,
                     truncated: flags & 1 != 0,
+                    version,
                     values,
                     content,
                 })

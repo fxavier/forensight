@@ -7,7 +7,7 @@ mod common;
 
 use common::{Fixture, Rng, Shape, build};
 use parser_sqlite::wire::{Decoder, Encoder};
-use parser_sqlite::{Limits, analyze};
+use parser_sqlite::{Limits, ReadAt, analyze};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::{Duration, Instant};
 
@@ -110,6 +110,7 @@ fn sign(wal: &mut [u8], page_size: usize) {
     }
 }
 
+/// O tamanho de página, a base e um companheiro: o WAL, ou o `-journal`, que começa por outros bytes.
 fn seeds() -> Vec<(usize, Vec<u8>, Option<Vec<u8>>)> {
     let folder = tempfile::tempdir().unwrap();
     let mut out = Vec::new();
@@ -130,6 +131,18 @@ fn seeds() -> Vec<(usize, Vec<u8>, Option<Vec<u8>>)> {
                 .unwrap();
             drop(db);
             out.push((page_size, Fixture::take("livres", &path)));
+
+            let path = folder.path().join(format!("{page_size}{encoding}j"));
+            let db = build(&path, &shape, &mut rng);
+            db.execute_batch("pragma journal_mode=persist; delete from sms where _id%3=0;")
+                .unwrap();
+            drop(db);
+            let mut journal = path.as_os_str().to_owned();
+            journal.push("-journal");
+            let mut fixture = Fixture::take("journal", &path);
+            fixture.wal = std::fs::read(journal).ok();
+            assert!(fixture.wal.is_some());
+            out.push((page_size, fixture));
 
             let path = folder.path().join(format!("{page_size}{encoding}w"));
             let db = build(
@@ -160,9 +173,16 @@ fn run(db: &[u8], wal: Option<&[u8]>) -> u64 {
             .decode(block, |_, _| events += 1)
             .expect("o formato é nosso")
     });
+    // Um cabeçalho de WAL começa sempre por 0x37.
+    let (wal, journal) = match wal {
+        Some(wal) if wal.first() != Some(&0x37) => (None, Some(wal)),
+        wal => (wal, None),
+    };
+    let journal = journal.as_ref().map(|journal| journal as &dyn ReadAt);
     analyze(
         db,
         wal,
+        journal,
         Limits {
             max_steps: 5_000_000,
             max_recovery_steps: 5_000_000,
@@ -234,7 +254,13 @@ fn damaged_output_is_refused_without_stopping_the_host() {
     let (_, db, wal) = seeds().pop().unwrap();
     let mut blocks = Vec::new();
     let mut encoder = Encoder::new(|block: &[u8]| blocks.push(block.to_vec()));
-    analyze(&db[..], wal.as_deref(), Limits::for_input(0), &mut encoder);
+    analyze(
+        &db[..],
+        wal.as_deref(),
+        None,
+        Limits::for_input(0),
+        &mut encoder,
+    );
     drop(encoder);
     let block = &blocks[0];
     let read = |block: &[u8]| Decoder::default().decode(block, |_, _| ());

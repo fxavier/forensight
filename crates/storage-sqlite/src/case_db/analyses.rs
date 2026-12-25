@@ -9,14 +9,13 @@ use super::{
 };
 use crate::connection::StorageError;
 
-/// Um objeto que se pode analisar, e o WAL que veio com ele.
+/// Um objeto que se pode analisar, e o que veio com ele.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnalysisSource {
     pub path: String,
     pub object: SourceObject,
-    pub wal: WalRecord,
-    /// Veio também um `-journal` com conteúdo.
-    pub journal: bool,
+    pub wal: BesideRecord,
+    pub journal: BesideRecord,
     /// O domínio e o caminho que tinha no telefone, se é de um backup já aberto.
     pub original: Option<String>,
     /// Esse nome veio de uma linha recuperada da lista do backup, e pode ter erros.
@@ -34,8 +33,9 @@ pub struct SourceObject {
     pub cipher: Option<ObjectCipher>,
 }
 
+/// O `-wal` ou o `-journal` de uma base.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WalRecord {
+pub enum BesideRecord {
     /// Não veio nenhum, ou veio vazio.
     None,
     Sealed(SourceObject),
@@ -43,7 +43,7 @@ pub enum WalRecord {
     Unavailable,
 }
 
-impl WalRecord {
+impl BesideRecord {
     /// O texto da base.
     #[must_use]
     pub const fn as_str(&self) -> &'static str {
@@ -51,6 +51,15 @@ impl WalRecord {
             Self::None => "NONE",
             Self::Sealed(_) => "INCLUDED",
             Self::Unavailable => "UNAVAILABLE",
+        }
+    }
+
+    /// O objeto, se se pode ler.
+    #[must_use]
+    pub const fn sealed(&self) -> Option<&SourceObject> {
+        match self {
+            Self::Sealed(object) => Some(object),
+            Self::None | Self::Unavailable => None,
         }
     }
 }
@@ -113,6 +122,8 @@ pub struct NewRow {
     pub page: u32,
     pub offset: u16,
     pub truncated: bool,
+    /// Se veio de uma versão antiga de uma página: em que ficheiro, e o byte onde ela começa.
+    pub version: Option<(&'static str, u64)>,
     pub content: Vec<u8>,
 }
 
@@ -139,7 +150,10 @@ pub struct AnalysisRecord {
     pub module_hash: String,
     /// `NONE`, `INCLUDED` ou `UNAVAILABLE`.
     pub wal: String,
-    pub journal: bool,
+    /// O mesmo.
+    pub journal: String,
+    /// Procurou nas versões antigas das páginas. As análises de versões anteriores do programa não o faziam.
+    pub versions_searched: bool,
     pub started_by: String,
     pub started_at: String,
     pub finished_at: Option<String>,
@@ -175,6 +189,8 @@ pub struct RowRecord {
     pub page: u32,
     pub offset: u32,
     pub truncated: bool,
+    /// Como em [`NewRow`].
+    pub version: Option<(String, u64)>,
     pub content: Vec<u8>,
     /// Numa linha que não está viva: há uma viva na mesma tabela com o mesmo número. `None` se não
     /// tem número, ou se já não há uma tabela com este nome: pode só ter mudado de nome.
@@ -236,22 +252,22 @@ impl CaseDb {
         if let Some(entry) = self.backup_entry(object_id)? {
             object.cipher.clone_from(&entry.cipher);
             let not_found = if entry.whole && !entry.lost {
-                WalRecord::None
+                BesideRecord::None
             } else {
-                WalRecord::Unavailable
+                BesideRecord::Unavailable
             };
             let journal = self.beside_in_backup(&entry, "-journal")?;
             return Ok(Some(AnalysisSource {
                 path,
                 object,
                 wal: self.beside_in_backup(&entry, "-wal")?.unwrap_or(not_found),
-                journal: journal.is_some_and(|found| found != WalRecord::None),
+                journal: journal.unwrap_or(BesideRecord::None),
                 original_recovered: entry.lost,
                 original: Some(entry.name()),
                 manifest: None,
             }));
         }
-        let (mut wal, mut journal) = (WalRecord::None, false);
+        let (mut wal, mut journal) = (BesideRecord::None, BesideRecord::None);
         if let Some(group) = group {
             let beside = |suffix: &str| {
                 let mut found = self.connection.prepare(
@@ -264,12 +280,12 @@ impl CaseDb {
                     .query_row([&plan, &group, &format!("{path}{suffix}")], |row| {
                         // Um recusado no plano também tem zero bytes, mas não se sabe o que tinha.
                         if row.get::<_, Option<String>>(3)?.as_deref() != Some("SEALED") {
-                            return Ok(WalRecord::Unavailable);
+                            return Ok(BesideRecord::Unavailable);
                         }
                         if row.get::<_, u64>(2)? == 0 {
-                            return Ok(WalRecord::None);
+                            return Ok(BesideRecord::None);
                         }
-                        Ok(WalRecord::Sealed(SourceObject {
+                        Ok(BesideRecord::Sealed(SourceObject {
                             object_id: row.get(0)?,
                             sha256: row.get(1)?,
                             size_bytes: row.get(2)?,
@@ -277,13 +293,13 @@ impl CaseDb {
                         }))
                     })
                     .optional()
-                    .map(|found| found.unwrap_or(WalRecord::None))
+                    .map(|found| found.unwrap_or(BesideRecord::None))
             };
             wal = beside("-wal")?;
-            journal = beside("-journal")? != WalRecord::None;
+            journal = beside("-journal")?;
         }
         if self.is_in_backup(object_id, &path)? {
-            wal = WalRecord::Unavailable;
+            wal = BesideRecord::Unavailable;
         }
         let manifest = self.manifest(object_id, &path)?;
         Ok(Some(AnalysisSource {
@@ -378,7 +394,12 @@ impl CaseDb {
     pub fn analyses(&self, only: Option<&str>) -> Result<Vec<AnalysisRecord>, StorageError> {
         let mut found = self.connection.prepare(&format!(
             "SELECT j.id, e.id, e.source_path, j.status, stop_reason, parser_name, parser_version,
-                    parser_module_hash, wal, journal, started_by_name, j.started_at,
+                    parser_module_hash, wal,
+                    CASE WHEN journal THEN 'UNAVAILABLE'
+                      WHEN EXISTS (SELECT 1 FROM job_input AS beside
+                        WHERE beside.job_number = j.number AND beside.role = 'JOURNAL')
+                      THEN 'INCLUDED' ELSE 'NONE' END, versions_searched,
+                    started_by_name, j.started_at,
                     j.finished_at, {ORIGINAL}
              {VISIBLE} WHERE ?1 IS NULL OR j.id = ?1 ORDER BY j.number DESC"
         ))?;
@@ -394,10 +415,11 @@ impl CaseDb {
                 module_hash: row.get(7)?,
                 wal: row.get(8)?,
                 journal: row.get(9)?,
-                started_by: row.get(10)?,
-                started_at: row.get(11)?,
-                finished_at: row.get(12)?,
-                original: row.get(13)?,
+                versions_searched: row.get(10)?,
+                started_by: row.get(11)?,
+                started_at: row.get(12)?,
+                finished_at: row.get(13)?,
+                original: row.get(14)?,
             })
         })?;
         Ok(found.collect::<Result<_, _>>()?)
@@ -482,17 +504,24 @@ impl CaseDb {
                 truncated: row.get(5)?,
                 content: row.get(6)?,
                 still_live: row.get(7)?,
+                version: version(row.get(8)?, row.get(9)?),
             })
         })?;
         Ok(found.collect::<Result<_, _>>()?)
     }
 }
 
+/// O lugar e o byte vão sempre juntos: a base obriga.
+pub(super) fn version(place: Option<String>, offset: Option<u64>) -> Option<(String, u64)> {
+    place.zip(offset)
+}
+
 fn rows_query() -> String {
     format!(
         "WITH job AS (SELECT j.number AS number {VISIBLE} WHERE j.id = ?1)
              SELECT r.id, origin, row_number, page, page_offset, truncated, content,
-                    CASE WHEN ?3 AND row_number IS NOT NULL THEN {STILL_LIVE} END
+                    CASE WHEN ?3 AND row_number IS NOT NULL THEN {STILL_LIVE} END,
+                    version_place, version_offset
              FROM parsed_row AS r
              WHERE job_number = (SELECT number FROM job) AND table_position IS ?2
                AND r.lost = ?3 AND r.id > ?4
@@ -508,8 +537,8 @@ fn start(
     // Só num caso aberto.
     one(transaction.execute(
         "INSERT INTO processing_job (id, status, parser_name, parser_version, parser_module_hash,
-           wal, started_by, started_by_name, started_at, journal)
-         SELECT ?1, 'RUNNING', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 FROM case_info WHERE status = 'OPEN'",
+           wal, started_by, started_by_name, started_at, journal, versions_searched)
+         SELECT ?1, 'RUNNING', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1 FROM case_info WHERE status = 'OPEN'",
         params![
             analysis.id,
             analysis.parser_name,
@@ -519,7 +548,7 @@ fn start(
             event.actor_id,
             event.actor_name,
             event.occurred_at,
-            analysis.source.journal,
+            analysis.source.journal == BesideRecord::Unavailable,
         ],
     )?)?;
     let number = transaction.last_insert_rowid();
@@ -532,8 +561,13 @@ fn start(
             .map(|_| ())
     };
     input("DATABASE", &analysis.source.object)?;
-    if let WalRecord::Sealed(wal) = &analysis.source.wal {
-        input("WAL", wal)?;
+    for (role, beside) in [
+        ("WAL", &analysis.source.wal),
+        ("JOURNAL", &analysis.source.journal),
+    ] {
+        if let Some(object) = beside.sealed() {
+            input(role, object)?;
+        }
     }
     Ok(())
 }
@@ -562,7 +596,8 @@ fn add(transaction: &Transaction<'_>, id: &str, batch: &Batch) -> Result<(), Sto
     }
     let mut rows = transaction.prepare(
         "INSERT INTO parsed_row (job_number, table_position, origin, row_number, page, page_offset,
-           truncated, content) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+           truncated, content, version_place, version_offset)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?;
     for row in &batch.rows {
         rows.execute(params![
@@ -573,7 +608,9 @@ fn add(transaction: &Transaction<'_>, id: &str, batch: &Batch) -> Result<(), Sto
             row.page,
             row.offset,
             row.truncated,
-            row.content
+            row.content,
+            row.version.map(|(place, _)| place),
+            row.version.map(|(_, offset)| offset)
         ])?;
     }
     let mut warnings = transaction.prepare(
@@ -632,6 +669,7 @@ pub(super) mod tests {
             page: 2,
             offset: 100,
             truncated: false,
+            version: None,
             content: vec![b'n'],
         }
     }
@@ -654,7 +692,10 @@ pub(super) mod tests {
                 row(Some(0), "WAL_ONLY", Some(2)),
                 row(Some(1), "SUPERSEDED", Some(2)),
                 row(Some(0), "RECOVERED", Some(1)),
-                row(Some(0), "RECOVERED", Some(9)),
+                NewRow {
+                    version: Some(("JOURNAL", 512)),
+                    ..row(Some(0), "RECOVERED", Some(9))
+                },
                 row(Some(0), "RECOVERED", None),
                 row(None, "RECOVERED", Some(1)),
                 row(Some(2), "SUPERSEDED", Some(1)),
@@ -734,6 +775,9 @@ pub(super) mod tests {
                 made("RECOVERED", None, None)
             ]
         );
+        let versions = db.parsed_rows("j1", Some(0), true, 0, 9).unwrap();
+        let versions: Vec<_> = versions.into_iter().map(|row| row.version).collect();
+        assert_eq!(versions, [None, Some(("JOURNAL".to_owned(), 512)), None]);
         // A forma antiga compara-se com a nova.
         assert_eq!(
             rows(Some(1), true),
@@ -781,19 +825,31 @@ pub(super) mod tests {
     #[test]
     fn what_came_beside_the_database_is_never_lost_in_silence() {
         for (suffix, item, sealed, wal, journal) in [
-            ("-wal", json!({"sizeBytes": 5}), Some(5), "INCLUDED", false),
-            ("-wal", json!({"sizeBytes": 0}), Some(0), "NONE", false),
-            ("-wal", json!({"sizeBytes": 5}), None, "UNAVAILABLE", false),
+            ("-wal", json!({"sizeBytes": 5}), Some(5), "INCLUDED", "NONE"),
+            ("-wal", json!({"sizeBytes": 0}), Some(0), "NONE", "NONE"),
+            ("-wal", json!({"sizeBytes": 5}), None, "UNAVAILABLE", "NONE"),
             (
                 "-wal",
                 json!({"sizeBytes": 0, "rejected": "UNREADABLE"}),
                 None,
                 "UNAVAILABLE",
-                false,
+                "NONE",
             ),
-            ("-journal", json!({"sizeBytes": 5}), Some(5), "NONE", true),
-            ("-journal", json!({"sizeBytes": 0}), Some(0), "NONE", false),
-            ("-journal", json!({"sizeBytes": 5}), None, "NONE", true),
+            (
+                "-journal",
+                json!({"sizeBytes": 5}),
+                Some(5),
+                "NONE",
+                "INCLUDED",
+            ),
+            ("-journal", json!({"sizeBytes": 0}), Some(0), "NONE", "NONE"),
+            (
+                "-journal",
+                json!({"sizeBytes": 5}),
+                None,
+                "NONE",
+                "UNAVAILABLE",
+            ),
         ] {
             let (_folder, mut db) = database();
             let descriptor = |path: &str, mut rest: serde_json::Value| {
@@ -823,9 +879,17 @@ pub(super) mod tests {
             }
             let found = db.analysis_source("o1").unwrap().unwrap();
             assert_eq!(
-                (found.wal.as_str(), found.journal),
+                (found.wal.as_str(), found.journal.as_str()),
                 (wal, journal),
                 "{suffix} {item} {sealed:?}"
+            );
+            // E a análise diz o mesmo.
+            started(&mut db, "j1", "6").unwrap();
+            let job = db.analyses(None).unwrap().remove(0);
+            assert_eq!(
+                (&*job.wal, &*job.journal),
+                (wal, journal),
+                "{suffix} {item}"
             );
         }
     }

@@ -559,7 +559,7 @@ after: number, };
 
 export type JobStatus = "RUNNING" | "COMPLETED" | "INCOMPLETE" | "INTERRUPTED";
 
-export type WalState = "NONE" | "INCLUDED" | "UNAVAILABLE";
+export type BesideState = "NONE" | "INCLUDED" | "UNAVAILABLE";
 
 export type JobView = { id: string, objectId: string, path: string, 
 /**
@@ -569,11 +569,15 @@ original: string | null, status: JobStatus,
 /**
  * Porque ficou incompleta.
  */
-stopReason: string | null, parser: string, parserVersion: string, moduleSha256: string, wal: WalState, 
+stopReason: string | null, parser: string, parserVersion: string, moduleSha256: string, wal: BesideState, 
 /**
- * Veio também um `-journal` com conteúdo, que não se lê.
+ * O mesmo para o `-journal`.
  */
-journal: boolean, 
+journal: BesideState, 
+/**
+ * Procurou nas versões antigas das páginas. As análises de versões anteriores do programa não o faziam.
+ */
+versionsSearched: boolean, 
 /**
  * Há avisos de que não se leu tudo, mesmo que tenha chegado ao fim.
  */
@@ -644,6 +648,10 @@ number: string | null, page: number, offset: number,
  */
 truncated: boolean, 
 /**
+ * `null` se estava nas páginas da base tal como ela se abre.
+ */
+version: VersionView | null, 
+/**
  * Há uma linha viva com o mesmo número: esta pode ser uma versão antiga dela. `null` se não se
  * pode saber, ou se a linha está viva.
  */
@@ -658,6 +666,53 @@ lost: boolean,
  * Quantas já se têm.
  */
 skip: number, };
+
+export type CompareInput = { caseId: string, 
+/**
+ * A análise da cópia onde se vai buscar o que se mostra.
+ */
+jobId: string, 
+/**
+ * A análise da cópia onde se procura.
+ */
+otherJobId: string, kind: ArtifactKind, 
+/**
+ * Quantas já se têm.
+ */
+skip: number, };
+
+export type ComparisonView = { 
+/**
+ * Quantas faltam na outra, e não só nesta página.
+ */
+total: number, 
+/**
+ * Quantas há na base da outra. Se nenhuma, pode ser de outra aplicação.
+ */
+otherTotal: number, 
+/**
+ * Das que faltam, quantas têm na outra uma com a mesma data, sentido, texto e tipo de ficheiro, mas com
+ * outro número ou conversa. O WhatsApp muda o endereço de conversas inteiras.
+ */
+readdressedTotal: number, 
+/**
+ * O `id` de cada uma dessas, nesta página.
+ */
+readdressed: Array<number>, 
+/**
+ * A outra cópia leu-se toda. Se não, o que falta pode estar lá na mesma.
+ */
+otherRead: boolean, artifacts: Array<ArtifactView>, };
+
+export type VersionView = { 
+/**
+ * `BASE_REPLACED`, `WAL_OLD`, `WAL_UNCOMMITTED` ou `JOURNAL`.
+ */
+place: string, 
+/**
+ * O byte desse ficheiro onde a página começa.
+ */
+offset: number, };
 
 export type ArtifactKind = "MESSAGE" | "CALL" | "MEMBER";
 
@@ -749,7 +804,7 @@ video: boolean | null, media: MediaView | null, table: string,
 /**
  * Como em `RowView`, e o mesmo para o que se segue.
  */
-origin: string, rowNumber: string | null, page: number, offset: number, truncated: boolean, stillLive: boolean | null, };
+origin: string, rowNumber: string | null, page: number, offset: number, truncated: boolean, version: VersionView | null, stillLive: boolean | null, };
 
 export type BackupView = { encrypted: boolean, files: number, 
 /**

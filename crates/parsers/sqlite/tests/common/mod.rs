@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 use parser_sqlite::wire::{Decoder, Encoder, Event, Layout, Owned};
-use parser_sqlite::{Limits, Origin, Summary, Warn, analyze};
+use parser_sqlite::{Limits, Origin, ReadAt, Summary, Version, Warn, analyze};
 use rusqlite::{Connection, params, types::Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -76,6 +76,14 @@ pub struct Row {
     pub values: Vec<String>,
 }
 
+/// Uma linha que só há numa versão antiga de uma página.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Old {
+    pub row: Row,
+    pub page: u32,
+    pub version: Version,
+}
+
 fn show(value: &Owned) -> String {
     match value {
         Owned::Null => "nulo".into(),
@@ -101,7 +109,9 @@ fn owned(value: Value) -> Owned {
 #[derive(Default)]
 pub struct Output {
     pub rows: Vec<Row>,
+    /// Da base, ou do que o WAL lhe trocou.
     pub recovered: Vec<Row>,
+    pub old: Vec<Old>,
     /// Lidas só em parte, e assinaladas como tal.
     pub truncated: Vec<Row>,
     /// Quantos avisos de cada tipo.
@@ -135,6 +145,10 @@ pub fn parse(db: &[u8], wal: Option<&[u8]>) -> Output {
 }
 
 pub fn parse_with(db: &[u8], wal: Option<&[u8]>, limits: Limits) -> Output {
+    parse_all(db, wal, None, limits)
+}
+
+pub fn parse_all(db: &[u8], wal: Option<&[u8]>, journal: Option<&[u8]>, limits: Limits) -> Output {
     let mut out = Output::default();
     let mut decoder = Decoder::default();
     let mut end = None;
@@ -160,6 +174,8 @@ pub fn parse_with(db: &[u8], wal: Option<&[u8]>, limits: Limits) -> Output {
                     values,
                     content,
                     truncated,
+                    version,
+                    page,
                     ..
                 } => {
                     let kept = parser_sqlite::wire::values(content);
@@ -174,6 +190,11 @@ pub fn parse_with(db: &[u8], wal: Option<&[u8]>, limits: Limits) -> Output {
                         values: values.iter().map(show).collect(),
                     };
                     match origin {
+                        Origin::Recovered if version.is_some() => out.old.push(Old {
+                            row,
+                            page,
+                            version: version.unwrap(),
+                        }),
                         Origin::Recovered => out.recovered.push(row),
                         _ if truncated => out.truncated.push(row),
                         _ => out.rows.push(row),
@@ -183,7 +204,8 @@ pub fn parse_with(db: &[u8], wal: Option<&[u8]>, limits: Limits) -> Output {
         };
         decoder.decode(block, each).expect("o formato é nosso");
     });
-    let summary = analyze(db, wal, limits, &mut encoder);
+    let journal = journal.as_ref().map(|journal| journal as &dyn ReadAt);
+    let summary = analyze(db, wal, journal, limits, &mut encoder);
     drop(encoder);
     assert!(decoder.ended());
     assert_eq!(end, Some(summary));

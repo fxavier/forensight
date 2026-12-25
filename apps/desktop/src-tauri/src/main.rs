@@ -13,10 +13,10 @@ use std::{
 
 use app_services::{
     AnchorCheckpointInput, ArtifactsInput, BackupFilesInput, BootstrapInput, Broker, CaseInput,
-    CheckpointInput, Command, CommandError, CommandErrorCode, CreateCaseInput, CreateUserInput,
-    CustodyInput, Dispatcher, ExportPackageInput, ImportInput, ImportItemsInput, JobInput,
-    LoginInput, PrepareImportInput, PreviewExportInput, ReauthenticateInput, RecoverCaseInput,
-    ReopenCaseInput, Reply, RestoreCaseMemberInput, RowsInput, SelectSourceInput,
+    CheckpointInput, Command, CommandError, CommandErrorCode, CompareInput, CreateCaseInput,
+    CreateUserInput, CustodyInput, Dispatcher, ExportPackageInput, ImportInput, ImportItemsInput,
+    JobInput, LoginInput, PrepareImportInput, PreviewExportInput, ReauthenticateInput,
+    RecoverCaseInput, ReopenCaseInput, Reply, RestoreCaseMemberInput, RowsInput, SelectSourceInput,
     SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput, StartProcessingInput,
     TestRecoveryKeyInput, Timeouts, UserInput, VerifyEvidenceInput, VerifyUserKeyInput,
     VoidImportInput,
@@ -287,6 +287,11 @@ fn list_artifacts(dispatcher: State<'_, Dispatcher>, input: ArtifactsInput) -> A
 }
 
 #[tauri::command(async)]
+fn compare_artifacts(dispatcher: State<'_, Dispatcher>, input: CompareInput) -> Answer {
+    dispatcher.dispatch(Command::CompareArtifacts(input))
+}
+
+#[tauri::command(async)]
 fn list_backup_files(dispatcher: State<'_, Dispatcher>, input: BackupFilesInput) -> Answer {
     dispatcher.dispatch(Command::ListBackupFiles(input))
 }
@@ -426,6 +431,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             get_job,
             list_job_rows,
             list_artifacts,
+            compare_artifacts,
             list_backup_files,
             create_checkpoint,
             anchor_checkpoint,
@@ -522,6 +528,7 @@ mod tests {
                 "allow-get-job",
                 "allow-list-job-rows",
                 "allow-list-artifacts",
+                "allow-compare-artifacts",
                 "allow-list-backup-files",
                 "allow-create-checkpoint",
                 "allow-anchor-checkpoint",

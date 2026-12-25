@@ -1,8 +1,8 @@
 //! Analisar evidência selada, com o parser no seu processo.
 
 use app_services::{
-    ArtifactKind, ArtifactView, ArtifactsInput, JobInput, JobStatus, JobView, MediaState,
-    ParsedView, RowView, RowsInput, StartProcessingInput, WalState,
+    ArtifactKind, ArtifactView, ArtifactsInput, BesideState, CompareInput, JobInput, JobStatus,
+    JobView, MediaState, ParsedView, RowView, RowsInput, StartProcessingInput,
 };
 use rusqlite::Connection;
 
@@ -134,6 +134,77 @@ fn texts(rows: &[RowView]) -> Vec<(Option<&str>, &str)> {
         .collect()
 }
 
+/// SQL-003 e ART-003: o que só está no `-journal` volta e diz de onde veio; e uma cópia de antes mostra o mesmo.
+#[test]
+fn what_a_change_deleted_comes_back_from_the_journal_and_from_an_older_copy() {
+    let lab = Lab::new();
+    let origin = lab.folder.join("origem");
+    let path = origin.join("mmssms.db");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "PRAGMA secure_delete = on; PRAGMA journal_mode = persist;
+         CREATE TABLE sms (_id INTEGER PRIMARY KEY, thread_id INTEGER, address TEXT, date INTEGER,
+           type INTEGER, body TEXT);
+         WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 200)
+         INSERT INTO sms SELECT i, 1, '+25884' || (1000000 + i), 1700000000000 + i * 1000, 1,
+           'mensagem ' || i FROM n;",
+    )
+    .unwrap();
+    fs::copy(&path, origin.join("antes.db")).unwrap();
+    db.execute_batch("DELETE FROM sms WHERE _id BETWEEN 50 AND 59")
+        .unwrap();
+    drop(db);
+    let journal = fs::read(origin.join("mmssms.db-journal")).unwrap();
+    lab.import_all();
+
+    let older = lab.analysed("antes.db").job;
+    assert_eq!(older.journal, BesideState::None);
+    let newer = lab.analysed("mmssms.db").job;
+    assert_eq!(newer.journal, BesideState::Included);
+    assert!(!newer.gaps && !older.gaps);
+    assert_eq!(
+        lab.artifacts(&newer, ArtifactKind::Message, false).len(),
+        190
+    );
+    let deleted: Vec<_> = (50..60).rev().map(|i| format!("mensagem {i}")).collect();
+    let texts = |found: &[ArtifactView]| -> Vec<_> {
+        let found = found.iter().map(|item| item.text.clone().unwrap());
+        found.collect()
+    };
+    let lost = lab.artifacts(&newer, ArtifactKind::Message, true);
+    assert_eq!(texts(&lost), deleted);
+    for item in &lost {
+        assert_eq!((&*item.origin, item.still_live), ("RECOVERED", Some(false)));
+        let version = item.version.as_ref().unwrap();
+        assert_eq!(version.place, "JOURNAL");
+        // A página que se diz tem mesmo a mensagem.
+        let page = &journal[usize::try_from(version.offset).unwrap()..][..4096];
+        let words = item.text.as_ref().unwrap().as_bytes();
+        assert!(page.windows(words.len()).any(|part| part == words));
+    }
+
+    let compare = |job: &JobView, other: &JobView| {
+        let input = CompareInput {
+            case_id: lab.case_id.clone(),
+            job_id: job.id.clone(),
+            other_job_id: other.id.clone(),
+            kind: ArtifactKind::Message,
+            skip: 0,
+        };
+        match lab.app.dispatch(Command::CompareArtifacts(input)) {
+            Ok(Reply::Comparison(found)) => found,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let found = compare(&older, &newer);
+    assert_eq!(
+        (found.total, found.other_total, found.other_read),
+        (10, 190, true)
+    );
+    assert_eq!(texts(&found.artifacts), deleted);
+    assert_eq!(compare(&newer, &older).total, 0);
+}
+
 /// PROC-001 e SQL-001: tudo o que a base tem, com e sem WAL, e de onde veio. O original não muda.
 #[test]
 fn a_sealed_database_gives_its_rows_and_the_deleted_ones() {
@@ -162,7 +233,7 @@ fn a_sealed_database_gives_its_rows_and_the_deleted_ones() {
     let job = &view.job;
     assert_eq!(
         (job.status, job.wal),
-        (JobStatus::Completed, WalState::None)
+        (JobStatus::Completed, BesideState::None)
     );
     assert_eq!(job.object_id, lab.sealed("sms.db"));
     let digest = sha256(wasm_host::SQLITE);
@@ -196,7 +267,7 @@ fn a_sealed_database_gives_its_rows_and_the_deleted_ones() {
     assert!(back.count() > 90, "{}", lost.len());
 
     let view = lab.analysed("chat.db");
-    assert_eq!(view.job.wal, WalState::Included);
+    assert_eq!(view.job.wal, BesideState::Included);
     let table = view
         .tables
         .iter()
@@ -614,7 +685,14 @@ fn base64(hex: &str) -> String {
 fn an_analysis_that_stops_is_never_complete() {
     let lab = Lab::new();
     let origin = lab.folder.join("origem");
-    drop(messages(&origin.join("sms.db"), false));
+    // Com poucas linhas, a análise podia acabar antes de chegar quem a mata: no Windows, é um processo novo.
+    let db = messages(&origin.join("sms.db"), false);
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES (201) UNION ALL SELECT i + 1 FROM n WHERE i < 200000)
+         INSERT INTO sms SELECT i, '+258841234567', 'mensagem número ' || i FROM n;",
+    )
+    .unwrap();
+    drop(db);
     lab.import_all();
     let last = || {
         let job = lab.jobs().remove(0);
@@ -693,7 +771,9 @@ fn an_analysis_that_stops_is_never_complete() {
     );
 
     // E a seguir analisa-se como se nada fosse.
+    let started = Instant::now();
     assert_eq!(lab.analysed("sms.db").job.status, JobStatus::Completed);
+    println!("uma análise inteira: {:?}", started.elapsed());
     lab.verify(None);
     lab.wait();
     assert_eq!(lab.last_verification().1, 0);
@@ -777,6 +857,18 @@ fn measure_a_large_database() {
             println!("mensagens {lost} {skip} em {:?}", started.elapsed());
         }
     }
+    // Consigo mesma: compara tudo, e não falta nada.
+    let input = CompareInput {
+        case_id: lab.case_id.clone(),
+        job_id: job.id.clone(),
+        other_job_id: job.id,
+        kind: ArtifactKind::Message,
+        skip: 0,
+    };
+    let started = Instant::now();
+    let found = lab.app.dispatch(Command::CompareArtifacts(input));
+    assert!(matches!(found, Ok(Reply::Comparison(found)) if found.total == 0));
+    println!("comparação em {:?}", started.elapsed());
 }
 
 fn kill(pid: &str) {

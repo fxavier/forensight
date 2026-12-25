@@ -71,7 +71,7 @@ fn wide_tables_do_not_multiply_the_output() {
     let limits = Limits::for_input(bytes.len() as u64);
     let mut output = 0;
     let mut encoder = Encoder::new(|block: &[u8]| output += block.len());
-    let summary = quick(|| analyze(&bytes[..], None::<&[u8]>, limits, &mut encoder));
+    let summary = quick(|| analyze(&bytes[..], None::<&[u8]>, None, limits, &mut encoder));
     drop(encoder);
     assert!(summary.rows > 100 && summary.rows < 10_000, "{summary:?}");
     assert!(summary.warnings > 0 && output < bytes.len());

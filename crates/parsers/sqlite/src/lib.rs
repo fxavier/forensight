@@ -15,12 +15,14 @@
     clippy::panic
 )]
 
-use parser_api::{ReadAt, ReadError};
+pub use parser_api::ReadAt;
+use parser_api::ReadError;
 use std::collections::BTreeMap;
 
 mod analyze;
 mod btree;
 mod carve;
+mod old;
 mod raw;
 mod schema;
 mod view;
@@ -74,6 +76,39 @@ pub enum Origin {
     Recovered = b'R',
 }
 
+/// Onde estava a versão antiga de uma página de onde veio uma linha recuperada.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Place {
+    /// Na própria base, mas o WAL tem outra no lugar dela, ou cortou-a.
+    BaseReplaced = b'B',
+    /// No WAL, e já substituída por outra, ou de uma utilização anterior dele.
+    WalOld = b'O',
+    /// No WAL, mas o telefone não a chegou a confirmar.
+    WalUncommitted = b'U',
+    /// No `-journal`: como era antes de uma alteração.
+    Journal = b'J',
+}
+
+impl Place {
+    /// O nome fica guardado com os resultados: não muda.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::BaseReplaced => "BASE_REPLACED",
+            Self::WalOld => "WAL_OLD",
+            Self::WalUncommitted => "WAL_UNCOMMITTED",
+            Self::Journal => "JOURNAL",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Version {
+    pub place: Place,
+    /// Onde começa a página, no ficheiro em que está.
+    pub offset: u64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Warn {
@@ -108,9 +143,9 @@ pub enum Warn {
     SchemaTooLarge,
     /// Avisos desta tabela que não se mostram, por serem muitos.
     WarningsSuppressed,
-    /// Versões anteriores de páginas, no WAL, onde não se procuraram apagados.
+    /// Versões anteriores de páginas, no WAL ou no `-journal`, onde não se procurou, por serem muitas.
     WalOldFrames,
-    /// Páginas da base que o WAL substituiu, onde não se procuraram apagados.
+    /// O mesmo, com páginas da base que o WAL substituiu.
     BasePagesReplaced,
     /// Bytes depois do fim da base, que o SQLite ignora e onde não se procurou nada.
     BytesAfterEnd,
@@ -120,6 +155,11 @@ pub enum Warn {
     WalBroken,
     /// Uma property list que não se percebe, no todo ou a partir de certo sítio.
     PlistBroken,
+    /// O `-journal`, ou uma parte dele, não se percebe, e não se procurou ali.
+    JournalUnreadable,
+    /// O `-journal` tem uma alteração que pode não ter chegado ao fim: a base pode ter linhas que ela ia desfazer, e faltar-lhe
+    /// outras, que estão entre as do `-journal`.
+    JournalHot,
 }
 
 /// O que falta, quando há um aviso.
@@ -166,6 +206,8 @@ const WARNINGS: &[(Warn, &str)] = &[
     (Warn::ExtraValues, "EXTRA_VALUES"),
     (Warn::WalBroken, "WAL_BROKEN"),
     (Warn::PlistBroken, "PLIST_BROKEN"),
+    (Warn::JournalUnreadable, "JOURNAL_UNREADABLE"),
+    (Warn::JournalHot, "JOURNAL_HOT"),
 ];
 
 impl Warn {
@@ -179,9 +221,7 @@ impl Warn {
     pub fn severity(code: &str) -> Severity {
         let found = WARNINGS.iter().find(|(_, known)| *known == code);
         found.map_or(Severity::MayMissLive, |(warning, _)| match warning {
-            Warn::WalOldFrames
-            | Warn::BasePagesReplaced
-            | Warn::WalInvalidTail
+            Warn::WalInvalidTail
             | Warn::WalUncommittedFrames
             | Warn::VirtualTableSkipped
             | Warn::BytesAfterEnd
@@ -192,6 +232,9 @@ impl Warn {
             | Warn::BaseViewUnreadable
             | Warn::WalLabelLimit
             | Warn::RecoveryBudgetExhausted
+            | Warn::WalOldFrames
+            | Warn::BasePagesReplaced
+            | Warn::JournalUnreadable
             | Warn::ExtraValues => Severity::MayMiss,
             _ => Severity::MayMissLive,
         })
@@ -228,6 +271,8 @@ pub struct Meta {
     pub page: u32,
     pub offset: u16,
     pub truncated: bool,
+    /// Só numa recuperada: a versão antiga da página onde estava. `None` se está na base.
+    pub version: Option<Version>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -279,6 +324,7 @@ pub(crate) struct Ctx<'s, S: Sink> {
     recovery: u64,
     pub limits: Limits,
     pub sum: Summary,
+    pub known: old::Known,
     table: Option<u32>,
     seen: BTreeMap<u8, u32>,
     hidden: u64,
@@ -292,6 +338,7 @@ impl<'s, S: Sink> Ctx<'s, S> {
             recovery: limits.max_recovery_steps,
             limits,
             sum: Summary::default(),
+            known: old::Known::default(),
             table: None,
             seen: BTreeMap::new(),
             hidden: 0,
@@ -317,6 +364,10 @@ impl<'s, S: Sink> Ctx<'s, S> {
         self.recovery > 0
     }
 
+    pub fn recovery_left(&self) -> u64 {
+        self.recovery
+    }
+
     /// Os avisos que se seguem são desta tabela, e têm o seu próprio limite: o que se passa numa tabela
     /// não esconde o que se passa noutra.
     pub fn enter(&mut self, table: Option<u32>) {
@@ -330,6 +381,10 @@ impl<'s, S: Sink> Ctx<'s, S> {
     }
 
     pub fn warn(&mut self, kind: Warn, page: u32, detail: u64) {
+        // Numa página que já não conta, não falta nada do que está vivo.
+        if kind == Warn::CellsOverlap && self.known.is_old() {
+            return;
+        }
         self.sum.warnings += 1;
         let seen = self.seen.entry(kind as u8).or_default();
         *seen = seen.saturating_add(1);
@@ -361,12 +416,12 @@ mod tests {
             assert_eq!(Warn::from_number(*warning as u8), Some(*warning));
             assert!(warning.code() == *code && codes.insert(code));
         }
-        assert_eq!(Warn::severity("WAL_OLD_FRAMES"), Severity::Note);
+        assert_eq!(Warn::severity("WAL_INVALID_TAIL"), Severity::Note);
         assert_eq!(Warn::severity("EXTRA_VALUES"), Severity::MayMiss);
         assert_eq!(Warn::severity("BAD_CELL"), Severity::MayMissLive);
         assert_eq!(Warn::severity("NEW_ONE"), Severity::MayMissLive);
         assert_eq!(Warn::from_number(0), None);
         assert_eq!(Warn::from_number(WARNINGS.len() as u8 + 1), None);
-        assert_eq!(WARNINGS.last().map(|last| last.0), Some(Warn::PlistBroken));
+        assert_eq!(WARNINGS.last().map(|last| last.0), Some(Warn::JournalHot));
     }
 }
