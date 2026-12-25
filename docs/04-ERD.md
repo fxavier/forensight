@@ -250,6 +250,7 @@ erDiagram
     string parser_module_hash
     string wal
     boolean journal
+    boolean versions_searched
     int row_count
     int warning_count
     string output_hash
@@ -279,6 +280,8 @@ erDiagram
     int page
     int page_offset
     boolean truncated
+    string version_place
+    int version_offset
     blob content
     boolean lost
   }
@@ -380,7 +383,7 @@ erDiagram
   }
 ```
 
-`PROCESSING_JOB` is `RUNNING`, `COMPLETED` or `INCOMPLETE`, with the reason in `stop_reason`; a `RUNNING` one that is not the job in progress was cut by the death of the application, and is shown as interrupted. `wal` is `UNAVAILABLE` when the database came with a `-wal` that was not sealed, and `journal` says that it came with a `-journal`, which is not read. `PARSED_ROW` keeps what a parser read, without loss and in the format it came in (`content`), so a later reader of messages never has to run the parser again: `origin` is `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED` or `RECOVERED`, and `lost` marks the last two, which no query returns together with the others. A row with no `table_position` is one that nobody knows the table of. The parsed tables and rows are results and not evidence: they can be made again from the sealed object with the same module. No command changes them, and those of a voided import are not shown.
+`PROCESSING_JOB` is `RUNNING`, `COMPLETED` or `INCOMPLETE`, with the reason in `stop_reason`; a `RUNNING` one that is not the job in progress was cut by the death of the application, and is shown as interrupted. `wal` is `UNAVAILABLE` when the database came with a `-wal` that was not sealed, and `journal` says the same of a `-journal`; one that was read is a `JOB_INPUT` with the role `JOURNAL`, as a `-wal` that was read is one with the role `WAL`. `versions_searched` is false in the analyses of earlier versions of the product, which did not look for deleted rows in older versions of a page. `PARSED_ROW` keeps what a parser read, without loss and in the format it came in (`content`), so a later reader of messages never has to run the parser again: `origin` is `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED` or `RECOVERED`, and `lost` marks the last two, which no query returns together with the others. A `RECOVERED` row that was found in an older version of a page, and not in the database as it opens, says so in `version_place` (`BASE_REPLACED`, a page of the database that the WAL replaced, `WAL_OLD`, `WAL_UNCOMMITTED` or `JOURNAL`) and `version_offset`, the byte of that file where the page begins; the same row is kept only once. A row with no `table_position` is one that nobody knows the table of. The parsed tables and rows are results and not evidence: they can be made again from the sealed object with the same module. No command changes them, and those of a voided import are not shown.
 
 `ARTIFACT` is a message, a call or a person of a group (`MEMBER`) read from one `PARSED_ROW`, which holds its origin and its place; `NULL` always means that it is not known. `time_ms` counts from 1970 in UTC, is `NULL` for an impossible date, and `time_raw` keeps what the database has. `lost` follows the row. A recovered copy equal to one already kept is left out and counted. `ARTIFACT_NOTE` says what is not there: a table of an unknown version (`UNKNOWN_LAYOUT`), MMS (`MMS_NOT_SHOWN`), copies left out (`COPIES_HIDDEN`), numbers that could not be looked up (`NUMBERS_MISSING`), the same for the files of messages (`MEDIA_MISSING`), group calls with only one known person (`GROUP_CALL_PEOPLE`), iPhone calls that share one record of people (`CALL_SETS`), a WhatsApp database with rows in its old and new tables (`TWO_VERSIONS`), and recovered rows of no known table (`ROWS_WITHOUT_TABLE`). `READ` is the last one written, and says that every row was looked at: without it, as in a job cut short or made before migration 008, the app shows `NOT_READ` and never "nothing found". `recently_deleted` marks a message that the user deleted and the iPhone still keeps. `chat` is the address of the conversation, when the application tells it from the person's, and `name` the person's name; addresses stay as the database has them. The `media_*` columns are what the application says of the file of a message: `media_kind` alone means that the database knows no file, and `media_recovered` that all of them, the caption included, came from a deleted row. Whether that file is in the case is not kept: it is looked up when the message is shown, because it can be imported later. Both are written before the job ends, and never change after it.
 
@@ -432,6 +435,8 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 | `EVIDENCE_OBJECT.hash_origin` | `DEVICE_AND_HOST`, `HOST_ONLY` |
 | `VERIFICATION.result` | `COMPLETED` (reached every object, whether they passed or not), `CANCELLED`, `INTERRUPTED` |
 | `INTEGRITY_INCIDENT.reason_code` | `ALTERED`, `MISSING`, `UNREADABLE` |
+| `JOB_INPUT.role` | `DATABASE`, `WAL`, `JOURNAL` |
+| `PARSED_ROW.version_place` | `BASE_REPLACED`, `WAL_OLD`, `WAL_UNCOMMITTED`, `JOURNAL`; NULL when the row was not in an older version of a page |
 | `PARSED_ROW.origin` | `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED`, `RECOVERED` |
 | `EXPORT.kind` | `REPORT`, `EVIDENCE_PACKAGE`, `CASE_BACKUP` |
 

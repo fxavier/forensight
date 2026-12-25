@@ -1,12 +1,16 @@
 //! Mensagens e chamadas tiradas das linhas de uma análise.
 
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet, hash_map::RandomState},
+    hash::{BuildHasher, Hash as _, Hasher},
+    ops::RangeInclusive,
+};
 
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::{OptionalExtension as _, Row, params, types::ValueRef};
 
 use super::{
     CaseDb,
-    analyses::{STILL_LIVE, VISIBLE},
+    analyses::{STILL_LIVE, VISIBLE, version},
     backups::ORIGINAL,
 };
 use crate::connection::StorageError;
@@ -115,9 +119,23 @@ pub struct ArtifactRecord {
     pub page: u32,
     pub offset: u32,
     pub truncated: bool,
-    /// Como em [`super::RowRecord`].
+    /// Como em [`super::RowRecord`], e o mesmo para o que se segue.
+    pub version: Option<(String, u64)>,
     pub still_live: Option<bool>,
 }
+
+/// O que está numa cópia e falta noutra.
+#[derive(Debug, Default)]
+pub struct MissingArtifacts {
+    pub total: u64,
+    /// Destas, quantas têm na outra uma igual em tudo menos no número ou na conversa.
+    pub readdressed_total: u64,
+    /// O `id` dessas, em `page`.
+    pub readdressed: Vec<i64>,
+    pub page: Vec<ArtifactRecord>,
+}
+
+type Key = [u64; 2];
 
 impl CaseDb {
     /// As linhas de uma tabela de uma análise que ainda corre, por ordem, a partir de `after`. Para antes
@@ -295,47 +313,90 @@ impl CaseDb {
         limit: u32,
     ) -> Result<Vec<ArtifactRecord>, StorageError> {
         let mut found = self.connection.prepare(&artifacts_query())?;
-        let found = found.query_map(params![id, kind, lost, skip, limit], |row| {
-            Ok(ArtifactRecord {
-                id: row.get(0)?,
-                direction: row.get(1)?,
-                state: row.get(2)?,
-                number: row.get(3)?,
-                number_recovered: row.get(4)?,
-                service: row.get(5)?,
-                time_raw: row.get(6)?,
-                time_ms: row.get(7)?,
-                duration: row.get(8)?,
-                text: row.get(9)?,
-                text_unreadable: row.get(10)?,
-                table: row.get(11)?,
-                origin: row.get(12)?,
-                row_number: row.get(13)?,
-                page: row.get(14)?,
-                offset: row.get(15)?,
-                truncated: row.get(16)?,
-                still_live: row.get(17)?,
-                recently_deleted: row.get(18)?,
-                chat: row.get(19)?,
-                chat_name: row.get(20)?,
-                name: row.get(21)?,
-                video: row.get(22)?,
-                media: match row.get(23)? {
-                    None => None,
-                    Some(kind) => Some(ArtifactMedia {
-                        kind,
-                        path: row.get(24)?,
-                        name: row.get(25)?,
-                        caption: row.get(26)?,
-                        mime: row.get(27)?,
-                        size: row.get(28)?,
-                        sha256: row.get(29)?,
-                        recovered: row.get(30)?,
-                    }),
-                },
-            })
-        })?;
+        let found = found.query_map(params![id, kind, lost, skip, limit], artifact)?;
         Ok(found.collect::<Result<_, _>>()?)
+    }
+
+    /// As mensagens ou as chamadas que estão na base da análise `older` sem uma igual na base de `newer`.
+    /// Iguais são as que têm o mesmo sentido, número, conversa, data, texto e tipo de ficheiro: o estado muda
+    /// sem a mensagem mudar.
+    ///
+    /// ponytail: cada página volta a comparar tudo, em memória e sem um índice próprio. Com um milhão de
+    /// mensagens são uns segundos; se for preciso mais depressa, guarda-se o resultado.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn missing_artifacts(
+        &self,
+        older: &str,
+        newer: &str,
+        kind: &str,
+        skip: u64,
+        limit: usize,
+    ) -> Result<MissingArtifacts, StorageError> {
+        let mut read = self.connection.prepare(&format!(
+            "SELECT id, time_ms, time_raw, direction, text, text_unreadable, media_kind, number, chat
+             FROM artifact
+             WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind = ?2 AND lost = 0
+             ORDER BY time_ms DESC, id"
+        ))?;
+        // Duas chaves ao acaso: ninguém fabrica uma mensagem que esconda a falta de outra.
+        let keys = [RandomState::new(), RandomState::new()];
+        // Cada uma, com e sem o número e a conversa. Sem data, a segunda não diz nada.
+        let mut each = |job: &str, visit: &mut dyn FnMut(i64, Key, Option<Key>)| {
+            let mut rows = read.query([job, kind])?;
+            while let Some(row) = rows.next()? {
+                let mut state = keys.each_ref().map(BuildHasher::build_hasher);
+                let mut add = |columns: RangeInclusive<usize>| {
+                    for column in columns {
+                        let value = row.get_ref(column)?;
+                        for state in &mut state {
+                            match value {
+                                ValueRef::Integer(number) => (1, number).hash(state),
+                                ValueRef::Text(text) => (2, text).hash(state),
+                                // Não há outros nestas colunas.
+                                _ => 0.hash(state),
+                            }
+                        }
+                    }
+                    Ok::<_, StorageError>(state.each_ref().map(Hasher::finish))
+                };
+                let content = add(1..=6)?;
+                let whole = add(7..=8)?;
+                let dated = row.get_ref(1)? != ValueRef::Null;
+                visit(row.get(0)?, whole, dated.then_some(content));
+            }
+            Ok::<_, StorageError>(())
+        };
+        let (mut present, mut contents) = (HashSet::new(), HashSet::new());
+        each(newer, &mut |_, whole, content| {
+            present.insert(whole);
+            contents.extend(content);
+        })?;
+        let mut missing = MissingArtifacts::default();
+        let mut page = Vec::new();
+        each(older, &mut |id, whole, content| {
+            if present.contains(&whole) {
+                return;
+            }
+            let shown = missing.total >= skip && page.len() < limit;
+            missing.total += 1;
+            if shown {
+                page.push(id);
+            }
+            if content.is_some_and(|content| contents.contains(&content)) {
+                missing.readdressed_total += 1;
+                if shown {
+                    missing.readdressed.push(id);
+                }
+            }
+        })?;
+        let mut found = self.connection.prepare(&records_query(
+            "SELECT value AS artifact_id FROM json_each(?1)",
+        ))?;
+        let found = found.query_map([serde_json::json!(page).to_string()], artifact)?;
+        missing.page = found.collect::<Result<_, _>>()?;
+        Ok(missing)
     }
 
     /// Procura os ficheiros destas mensagens no que está selado no caso: pelo conteúdo, e se não, pelo nome. Conta
@@ -454,22 +515,71 @@ fn media_query() -> String {
     )
 }
 
+fn artifact(row: &Row<'_>) -> rusqlite::Result<ArtifactRecord> {
+    Ok(ArtifactRecord {
+        id: row.get(0)?,
+        direction: row.get(1)?,
+        state: row.get(2)?,
+        number: row.get(3)?,
+        number_recovered: row.get(4)?,
+        service: row.get(5)?,
+        time_raw: row.get(6)?,
+        time_ms: row.get(7)?,
+        duration: row.get(8)?,
+        text: row.get(9)?,
+        text_unreadable: row.get(10)?,
+        table: row.get(11)?,
+        origin: row.get(12)?,
+        row_number: row.get(13)?,
+        page: row.get(14)?,
+        offset: row.get(15)?,
+        truncated: row.get(16)?,
+        still_live: row.get(17)?,
+        version: version(row.get(31)?, row.get(32)?),
+        recently_deleted: row.get(18)?,
+        chat: row.get(19)?,
+        chat_name: row.get(20)?,
+        name: row.get(21)?,
+        video: row.get(22)?,
+        media: match row.get(23)? {
+            None => None,
+            Some(kind) => Some(ArtifactMedia {
+                kind,
+                path: row.get(24)?,
+                name: row.get(25)?,
+                caption: row.get(26)?,
+                mime: row.get(27)?,
+                size: row.get(28)?,
+                sha256: row.get(29)?,
+                recovered: row.get(30)?,
+            }),
+        },
+    })
+}
+
 /// Os resultados de uma análise acabada não mudam: saltar um número deles dá sempre a mesma página.
 fn artifacts_query() -> String {
-    format!(
-        "WITH shown AS MATERIALIZED (
-           SELECT id AS artifact_id FROM artifact
+    records_query(&format!(
+        "SELECT id AS artifact_id FROM artifact
            WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1)
              AND kind = ?2 AND lost = ?3
-           ORDER BY time_ms DESC, id LIMIT ?5 OFFSET ?4)
+           ORDER BY time_ms DESC, id LIMIT ?5 OFFSET ?4"
+    ))
+}
+
+/// Os registos cujo `artifact_id` vem de `shown`, por data.
+fn records_query(shown: &str) -> String {
+    format!(
+        "WITH shown AS MATERIALIZED ({shown})
          SELECT a.id, direction, state, number, number_recovered, service, time_raw, time_ms,
                 duration, text, text_unreadable,
                 (SELECT name FROM parsed_table AS t
                  WHERE t.job_number = r.job_number AND t.position = r.table_position),
                 origin, row_number, page, page_offset, truncated,
-                CASE WHEN ?3 AND row_number IS NOT NULL THEN {STILL_LIVE} END,
+                CASE WHEN a.lost AND row_number IS NOT NULL THEN {STILL_LIVE} END,
                 recently_deleted, chat, chat_name, a.name, video, media_kind, media_path, media_name,
-                media_caption, media_mime, media_size, media_sha256, media_recovered
+                media_caption, media_mime, media_size, media_sha256, media_recovered,
+                version_place, version_offset
          FROM shown CROSS JOIN artifact AS a ON a.id = artifact_id
          CROSS JOIN parsed_row AS r ON r.id = a.row_id
          ORDER BY time_ms DESC, a.id"
@@ -594,6 +704,51 @@ mod tests {
         ] {
             assert!(db.connection.execute_batch(change).is_err(), "{change}");
         }
+    }
+
+    /// O WhatsApp muda o endereço de uma conversa inteira: isso não é apagar as mensagens dela.
+    #[test]
+    fn a_message_with_another_address_is_not_only_missing() {
+        let (_folder, mut db) = with_evidence();
+        let sent = |row, number: &str, text: &str, time_ms| NewArtifact {
+            number: Some(number.to_owned()),
+            text: Some(text.to_owned()),
+            ..message(row, false, time_ms)
+        };
+        for (id, at) in [("j1", "6"), ("j2", "8")] {
+            started(&mut db, id, at).unwrap();
+            db.add_parsed(id, &batch()).unwrap();
+            let row = db.raw_rows(id, 0, false, 0, 1).unwrap()[0].id;
+            let new = if id == "j1" {
+                vec![
+                    sent(row, "258841@s.whatsapp.net", "mudou", Some(5)),
+                    sent(row, "258841@s.whatsapp.net", "apagada", Some(6)),
+                    // Sem data, o texto não chega para dizer que é a mesma.
+                    sent(row, "1", "sem data", None),
+                ]
+            } else {
+                vec![
+                    sent(row, "77@lid", "mudou", Some(5)),
+                    sent(row, "2", "sem data", None),
+                ]
+            };
+            db.add_artifacts(id, &new, &[]).unwrap();
+            let rest = Batch::default();
+            db.change_analysis(&end(id, &rest, COMPLETED), &event(&format!("{at}1")))
+                .unwrap();
+        }
+        let found = db.missing_artifacts("j1", "j2", "MESSAGE", 0, 9).unwrap();
+        assert_eq!((found.total, found.readdressed_total), (3, 1));
+        let moved = found
+            .page
+            .iter()
+            .find(|item| item.id == found.readdressed[0]);
+        assert_eq!(moved.unwrap().text.as_deref(), Some("mudou"));
+        let next = db.missing_artifacts("j1", "j2", "MESSAGE", 2, 9).unwrap();
+        assert_eq!(
+            (next.total, next.page.len(), next.readdressed),
+            (3, 1, vec![])
+        );
     }
 
     #[test]

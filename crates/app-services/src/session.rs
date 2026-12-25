@@ -385,6 +385,11 @@ impl Core {
             Command::ListArtifacts(input) => {
                 return Ok(Reply::Artifacts(self.job_artifacts(&mut work, &input)?));
             }
+            Command::CompareArtifacts(input) => {
+                return Ok(Reply::Comparison(
+                    self.compare_artifacts(&mut work, &input)?,
+                ));
+            }
             Command::ListBackupFiles(input) => {
                 return Ok(Reply::BackupFiles(self.backup_files(&mut work, &input)?));
             }

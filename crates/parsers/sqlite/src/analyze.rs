@@ -1,9 +1,10 @@
-use crate::btree::{Cell, Cursor};
+use crate::btree::{Cell, Cursor, local};
 use crate::carve::{self, Layouts, Page};
+use crate::old::{self, Image, Images};
 use crate::raw::{Enc, Slot, be32, record, value};
 use crate::schema::{self, Aff, Col};
 use crate::view::{Bitmap, View};
-use crate::{Ctx, Limits, Meta, Origin, ReadAt, Sink, Summary, Value, Warn, wal};
+use crate::{Ctx, Limits, Meta, Origin, Place, ReadAt, Sink, Summary, Value, Version, Warn, wal};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -129,6 +130,11 @@ struct Rows<'a, D: ReadAt + ?Sized, W: ReadAt + ?Sized> {
 
 impl<D: ReadAt + ?Sized, W: ReadAt + ?Sized> Rows<'_, D, W> {
     fn out<S: Sink>(&mut self, origin: Origin, table: u32, c: &Cell, cx: &mut Ctx<'_, S>) {
+        if c.rowid.is_some() {
+            let (own, _) = local(c.declared, self.view.usable, false);
+            let own = c.payload.get(..own).unwrap_or(&c.payload);
+            cx.known.tells(c.rowid, c.declared, own);
+        }
         if record(&c.payload, c.declared, &mut self.slots).is_none() {
             return cx.warn(Warn::BadRecord, c.page, u64::from(c.offset));
         }
@@ -146,6 +152,7 @@ impl<D: ReadAt + ?Sized, W: ReadAt + ?Sized> Rows<'_, D, W> {
             page: c.page,
             offset: c.offset,
             truncated: c.truncated(),
+            version: None,
         };
         emit(&m, &c.payload, &self.slots, self.layouts, self.view.enc, cx);
     }
@@ -179,26 +186,34 @@ struct Before {
     index: bool,
 }
 
-pub fn analyze<D, W, S>(db: &D, wal_src: Option<&W>, limits: Limits, sink: &mut S) -> Summary
+/// Lê uma base com o seu WAL, e procura apagados também no `-journal`, que nunca se aplica.
+pub fn analyze<D, W, S>(
+    db: &D,
+    wal_src: Option<&W>,
+    journal: Option<&dyn ReadAt>,
+    limits: Limits,
+    sink: &mut S,
+) -> Summary
 where
     D: ReadAt + ?Sized,
     W: ReadAt + ?Sized,
     S: Sink,
 {
     let mut cx = Ctx::new(sink, limits);
-    read(db, wal_src, &mut cx);
+    read(db, wal_src, journal, &mut cx);
     cx.enter(None);
     cx.sink.end(&cx.sum);
     cx.sum
 }
 
-fn read<D, W, S>(db: &D, wal_src: Option<&W>, cx: &mut Ctx<'_, S>)
+fn read<D, W, S>(db: &D, wal_src: Option<&W>, journal: Option<&dyn ReadAt>, cx: &mut Ctx<'_, S>)
 where
     D: ReadAt + ?Sized,
     W: ReadAt + ?Sized,
     S: Sink,
 {
-    let idx = wal_src.and_then(|w| wal::index(w, cx));
+    let mut images = Images::default();
+    let idx = wal_src.and_then(|w| wal::index(w, &mut images, cx));
     let base = View::<D, W>::open(db, None);
     let view = match (wal_src, idx.as_ref()) {
         (Some(w), Some(i)) => View::open(db, Some((w, i))),
@@ -218,16 +233,11 @@ where
             cx.warn(Warn::BytesAfterEnd, b.pages, after);
         }
     }
-    if let Some(i) = &idx {
-        let current = i.pages.range(..=v.pages).count() as u64;
-        let old = u64::from(i.applied).saturating_sub(current);
-        if old > 0 {
-            cx.warn(Warn::WalOldFrames, 0, old);
-        }
-        let replaced = base.as_ref().map_or(0, |b| replaced(b, &v, i, cx));
-        if replaced > 0 {
-            cx.warn(Warn::BasePagesReplaced, 0, replaced);
-        }
+    if let (Some(i), Some(b)) = (&idx, &base) {
+        replaced(b, &v, i, &mut images, cx);
+    }
+    if let Some(j) = journal.filter(|j| j.size() > 0) {
+        old::journal(j, v.ps, v.pages, &mut images, cx);
     }
     let mut used = Bitmap::new(v.pages);
     let entries = read_schema(&v, &mut used, cx);
@@ -300,6 +310,21 @@ where
         dropped.push(Tree { id, root, index });
     }
 
+    let mut buf = Vec::new();
+    let mut search = |image: &Image, cx: &mut Ctx<'_, S>| {
+        let at = image.version.offset;
+        buf.resize(v.ps, 0);
+        let read = match image.version.place {
+            Place::BaseReplaced => db.read_at(at, &mut buf).is_ok(),
+            Place::Journal => journal.is_some_and(|j| j.read_at(at, &mut buf).is_ok()),
+            Place::WalOld | Place::WalUncommitted => {
+                wal_src.is_some_and(|w| w.read_at(at, &mut buf).is_ok())
+            }
+        };
+        read && old_page(&v, &buf, image.page, &layouts, cx)
+    };
+    old::collect(&mut images, cx, &mut search);
+
     let mut now = Rows {
         view: &v,
         layouts: &layouts,
@@ -361,6 +386,7 @@ where
         while c.next(&v, &mut used, cx, &mut cell) {}
     }
     free_pages(&v, &layouts, &mut used, cx);
+    old::tell(&images, cx, &mut search);
 
     // Completude: toda a página tem de estar numa árvore, em overflow, na freelist ou reservada.
     let lost = (1..=v.pages)
@@ -371,15 +397,47 @@ where
     }
 }
 
-/// Páginas da base que o WAL mudou ou cortou. Depois de um checkpoint o WAL fica, mas é igual à base.
+/// Procura numa versão antiga de uma página. A primeira página tem a lista de tabelas, e não se procura.
+fn old_page<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
+    v: &View<'_, D, W>,
+    bytes: &[u8],
+    number: u32,
+    layouts: &Layouts,
+    cx: &mut Ctx<'_, S>,
+) -> bool {
+    if number > 1 && cx.recovery_step(v.ps as u64 / 64) {
+        let page = Page {
+            bytes,
+            number,
+            usable: v.usable,
+            enc: v.enc,
+            own: cx.known.owner(number),
+            trunk: false,
+        };
+        carve::old_page(&page, layouts, cx);
+    }
+    true
+}
+
+/// Junta a `images` as páginas da base que o WAL mudou ou cortou. Depois de um checkpoint o WAL fica, mas é
+/// igual à base.
 fn replaced<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
     base: &View<'_, D, W>,
     v: &View<'_, D, W>,
     index: &wal::WalIndex,
+    images: &mut Images,
     cx: &mut Ctx<'_, S>,
-) -> u64 {
+) {
     let (mut a, mut b) = (Vec::new(), Vec::new());
-    let mut count = u64::from(base.pages.saturating_sub(v.pages));
+    let mut add = |page| {
+        images.push(Image {
+            page,
+            version: Version {
+                place: Place::BaseReplaced,
+                offset: u64::from(page.saturating_sub(1)) * base.ps as u64,
+            },
+        });
+    };
     for page in index
         .pages
         .range(..=base.pages.min(v.pages))
@@ -389,9 +447,12 @@ fn replaced<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
             break;
         }
         let same = base.page(page, &mut a).is_ok() && v.page(page, &mut b).is_ok() && a == b;
-        count += u64::from(!same);
+        if !same {
+            add(page);
+        }
     }
-    count
+    let cut = v.pages.saturating_add(1)..=base.pages;
+    cut.take(cx.limits.max_wal_frames as usize).for_each(add);
 }
 
 /// Todas as linhas de uma tabela da base que o WAL apagou ou refez.

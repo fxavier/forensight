@@ -26,6 +26,15 @@ impl ReadAt for [u8] {
     }
 }
 
+impl<T: ReadAt + ?Sized> ReadAt for &T {
+    fn size(&self) -> u64 {
+        (**self).size()
+    }
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        (**self).read_at(off, buf)
+    }
+}
+
 /// Uma fonte que o host abriu para este trabalho.
 pub struct Source {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]

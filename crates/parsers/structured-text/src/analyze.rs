@@ -51,6 +51,7 @@ impl<S: Sink> Rows<'_, S> {
             page: 0,
             offset: 0,
             truncated: false,
+            version: None,
         };
         let text = |text: &str| Value::Text(Cow::Owned(text.as_bytes().to_vec()));
         self.sink

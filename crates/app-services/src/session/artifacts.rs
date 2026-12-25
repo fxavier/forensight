@@ -14,7 +14,7 @@ use storage_sqlite::{
 use super::{Core, Work, analyses, cases::change_error, imports::count};
 use crate::command::{
     ArtifactCounts, ArtifactKind, ArtifactNoteView, ArtifactView, ArtifactsInput, CommandError,
-    CommandErrorCode, MediaState, MediaView,
+    CommandErrorCode, CompareInput, ComparisonView, MediaState, MediaView,
 };
 
 /// Linhas de cada vez, a ler e a escrever.
@@ -287,31 +287,86 @@ impl Core {
     ) -> Result<Vec<ArtifactView>, CommandError> {
         let db = self.db(&mut work.db)?;
         let case = self.open_case(db, &input.case_id)?;
-        let kind = match input.kind {
-            ArtifactKind::Message => Kind::Message,
-            ArtifactKind::Call => Kind::Call,
-            ArtifactKind::Member => Kind::Member,
-        };
+        let kind = kind(input.kind);
         let found = case
             .file
-            .artifacts(&input.job_id, kind.as_str(), input.lost, input.skip, PAGE);
-        let found = found.map_err(change_error)?;
-        let read_all = analyses::read_all(&case.file, &input.job_id)?;
-        let media: Vec<_> = found
-            .iter()
-            .filter_map(|record| record.media.as_ref())
-            .collect();
-        let files = case.file.media_files(&input.job_id, &media);
-        let mut files = files.map_err(change_error)?.into_iter();
-        let views = found.into_iter().map(|mut record| {
-            let media = record.media.take().map(|media| {
-                let file = files.next().unwrap_or(MediaFile::Missing);
-                media_view(media, file)
-            });
-            view(record, media, read_all)
-        });
-        Ok(views.collect())
+            .artifacts(&input.job_id, kind, input.lost, input.skip, PAGE);
+        views(&case.file, &input.job_id, found.map_err(change_error)?)
     }
+
+    /// Uma página do que está na base de uma cópia sem uma igual na base da outra.
+    pub(super) fn compare_artifacts(
+        &self,
+        work: &mut Work,
+        input: &CompareInput,
+    ) -> Result<ComparisonView, CommandError> {
+        let db = self.db(&mut work.db)?;
+        let case = self.open_case(db, &input.case_id)?;
+        let file = &case.file;
+        for id in [&input.job_id, &input.other_job_id] {
+            // Sem esta análise, faltava tudo.
+            if file.analyses(Some(id)).map_err(change_error)?.is_empty() {
+                return Err(CommandErrorCode::NothingToAnalyse.into());
+            }
+        }
+        let found = file.missing_artifacts(
+            &input.job_id,
+            &input.other_job_id,
+            kind(input.kind),
+            input.skip.into(),
+            PAGE as usize,
+        );
+        let found = found.map_err(change_error)?;
+        let other = &input.other_job_id;
+        let notes = file.artifact_notes(other).map_err(change_error)?;
+        let counts = file.artifact_counts(other).map_err(change_error)?;
+        let mut same_kind = counts
+            .iter()
+            .filter(|found| !found.lost && found.kind == kind(input.kind));
+        let unknown = ["UNKNOWN_LAYOUT", "NUMBERS_MISSING", "NOT_READ"];
+        Ok(ComparisonView {
+            total: found.total,
+            readdressed_total: found.readdressed_total,
+            readdressed: found.readdressed,
+            other_total: same_kind.next().map_or(0, |found| found.count),
+            other_read: analyses::read_all(file, other)?
+                && was_read(&notes)
+                && !notes.iter().any(|note| unknown.contains(&&*note.code)),
+            artifacts: views(file, &input.job_id, found.page)?,
+        })
+    }
+}
+
+const fn kind(kind: ArtifactKind) -> &'static str {
+    match kind {
+        ArtifactKind::Message => Kind::Message,
+        ArtifactKind::Call => Kind::Call,
+        ArtifactKind::Member => Kind::Member,
+    }
+    .as_str()
+}
+
+/// O que se mostra destes registos da análise `job_id`, com o ficheiro de cada mensagem se está no caso.
+fn views(
+    file: &CaseDb,
+    job_id: &str,
+    found: Vec<ArtifactRecord>,
+) -> Result<Vec<ArtifactView>, CommandError> {
+    let read_all = analyses::read_all(file, job_id)?;
+    let media: Vec<_> = found
+        .iter()
+        .filter_map(|record| record.media.as_ref())
+        .collect();
+    let files = file.media_files(job_id, &media);
+    let mut files = files.map_err(change_error)?.into_iter();
+    let views = found.into_iter().map(|mut record| {
+        let media = record.media.take().map(|media| {
+            let file = files.next().unwrap_or(MediaFile::Missing);
+            media_view(media, file)
+        });
+        view(record, media, read_all)
+    });
+    Ok(views.collect())
 }
 
 /// O que cabe no ecrã, e se havia mais.
@@ -380,6 +435,7 @@ fn view(record: ArtifactRecord, media: Option<MediaView>, read_all: bool) -> Art
         page: record.page,
         offset: record.offset,
         truncated: record.truncated,
+        version: record.version.map(analyses::version_view),
         still_live: record.still_live.filter(|live| *live || read_all),
     }
 }

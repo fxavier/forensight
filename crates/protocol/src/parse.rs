@@ -54,7 +54,7 @@ pub struct StartParseRequest {
     /// Cópia do utilizador da sessão.
     pub wrapped_key: String,
     pub parser: Parser,
-    /// Pela ordem que o parser espera: para `sqlite`, a base e depois o WAL, ou `null`.
+    /// Pela ordem que o parser espera: para `sqlite`, a base, o WAL e o `-journal`, ou `null` no que não veio.
     pub sources: Vec<Option<ParseSource>>,
     /// Só para o `Manifest.db` de um backup de iPhone, que é então a primeira fonte.
     pub backup: Option<OpenBackupRequest>,

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type {
   ArtifactView,
+  ComparisonView,
   BackupFilesView,
   Activity,
   AppStatus,
@@ -65,6 +66,7 @@ let parsed: ParsedView | null = null;
 let backupFiles: BackupFilesView = { total: 0, files: [] };
 let rows: RowView[] = [];
 let artifacts: ArtifactView[] = [];
+let copies: ComparisonView;
 let chosen = true;
 let exportCode: string | null = null;
 let unresolved: number | null = 0;
@@ -301,6 +303,7 @@ beforeEach(async () => {
     if (command === "get_job") return Promise.resolve(parsed);
     if (command === "list_job_rows") return Promise.resolve(rows);
     if (command === "list_artifacts") return Promise.resolve(artifacts);
+    if (command === "compare_artifacts") return Promise.resolve(copies);
     if (command === "list_backup_files") return Promise.resolve(backupFiles);
     if (command === "select_import_source") {
       return Promise.resolve(
@@ -1653,7 +1656,8 @@ const analysis = (changes: Partial<JobView> = {}): JobView => ({
   parserVersion: "0.1.0",
   moduleSha256: "cd".repeat(32),
   wal: "INCLUDED",
-  journal: false,
+  journal: "NONE",
+  versionsSearched: true,
   gaps: false,
   startedBy: "Ana (ana)",
   startedAt: "2026-12-23T10:00:00Z",
@@ -1710,10 +1714,10 @@ it("never mixes recovered rows with the ones in the database", async () => {
   };
   const lost = { ...table, position: null, name: null, columns: null, live: 0, lost: 1 };
   parsed = {
-    job: analysis({ gaps: true, journal: true }),
+    job: analysis({ gaps: true, journal: "UNAVAILABLE", versionsSearched: false }),
     tables: [table, lost],
     warnings: [
-      { code: "WAL_OLD_FRAMES", count: 1, detail: 3, gap: false },
+      { code: "WAL_INVALID_TAIL", count: 1, detail: 3, gap: false },
       { code: "BAD_CELL", count: 2, detail: 0, gap: true },
     ],
     artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0 },
@@ -1728,6 +1732,7 @@ it("never mixes recovered rows with the ones in the database", async () => {
     page: 2,
     offset: 40,
     truncated: false,
+    version: null,
     stillLive: null,
     values: [
       { kind: "NULL", text: "", cut: false, size: 0 },
@@ -1744,14 +1749,15 @@ it("never mixes recovered rows with the ones in the database", async () => {
   expect(alerts()).toContain("Podem faltar as últimas mensagens");
   // Chegar ao fim não é ter lido tudo.
   expect(alerts()).toContain("Terminada, mas não se conseguiu ler tudo");
-  expect(seen()).toContain("«-journal»");
+  expect(seen()).toContain("«-journal», que não se leu");
+  expect(seen()).toContain("Volte a analisar para as procurar");
   await press("Ver resultados");
   expect(seen()).toContain("cd".repeat(32));
   expect(seen()).toContain("Não se encontraram aqui mensagens nem chamadas");
   // O que é normal num telefone não é um alarme.
   expect(alerts()).toContain("não se leu (2 vezes)");
-  expect(alerts()).not.toContain("onde não se procuraram");
-  expect(seen()).toContain("onde não se procuraram");
+  expect(alerts()).not.toContain("é de uma utilização anterior");
+  expect(seen()).toContain("é de uma utilização anterior");
 
   rows = [row({})];
   const show = async (label: string) => {
@@ -1774,13 +1780,22 @@ it("never mixes recovered rows with the ones in the database", async () => {
   rows = [row({ id: 9, origin: "RECOVERED", number: "5", stillLive: false })];
   await show("sms: apagadas ou antigas");
   expect(seen()).not.toContain("Na base.");
-  expect(seen()).toContain("Recuperada: não se encontrou na base uma linha com este número de linha.");
-  rows = [row({ id: 10, origin: "RECOVERED", stillLive: true, truncated: true })];
+  expect(seen()).toContain("Recuperada de espaço que a base já não usa: não se encontrou na base uma linha com este número de linha.");
+  rows = [
+    row({
+      id: 10,
+      origin: "RECOVERED",
+      stillLive: true,
+      truncated: true,
+      version: { place: "JOURNAL", offset: 512 },
+    }),
+  ];
   await press("Mostrar mais (faltam 50)");
   expect(invoke).toHaveBeenCalledWith("list_job_rows", {
     input: { caseId: "c1", jobId: "j1", table: 0, lost: true, after: 9 },
   });
-  expect(seen()).toContain("Recuperada: ainda há na base uma linha com este número");
+  expect(seen()).toContain("no ficheiro «-journal»: ainda há na base uma linha com este número");
+  expect(seen()).toContain("na versão que começa no byte 512 do ficheiro «-journal»");
   expect(seen()).toContain("Falta uma parte.");
   expect(seen()).toContain("não se encontrou na base uma linha");
 
@@ -1791,6 +1806,37 @@ it("never mixes recovered rows with the ones in the database", async () => {
   });
   expect(seen()).toContain("não se sabe se ainda está na base");
   expect(seen()).toContain("Valor 2");
+});
+
+const message = (changes: Partial<ArtifactView> = {}): ArtifactView => ({
+  id: 1,
+  direction: "INCOMING",
+  state: null,
+  recentlyDeleted: false,
+  number: "+258841234567",
+  numberRecovered: false,
+  service: null,
+  timeRaw: "1700000000000",
+  timeMs: 1_700_000_000_000,
+  duration: null,
+  text: "olá \ufffc",
+  textUnreadable: false,
+  cut: false,
+  size: 4,
+  chat: null,
+  chatName: null,
+  name: null,
+  video: null,
+  media: null,
+  table: "sms",
+  origin: "LIVE",
+  rowNumber: "1",
+  page: 2,
+  offset: 40,
+  truncated: false,
+  version: null,
+  stillLive: null,
+  ...changes,
 });
 
 it("shows messages and calls, and says what it could not take from the rows", async () => {
@@ -1806,35 +1852,6 @@ it("shows messages and calls, and says what it could not take from the rows", as
     ],
   };
   jobs = [parsed.job];
-  const item = (changes: Partial<ArtifactView>): ArtifactView => ({
-    id: 1,
-    direction: "INCOMING",
-    state: null,
-    recentlyDeleted: false,
-    number: "+258841234567",
-    numberRecovered: false,
-    service: null,
-    timeRaw: "1700000000000",
-    timeMs: 1_700_000_000_000,
-    duration: null,
-    text: "olá \ufffc",
-    textUnreadable: false,
-    cut: false,
-    size: 4,
-    chat: null,
-    chatName: null,
-    name: null,
-    video: null,
-    media: null,
-    table: "sms",
-    origin: "LIVE",
-    rowNumber: "1",
-    page: 2,
-    offset: 40,
-    truncated: false,
-    stillLive: null,
-    ...changes,
-  });
   await openCase("REVIEWER");
   const seen = () => document.body.textContent;
   await press("Ver resultados");
@@ -1851,8 +1868,8 @@ it("shows messages and calls, and says what it could not take from the rows", as
     });
   };
   artifacts = [
-    item({ recentlyDeleted: true }),
-    item({ id: 2, direction: "OUTGOING", state: "NOT_SENT", text: null, textUnreadable: true }),
+    message({ recentlyDeleted: true }),
+    message({ id: 2, direction: "OUTGOING", state: "NOT_SENT", text: null, textUnreadable: true }),
   ];
   await show("Mensagens: na base");
   expect(invoke).toHaveBeenCalledWith("list_artifacts", {
@@ -1872,7 +1889,7 @@ it("shows messages and calls, and says what it could not take from the rows", as
   });
 
   artifacts = [
-    item({
+    message({
       origin: "RECOVERED",
       stillLive: false,
       timeMs: null,
@@ -1881,20 +1898,20 @@ it("shows messages and calls, and says what it could not take from the rows", as
     }),
   ];
   await show("Mensagens: apagadas ou antigas");
-  expect(seen()).toContain("Recuperada: não se encontrou na base");
+  expect(seen()).toContain("Recuperada de espaço que a base já não usa: não se encontrou na base");
   expect(seen()).toContain("data impossível: 77");
   expect(seen()).toContain("O número veio de uma linha apagada");
   expect(seen()).not.toContain("Na base.");
 
   artifacts = [
-    item({ origin: "RECOVERED", truncated: true, timeMs: null, timeRaw: null, text: null, textUnreadable: true }),
+    message({ origin: "RECOVERED", truncated: true, timeMs: null, timeRaw: null, text: null, textUnreadable: true }),
   ];
   await show("Mensagens: apagadas ou antigas");
   // O que estava na parte que falta não passa por não existir.
   expect(seen()).not.toContain("sem data");
   expect(seen()).toContain("Pode ter um texto");
 
-  artifacts = [item({ text: null, state: "MISSED", duration: 3725, number: null })];
+  artifacts = [message({ text: null, state: "MISSED", duration: 3725, number: null })];
   await show("Chamadas: na base");
   expect(seen()).toContain("Recebida: não atendida");
   expect(seen()).toContain("01:02:05");
@@ -1916,8 +1933,8 @@ it("shows messages and calls, and says what it could not take from the rows", as
   };
   const group = { chat: "120@g.us", chatName: "Família", number: null, text: null };
   artifacts = [
-    item({ ...group, number: "841@s.whatsapp.net", name: "Ana", media }),
-    item({
+    message({ ...group, number: "841@s.whatsapp.net", name: "Ana", media }),
+    message({
       ...group,
       id: 2,
       direction: "OUTGOING",
@@ -1936,18 +1953,83 @@ it("shows messages and calls, and says what it could not take from the rows", as
   // Quem envia para um grupo não tem um destinatário por saber.
   expect(seen()).not.toContain("não se sabe");
 
-  artifacts = [item({ ...group, number: "841@s.whatsapp.net", state: "ADMIN", timeMs: null, timeRaw: null })];
+  artifacts = [message({ ...group, number: "841@s.whatsapp.net", state: "ADMIN", timeMs: null, timeRaw: null })];
   await show("Pessoas dos grupos: na base");
   expect(seen()).toContain("administrador");
   expect(seen()).not.toContain("sem data");
 
   // Um identificador não é um número, e o que não se sabe da chamada é dito.
-  artifacts = [item({ ...group, number: "99@lid, 841@s.whatsapp.net", service: "WhatsApp" })];
+  artifacts = [message({ ...group, number: "99@lid, 841@s.whatsapp.net", service: "WhatsApp" })];
   await show("Chamadas: na base");
   expect(seen()).toContain(
     "99 (identificador do WhatsApp, e não um número de telefone), 841",
   );
   expect(seen()).toContain("Não se sabe se teve vídeo");
+});
+
+it("compares two copies without promising that what is missing was deleted", async () => {
+  parsed = {
+    job: analysis(),
+    tables: [],
+    warnings: [],
+    artifacts: { messages: 2, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0 },
+    backup: null,
+    artifactNotes: [],
+  };
+  const other = analysis({ id: "j2", path: "/recente/chat.db" });
+  jobs = [
+    parsed.job,
+    other,
+    analysis({ id: "j3", status: "RUNNING" }),
+    analysis({ id: "j4", parser: "plist" }),
+  ];
+  await openCase("REVIEWER");
+  await press("Ver resultados");
+  const options = (name: string) =>
+    [...document.querySelectorAll<HTMLOptionElement>(`select[name=${name}] option`)].map(
+      ({ value }) => value,
+    );
+  expect(options("other")).toEqual(["", "j2"]);
+  // Só o que esta cópia tem.
+  expect(options("kind")).toEqual(["", "MESSAGE"]);
+  await press("Comparar com outra cópia");
+  expect(document.body.textContent).toContain("Escolha a outra cópia e o que comparar.");
+
+  const choose = (name: string, value: string) => {
+    const select = document.querySelector<HTMLSelectElement>(`select[name=${name}]`);
+    if (!select) throw new Error(`no ${name}`);
+    select.value = value;
+  };
+  const compare = async (found: Partial<ComparisonView>) => {
+    copies = {
+      total: 51,
+      otherTotal: 9,
+      otherRead: true,
+      readdressedTotal: 0,
+      readdressed: [],
+      artifacts: [message()],
+      ...found,
+    };
+    choose("other", "j2");
+    choose("kind", "MESSAGE");
+    await press("Comparar com outra cópia");
+  };
+  const input = { caseId: "c1", jobId: "j1", otherJobId: "j2", kind: "MESSAGE" };
+  await compare({});
+  expect(invoke).toHaveBeenCalledWith("compare_artifacts", { input: { ...input, skip: 0 } });
+  const seen = () => document.body.textContent;
+  expect(seen()).toContain("Mensagens desta cópia sem igual na base de «/recente/chat.db");
+  expect(seen()).toContain("Podem ter sido apagadas ou alteradas, ou nunca ter chegado");
+  expect(document.querySelector("[role=alert]")).toBeNull();
+  await press("Mostrar mais (faltam 50)");
+  expect(invoke).toHaveBeenCalledWith("compare_artifacts", { input: { ...input, skip: 1 } });
+
+  await compare({ otherRead: false, otherTotal: 0, readdressedTotal: 1, readdressed: [1] });
+  const alerts = [...document.querySelectorAll("[role=alert]")].map((found) => found.textContent);
+  expect(alerts.join()).toContain("O que aqui parece faltar pode estar lá");
+  expect(alerts.join()).toContain("A outra cópia não tem nenhuma na base");
+  expect(alerts.join()).toContain("esta pode ser a mesma, e não ter sido apagada");
+  expect(seen()).toContain("Há uma parecida na outra cópia");
 });
 
 it("opens an iPhone backup and shows its files with their names", async () => {

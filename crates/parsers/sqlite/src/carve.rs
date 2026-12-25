@@ -593,6 +593,12 @@ fn region<S: Sink>(
             continue;
         };
         let rowid = size.and_then(|s| rowid_before(b, o, s));
+        let next = e.max(o + 1);
+        let bytes = b.get(o..e).unwrap_or_default();
+        if !cx.known.tells(rowid, bytes.len(), bytes) {
+            o = next;
+            continue;
+        }
         let m = Meta {
             origin: Origin::Recovered,
             table: owner.table().filter(|_| !page.may_be_index(o, size, rowid)),
@@ -600,9 +606,10 @@ fn region<S: Sink>(
             page: page.number,
             offset: o as u16,
             truncated: false,
+            version: cx.known.version(),
         };
         emit(&m, b, &scan.slots, layouts, enc, cx);
-        o = e.max(o + 1);
+        o = next;
     }
 }
 
@@ -655,6 +662,9 @@ pub fn live_page<S: Sink>(
     layouts: &Layouts,
     cx: &mut Ctx<'_, S>,
 ) {
+    if let Some(own) = page.own {
+        cx.known.owned(page.number, own);
+    }
     let b = page.bytes;
     let leaf = b.get(hdr) == Some(&13);
     let end = hdr + if leaf { 8 } else { 12 } + 2 * ncell;
@@ -669,6 +679,19 @@ pub fn live_page<S: Sink>(
         .is_some_and(|z| z.iter().any(|x| *x != 0))
     {
         region(page, end, content, layouts, cx);
+    }
+}
+
+/// Uma página como já foi. Só as de tabelas: numa de um índice, cada entrada parecia uma linha.
+pub fn old_page<S: Sink>(page: &Page<'_>, layouts: &Layouts, cx: &mut Ctx<'_, S>) {
+    match page.bytes.first() {
+        Some(13) => free_page(page, None, layouts, cx),
+        Some(5) => {
+            let most = (page.usable - 12) / 2;
+            let ncell = be16(page.bytes, 3).map_or(0, usize::from).min(most);
+            live_page(page, 0, ncell, layouts, cx);
+        }
+        _ => {}
     }
 }
 
@@ -712,6 +735,9 @@ pub fn free_page<S: Sink>(
             break;
         };
         room = left;
+        if !cx.known.tells(Some(rowid), p, payload) {
+            continue;
+        }
         let read = record(payload, p, &mut scan.slots).is_some();
         // Muitos ponteiros podem apontar para o mesmo cabeçalho enorme.
         if !cx.recovery_step(scan.slots.len() as u64) {
@@ -721,6 +747,7 @@ pub fn free_page<S: Sink>(
             continue;
         }
         scan.work = 0;
+        // Não se usa a tabela que tem a página hoje: esta versão pode ser de quando era de outra.
         let owner = layouts.owner_of(&mut scan);
         if !cx.recovery_step(scan.work) {
             return;
@@ -732,6 +759,7 @@ pub fn free_page<S: Sink>(
             page: page.number,
             offset: o as u16,
             truncated,
+            version: cx.known.version(),
         };
         emit(&m, payload, &scan.slots, layouts, page.enc, cx);
     }

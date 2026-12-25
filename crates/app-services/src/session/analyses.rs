@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use storage_sqlite::{
     AnalysisChange, AnalysisEnd, AnalysisRecord, Batch, CaseDb, NewAnalysis, NewRow, NewTable,
-    NewWarning, RowRecord, SourceObject, TableRecord, WalRecord, WarningRecord,
+    NewWarning, RowRecord, SourceObject, TableRecord, WarningRecord,
 };
 
 use super::{
@@ -30,8 +30,9 @@ use super::{
 use crate::{
     broker::RequestError,
     command::{
-        CellKind, CellView, CommandError, CommandErrorCode, JobInput, JobStatus, JobView,
-        ParsedView, RowView, RowsInput, StartProcessingInput, TableView, WalState, WarningView,
+        BesideState, CellKind, CellView, CommandError, CommandErrorCode, JobInput, JobStatus,
+        JobView, ParsedView, RowView, RowsInput, StartProcessingInput, TableView, VersionView,
+        WarningView,
     },
     keys::ask,
 };
@@ -113,6 +114,7 @@ impl Analysis {
                 page,
                 offset,
                 truncated,
+                version,
                 values: _,
                 content,
             } => batch.rows.push(NewRow {
@@ -122,6 +124,7 @@ impl Analysis {
                 page,
                 offset,
                 truncated,
+                version: version.map(|found| (found.place.code(), found.offset)),
                 content: content.to_vec(),
             }),
             Parsed::Warn {
@@ -152,7 +155,7 @@ fn table(tables: &[Layout]) -> Option<NewTable> {
 }
 
 impl Core {
-    /// Começa a analisar um objeto selado, com o seu WAL se o houver. Não espera pelo fim.
+    /// Começa a analisar um objeto selado, com o que veio ao lado se for uma base. Não espera pelo fim.
     pub(super) fn start_processing(
         &self,
         work: &mut Work,
@@ -173,10 +176,7 @@ impl Core {
         let source = case.file.analysis_source(&input.object_id);
         let source = source.map_err(change_error)?;
         let source = source.ok_or(CommandErrorCode::NothingToAnalyse)?;
-        let wal = match &source.wal {
-            WalRecord::Sealed(wal) => Some(wal),
-            WalRecord::None | WalRecord::Unavailable => None,
-        };
+        let (wal, journal) = (source.wal.sealed(), source.journal.sealed());
         // O conteúdo só o parser o vê: quem diz o que é, por agora, é o nome.
         let name = source.original.as_deref().unwrap_or(&source.path);
         let parser = if name.to_ascii_lowercase().ends_with(".plist") {
@@ -221,7 +221,9 @@ impl Core {
         });
         let mut sources = vec![Some(parse_source(&source.object)?)];
         if parser == Parser::Sqlite {
-            sources.push(wal.map(parse_source).transpose()?);
+            for beside in [wal, journal] {
+                sources.push(beside.map(parse_source).transpose()?);
+            }
         }
         let mut running = Running {
             session_id: new_id()?,
@@ -260,7 +262,8 @@ impl Core {
             "object": object(&source.object),
             "wal": wal.map(object),
             "walState": source.wal.as_str(),
-            "journal": source.journal,
+            "journal": journal.map(object),
+            "journalState": source.journal.as_str(),
             "original": source.original,
             "originalRecovered": source.original_recovered,
             "backup": manifest.map(|manifest| json!({
@@ -590,7 +593,7 @@ pub(super) fn nothing_live_missed(file: &CaseDb, job_id: &str) -> Result<bool, C
 
 /// Veio com a base um ficheiro com alterações, que não se leu.
 fn beside_unread(record: &AnalysisRecord) -> bool {
-    record.journal || record.wal == "UNAVAILABLE"
+    [&record.wal, &record.journal].contains(&&"UNAVAILABLE".to_owned())
 }
 
 fn job_view(
@@ -606,11 +609,11 @@ fn job_view(
         "INCOMPLETE" => JobStatus::Incomplete,
         _ => return Err(CommandErrorCode::CaseUnreadable.into()),
     };
-    let wal = match &*record.wal {
-        "NONE" => WalState::None,
-        "INCLUDED" => WalState::Included,
-        "UNAVAILABLE" => WalState::Unavailable,
-        _ => return Err(CommandErrorCode::CaseUnreadable.into()),
+    let beside = |state: &str| match state {
+        "NONE" => Ok(BesideState::None),
+        "INCLUDED" => Ok(BesideState::Included),
+        "UNAVAILABLE" => Ok(BesideState::Unavailable),
+        _ => Err(CommandErrorCode::CaseUnreadable),
     };
     let warnings = file.parser_warnings(&record.id).map_err(change_error)?;
     let notes = file.artifact_notes(&record.id).map_err(change_error)?;
@@ -627,8 +630,9 @@ fn job_view(
         parser: record.parser_name,
         parser_version: record.parser_version,
         module_sha256: record.module_hash,
-        wal,
-        journal: record.journal,
+        wal: beside(&record.wal)?,
+        journal: beside(&record.journal)?,
+        versions_searched: record.versions_searched,
         gaps,
         started_by: record.started_by,
         started_at: record.started_at,
@@ -656,6 +660,10 @@ fn table_view(record: TableRecord) -> Result<TableView, CommandError> {
     })
 }
 
+pub(super) fn version_view((place, offset): (String, u64)) -> VersionView {
+    VersionView { place, offset }
+}
+
 fn row_view(record: RowRecord, still_live: Option<bool>) -> Result<RowView, CommandError> {
     let values = wire::values(&record.content).ok_or(CommandErrorCode::CaseUnreadable)?;
     Ok(RowView {
@@ -665,6 +673,7 @@ fn row_view(record: RowRecord, still_live: Option<bool>) -> Result<RowView, Comm
         page: record.page,
         offset: record.offset,
         truncated: record.truncated,
+        version: record.version.map(version_view),
         still_live,
         hidden_values: super::imports::count(values.len().saturating_sub(COLUMNS_SHOWN)),
         values: values.iter().take(COLUMNS_SHOWN).map(cell).collect(),

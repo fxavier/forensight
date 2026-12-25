@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-compare-artifacts"
+description = "Enables the compare_artifacts command without any pre-configured scope."
+commands.allow = ["compare_artifacts"]
+
+[[permission]]
+identifier = "deny-compare-artifacts"
+description = "Denies the compare_artifacts command without any pre-configured scope."
+commands.deny = ["compare_artifacts"]

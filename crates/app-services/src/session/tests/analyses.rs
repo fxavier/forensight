@@ -1,11 +1,14 @@
-use parser_sqlite::{Meta, Origin, Sink as _, Summary, Table, Value as Cell, Warn, wire::Encoder};
+use parser_sqlite::{
+    Meta, Origin, Place, Sink as _, Summary, Table, Value as Cell, Version, Warn, wire::Encoder,
+};
 use protocol::{OpenedCopy, PARSE_FINISHED, PARSE_OUTPUT, ParseFinished, ParseOutput, ParseStop};
 
 use storage_sqlite::{AnalysisChange, AnalysisEnd, Batch, CustodyEvent, NewAnalysis};
 
 use super::*;
 use crate::command::{
-    ActivityKind, ArtifactKind, ArtifactsInput, JobStatus, JobView, ParsedView, RowView,
+    ActivityKind, ArtifactKind, ArtifactsInput, BesideState, CompareInput, ComparisonView,
+    JobStatus, JobView, ParsedView, RowView, VersionView,
 };
 
 fn analyse(case_id: &str, object_id: Id) -> Command {
@@ -19,7 +22,7 @@ fn analyse(case_id: &str, object_id: Id) -> Command {
 
 /// O que o parser diz de uma tabela com uma linha viva, uma recuperada e outra sem tabela.
 fn block(ended: bool) -> Vec<u8> {
-    block_with(ended, Warn::WalOldFrames)
+    block_with(ended, Warn::WalInvalidTail)
 }
 
 fn block_with(ended: bool, warning: Warn) -> Vec<u8> {
@@ -43,6 +46,7 @@ fn block_with(ended: bool, warning: Warn) -> Vec<u8> {
             page: 3,
             offset: 7,
             truncated: false,
+            version: None,
         };
         let text = Cell::Text(text.as_bytes().into());
         out.row(&meta, &mut [Cell::Null, text].into_iter());
@@ -155,8 +159,9 @@ fn an_analysis_keeps_every_row_and_where_it_came_from() {
         .map(|table| (table.name.as_deref(), table.live, table.lost))
         .collect();
     assert_eq!(found, [(Some("sms"), 1, 1), (None, 0, 1)]);
-    assert_eq!(view.warnings[0].code, "WAL_OLD_FRAMES");
-    assert!(!view.warnings[0].gap && !view.job.gaps && !job.journal);
+    assert_eq!(view.warnings[0].code, "WAL_INVALID_TAIL");
+    assert!(!view.warnings[0].gap && !view.job.gaps);
+    assert_eq!(job.journal, BesideState::None);
     let still_live = |table, lost| app.rows(&id, &job.id, table, lost)[0].still_live;
     assert_eq!(still_live(Some(0), false), None);
     assert_eq!(still_live(Some(0), true), Some(false));
@@ -318,7 +323,7 @@ fn what_was_not_read_in_full_is_not_said_to_be_gone() {
         (Warn::FreelistBroken, None, true, Some(false)),
         (Warn::BadCell, None, true, None),
         (Warn::WalBroken, None, true, None),
-        (Warn::WalOldFrames, Some(ParseStop::Time), false, None),
+        (Warn::WalInvalidTail, Some(ParseStop::Time), false, None),
     ] {
         assert_eq!(app.code(analyse(&id, objects[0])), None);
         let job_id = app.parsing();
@@ -444,10 +449,8 @@ fn an_analysis_that_did_not_start_leaves_nothing_behind() {
     assert_eq!(app.jobs(&id), []);
 }
 
-/// ART-001, com as linhas de uma base de SMS.
-#[test]
-fn messages_come_out_of_the_rows_with_the_deleted_ones_apart() {
-    let (app, id, objects) = App::with_evidence();
+/// Uma base de SMS lida, e se tem também uma tabela de chamadas que não se conhece.
+fn sms(rows: &[(Origin, Option<i64>, i64, &str)], calls: bool) -> Vec<u8> {
     let mut data = Vec::new();
     let mut out = Encoder::new(|bytes: &[u8]| data.extend_from_slice(bytes));
     let mut columns = ["_id", "address", "date", "type", "body"].iter().copied();
@@ -456,21 +459,15 @@ fn messages_come_out_of_the_rows_with_the_deleted_ones_apart() {
         previous: false,
         columns: Some(&mut columns),
     });
-    let mut columns = ["_id", "quem"].iter().copied();
-    out.table(Table {
-        name: "calls",
-        previous: false,
-        columns: Some(&mut columns),
-    });
-    let rows = [
-        (Origin::Live, Some(1), 1_700_000_000_000, "primeira"),
-        (Origin::Live, Some(2), 1_700_000_060_000, "segunda"),
-        // Uma cópia antiga de uma que está na base, e a mesma apagada duas vezes.
-        (Origin::Recovered, Some(2), 1_700_000_060_000, "segunda"),
-        (Origin::Recovered, Some(3), 1_700_000_090_000, "apagada"),
-        (Origin::Superseded, Some(3), 1_700_000_090_000, "apagada"),
-    ];
-    for (origin, rowid, date, text) in rows {
+    if calls {
+        let mut columns = ["_id", "quem"].iter().copied();
+        out.table(Table {
+            name: "calls",
+            previous: false,
+            columns: Some(&mut columns),
+        });
+    }
+    for (origin, rowid, date, text) in rows.iter().copied() {
         let meta = Meta {
             origin,
             table: Some(0),
@@ -478,6 +475,10 @@ fn messages_come_out_of_the_rows_with_the_deleted_ones_apart() {
             page: 3,
             offset: 7,
             truncated: false,
+            version: (origin == Origin::Recovered).then_some(Version {
+                place: Place::Journal,
+                offset: 512,
+            }),
         };
         let mut cells = [
             Cell::Null,
@@ -490,9 +491,25 @@ fn messages_come_out_of_the_rows_with_the_deleted_ones_apart() {
         out.row(&meta, &mut cells);
     }
     out.end(&Summary {
-        rows: 5,
+        rows: rows.len() as u64,
         ..Summary::default()
     });
+    data
+}
+
+/// ART-001, com as linhas de uma base de SMS.
+#[test]
+fn messages_come_out_of_the_rows_with_the_deleted_ones_apart() {
+    let (app, id, objects) = App::with_evidence();
+    let rows = [
+        (Origin::Live, Some(1), 1_700_000_000_000, "primeira"),
+        (Origin::Live, Some(2), 1_700_000_060_000, "segunda"),
+        // Uma cópia antiga de uma que está na base, e a mesma apagada duas vezes.
+        (Origin::Recovered, Some(2), 1_700_000_060_000, "segunda"),
+        (Origin::Recovered, Some(3), 1_700_000_090_000, "apagada"),
+        (Origin::Superseded, Some(3), 1_700_000_090_000, "apagada"),
+    ];
+    let data = sms(&rows, true);
     assert_eq!(app.code(analyse(&id, objects[0])), None);
     let job_id = app.parsing();
     app.output(job_id, &data);
@@ -535,6 +552,103 @@ fn messages_come_out_of_the_rows_with_the_deleted_ones_apart() {
     let lost = &list(true, 0)[0];
     assert_eq!(lost.text.as_deref(), Some("apagada"));
     assert_eq!((lost.still_live, &*lost.origin), (Some(false), "RECOVERED"));
+    let version = VersionView {
+        place: "JOURNAL".to_owned(),
+        offset: 512,
+    };
+    assert_eq!((&lost.version, &live[0].version), (&Some(version), &None));
+}
+
+/// ART-003: o que está numa cópia e falta na outra, e se a outra se leu toda.
+#[test]
+fn two_copies_show_what_only_one_of_them_has() {
+    let (app, id, objects) = App::with_evidence();
+    let live = |number, date, text| (Origin::Live, Some(number), date, text);
+    let copies = [
+        (
+            sms(
+                &[
+                    live(1, 1_700_000_001_000, "igual"),
+                    live(2, 1_700_000_002_000, "apagada depois"),
+                    live(3, 1_700_000_003_000, "mudada"),
+                    // Já não estava na base: não é isso que se compara.
+                    (Origin::Recovered, Some(4), 1_700_000_004_000, "recuperada"),
+                ],
+                false,
+            ),
+            objects[0],
+        ),
+        (
+            sms(
+                &[
+                    // Com outro número de linha, é a mesma mensagem.
+                    live(7, 1_700_000_001_000, "igual"),
+                    live(3, 1_700_000_003_000, "mudou"),
+                    // Voltou do espaço livre, mas já não está na base.
+                    (
+                        Origin::Recovered,
+                        Some(2),
+                        1_700_000_002_000,
+                        "apagada depois",
+                    ),
+                ],
+                true,
+            ),
+            objects[1],
+        ),
+    ];
+    let jobs = copies.map(|(data, object)| {
+        app.enter("rui", PASSWORD);
+        assert_eq!(app.code(analyse(&id, object)), None);
+        let job_id = app.parsing();
+        app.output(job_id, &data);
+        app.finish(job_id, None);
+        String::from(job_id)
+    });
+    let compare = |job: &str, other: &str, skip| {
+        app.core
+            .dispatch(Command::CompareArtifacts(CompareInput {
+                case_id: id.clone(),
+                job_id: job.to_owned(),
+                other_job_id: other.to_owned(),
+                kind: ArtifactKind::Message,
+                skip,
+            }))
+            .map(|reply| match reply {
+                Reply::Comparison(found) => found,
+                other => panic!("unexpected {other:?}"),
+            })
+    };
+    let texts = |found: &ComparisonView| -> Vec<_> {
+        let found = found.artifacts.iter();
+        found.map(|item| item.text.clone().unwrap()).collect()
+    };
+    let missing = compare(&jobs[0], &jobs[1], 0).unwrap();
+    assert_eq!(texts(&missing), ["mudada", "apagada depois"]);
+    // A outra tem uma tabela que não se conhece.
+    assert_eq!(
+        (missing.total, missing.other_total, missing.other_read),
+        (2, 2, false)
+    );
+    let next = compare(&jobs[0], &jobs[1], 1).unwrap();
+    assert_eq!(
+        (texts(&next), next.total),
+        (vec!["apagada depois".to_owned()], 2)
+    );
+    let new = compare(&jobs[1], &jobs[0], 0).unwrap();
+    assert_eq!(
+        (texts(&new), new.other_read),
+        (vec!["mudou".to_owned()], true)
+    );
+    assert_eq!(compare(&jobs[0], &jobs[0], 0).unwrap().total, 0);
+    // Só a mensagem falta: nenhuma mudou apenas de número.
+    assert_eq!(
+        (missing.readdressed_total, missing.readdressed),
+        (0, vec![])
+    );
+    // Sem a outra análise não se diz que falta tudo.
+    let absent = compare(&jobs[0], "x", 0).unwrap_err();
+    assert_eq!(absent.code, CommandErrorCode::NothingToAnalyse);
 }
 
 /// Uma análise que o broker não acabou não finge que procurou as mensagens.

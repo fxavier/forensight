@@ -351,12 +351,25 @@ const mediaKinds = new Map([
   ["OTHER", "Ficheiro"],
 ]);
 
+/** De que versão antiga da base veio uma linha recuperada. */
+const versions = new Map([
+  ["BASE_REPLACED", "de uma parte da base que as alterações mais recentes substituíram"],
+  ["WAL_OLD", "de uma alteração anterior, no ficheiro «-wal»"],
+  ["WAL_UNCOMMITTED", "de uma alteração que o telefone não chegou a confirmar, no ficheiro «-wal»"],
+  ["JOURNAL", "de como a base era antes de uma alteração, no ficheiro «-journal»"],
+]);
+
+const versionFiles = new Map([
+  ["BASE_REPLACED", "da própria base"],
+  ["WAL_OLD", "do ficheiro «-wal»"],
+  ["WAL_UNCOMMITTED", "do ficheiro «-wal»"],
+  ["JOURNAL", "do ficheiro «-journal»"],
+]);
+
 /** Avisos normais numa base de telefone: dizem onde não se procurou, e não que algo está mal. */
 const notes = new Map([
-  ["WAL_OLD_FRAMES", "Há versões mais antigas no ficheiro «-wal» onde não se procuraram linhas apagadas"],
-  ["BASE_PAGES_REPLACED", "Há zonas da base já substituídas onde não se procuraram linhas apagadas"],
-  ["WAL_INVALID_TAIL", "O fim do ficheiro «-wal» é de uma utilização anterior, e não conta"],
-  ["WAL_UNCOMMITTED_FRAMES", "O ficheiro «-wal» tem alterações que o telefone não chegou a confirmar, e não contam"],
+  ["WAL_INVALID_TAIL", "O fim do ficheiro «-wal» é de uma utilização anterior, e não conta como estando na base"],
+  ["WAL_UNCOMMITTED_FRAMES", "O ficheiro «-wal» tem alterações que o telefone não chegou a confirmar, e não contam como estando na base"],
   ["VIRTUAL_TABLE_SKIPPED", "Uma tabela virtual não tem linhas próprias, e não se leu"],
   ["BYTES_AFTER_END", "Há dados depois do fim da base, onde não se procurou nada"],
 ]);
@@ -387,6 +400,10 @@ const problems = new Map([
   ["WARNINGS_SUPPRESSED", "Há mais avisos iguais que não se mostram"],
   ["WAL_BROKEN", "O ficheiro «-wal» está cortado ou estragado a partir de certo ponto. Podem faltar as alterações mais recentes"],
   ["PLIST_BROKEN", "Não é uma property list da Apple, ou está estragada a partir de certo sítio. O que se mostra é o que se leu antes disso"],
+  ["WAL_OLD_FRAMES", "Há versões antigas no ficheiro «-wal», ou no «-journal», onde não se procurou: podem faltar linhas apagadas"],
+  ["BASE_PAGES_REPLACED", "Há zonas da base já substituídas onde não se procurou: podem faltar linhas apagadas"],
+  ["JOURNAL_UNREADABLE", "O ficheiro «-journal», ou uma parte dele, não se percebe, e não se procurou ali: podem faltar linhas apagadas"],
+  ["JOURNAL_HOT", "O ficheiro «-journal» tem uma alteração que pode não ter chegado ao fim: o telefone parou a meio, ou o ficheiro foi copiado enquanto a aplicação escrevia. Podem aparecer na base linhas que ela não chegou a gravar, e outras que ainda existem podem aparecer só como recuperadas do «-journal»"],
   ["EXTRA_VALUES", "Uma linha tem mais valores do que a tabela tem colunas, e os que sobram não se mostram"],
 ]);
 
@@ -923,9 +940,11 @@ export const messages = {
     walUnavailable:
       "Este ficheiro tinha, ou pode ter tido, um companheiro «-wal», com as alterações mais recentes, que não se leu. Podem faltar as últimas mensagens. Se veio de um backup de iPhone, abra primeiro o backup e volte a analisar.",
     journal:
-      "Este ficheiro tinha um companheiro «-journal», que ainda não se lê. Se o telefone parou a meio de uma alteração, podem aparecer aqui linhas que ela não chegou a gravar, e outras que ainda existem podem aparecer só como recuperadas.",
+      "Este ficheiro tinha um companheiro «-journal», que não se leu. Se já está selado neste caso, volte a analisar. Se o telefone parou a meio de uma alteração, podem aparecer aqui linhas que ela não chegou a gravar, e outras que ainda existem podem aparecer só como recuperadas.",
+    versionsNotSearched:
+      "Esta análise foi feita por uma versão anterior do programa, que não procurava linhas apagadas nas versões antigas dos ficheiros «-wal» e «-journal». Volte a analisar para as procurar.",
     readBy: (job: JobView) =>
-      `${job.wal === "INCLUDED" ? "Lido com o seu ficheiro «-wal», que tem as alterações mais recentes, pelo" : "Lido pelo"} leitor de ${readers.get(job.parser) ?? job.parser} ${job.parserVersion}, SHA-256:`,
+      `Lido${job.wal === "INCLUDED" ? " com o seu ficheiro «-wal», que tem as alterações mais recentes," : ""}${job.journal === "INCLUDED" ? `${job.wal === "INCLUDED" ? " e" : ""} com o seu ficheiro «-journal», que guarda partes da base como eram antes de uma alteração,` : ""} pelo leitor de ${readers.get(job.parser) ?? job.parser} ${job.parserVersion}, SHA-256:`,
     warnings: "Atenção: não se conseguiu ler tudo.",
     notes: "Observações sobre a leitura",
     warning: ({ code, count }: WarningView) =>
@@ -949,6 +968,27 @@ export const messages = {
     inBase: "Na base",
     lostArtifactsHint:
       "Foram encontradas em espaço que a base já não usa, ou substituídas por alterações mais recentes. Podem ter erros: confirme cada uma antes de tirar conclusões.",
+    compare: "Comparar com outra cópia",
+    compareHint:
+      "Mostra o que está na base desta cópia e não tem igual na base da outra. Para ver o que pode ter sido apagado entre as duas, abra a cópia mais antiga e escolha aqui a mais recente.",
+    otherCopy: "A outra cópia",
+    otherCopyHint: "Tem de ser da mesma aplicação e do mesmo telefone, e já analisada neste caso.",
+    chooseCopy: "Escolha uma cópia",
+    compareKind: "O que comparar",
+    chooseKind: "Escolha o que comparar",
+    compareKindHint: "Compara-se um tipo de cada vez.",
+    chooseBoth: "Escolha a outra cópia e o que comparar.",
+    compared: (kind: ArtifactKind, count: number, other: string): string =>
+      `${messages.analysis.kinds[kind]} desta cópia sem igual na base de «${other}»: ${number.format(count)}`,
+    comparedHint:
+      "Podem ter sido apagadas ou alteradas, ou nunca ter chegado à outra cópia. Contam como iguais as que têm o mesmo sentido, número, conversa, data, texto e tipo de ficheiro, mesmo que o estado seja outro. Veja também se a outra cópia as tem entre as «apagadas ou antigas».",
+    readdressedTotal: (count: number) =>
+      `${number.format(count)} ${count === 1 ? "tem" : "têm"} na outra cópia uma com a mesma data, sentido e texto, mas com outro número ou conversa. O WhatsApp pode mudar o endereço de uma conversa inteira: ${count === 1 ? "esta pode ser a mesma, e não ter" : "estas podem ser as mesmas, e não ter"} sido ${count === 1 ? "apagada" : "apagadas"}.`,
+    readdressed: "Há uma parecida na outra cópia, com outro número ou conversa.",
+    otherNotRead:
+      "A outra cópia não se leu toda, ou tem partes que não se conhecem. O que aqui parece faltar pode estar lá.",
+    otherEmpty:
+      "A outra cópia não tem nenhuma na base. Confirme que é da mesma aplicação antes de tirar conclusões.",
     artifactNote: ({ code, subject, count }: ArtifactNoteView) => {
       switch (code) {
         case "UNKNOWN_LAYOUT":
@@ -1115,7 +1155,7 @@ export const messages = {
     noNumber: "sem número",
     value: (position: number) => `Valor ${String(position)}`,
     more: (left: number) => `Mostrar mais (faltam ${number.format(left)})`,
-    originOf: (row: Pick<RowView, "origin" | "stillLive" | "truncated">) => {
+    originOf: (row: Pick<RowView, "origin" | "stillLive" | "truncated" | "version">) => {
       const cut = row.truncated ? " Falta uma parte." : "";
       const known: Record<string, string> = {
         LIVE: "Na base",
@@ -1128,7 +1168,7 @@ export const messages = {
         row.origin === "SUPERSEDED"
           ? "Versão antiga"
           : row.origin === "RECOVERED"
-            ? "Recuperada"
+            ? `Recuperada ${row.version === null ? "de espaço que a base já não usa" : (versions.get(row.version.place) ?? row.version.place)}`
             : row.origin;
       const now = row.stillLive
         ? "ainda há na base uma linha com este número de linha, e esta pode ser uma cópia dela"
@@ -1137,10 +1177,10 @@ export const messages = {
           : "não se encontrou na base uma linha com este número de linha";
       return `${found}: ${now}.${cut}`;
     },
-    place: (row: Pick<RowView, "page" | "offset">) =>
-      row.page === 0
+    place: ({ page, offset, version }: Pick<RowView, "page" | "offset" | "version">) =>
+      page === 0
         ? ""
-        : `Página ${number.format(row.page)}, byte ${number.format(row.offset)}`,
+        : `Página ${number.format(page)}, byte ${number.format(offset)}${version === null ? "" : `, na versão que começa no byte ${number.format(version.offset)} ${versionFiles.get(version.place) ?? version.place}`}`,
     cell: (value: CellView) => {
       switch (value.kind) {
         case "NULL":

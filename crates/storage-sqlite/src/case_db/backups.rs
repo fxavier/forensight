@@ -4,7 +4,7 @@ use rusqlite::{OptionalExtension as _, params};
 
 use super::{
     CaseDb,
-    analyses::{SourceObject, VISIBLE, WalRecord},
+    analyses::{BesideRecord, SourceObject, VISIBLE},
 };
 use crate::connection::StorageError;
 
@@ -299,7 +299,7 @@ impl CaseDb {
         &self,
         entry: &BackupEntry,
         suffix: &str,
-    ) -> Result<Option<WalRecord>, StorageError> {
+    ) -> Result<Option<BesideRecord>, StorageError> {
         let found = self.connection.query_row(
             "SELECT e.id, e.hash_value, e.size_bytes, e.state, f.size_bytes, keys, hex(file_key)
              FROM backup_file AS f JOIN backup AS b ON b.job_number = f.job_number
@@ -316,19 +316,19 @@ impl CaseDb {
                 // O tamanho da lista só conta se não há outro: o do objeto é o que está cá.
                 if row.get::<_, Option<String>>(3)?.as_deref() != Some("SEALED") {
                     return Ok(match row.get::<_, Option<u64>>(4)? {
-                        Some(0) => WalRecord::None,
-                        _ => WalRecord::Unavailable,
+                        Some(0) => BesideRecord::None,
+                        _ => BesideRecord::Unavailable,
                     });
                 }
                 if row.get::<_, u64>(2)? == 0 {
-                    return Ok(WalRecord::None);
+                    return Ok(BesideRecord::None);
                 }
                 let cipher = cipher(row.get(5)?, row.get(6)?);
                 // Sem a chave dele, ainda se pode ler a base.
                 if cipher.as_ref().is_some_and(|c| c.file_key.is_empty()) {
-                    return Ok(WalRecord::Unavailable);
+                    return Ok(BesideRecord::Unavailable);
                 }
-                Ok(WalRecord::Sealed(SourceObject {
+                Ok(BesideRecord::Sealed(SourceObject {
                     object_id: row.get(0)?,
                     sha256: row.get(1)?,
                     size_bytes: row.get(2)?,
@@ -553,7 +553,7 @@ mod tests {
             file_key: "AB01".to_owned(),
         };
         assert_eq!(found.object.cipher.as_ref(), Some(&cipher));
-        let WalRecord::Sealed(companion) = &found.wal else {
+        let BesideRecord::Sealed(companion) = &found.wal else {
             panic!("{:?}", found.wal);
         };
         assert_eq!(
@@ -562,7 +562,7 @@ mod tests {
         );
 
         let missing = wal(file("sms.db-wal", false, None)).wal;
-        assert_eq!(missing, WalRecord::Unavailable);
+        assert_eq!(missing, BesideRecord::Unavailable);
         for other in [
             file("outra.db-wal", false, Some("o2")),
             file("sms.db-wal", true, Some("o2")),
@@ -571,20 +571,20 @@ mod tests {
                 ..file("sms.db-wal", false, None)
             },
         ] {
-            assert_eq!(wal(other).wal, WalRecord::None);
+            assert_eq!(wal(other).wal, BesideRecord::None);
         }
         // O que está selado conta mais do que o tamanho que a lista diz.
         let stale = NewBackupFile {
             size_bytes: Some(0),
             ..file("sms.db-wal", false, Some("o2"))
         };
-        assert!(matches!(wal(stale).wal, WalRecord::Sealed(_)));
+        assert!(matches!(wal(stale).wal, BesideRecord::Sealed(_)));
         // Sem a chave do WAL lê-se a base, e diz-se que falta.
         let locked = NewBackupFile {
             file_key: None,
             ..file("sms.db-wal", false, Some("o2"))
         };
-        assert_eq!(wal(locked).wal, WalRecord::Unavailable);
+        assert_eq!(wal(locked).wal, BesideRecord::Unavailable);
     }
 
     #[test]
@@ -595,30 +595,30 @@ mod tests {
         let rest = Batch::default();
         db.change_analysis(&end("j1", &rest, COMPLETED), &event("7"))
             .unwrap();
-        assert_eq!(wal_of(&db), WalRecord::None);
+        assert_eq!(wal_of(&db), BesideRecord::None);
         // Aberto outra vez, e interrompido: conta a primeira lista.
         started(&mut db, "j2", "8").unwrap();
         db.add_parsed("j2", &batch()).unwrap();
         db.add_backup("j2", "o2", None).unwrap();
         db.add_backup_files("j2", std::slice::from_ref(&base))
             .unwrap();
-        assert_eq!(wal_of(&db), WalRecord::None);
+        assert_eq!(wal_of(&db), BesideRecord::None);
 
         // Só há uma lista a que falta uma parte.
         let (_folder, mut db) = opened(None, &[base]);
         db.add_artifacts("j1", &[], &[note("BACKUP_LIST_PARTIAL")])
             .unwrap();
-        assert_eq!(wal_of(&db), WalRecord::Unavailable);
+        assert_eq!(wal_of(&db), BesideRecord::Unavailable);
     }
 
     #[test]
     fn a_file_whose_backup_was_not_opened_may_have_a_wal() {
         let name = "ab".repeat(20);
         for (path, wal) in [
-            (format!("/b/ab/{name}"), WalRecord::Unavailable),
-            (format!("/b/cd/{name}"), WalRecord::None),
-            ("/b/ab/notas.db".to_owned(), WalRecord::None),
-            (format!("/c/ab/{name}"), WalRecord::None),
+            (format!("/b/ab/{name}"), BesideRecord::Unavailable),
+            (format!("/b/cd/{name}"), BesideRecord::None),
+            ("/b/ab/notas.db".to_owned(), BesideRecord::None),
+            (format!("/c/ab/{name}"), BesideRecord::None),
         ] {
             let (_folder, db) = imported([&path, "/b/Manifest.db"]);
             let source = db.analysis_source("o1").unwrap().unwrap();
@@ -626,7 +626,7 @@ mod tests {
         }
         let (_folder, db) = imported([&format!(r"C:\b\ab\{name}"), r"C:\b\Manifest.db"]);
         let source = db.analysis_source("o1").unwrap().unwrap();
-        assert_eq!(source.wal, WalRecord::Unavailable);
+        assert_eq!(source.wal, BesideRecord::Unavailable);
     }
 
     #[test]
@@ -636,7 +636,7 @@ mod tests {
         let source = db.analysis_source("o1").unwrap().unwrap();
         assert!(source.original_recovered);
         assert_eq!(source.object.cipher.unwrap().file_key, "AB01");
-        assert_eq!(source.wal, WalRecord::Unavailable);
+        assert_eq!(source.wal, BesideRecord::Unavailable);
 
         let keyless = NewBackupFile {
             file_key: None,

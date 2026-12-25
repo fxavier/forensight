@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { CredentialsForm, TextField } from "./form";
+import { ChoiceField, CredentialsForm, TextField } from "./form";
 import { COMPANION, Progress } from "./evidence";
 import type {
   Activity,
@@ -9,6 +9,7 @@ import type {
   ArtifactView,
   BackupFileView,
   CellView,
+  ComparisonView,
   JobView,
   MediaView,
   ParsedView,
@@ -118,18 +119,20 @@ function Media({ media }: { media: MediaView }) {
 
 function Artifacts(props: {
   kind: ArtifactKind;
-  lost: boolean;
+  label: string;
+  hint: string | null;
   found: ArtifactView[];
+  /** As que na outra cópia só têm outro número ou conversa. */
+  readdressed?: number[];
   left: number;
   onMore: () => void;
 }) {
-  const { kind, lost, found, left } = props;
-  const label = text.artifactsOf(kind, lost);
+  const { kind, label, hint, found, readdressed, left } = props;
   const member = kind === "MEMBER";
   return (
     <>
       <h6>{label}</h6>
-      {lost && <p>{text.lostArtifactsHint}</p>}
+      {hint !== null && <p>{hint}</p>}
       <div className="scroll" tabIndex={0} role="group" aria-label={label}>
         <table>
           <thead>
@@ -213,6 +216,12 @@ function Artifacts(props: {
                   </td>
                 )}
                 <td>
+                  {readdressed?.includes(item.id) && (
+                    <>
+                      <strong>{text.readdressed}</strong>
+                      <br />
+                    </>
+                  )}
                   {text.originOf(item)}
                   <br />
                   <small>{text.place(item)}</small>
@@ -381,7 +390,7 @@ function BackupFiles(props: {
 }
 
 /** As mensagens e as chamadas de uma análise, e o que não se conseguiu tirar dela. */
-function Found(props: { caseId: string; view: ParsedView; run: Run }) {
+function Found(props: { caseId: string; view: ParsedView; others: JobView[]; run: Run }) {
   const { caseId, view, run } = props;
   const [shown, setShown] = useState<{
     kind: ArtifactKind;
@@ -456,10 +465,109 @@ function Found(props: { caseId: string; view: ParsedView; run: Run }) {
       ))}
       {shown && (
         <Artifacts
-          {...shown}
+          kind={shown.kind}
+          label={text.artifactsOf(shown.kind, shown.lost)}
+          hint={shown.lost ? text.lostArtifactsHint : null}
+          found={shown.found}
           left={count(shown.kind, shown.lost) - shown.found.length}
           onMore={() => {
             void show(shown.kind, shown.lost, shown.found);
+          }}
+        />
+      )}
+      <Compare
+        caseId={caseId}
+        jobId={view.job.id}
+        others={props.others}
+        kinds={kinds.filter((kind) => count(kind, false) > 0)}
+        run={run}
+      />
+    </>
+  );
+}
+
+/** O que está na base desta cópia e falta na de outra. */
+function Compare(props: {
+  caseId: string;
+  jobId: string;
+  others: JobView[];
+  kinds: ArtifactKind[];
+  run: Run;
+}) {
+  const { caseId, jobId, others, run } = props;
+  const [shown, setShown] = useState<
+    (ComparisonView & { kind: ArtifactKind; other: JobView }) | null
+  >(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const compare = (kind: ArtifactKind, other: JobView, found: ArtifactView[]) =>
+    run(
+      "compare_artifacts",
+      { caseId, jobId, otherJobId: other.id, kind, skip: found.length },
+      (page) => {
+        setShown((before) => ({
+          ...page,
+          kind,
+          other,
+          artifacts: [...found, ...page.artifacts],
+          readdressed: [...(found.length > 0 ? (before?.readdressed ?? []) : []), ...page.readdressed],
+        }));
+      },
+    );
+
+  if (others.length === 0 || props.kinds.length === 0) return null;
+  return (
+    <>
+      <CredentialsForm
+        title={text.compare}
+        submit={text.compare}
+        onValues={async (values) => {
+          const other = others.find(({ id }) => id === values.get("other"));
+          const kind = props.kinds.find((kind) => kind === values.get("kind"));
+          if (other === undefined || kind === undefined) return text.chooseBoth;
+          setShown(null);
+          setError(null);
+          return compare(kind, other, []);
+        }}
+      >
+        <p>{text.compareHint}</p>
+        <ChoiceField
+          name="other"
+          label={text.otherCopy}
+          choose={text.chooseCopy}
+          hint={text.otherCopyHint}
+          options={others.map((job) => ({ id: job.id, label: text.title(job) }))}
+        />
+        <ChoiceField
+          name="kind"
+          label={text.compareKind}
+          choose={text.chooseKind}
+          hint={text.compareKindHint}
+          options={props.kinds.map((kind) => ({ id: kind, label: text.kinds[kind] }))}
+        />
+      </CredentialsForm>
+      {error !== null && <p role="alert">{error}</p>}
+      {shown?.otherTotal === 0 && <p role="alert">{text.otherEmpty}</p>}
+      {shown && !shown.otherRead && <p role="alert">{text.otherNotRead}</p>}
+      {shown && shown.readdressedTotal > 0 && (
+        <p role="alert">{text.readdressedTotal(shown.readdressedTotal)}</p>
+      )}
+      {shown && (
+        <Artifacts
+          kind={shown.kind}
+          readdressed={shown.readdressed}
+          label={text.compared(shown.kind, shown.total, text.title(shown.other))}
+          hint={text.comparedHint}
+          found={shown.artifacts}
+          left={shown.total - shown.artifacts.length}
+          onMore={() => {
+            if (busy) return;
+            setBusy(true);
+            void compare(shown.kind, shown.other, shown.artifacts).then((failure) => {
+              setError(failure);
+              setBusy(false);
+            });
           }}
         />
       )}
@@ -472,6 +580,8 @@ function Results(props: {
   caseId: string;
   run: Run;
   view: ParsedView;
+  /** As outras análises com que se pode comparar. */
+  others: JobView[];
   shown: Shown | null;
   onShow: (table: TableView, lost: boolean) => void;
   onMore: () => void;
@@ -516,7 +626,13 @@ function Results(props: {
         />
       ) : (
         view.job.parser === "sqlite" && (
-          <Found key={view.job.id} caseId={props.caseId} view={view} run={props.run} />
+          <Found
+            key={view.job.id}
+            caseId={props.caseId}
+            view={view}
+            others={props.others}
+            run={props.run}
+          />
         )
       )}
       <h6>{text.allTables}</h6>
@@ -649,7 +765,8 @@ export function AnalysisPanel(props: {
               {text.statusOf(job)}
             </p>
             {job.wal === "UNAVAILABLE" && <p role="alert">{text.walUnavailable}</p>}
-            {job.journal && <p>{text.journal}</p>}
+            {job.journal === "UNAVAILABLE" && <p role="alert">{text.journal}</p>}
+            {job.parser === "sqlite" && !job.versionsSearched && <p>{text.versionsNotSearched}</p>}
             {job.status !== "RUNNING" && (
               <button
                 type="button"
@@ -668,6 +785,10 @@ export function AnalysisPanel(props: {
                 caseId={caseId}
                 run={run}
                 view={view}
+                others={jobs.filter(
+                  ({ id, parser, status }) =>
+                    id !== job.id && parser === "sqlite" && status !== "RUNNING",
+                )}
                 shown={shown}
                 onAnalyse={activity === null ? props.onAnalyse : null}
                 onShow={(table, lost) => {

@@ -487,7 +487,7 @@ mod tests {
     }
 
     /// Medição, e não verificação: `FORENSIGHT_DATABASES` é uma pasta com bases SQLite, cada uma com o
-    /// seu `-wal` se o tiver.
+    /// seu `-wal` e o seu `-journal` se os tiver.
     #[test]
     #[ignore = "precisa de bases grandes e demora"]
     fn measure_databases() {
@@ -508,7 +508,7 @@ mod tests {
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap().to_owned();
-            if name.ends_with("-wal") {
+            if name.ends_with("-wal") || name.ends_with("-journal") {
                 continue;
             }
             let open = |path: &std::path::Path| {
@@ -516,9 +516,11 @@ mod tests {
                 let size = file.metadata().unwrap().len();
                 Some((Box::new(Disk(file, size)) as Box<dyn Source + Send>, size))
             };
-            let wal = open(&path.with_file_name(format!("{name}-wal")));
+            let beside = |suffix| open(&path.with_file_name(format!("{name}{suffix}")));
+            let (wal, journal) = (beside("-wal"), beside("-journal"));
             let (database, size) = open(&path).unwrap();
-            let size = size + wal.as_ref().map_or(0, |(_, size)| *size);
+            let beside = [wal, journal];
+            let size = size + beside.iter().flatten().map(|(_, size)| size).sum::<u64>();
             let limits = Limits::for_input(size);
             let written = Arc::new(Mutex::new(0));
             let copy = Arc::clone(&written);
@@ -530,7 +532,9 @@ mod tests {
             let started = Instant::now();
             let result = counted(
                 SQLITE,
-                vec![Some(database), wal.map(|(wal, _)| wal)],
+                std::iter::once(Some(database))
+                    .chain(beside.map(|file| file.map(|(file, _)| file)))
+                    .collect(),
                 limits,
                 Box::new(output),
                 &mut left,

@@ -8,7 +8,7 @@ use aes::{
 };
 use aes_kw::KwAes256;
 use app_services::{
-    BackupFileView, BackupFilesInput, JobStatus, ParsedView, StartProcessingInput, WalState,
+    BackupFileView, BackupFilesInput, BesideState, JobStatus, ParsedView, StartProcessingInput,
 };
 use pbkdf2::pbkdf2_hmac;
 use plist::{Dictionary, Uid, Value};
@@ -372,7 +372,7 @@ fn the_files_of_a_backup_have_their_names_and_are_the_originals() {
         // Conteúdo igual ao original, do princípio ao fim, e com o WAL.
         let read = lab.analyse_file(&found[0]);
         assert_eq!(read.job.status, JobStatus::Completed);
-        assert_eq!(read.job.wal, WalState::Included);
+        assert_eq!(read.job.wal, BesideState::Included);
         assert_eq!(
             read.job.original.as_deref(),
             Some("HomeDomain/Library/SMS/sms.db")

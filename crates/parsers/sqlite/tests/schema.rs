@@ -5,8 +5,8 @@
 
 mod common;
 
-use common::{Fixture, NO_TABLE, Output, Row, parse};
-use parser_sqlite::Warn;
+use common::{Fixture, NO_TABLE, Output, Row, parse, parse_with};
+use parser_sqlite::{Limits, Warn};
 use rusqlite::{Connection, params};
 use std::path::Path;
 
@@ -201,15 +201,23 @@ fn places_that_are_not_searched_are_declared() {
         "create table msg(quem text); insert into msg values('primeiro');",
         "update msg set quem='segundo'; update msg set quem='terceiro';",
     );
-    let mut out = fixture.check();
-    let mut detail = |kind: Warn| {
-        out.details.sort();
-        let found = out.details.iter().find(|d| d.0 == kind as u8);
-        found.map(|d| d.2)
+    let details = |limits| {
+        let out = parse_with(&fixture.db, fixture.wal.as_deref(), limits);
+        [
+            Warn::WalOldFrames,
+            Warn::BasePagesReplaced,
+            Warn::BytesAfterEnd,
+        ]
+        .map(|kind| out.details.iter().find(|d| d.0 == kind as u8).map(|d| d.2))
     };
-    assert_eq!(detail(Warn::WalOldFrames), Some(1));
-    assert_eq!(detail(Warn::BasePagesReplaced), Some(1));
-    assert_eq!(detail(Warn::BytesAfterEnd), None);
+    let limits = Limits::for_input(1 << 20);
+    assert_eq!(details(limits), [None; 3]);
+    let max_recovery_steps = 1;
+    let little = Limits {
+        max_recovery_steps,
+        ..limits
+    };
+    assert_eq!(details(little), [Some(1), Some(1), None]);
 
     let mut longer = fixture.db.clone();
     longer.extend_from_slice(&[7; 5000]);

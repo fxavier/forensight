@@ -2,6 +2,8 @@ import { invoke } from "@tauri-apps/api/core";
 
 import type {
   ArtifactsInput,
+  CompareInput,
+  ComparisonView,
   BackupFilesInput,
   BackupFilesView,
   ArtifactView,
@@ -101,6 +103,7 @@ export interface Commands {
   get_job: [JobInput, ParsedView];
   list_job_rows: [RowsInput, RowView[]];
   list_artifacts: [ArtifactsInput, ArtifactView[]];
+  compare_artifacts: [CompareInput, ComparisonView];
   list_backup_files: [BackupFilesInput, BackupFilesView];
   create_checkpoint: [CaseInput, null];
   anchor_checkpoint: [AnchorCheckpointInput, null];

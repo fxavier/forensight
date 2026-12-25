@@ -1,6 +1,7 @@
 //! Índice do WAL: só frames com salt e checksum válidos e anteriores ao último commit.
+use crate::old::{Image, Images};
 use crate::raw::be32;
-use crate::{Ctx, ReadAt, Sink, Warn};
+use crate::{Ctx, Place, ReadAt, Sink, Version, Warn};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Default)]
@@ -9,8 +10,6 @@ pub struct WalIndex {
     pub pages: BTreeMap<u32, u64>,
     pub page_size: u32,
     pub db_pages: u32,
-    /// Frames confirmados, incluindo os que outro mais recente substitui.
-    pub applied: u32,
 }
 
 fn sum(be: bool, data: &[u8], mut s: (u32, u32)) -> (u32, u32) {
@@ -28,7 +27,18 @@ fn sum(be: bool, data: &[u8], mut s: (u32, u32)) -> (u32, u32) {
     s
 }
 
-pub fn index<W: ReadAt + ?Sized, S: Sink>(w: &W, cx: &mut Ctx<'_, S>) -> Option<WalIndex> {
+/// O que conta, e em `old` as páginas que já não contam.
+pub fn index<W: ReadAt + ?Sized, S: Sink>(
+    w: &W,
+    old: &mut Images,
+    cx: &mut Ctx<'_, S>,
+) -> Option<WalIndex> {
+    let mut keep = |place, (page, offset): (u32, u64)| {
+        old.push(Image {
+            page,
+            version: Version { place, offset },
+        });
+    };
     let size = w.size();
     if size == 0 {
         return None;
@@ -100,7 +110,11 @@ pub fn index<W: ReadAt + ?Sized, S: Sink>(w: &W, cx: &mut Ctx<'_, S>) -> Option<
         valid += 1;
         off += fsz;
         if commit != 0 {
-            out.pages.extend(pending.drain(..));
+            for (page, offset) in pending.drain(..) {
+                if let Some(before) = out.pages.insert(page, offset) {
+                    keep(Place::WalOld, (page, before));
+                }
+            }
             out.db_pages = commit;
             applied = valid;
         }
@@ -108,19 +122,36 @@ pub fn index<W: ReadAt + ?Sized, S: Sink>(w: &W, cx: &mut Ctx<'_, S>) -> Option<
     if valid > applied {
         cx.warn(Warn::WalUncommittedFrames, 0, valid - applied);
     }
+    for frame in pending {
+        keep(Place::WalUncommitted, frame);
+    }
     // O que sobra nunca é aplicado, mas é declarado. O SQLite soma 1 ao
     // primeiro salt quando o WAL recomeça: uma cauda antiga só tem frames de salts anteriores. O resto,
     // como um frame deste salt ou só zeros, é uma alteração que se perdeu.
     let rest = size.saturating_sub(off).div_ceil(fsz);
     if rest > 0 && !limited {
-        let old = (0..rest).all(|n| {
+        let mut old = true;
+        for n in 0..rest {
+            let at = off + n * fsz;
             let mut head = [0u8; 16];
-            cx.step(1)
-                && w.read_at(off + n * fsz, &mut head).is_ok()
-                && be32(&head, 0) != Some(0)
-                && be32(&head, 8)
-                    .is_some_and(|found| (1..1 << 31).contains(&salt.0.wrapping_sub(found)))
-        });
+            if !cx.step(1) {
+                old = false;
+                break;
+            }
+            let read = w.read_at(at, &mut head).is_ok();
+            let page = be32(&head, 0).filter(|page| read && *page != 0);
+            let before = be32(&head, 8)
+                .is_some_and(|found| (1..1 << 31).contains(&salt.0.wrapping_sub(found)));
+            match page {
+                // O último pode estar cortado.
+                Some(page) if before => {
+                    if at + fsz <= size && n < u64::from(cx.limits.max_wal_frames) {
+                        keep(Place::WalOld, (page, at + 24));
+                    }
+                }
+                _ => old = false,
+            }
+        }
         let kind = if old {
             Warn::WalInvalidTail
         } else {
@@ -129,7 +160,6 @@ pub fn index<W: ReadAt + ?Sized, S: Sink>(w: &W, cx: &mut Ctx<'_, S>) -> Option<
         cx.warn(kind, 0, rest);
     }
     cx.sum.wal_frames_applied = applied as u32;
-    out.applied = applied as u32;
     cx.sum.wal_frames_ignored = u32::try_from(total - applied).unwrap_or(u32::MAX);
     (applied > 0).then_some(out)
 }
