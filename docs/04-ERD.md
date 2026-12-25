@@ -108,6 +108,7 @@ erDiagram
   PROCESSING_JOB ||--o{ IMAGE : reads
   EVIDENCE_OBJECT ||--o{ IMAGE : described_by
   PROCESSING_JOB ||--o{ ARTIFACT : creates
+  ARTIFACT ||--o{ ARTIFACT_FILE : has_more
   PROCESSING_JOB ||--o{ ARTIFACT_NOTE : leaves
   PROCESSING_JOB ||--o{ PARSER_WARNING : reports
   PROCESSING_JOB ||--o| BACKUP : opens
@@ -364,6 +365,21 @@ erDiagram
     int media_size
     string media_sha256
     boolean media_recovered
+    string subject
+    string recipients
+    string text_note
+  }
+  ARTIFACT_FILE {
+    int artifact_id FK
+    int position
+    string kind
+    string path
+    string name
+    string caption
+    string mime
+    int size
+    string sha256
+    boolean recovered
   }
   ARTIFACT_NOTE {
     int job_number PK,FK
@@ -409,7 +425,7 @@ erDiagram
 
 `PROCESSING_JOB` is `RUNNING`, `COMPLETED` or `INCOMPLETE`, with the reason in `stop_reason`; a `RUNNING` one that is not the job in progress was cut by the death of the application, and is shown as interrupted. `wal` is `UNAVAILABLE` when the database came with a `-wal` that was not sealed, and `journal` says the same of a `-journal`; one that was read is a `JOB_INPUT` with the role `JOURNAL`, as a `-wal` that was read is one with the role `WAL`. `versions_searched` is false in the analyses of earlier versions of the product, which did not look for deleted rows in older versions of a page. `PARSED_ROW` keeps what a parser read, without loss and in the format it came in (`content`), so a later reader of messages never has to run the parser again: `origin` is `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED` or `RECOVERED`, and `lost` marks the last two, which no query returns together with the others. A `RECOVERED` row that was found in an older version of a page, and not in the database as it opens, says so in `version_place` (`BASE_REPLACED`, a page of the database that the WAL replaced, `WAL_OLD`, `WAL_UNCOMMITTED` or `JOURNAL`) and `version_offset`, the byte of that file where the page begins; the same row is kept only once. A row with no `table_position` is one that nobody knows the table of. The parsed tables and rows are results and not evidence: they can be made again from the sealed object with the same module. No command changes them, and those of a voided import are not shown.
 
-`ARTIFACT` is a message, a call or a person of a group (`MEMBER`) read from one `PARSED_ROW`, which holds its origin and its place; `NULL` always means that it is not known. `time_ms` counts from 1970 in UTC, is `NULL` for an impossible date, and `time_raw` keeps what the database has. `lost` follows the row. A recovered copy equal to one already kept is left out and counted. `ARTIFACT_NOTE` says what is not there: a table of an unknown version (`UNKNOWN_LAYOUT`), MMS (`MMS_NOT_SHOWN`), copies left out (`COPIES_HIDDEN`), numbers that could not be looked up (`NUMBERS_MISSING`), the same for the files of messages (`MEDIA_MISSING`), group calls with only one known person (`GROUP_CALL_PEOPLE`), iPhone calls that share one record of people (`CALL_SETS`), a WhatsApp database with rows in its old and new tables (`TWO_VERSIONS`), and recovered rows of no known table (`ROWS_WITHOUT_TABLE`). `READ` is the last one written, and says that every row was looked at: without it, as in a job cut short or made before migration 008, the app shows `NOT_READ` and never "nothing found". `recently_deleted` marks a message that the user deleted and the iPhone still keeps. `chat` is the address of the conversation, when the application tells it from the person's, and `name` the person's name; addresses stay as the database has them. `conversation` is equal in all that the phone showed together: the first character says what follows: `=` the address of the chat or of the person, `#` the number that Android gives it, `~` a chat whose address is not known, `?` the person of a message whose chat is not known. It is `NULL` in what has none of them, and in the analyses made before migration 013, which do not have the note `CONVERSATIONS`. The `media_*` columns are what the application says of the file of a message: `media_kind` alone means that the database knows no file, and `media_recovered` that all of them, the caption included, came from a deleted row. Whether that file is in the case is not kept: it is looked up when the message is shown, because it can be imported later. Both are written before the job ends, and never change after it.
+`ARTIFACT` is a message, a call or a person of a group (`MEMBER`) read from one `PARSED_ROW`, which holds its origin and its place; `NULL` always means that it is not known. `time_ms` counts from 1970 in UTC, is `NULL` for an impossible date, and `time_raw` keeps what the database has. `lost` follows the row. A recovered copy equal to one already kept is left out and counted. `ARTIFACT_NOTE` says what is not there: a table of an unknown version (`UNKNOWN_LAYOUT`), MMS in the analyses made before migration 014 (`MMS_NOT_SHOWN`), copies left out (`COPIES_HIDDEN`), numbers that could not be looked up (`NUMBERS_MISSING`), the same for the files of messages (`MEDIA_MISSING`), group calls with only one known person (`GROUP_CALL_PEOPLE`), iPhone calls that share one record of people (`CALL_SETS`), a WhatsApp database with rows in its old and new tables (`TWO_VERSIONS`), and recovered rows of no known table (`ROWS_WITHOUT_TABLE`). `READ` is the last one written, and says that every row was looked at: without it, as in a job cut short or made before migration 008, the app shows `NOT_READ` and never "nothing found". `recently_deleted` marks a message that the user deleted and the iPhone still keeps. `chat` is the address of the conversation, when the application tells it from the person's, and `name` the person's name; addresses stay as the database has them. `conversation` is equal in all that the phone showed together: the first character says what follows: `=` the address of the chat or of the person, `#` the number that Android gives it, `~` a chat whose address is not known, `?` the person of a message whose chat is not known. It is `NULL` in what has none of them, and in the analyses made before migration 013, which do not have the note `CONVERSATIONS`. The `media_*` columns are what the application says of the file of a message: `media_kind` alone means that the database knows no file, and `media_recovered` that all of them, the caption included, came from a deleted row. An MMS may have several files: the first is in these columns, and the others, by order, in `ARTIFACT_FILE`; `subject` is its subject, and `recipients` who received it when it was sent to more than one person. `text_note` says that the text came from a deleted row (`RECOVERED`), may lack a part (`PARTIAL`) or could not be looked for (`UNKNOWN`). Whether a file is in the case is not kept: it is looked up when the message is shown, because it can be imported later. Both are written before the job ends, and never change after it.
 
 `IMAGE` is what one image says about itself in its EXIF, read from the rows of a job that may have many images: each is a `JOB_INPUT` with the role `IMAGE` and its `position`. `taken_raw` is the time of the clock of the camera, as written, and `taken_kind` the field it came from; `taken_ms` and `taken_offset` exist only when the image gives the time zone, and `gps_ms` is the time of the satellites (ADR-018). `latitude` and `longitude` are degrees, negative to the south and to the west. `NULL` always means that the image does not say it or that it cannot be understood. An image in the state `UNREADABLE` could not be read from the vault, and counts as not read. The table never changes after the job ends.
 
@@ -497,7 +513,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 
 - `INGEST_SESSION(created_at)`.
 - `EVIDENCE_OBJECT(session_id, acquired_at)`, `EVIDENCE_OBJECT(hash_value)` non-unique, `EVIDENCE_OBJECT(object_group_id)`.
-- `ARTIFACT(job_number, kind, lost, time_ms, id)`; `ARTIFACT(job_number, conversation, lost, time_ms, id, kind, number, number_recovered, chat, chat_name, name)` without the people of groups.
+- `ARTIFACT(job_number, kind, lost, time_ms, id)`; `ARTIFACT(job_number, conversation, lost, time_ms, id, kind, number, number_recovered, chat, chat_name, name, recipients)` without the people of groups.
 - `BACKUP_FILE(job_number, lost, domain, path, id)`, `BACKUP_FILE(object_id)`.
 - FTS5 over artifact content. Allowed because `case.db` is encrypted; index tables stay inside it.
 

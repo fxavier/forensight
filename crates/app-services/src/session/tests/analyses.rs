@@ -758,6 +758,24 @@ fn two_copies_show_what_only_one_of_them_has() {
     // Sem a outra análise não se diz que falta tudo.
     let absent = compare(&jobs[0], "x", 0).unwrap_err();
     assert_eq!(absent.code, CommandErrorCode::NothingToAnalyse);
+    // Uma análise de quando as MMS não se liam não diz que elas faltam.
+    assert_eq!(app.code(analyse(&id, objects[0])), None);
+    let old = app.parsing();
+    {
+        let mut work = lock(&app.core.work);
+        let db = app.core.db(&mut work.db).unwrap();
+        let mut file = app.core.open_case(db, &id).unwrap().file;
+        let note = storage_sqlite::ArtifactNote {
+            code: "MMS_NOT_SHOWN".to_owned(),
+            subject: String::new(),
+            count: 1,
+        };
+        file.add_artifacts(&String::from(old), &[], &[note])
+            .unwrap();
+    }
+    app.output(old, &sms(&[live(1, 1_700_000_001_000, "igual")], false));
+    app.finish(old, None);
+    assert!(!compare(&jobs[1], &String::from(old), 0).unwrap().other_read);
 }
 
 /// Uma análise que o broker não acabou não finge que procurou as mensagens.
@@ -874,6 +892,10 @@ fn messages_without_their_conversations_say_so() {
             name: None,
             video: None,
             media: None,
+            more: Vec::new(),
+            subject: None,
+            recipients: None,
+            text_note: None,
         };
         file.add_artifacts(&job, &[old], &[]).unwrap();
     }

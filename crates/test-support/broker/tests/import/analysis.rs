@@ -232,6 +232,61 @@ fn what_a_change_deleted_comes_back_from_the_journal_and_from_an_older_copy() {
     assert_eq!(compare(&newer, &older).total, 0);
 }
 
+/// O Android escreve cada parte de uma MMS com um número provisório e depois troca-o: a versão antiga, que fica
+/// no `-wal`, não faz passar por apagada uma mensagem que está na base. O que ela dizia antes aparece.
+#[test]
+fn an_mms_that_is_in_the_database_is_not_shown_as_a_deleted_part() {
+    let lab = Lab::new();
+    let path = lab.folder.join("mmssms.db");
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch(
+        "PRAGMA journal_mode = wal; PRAGMA wal_autocheckpoint = 0;
+         CREATE TABLE sms (_id INTEGER PRIMARY KEY, thread_id INTEGER, address TEXT, date INTEGER,
+           type INTEGER, body TEXT);
+         CREATE TABLE pdu (_id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id INTEGER, date INTEGER,
+           msg_box INTEGER, sub TEXT, sub_cs INTEGER, m_type INTEGER);
+         CREATE TABLE addr (_id INTEGER PRIMARY KEY, msg_id INTEGER, address TEXT, type INTEGER);
+         CREATE TABLE part (_id INTEGER PRIMARY KEY AUTOINCREMENT, mid INTEGER, ct TEXT, name TEXT,
+           fn TEXT, cl TEXT, _data TEXT, text TEXT);
+         INSERT INTO part (mid, ct, text) VALUES (1700000000123, 'text/plain', 'viva');
+         INSERT INTO part (mid, ct, text) VALUES (1700000000456, 'text/plain', 'rascunho');
+         INSERT INTO pdu VALUES (1, 4, 1700000000, 1, NULL, NULL, 132),
+           (2, 4, 1700000001, 3, NULL, NULL, 128);
+         INSERT INTO addr VALUES (1, 1, '+258841111111', 137), (2, 2, '+258841111111', 151);
+         UPDATE part SET mid = _id;
+         UPDATE part SET text = 'definitivo' WHERE _id = 2;",
+    )
+    .unwrap();
+    // Com a ligação aberta, para o SQLite não juntar o `-wal` à base.
+    for name in ["mmssms.db", "mmssms.db-wal"] {
+        fs::copy(lab.folder.join(name), lab.folder.join("origem").join(name)).unwrap();
+    }
+    drop(db);
+    lab.import_all();
+    let view = lab.analysed("mmssms.db");
+    let texts = |lost| -> Vec<_> {
+        let found = lab.artifacts(&view.job, ArtifactKind::Message, lost);
+        let found = found.into_iter().map(|item| (item.text, item.state));
+        found.collect()
+    };
+    let text = |text: &str| Some(text.to_owned());
+    let state = |state: &str| Some(state.to_owned());
+    assert_eq!(
+        texts(false),
+        [(text("definitivo"), state("DRAFT")), (text("viva"), None)]
+    );
+    let lost = texts(true);
+    assert!(
+        !lost.is_empty()
+            && lost
+                .iter()
+                .all(|one| *one == (text("rascunho"), state("PART_ONLY"))),
+        "{lost:?}"
+    );
+    let mut notes = view.artifact_notes.iter();
+    assert!(notes.any(|note| note.code == "COPIES_HIDDEN"));
+}
+
 /// PROC-001 e SQL-001: tudo o que a base tem, com e sem WAL, e de onde veio. O original não muda.
 #[test]
 fn a_sealed_database_gives_its_rows_and_the_deleted_ones() {
@@ -380,8 +435,22 @@ fn messages_and_calls_of_both_systems_are_what_was_written() {
                reply_path_present INTEGER, subject TEXT, body TEXT, service_center TEXT,
                locked INTEGER DEFAULT 0, sub_id INTEGER DEFAULT -1, error_code INTEGER DEFAULT 0,
                creator TEXT, seen INTEGER DEFAULT 0);
-             CREATE TABLE pdu (_id INTEGER PRIMARY KEY, m_id TEXT);
-             INSERT INTO pdu VALUES (1, 'x');
+             CREATE TABLE pdu (_id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id INTEGER,
+               date INTEGER, date_sent INTEGER DEFAULT 0, msg_box INTEGER, sub TEXT,
+               sub_cs INTEGER, m_type INTEGER);
+             CREATE TABLE addr (_id INTEGER PRIMARY KEY, msg_id INTEGER, contact_id INTEGER,
+               address TEXT, type INTEGER, charset INTEGER, sub_id INTEGER DEFAULT -1);
+             CREATE TABLE part (_id INTEGER PRIMARY KEY AUTOINCREMENT, mid INTEGER,
+               seq INTEGER DEFAULT 0, ct TEXT, name TEXT, chset INTEGER, cd TEXT, fn TEXT,
+               cid TEXT, cl TEXT, ctt_s INTEGER, ctt_t TEXT, _data TEXT, text TEXT,
+               sub_id INTEGER DEFAULT -1);
+             INSERT INTO pdu VALUES (1, 4, {AT} - 1, 0, 1, 'Festa', 106, 132);
+             INSERT INTO addr (msg_id, address, type) VALUES (1, '+258849999999', 137);
+             INSERT INTO part (mid, ct, _data, text) VALUES (1, 'text/plain', NULL, 'vem'),
+               (1, 'image/jpeg', '/data/user_de/0/com.android.providers.telephony/app_parts/PART_1',
+                 NULL),
+               (1, 'image/jpeg', '/data/user_de/0/com.android.providers.telephony/app_parts/PART_2',
+                 NULL);
              WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i + 1 FROM n WHERE i < 120)
              INSERT INTO sms (_id, address, date, type, body)
                SELECT i, '+25884' || (1000000 + i), ({AT} + i) * 1000, 1 + i % 2, 'olá ' || i
@@ -431,11 +500,33 @@ fn messages_and_calls_of_both_systems_are_what_was_written() {
                (3, 0, 1, {APPLE} - 2, 30, '+258865', 'com.apple.Telephony');"
         ),
     );
+    let parts = origin.join("com.android.providers.telephony/app_parts");
+    fs::create_dir_all(&parts).unwrap();
+    fs::write(parts.join("PART_1"), b"fotografia").unwrap();
     lab.import_all();
 
     let view = lab.analysed("mmssms.db");
     let live = lab.artifacts(&view.job, ArtifactKind::Message, false);
-    assert_eq!((live.len(), view.artifacts.messages), (60, 60));
+    assert_eq!((live.len(), view.artifacts.messages), (61, 61));
+    // A MMS, com o ficheiro que está no caso e o que falta.
+    let mms = &live[60];
+    let expected = (
+        Some("INCOMING"),
+        None,
+        Some("+258849999999"),
+        Some((AT - 1) * 1000),
+        None,
+        Some("vem"),
+    );
+    assert_eq!(seen(mms), expected);
+    assert_eq!(mms.subject.as_deref(), Some("Festa"));
+    let states: Vec<_> = mms
+        .media
+        .iter()
+        .chain(&mms.more)
+        .map(|one| one.state)
+        .collect();
+    assert_eq!(states, [MediaState::Present, MediaState::Missing]);
     for (found, i) in live.iter().zip((1..=60).rev()) {
         let direction = if i % 2 == 0 { "INCOMING" } else { "OUTGOING" };
         let (number, text) = (format!("+25884{}", 1_000_000 + i), format!("olá {i}"));
@@ -454,8 +545,6 @@ fn messages_and_calls_of_both_systems_are_what_was_written() {
     assert_eq!(lost.len() as u64, view.artifacts.lost_messages);
     assert!(lost.len() > 50, "{}", lost.len());
     assert!(lost.iter().all(|found| found.origin == "RECOVERED"));
-    let codes: Vec<_> = view.artifact_notes.iter().map(|note| &*note.code).collect();
-    assert!(codes.contains(&"MMS_NOT_SHOWN"), "{codes:?}");
 
     let ms = AT * 1000;
     let (incoming, outgoing) = (Some("INCOMING"), Some("OUTGOING"));

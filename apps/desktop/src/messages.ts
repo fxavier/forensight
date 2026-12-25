@@ -324,6 +324,9 @@ const readers = new Map([
 /** O que aconteceu a uma mensagem ou a uma chamada, se não foi o normal. */
 const artifactStates = new Map([
   ["DRAFT", "rascunho, não enviada"],
+  ["NOT_DOWNLOADED", "chegou o aviso, mas a mensagem não foi descarregada para o telefone"],
+  ["NOTICE_ONLY", "encontrou-se só o aviso de uma mensagem. O telefone apaga-o quando a descarrega, e por isso ela pode ter sido recebida"],
+  ["PART_ONLY", "só uma parte de uma mensagem, sem se saber ao certo de qual, de quem nem quando. Pode ser o que uma mensagem que também se mostra dizia antes"],
   ["WAITING", "à espera de ser enviada"],
   ["NOT_SENT", "o envio falhou"],
   ["NOT_MARKED_SENT", "o telefone não a marca como enviada"],
@@ -1016,7 +1019,7 @@ export const messages = {
       `${notes.get(code) ?? problems.get(code) ?? code}${count > 1 ? ` (${number.format(count)} vezes)` : ""}.`,
     artifacts: "Mensagens e chamadas",
     noArtifacts: (completed: boolean) =>
-      `${completed ? "Não" : "Até onde a análise chegou, não"} se encontraram aqui mensagens nem chamadas. Por agora, reconhecem-se as SMS e as chamadas de Android, as mensagens e as chamadas do iPhone, e o WhatsApp dos dois. As linhas desta base estão nas tabelas, mais abaixo.`,
+      `${completed ? "Não" : "Até onde a análise chegou, não"} se encontraram aqui mensagens nem chamadas. Por agora, reconhecem-se as SMS, as MMS e as chamadas de Android, as mensagens e as chamadas do iPhone, e o WhatsApp dos dois. As linhas desta base estão nas tabelas, mais abaixo.`,
     kinds: {
       MESSAGE: "Mensagens",
       CALL: "Chamadas",
@@ -1063,7 +1066,16 @@ export const messages = {
       const more = peopleTotal - people.length;
       const rest = more > 0 ? ` e mais ${number.format(more)}` : "";
       // Já estão no título.
-      if (address === null && name === null && key !== null) return more > 0 ? rest.trim() : null;
+      if (address === null && name === null && key !== null)
+        return (
+          [
+            more > 0 && rest.trim(),
+            // Quem recebeu a mensagem de um grupo inclui este telefone.
+            key.startsWith("#") && people.length > 1 && "Se for um grupo, um destes números pode ser o deste telefone.",
+          ]
+            .filter(Boolean)
+            .join(". ") || null
+        );
       return people.length === 0
         ? null
         : `Números: ${people.map((one) => messages.analysis.person(one)).join(", ")}${rest}`;
@@ -1125,7 +1137,7 @@ export const messages = {
         case "NUMBERS_MISSING":
           return "Não se conseguiram ler todos os contactos ou conversas, e algumas mensagens podem aparecer sem número.";
         case "MEDIA_MISSING":
-          return "Não se conseguiu ler tudo o que a base diz dos ficheiros. Alguns podem aparecer como em falta, ou não aparecer, mesmo que estejam neste caso.";
+          return "Não se conseguiu ler tudo o que a base diz dos ficheiros. Alguns podem aparecer como em falta, ou não aparecer, mesmo que estejam neste caso. Nas MMS, também pode faltar texto.";
         case "GROUP_CALL_PEOPLE":
           return `Em ${number.format(count)} chamadas de grupo só se sabe de uma pessoa, ou de nenhuma. Podem ter estado mais.`;
         case "CALL_SETS":
@@ -1248,6 +1260,14 @@ export const messages = {
     numberRecovered: "O número veio de uma linha apagada, e pode não ser o certo.",
     text: "Texto",
     noText: "(sem texto)",
+    textNote: ({ textNote }: ArtifactView) =>
+      ({
+        RECOVERED: "O texto veio de uma linha apagada, e pode não ser desta mensagem.",
+        PARTIAL: "Pode faltar uma parte desta mensagem: texto ou ficheiros.",
+        UNKNOWN: "Não se encontrou o conteúdo desta mensagem: não se sabe se tinha texto ou ficheiros.",
+      })[textNote ?? ""] ?? null,
+    recipients: (all: string) => `Enviada a várias pessoas: ${all}. Uma delas pode ser a deste telefone.`,
+    subject: (subject: string) => `Assunto: ${subject}`,
     /** O iPhone marca com este carácter o sítio de cada anexo. */
     textOf: (value: string) => value.replaceAll("\ufffc", "[anexo]"),
     unreadable: (truncated: boolean) =>

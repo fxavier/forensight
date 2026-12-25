@@ -85,6 +85,7 @@ pub(super) fn derive(
     // Mensagens e pessoas que estão na base, nas tabelas antigas e nas novas.
     let mut versions = [[0_u64; 2]; 2];
     for lost in [false, true] {
+        lookup.reading(lost);
         for source in &plan.sources {
             each_batch(file, id, source.table, lost, |file, rows| {
                 let mut found = Vec::new();
@@ -111,8 +112,9 @@ pub(super) fn derive(
                     }
                     let text_unreadable = record.text == Text::Unreadable;
                     // Se falta alguma coisa, duas que parecem iguais podem ser mesmo duas.
-                    if (record.time_ms.is_some() || source.kind == Kind::Member)
-                        && (record.number.is_some() || record.chat.is_some())
+                    if (record.message.is_some()
+                        || (record.time_ms.is_some() || source.kind == Kind::Member)
+                            && (record.number.is_some() || record.chat.is_some()))
                         && !text_unreadable
                         && !row.truncated
                     {
@@ -121,6 +123,10 @@ pub(super) fn derive(
                             copies += 1;
                             continue;
                         }
+                    }
+                    // Depois de comparada: a que está na base não diz o mesmo.
+                    if lost {
+                        record.recovered();
                     }
                     found.push(NewArtifact {
                         row_id: row.id,
@@ -145,16 +151,11 @@ pub(super) fn derive(
                         conversation,
                         name: record.name,
                         video: record.video,
-                        media: record.media.map(|media| ArtifactMedia {
-                            kind: media.kind.to_owned(),
-                            path: media.path,
-                            name: media.name,
-                            caption: media.caption,
-                            mime: media.mime,
-                            size: media.size.filter(|size| i64::try_from(*size).is_ok()),
-                            sha256: media.sha256,
-                            recovered: media.recovered,
-                        }),
+                        media: record.media.map(new_media),
+                        more: record.more.into_iter().map(new_media).collect(),
+                        subject: record.subject,
+                        recipients: record.recipients,
+                        text_note: record.text_note,
                     });
                 }
                 file.add_artifacts(id, &found, &[]).map_err(change_error)
@@ -178,12 +179,7 @@ pub(super) fn derive(
     for table in &plan.unknown {
         note("UNKNOWN_LAYOUT", name(*table), 1);
     }
-    for table in &plan.mms {
-        let rows = file.count_rows(id, Some(*table)).map_err(change_error)?;
-        if rows > 0 {
-            note("MMS_NOT_SHOWN", "", rows);
-        }
-    }
+    copies += lookup.copies();
     if copies > 0 {
         note("COPIES_HIDDEN", "", copies);
     }
@@ -212,6 +208,19 @@ pub(super) fn derive(
     // A última coisa: sem isto, não se sabe se se procurou em tudo.
     note(READ, "", 1);
     file.add_artifacts(id, &[], &notes).map_err(change_error)
+}
+
+fn new_media(media: records::Media) -> ArtifactMedia {
+    ArtifactMedia {
+        kind: media.kind.to_owned(),
+        path: media.path,
+        name: media.name,
+        caption: media.caption,
+        mime: media.mime,
+        size: media.size.filter(|size| i64::try_from(*size).is_ok()),
+        sha256: media.sha256,
+        recovered: media.recovered,
+    }
 }
 
 pub(super) fn each_batch(
@@ -380,7 +389,14 @@ impl Core {
         let mut same_kind = counts
             .iter()
             .filter(|found| !found.lost && found.kind == kind(input.kind));
-        let unknown = ["UNKNOWN_LAYOUT", "NUMBERS_MISSING", "NOT_READ"];
+        let unknown = [
+            "UNKNOWN_LAYOUT",
+            "NUMBERS_MISSING",
+            "NOT_READ",
+            // As MMS, ou o texto de algumas.
+            "MMS_NOT_SHOWN",
+            "MEDIA_MISSING",
+        ];
         Ok(ComparisonView {
             total: found.total,
             readdressed_total: found.readdressed_total,
@@ -432,16 +448,16 @@ fn views(
     let read_all = analyses::read_all(file, job_id)?;
     let media: Vec<_> = found
         .iter()
-        .filter_map(|record| record.media.as_ref())
+        .flat_map(|record| record.media.iter().chain(&record.more))
         .collect();
     let files = file.media_files(job_id, &media);
     let mut files = files.map_err(change_error)?.into_iter();
     let views = found.into_iter().map(|mut record| {
-        let media = record.media.take().map(|media| {
-            let file = files.next().unwrap_or(MediaFile::Missing);
-            media_view(media, file)
-        });
-        view(record, media, read_all)
+        let mut shown = |media| media_view(media, files.next().unwrap_or(MediaFile::Missing));
+        let media = record.media.take().map(&mut shown);
+        let more = std::mem::take(&mut record.more);
+        let more = more.into_iter().map(shown).collect();
+        view(record, media, more, read_all)
     });
     Ok(views.collect())
 }
@@ -482,7 +498,12 @@ fn media_view(media: ArtifactMedia, file: MediaFile) -> MediaView {
     }
 }
 
-fn view(record: ArtifactRecord, media: Option<MediaView>, read_all: bool) -> ArtifactView {
+fn view(
+    record: ArtifactRecord,
+    media: Option<MediaView>,
+    more: Vec<MediaView>,
+    read_all: bool,
+) -> ArtifactView {
     let size = record.text.as_ref().map_or(0, |text| count(text.len()));
     let shown = record.text.map(shorten);
     let cut = shown.as_ref().is_some_and(|(_, cut)| *cut);
@@ -511,6 +532,13 @@ fn view(record: ArtifactRecord, media: Option<MediaView>, read_all: bool) -> Art
         name: record.name,
         video: record.video,
         media,
+        more,
+        recipients: record.recipients,
+        text_note: record.text_note,
+        subject: record.subject.map(|subject| match shorten(subject) {
+            (text, true) => text + "…",
+            (text, false) => text,
+        }),
         table: record.table,
         origin: record.origin,
         row_number: record.row_number.map(|number| number.to_string()),
