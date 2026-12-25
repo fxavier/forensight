@@ -4,6 +4,7 @@ use app_services::{
     ArtifactKind, ArtifactView, ArtifactsInput, BesideState, CompareInput, ConversationInput,
     ConversationsInput, ConversationsView, JobInput, JobStatus, JobView, MediaState, ParsedView,
     RowView, RowsInput, SearchInput, SearchView, StartProcessingInput, TimePrecision,
+    VoidImportInput,
 };
 use rusqlite::Connection;
 
@@ -494,6 +495,56 @@ fn a_search_finds_what_is_in_every_analysis_and_says_what_it_left_out() {
         })
     };
     assert_eq!((of("ana").total, of("841234567").total), (3, 5));
+
+    // Uma base que nunca se lê toda também só conta uma vez, e o que não se sabe de quem é, é dito.
+    for entry in fs::read_dir(&origin).unwrap() {
+        fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    open(
+        "parte.db",
+        "CREATE TABLE sms (_id INTEGER PRIMARY KEY, thread_id INTEGER, address TEXT,
+           date INTEGER, type INTEGER, body TEXT);
+         INSERT INTO sms VALUES (1, 1, NULL, 1700000001000, 1, 'sem número');
+         CREATE TABLE calls (_id INTEGER PRIMARY KEY, outra TEXT);",
+    );
+    lab.import_all();
+    lab.analysed("parte.db");
+    lab.analysed("parte.db");
+    let imports = lab.evidence();
+    let mut part = imports.iter().filter(|import| {
+        import
+            .items
+            .iter()
+            .any(|item| item.path.ends_with("parte.db"))
+    });
+    let part = part.next().unwrap().session_id.clone();
+    let of = |person: &str| {
+        search(SearchInput {
+            person: person.to_owned(),
+            session_id: Some(part.clone()),
+            ..all()
+        })
+    };
+    let found = of("");
+    assert_eq!(
+        (found.total, found.repeated, found.partial.len()),
+        (1, 1, 1)
+    );
+    let found = of("+258859999999");
+    assert_eq!((found.total, found.anonymous), (0, 1));
+
+    // De uma importação anulada não se encontra nada.
+    let input = VoidImportInput {
+        case_id: lab.case_id.clone(),
+        session_id: part.clone(),
+        reason: "engano".to_owned(),
+    };
+    lab.app.dispatch(Command::VoidImport(input)).unwrap();
+    let found = of("");
+    assert_eq!(
+        (found.total, found.partial.len(), found.repeated),
+        (0, 0, 0)
+    );
 }
 
 /// O Android escreve o nome de uma chamada depois dela. A linha de antes, que fica no `-wal`, não a faz passar por

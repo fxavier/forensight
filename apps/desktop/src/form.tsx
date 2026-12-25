@@ -88,6 +88,11 @@ export function CredentialsForm(props: {
         "input, select",
       ),
     ];
+    // Uma data a meio chega como vazia, e seria como não a ter escrito.
+    if (inputs.some((input) => input.validity.badInput)) {
+      setError(messages.badInput);
+      return;
+    }
     setError(null);
     setBusy(true);
     const failure = await props.onValues(takeValues(inputs));

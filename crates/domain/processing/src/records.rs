@@ -954,7 +954,7 @@ pub(crate) fn possible(ms: i64) -> Option<i64> {
         .then_some(ms)
 }
 
-/// Se esta data, como está na base, diz mais do que o segundo. Na dúvida, não diz.
+/// Se a base conta esta data em frações do segundo. Na dúvida, não.
 #[must_use]
 pub fn to_the_millisecond(raw: &str) -> bool {
     match raw.split_once('.') {

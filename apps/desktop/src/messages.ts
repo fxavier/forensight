@@ -32,6 +32,7 @@ import type {
   PlaceView,
   FoundView,
   TimePrecision,
+  SearchInput,
 } from "./generated";
 
 const retry = (seconds: number | null) => {
@@ -469,6 +470,7 @@ export const messages = {
   usernameHint:
     "3 a 32 caracteres: letras sem acentos, algarismos, ponto, hífen ou sublinhado.",
   passwordHint: "Pelo menos 12 caracteres. Uma frase é uma boa escolha.",
+  badInput: "Uma das datas está incompleta ou não existe. Corrija-a, ou apague-a toda.",
   mismatch: "As duas palavras-passe não são iguais. Escreva-as de novo.",
   bootstrap: {
     title: "Criar a conta de administrador",
@@ -1373,7 +1375,7 @@ export const messages = {
     },
     cut: (size: number) => `… (cortado: tem ${bytes(size)})`,
     rawTime: (raw: string, precision: TimePrecision | null | undefined) =>
-      `Na base: ${raw} (${precision === "MILLISECOND" ? "mais fina do que o segundo" : "ao segundo"})`,
+      `Na base: ${raw} (${precision === "MILLISECOND" ? "a base conta frações do segundo" : "a base conta segundos"})`,
     fromBase: (found: FoundView | undefined) => {
       if (found === undefined) return "";
       const application = messages.search.applications[found.application ?? ""];
@@ -1387,10 +1389,10 @@ export const messages = {
     hint: "Deixe tudo vazio para ver a timeline: as mensagens e chamadas de todas as análises, da mais recente para a mais antiga. Só se procura no que já foi analisado e reconhecido como mensagem, chamada, contacto ou membro de um grupo. O que está só nas outras tabelas, nas imagens ou em ficheiros por analisar não aparece aqui.",
     text: "Palavras",
     textHint:
-      "Aparece o que tiver todas, mesmo dentro de outras palavras, com ou sem acentos: no texto, no assunto, nos ficheiros, nos nomes e nos números.",
+      "Aparece o que tiver todas, mesmo dentro de outras palavras, com ou sem acentos: no texto, no assunto, nos ficheiros, nos números e nos nomes que a base das mensagens guarda. Os nomes dados pelos contactos procuram-se em «Pessoa».",
     person: "Pessoa",
     personHint:
-      "Um número, uma parte dele, ou um nome. O nome procura-se nas mensagens, nos grupos e nos contactos já analisados da mesma importação. De uma mensagem enviada para um grupo só se sabe o grupo, e não quem a recebeu.",
+      "Um número, uma parte dele, ou um nome. O mesmo número pode estar escrito de outra maneira, por exemplo sem o código do país: se não encontrar, procure só os últimos algarismos. O nome procura-se nas mensagens, nos grupos e nos contactos já analisados da mesma importação. De uma mensagem enviada para um grupo só se sabe o grupo, e não quem a recebeu.",
     from: "Desde o dia",
     to: "Até ao dia",
     periodHint: "Dias inteiros, no fuso deste computador. O que não tem data fica de fora, e é contado.",
@@ -1421,8 +1423,27 @@ export const messages = {
       `${number.format(count)} sem as palavras que procurou, mas com texto que falta ou que não se conseguiu ler. Podem tê-las: procure sem palavras para as ver.`,
     undated: (count: number) =>
       `${number.format(count)} sem data ficaram de fora, na base ou apagadas. Procure sem datas para as ver, no fim.`,
+    anonymous: (count: number) =>
+      `${number.format(count)} ficaram de fora porque não se sabe ao certo de quem são, na base ou apagadas. Podem ser desta pessoa: procure sem pessoa para as ver.`,
+    gaps: "Nestas bases há avisos, ou linhas que não se sabe de que tabela são. Pode faltar alguma coisa, sobretudo do que foi apagado:",
     repeated: (count: number) =>
-      `${number.format(count)} ${count === 1 ? "análise mais antiga ficou" : "análises mais antigas ficaram"} de fora, porque a mesma base foi analisada outra vez.`,
+      `${number.format(count)} ${count === 1 ? "análise ficou" : "análises ficaram"} de fora, porque há outra da mesma base, mais completa ou mais recente.`,
+    busy: "Ainda há uma pesquisa em curso. Espere que acabe.",
+    /** O que se pediu, porque o formulário pode ter mudado entretanto. */
+    criteria: (asked: SearchInput, source: string | undefined): string => {
+      const day = (ms: number) => new Date(ms).toLocaleDateString("pt-PT");
+      const own = messages.search;
+      const parts = [
+        asked.kind === null ? own.talks : messages.analysis.kinds[asked.kind],
+        asked.text.trim() !== "" && `com «${asked.text.trim()}»`,
+        asked.person.trim() !== "" && `de ou com «${asked.person.trim()}»`,
+        asked.fromMs !== null && `desde ${day(asked.fromMs)}`,
+        asked.untilMs !== null && `até ${day(asked.untilMs - 1)}`,
+        asked.application !== null && (own.applications[asked.application] ?? asked.application),
+        source,
+      ];
+      return parts.filter(Boolean).join(", ");
+    },
     changed: "Houve análises ou importações que mudaram entretanto. Procure outra vez.",
     clock:
       "A primeira data está no fuso deste computador, e a segunda em UTC. A base guarda-a contada em UTC, sem dizer o fuso em que o telefone estava. O desvio do relógio do telefone é desconhecido: se estava errado, a data também está.",

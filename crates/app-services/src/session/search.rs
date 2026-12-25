@@ -9,9 +9,9 @@ use std::collections::{HashMap, HashSet};
 use domain_processing::records::{self, Kind, Table, person_key};
 use storage_sqlite::{AnalysisRecord, CaseDb, ScannedArtifact};
 
-use super::{Core, Work, artifacts, backups::fold, cases::change_error};
+use super::{Core, Work, analyses, artifacts, backups::fold, cases::change_error};
 use crate::command::{
-    CommandError, CommandErrorCode, FoundView, SearchInput, SearchView, TimePrecision,
+    ArtifactKind, CommandError, CommandErrorCode, FoundView, SearchInput, SearchView, TimePrecision,
 };
 
 /// Resultados de cada vez no ecrã.
@@ -21,6 +21,10 @@ const PAGE: usize = 50;
 struct Place {
     record: AnalysisRecord,
     application: Option<&'static str>,
+    /// É da aplicação que se pediu, ou não se sabe de que aplicação é.
+    wanted: bool,
+    /// Pode ter contactos.
+    contacts: bool,
 }
 
 /// De quem são as mensagens que se querem.
@@ -37,7 +41,7 @@ struct Person {
 
 impl Person {
     fn new(written: &str) -> Self {
-        let key = person_key(written);
+        let key = number_key(written);
         let number = written
             .chars()
             .all(|c| c.is_ascii_digit() || " -().+".contains(c));
@@ -51,30 +55,64 @@ impl Person {
         }
     }
 
+    /// Se um destes nomes, sozinho, é o que se procura: o de quem escreveu e o do grupo não são de uma pessoa só.
     fn is_named(&self, names: [Option<&str>; 2]) -> bool {
-        let names = names.into_iter().flatten();
-        has_all(&self.words, names)
+        let mut names = names.into_iter().flatten();
+        names.any(|name| has_all(&self.words, [name].into_iter()))
     }
 
     fn matches(&self, found: &ScannedArtifact<'_>) -> bool {
-        let lists = [found.number, found.chat, found.recipients];
-        let mut addresses = lists.into_iter().flatten().flat_map(|all| all.split(", "));
         self.is_named([found.name, found.chat_name])
-            || addresses.any(|address| {
-                let key = person_key(address);
+            || addresses(found).any(|address| {
+                let key = number_key(address);
                 key == self.key
+                    // Sem o `+`, que há quem não escreva.
+                    || self.key.strip_prefix('+') == Some(&*key)
                     || self.named.contains(&key)
                     || has_all(&self.words, [address].into_iter())
                     || self.part.as_ref().is_some_and(|part| {
                         let digits: String = address.chars().filter(char::is_ascii_digit).collect();
-                        digits.contains(part)
+                        // Os algarismos de um grupo, ou de um identificador, não são os de um número.
+                        !address.ends_with("@g.us") && !address.ends_with("@lid") && digits.contains(part)
                     })
             })
     }
 }
 
+fn addresses<'a>(found: &ScannedArtifact<'a>) -> impl Iterator<Item = &'a str> {
+    let lists = [found.number, found.chat, found.recipients];
+    lists.into_iter().flatten().flat_map(|all| all.split(", "))
+}
+
+/// Se não se sabe ao certo de quem é: pode ser da pessoa que se procura, por nome ou por número.
+fn is_anonymous(found: &ScannedArtifact<'_>, by_name: bool) -> bool {
+    if by_name && found.name.is_some() {
+        return false;
+    }
+    // De uma enviada para um grupo só há o grupo, e isso é dito no ecrã.
+    let sent = found.outgoing && found.chat.is_some();
+    found.number.is_none() && found.recipients.is_none() && !sent
+        || addresses(found).any(|address| address.ends_with("@lid"))
+}
+
+/// Como em `conversation`, e com `00` igual a `+`: aqui não se junta nada, e o número vê-se.
+fn number_key(address: &str) -> String {
+    let key = person_key(address);
+    match key.strip_prefix("00") {
+        Some(rest) if rest.bytes().all(|digit| digit.is_ascii_digit()) => format!("+{rest}"),
+        _ => key,
+    }
+}
+
+/// Como em `fold`, e sem o que só diz a cor de um símbolo.
+fn plain(text: &str) -> String {
+    let mut text = fold(text);
+    text.retain(|c| !matches!(c, '\u{fe0e}' | '\u{fe0f}'));
+    text
+}
+
 fn words(text: &str) -> Vec<String> {
-    fold(text).split_whitespace().map(str::to_owned).collect()
+    plain(text).split_whitespace().map(str::to_owned).collect()
 }
 
 /// Se estes textos, juntos, têm todas as palavras. Sem nenhuma, não têm.
@@ -84,7 +122,7 @@ fn has_all<'a>(words: &[String], texts: impl Iterator<Item = &'a str>) -> bool {
     }
     let mut all = String::new();
     for text in texts {
-        all.push_str(&fold(text));
+        all.push_str(&plain(text));
         // Uma palavra não começa num texto e acaba noutro.
         all.push('\n');
     }
@@ -101,7 +139,8 @@ impl Core {
         let db = self.db(&mut work.db)?;
         let case = self.open_case(db, &input.case_id)?;
         let file = &case.file;
-        let (places, contacts, repeated) = places(file, input)?;
+        let mut view = SearchView::default();
+        let places = places(file, input, &mut view)?;
 
         let text = (!input.text.trim().is_empty()).then(|| words(&input.text));
         let mut person =
@@ -112,29 +151,22 @@ impl Core {
         };
         let bounded = input.from_ms.is_some() || input.until_ms.is_some();
         let everything = text.is_none() && person.is_none();
+        let by_name = person
+            .as_ref()
+            .is_some_and(|person| !person.words.is_empty());
+        let named = match &person {
+            Some(person) if !person.words.is_empty() => named(file, &places, person)?,
+            _ => HashMap::new(),
+        };
 
-        let mut view = SearchView::default();
-        let mut named: HashMap<&str, HashSet<String>> = HashMap::new();
-        if let Some(person) = person.as_ref().filter(|person| !person.words.is_empty()) {
-            for contact in &contacts {
-                // De outra importação não: pode ser outro telefone.
-                let named = named.entry(&contact.session_id).or_default();
-                let visit = &mut |found: ScannedArtifact<'_>| {
-                    if let Some(number) = found.number
-                        && person.is_named([found.name, found.chat_name])
-                    {
-                        named.insert(person_key(number));
-                    }
-                };
-                let scan =
-                    file.scan_artifacts(&contact.id, &[Kind::Contact.as_str()], true, false, visit);
-                scan.map_err(change_error)?;
-            }
-        }
         // A data, o `id` e a análise de cada um.
         let mut matched = Vec::new();
         for (index, place) in places.iter().enumerate() {
             let record = &place.record;
+            tell_what_is_missing(file, place, input, &person, &mut view)?;
+            if !place.wanted {
+                continue;
+            }
             if let Some(person) = &mut person {
                 let named = named.get(&*record.session_id);
                 person.named = named.cloned().unwrap_or_default();
@@ -144,39 +176,36 @@ impl Core {
                     input.from_ms.is_none_or(|from| time >= from)
                         && input.until_ms.is_none_or(|until| time < until)
                 });
-                if !inside
-                    || person
-                        .as_ref()
-                        .is_some_and(|person| !person.matches(&found))
-                {
+                if !inside {
                     return;
                 }
-                if let Some(words) = &text
-                    && !has_all(words, found.texts())
-                {
+                let is_theirs = person.as_ref().is_none_or(|person| person.matches(&found));
+                if !is_theirs && !is_anonymous(&found, by_name) {
+                    return;
+                }
+                let says = text
+                    .as_ref()
+                    .is_none_or(|words| has_all(words, found.texts()));
+                if !is_theirs {
+                    view.anonymous += u64::from(says || found.incomplete);
+                } else if !says {
                     view.unread += u64::from(found.incomplete);
-                    return;
-                }
-                if bounded && found.time_ms.is_none() {
+                } else if bounded && found.time_ms.is_none() {
                     view.undated += 1;
-                    return;
-                }
-                if found.lost {
-                    view.lost_total += 1;
                 } else {
-                    view.total += 1;
-                }
-                if found.lost == input.lost {
-                    matched.push((found.time_ms, found.id, index));
+                    if found.lost {
+                        view.lost_total += 1;
+                    } else {
+                        view.total += 1;
+                    }
+                    if found.lost == input.lost {
+                        matched.push((found.time_ms, found.id, index));
+                    }
                 }
             };
             let scan = file.scan_artifacts(&record.id, kinds, !everything, text.is_some(), visit);
             scan.map_err(change_error)?;
-            if !artifacts::whole(file, &record.id, input.kind)? {
-                view.partial.push(shown_path(record));
-            }
         }
-        view.repeated = repeated;
         matched.sort_unstable_by(|one, other| other.cmp(one));
         let skip = usize::try_from(input.skip).unwrap_or(usize::MAX);
         let page: Vec<_> = matched.into_iter().skip(skip).take(PAGE).collect();
@@ -185,18 +214,74 @@ impl Core {
     }
 }
 
+/// Os números a que os contactos de cada importação dão este nome. De outra não: pode ser outro telefone.
+fn named(
+    file: &CaseDb,
+    places: &[Place],
+    person: &Person,
+) -> Result<HashMap<String, HashSet<String>>, CommandError> {
+    let mut all: HashMap<String, HashSet<String>> = HashMap::new();
+    for place in places {
+        let numbers = all.entry(place.record.session_id.clone()).or_default();
+        let visit = &mut |found: ScannedArtifact<'_>| {
+            let names = [found.name, found.chat_name];
+            if let Some(number) = found.number
+                // Os dois são da mesma pessoa.
+                && has_all(&person.words, names.into_iter().flatten())
+            {
+                numbers.insert(number_key(number));
+            }
+        };
+        let contact = [Kind::Contact.as_str()];
+        let scan = file.scan_artifacts(&place.record.id, &contact, true, false, visit);
+        scan.map_err(change_error)?;
+    }
+    Ok(all)
+}
+
+/// Se nesta análise pode haver mais do que o que se encontra.
+fn tell_what_is_missing(
+    file: &CaseDb,
+    place: &Place,
+    input: &SearchInput,
+    person: &Option<Person>,
+    view: &mut SearchView,
+) -> Result<(), CommandError> {
+    let id = &place.record.id;
+    let by_name = person
+        .as_ref()
+        .is_some_and(|person| !person.words.is_empty());
+    let without_names =
+        by_name && place.contacts && !artifacts::whole(file, id, Some(ArtifactKind::Contact))?;
+    let has = |code: &str| {
+        let notes = file.artifact_notes(id).map_err(change_error);
+        notes.map(|notes| notes.iter().any(|note| note.code == code))
+    };
+    let partial = place.wanted
+        && (!artifacts::whole(file, id, input.kind)?
+            // Chamadas em que pode ter estado a pessoa que se procura.
+            || person.is_some() && has("GROUP_CALL_PEOPLE")?);
+    if partial || without_names {
+        view.partial.push(shown_path(&place.record));
+    } else if place.wanted && (analyses::has_gaps(file, id)? || has("ROWS_WITHOUT_TABLE")?) {
+        view.gaps.push(shown_path(&place.record));
+    }
+    Ok(())
+}
+
 fn shown_path(record: &AnalysisRecord) -> String {
     record.original.as_ref().unwrap_or(&record.path).clone()
 }
 
-/// O que [`places`] dá.
-type Places = (Vec<Place>, Vec<AnalysisRecord>, u32);
-
-/// As análises em que se procura, aquelas de que se tiram os nomes, e quantas ficaram de fora por serem da mesma
-/// base que uma mais recente, que se leu toda. Sem isto, cada mensagem aparecia duas vezes.
-fn places(file: &CaseDb, input: &SearchInput) -> Result<Places, CommandError> {
-    let (mut places, mut contacts) = (Vec::new(), Vec::new());
-    let (mut covered, mut repeated) = (HashSet::new(), 0);
+/// A análise mais completa de cada base, também das que só servem para os nomes. As outras contam-se em `view`: sem
+/// isto, cada mensagem aparecia tantas vezes quantas a base foi analisada.
+fn places(
+    file: &CaseDb,
+    input: &SearchInput,
+    view: &mut SearchView,
+) -> Result<Vec<Place>, CommandError> {
+    let mut places: Vec<Place> = Vec::new();
+    let mut same: HashMap<String, usize> = HashMap::new();
     // Da mais recente para a mais antiga.
     for record in file.analyses(None).map_err(change_error)? {
         let session = input.session_id.as_ref();
@@ -204,31 +289,40 @@ fn places(file: &CaseDb, input: &SearchInput) -> Result<Places, CommandError> {
         {
             continue;
         }
-        let application = application(file, &record.id)?;
-        let wanted = input.application.as_ref();
-        // De uma que não se sabe de que aplicação é, só se diz se ficou por ler.
-        let wanted = wanted.is_none_or(|wanted| application.is_none_or(|found| found == wanted));
-        if covered.contains(&record.object_id) {
-            repeated += u32::from(wanted);
+        if let Some(place) = same
+            .get(&record.object_id)
+            .and_then(|at| places.get_mut(*at))
+        {
+            view.repeated += u32::from(place.wanted);
+            if completeness(file, &record.id)? > completeness(file, &place.record.id)? {
+                *place = self::place(file, record, input)?;
+            }
             continue;
         }
-        if artifacts::whole(file, &record.id, None)? {
-            covered.insert(record.object_id.clone());
-        }
-        contacts.push(record.clone());
-        if wanted {
-            places.push(Place {
-                record,
-                application,
-            });
-        }
+        same.insert(record.object_id.clone(), places.len());
+        places.push(place(file, record, input)?);
     }
-    Ok((places, contacts, repeated))
+    Ok(places)
 }
 
-/// A aplicação de uma base, pelas tabelas dela.
-fn application(file: &CaseDb, job_id: &str) -> Result<Option<&'static str>, CommandError> {
-    let found = file.table_layouts(job_id).map_err(change_error)?;
+/// Quanto mais alto, mais se encontrou.
+fn completeness(file: &CaseDb, id: &str) -> Result<(bool, bool, u64), CommandError> {
+    let counts = file.artifact_counts(id).map_err(change_error)?;
+    let notes = file.artifact_notes(id).map_err(change_error)?;
+    Ok((
+        artifacts::whole(file, id, None)?,
+        artifacts::was_read(&notes),
+        counts.iter().map(|found| found.count).sum(),
+    ))
+}
+
+/// A aplicação de uma base vê-se pelas tabelas dela.
+fn place(
+    file: &CaseDb,
+    record: AnalysisRecord,
+    input: &SearchInput,
+) -> Result<Place, CommandError> {
+    let found = file.table_layouts(&record.id).map_err(change_error)?;
     let columns = |columns: Option<&String>| {
         let columns = columns.map(|columns| serde_json::from_str::<Vec<String>>(columns));
         columns.transpose()
@@ -243,7 +337,20 @@ fn application(file: &CaseDb, job_id: &str) -> Result<Option<&'static str>, Comm
             columns: columns.as_deref(),
         })
         .collect();
-    Ok(records::plan(&tables).application())
+    let plan = records::plan(&tables);
+    let application = plan.application();
+    let wanted = input.application.as_ref();
+    Ok(Place {
+        // De uma que não se sabe de que aplicação é, só se diz se ficou por ler.
+        wanted: wanted.is_none_or(|wanted| application.is_none_or(|found| found == wanted)),
+        contacts: !plan.unknown.is_empty()
+            || plan
+                .sources
+                .iter()
+                .any(|source| source.kind == Kind::Contact),
+        application,
+        record,
+    })
 }
 
 /// O que se mostra de cada um, pela mesma ordem.
@@ -306,6 +413,15 @@ mod tests {
             assert!(whole.matches(&of(same)), "{same}");
         }
         assert!(!whole.matches(&of("+27841234567")));
+        for (person, address) in [
+            ("+27841234567", "0027841234567"),
+            ("0027841234567", "+27841234567"),
+            ("+27841234567", "27841234567"),
+        ] {
+            assert!(Person::new(person).matches(&of(address)), "{person}");
+        }
+        assert!(!Person::new("841234").matches(&of("120363841234000001@g.us")));
+        assert!(!Person::new("841234").matches(&of("120363841234000001@lid")));
         let part = Person::new("1234");
         assert!(part.matches(&of("+258841234567")));
         assert!(!part.matches(&of("+258820000000")));
@@ -322,6 +438,11 @@ mod tests {
         };
         assert!(person.matches(&named("Ana Maria Sitoe")));
         assert!(!person.matches(&named("Ana")));
+        // A Ana do grupo dos Sitoe não é a Ana Sitoe.
+        assert!(!person.matches(&ScannedArtifact {
+            chat_name: Some("Família Sitoe"),
+            ..named("Ana")
+        }));
         person.named.insert(person_key("841"));
         assert!(person.matches(&of("841")));
     }
@@ -333,6 +454,10 @@ mod tests {
             ["A POLÍCIA", "vem 🚓"].into_iter()
         ));
         assert!(!has_all(&words("ab"), ["a", "b"].into_iter()));
+        assert!(has_all(
+            &words("\u{2764}\u{fe0f}"),
+            ["\u{2764}"].into_iter()
+        ));
         // Um acento sozinho não é nada que se procure, e não encontra tudo.
         assert!(!has_all(&words("\u{301}"), ["a"].into_iter()));
     }

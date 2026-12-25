@@ -812,11 +812,19 @@ undated: number,
  */
 unread: number, 
 /**
- * As bases que não se leram todas: pode lá haver mais.
+ * Procurou-se uma pessoa, e não se sabe de quem são estas.
+ */
+anonymous: number, 
+/**
+ * As bases que não se leram todas: pode lá haver mais, ou nomes que não se encontraram.
  */
 partial: Array<string>, 
 /**
- * Análises da mesma base que uma mais recente, que ficaram de fora.
+ * As outras em que pode faltar alguma coisa do que foi apagado, ou um valor.
+ */
+gaps: Array<string>, 
+/**
+ * Análises de uma base de que se usou outra, mais completa ou mais recente.
  */
 repeated: number, found: Array<FoundView>, };
 

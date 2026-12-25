@@ -147,6 +147,7 @@ pub struct ScannedArtifact<'a> {
     pub time_ms: Option<i64>,
     /// Falta-lhe texto, ou pode faltar.
     pub incomplete: bool,
+    pub outgoing: bool,
     pub number: Option<&'a str>,
     pub chat: Option<&'a str>,
     pub recipients: Option<&'a str>,
@@ -655,6 +656,7 @@ impl CaseDb {
                     scanned.text = text(9)?;
                     scanned.subject = text(10)?;
                     scanned.files = text(11)?;
+                    scanned.outgoing = row.get(12)?;
                 }
                 visit(scanned);
             }
@@ -916,7 +918,8 @@ fn scan_query(contents: bool) -> String {
           CASE WHEN media_kind IS NOT NULL THEN
             concat_ws(char(10), media_name, media_path, media_caption,
               (SELECT group_concat(concat_ws(char(10), f.name, f.path, f.caption), char(10))
-               FROM artifact_file AS f WHERE f.artifact_id = artifact.id)) END"
+               FROM artifact_file AS f WHERE f.artifact_id = artifact.id)) END,
+          direction IS 'OUTGOING'"
     } else {
         ""
     };

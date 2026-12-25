@@ -561,6 +561,7 @@ mod tests {
                 "allow-list-job-rows",
                 "allow-list-artifacts",
                 "allow-list-conversations",
+                "allow-search-artifacts",
                 "allow-get-conversation",
                 "allow-compare-artifacts",
                 "allow-list-images",

@@ -56,8 +56,11 @@ export function SearchPanel({ caseId, imports, run }: {
     const [fromMs, untilMs] = [startOf(value("from"), 0), startOf(value("to"), 1)];
     if (Number.isNaN(fromMs) || Number.isNaN(untilMs)) return text.badDate;
     if (fromMs !== null && untilMs !== null && fromMs >= untilMs) return text.badPeriod;
+    // Uma de cada vez: a resposta de outra não pode ficar no lugar desta.
+    if (busy) return text.busy;
     setError(null);
-    return ask(
+    setBusy(true);
+    const failure = await ask(
       {
         caseId,
         text: value("text"),
@@ -72,8 +75,22 @@ export function SearchPanel({ caseId, imports, run }: {
       },
       null,
     );
+    setBusy(false);
+    return failure;
   };
 
+  const sources = imports
+    .filter((item) => item.voided === null && item.acquired > 0)
+    .map((item) => ({
+      id: item.sessionId,
+      label: messages.evidence.title(item.sourceDescription, item.createdAt),
+    }));
+  const lists = shown
+    ? [
+        { hint: text.partial, paths: shown.view.partial },
+        { hint: text.gaps, paths: shown.view.gaps },
+      ]
+    : [];
   const origins = new Map(shown?.view.found.map((one) => [one.artifact.id, one]));
   return (
     <>
@@ -103,12 +120,7 @@ export function SearchPanel({ caseId, imports, run }: {
           label={text.import}
           choose={text.all}
           hint={text.importHint}
-          options={imports
-            .filter((item) => item.voided === null && item.acquired > 0)
-            .map((item) => ({
-              id: item.sessionId,
-              label: messages.evidence.title(item.sourceDescription, item.createdAt),
-            }))}
+          options={sources}
         />
       </CredentialsForm>
       {error !== null && <p role="alert">{error}</p>}
@@ -117,18 +129,28 @@ export function SearchPanel({ caseId, imports, run }: {
           <h6 tabIndex={-1} ref={focus}>
             {text.found(shown.asked.lost, counted(shown.view, shown.asked.lost))}
           </h6>
-          {shown.view.partial.length > 0 && (
-            <div role="alert">
-              {text.partial}
-              <ul>
-                {shown.view.partial.map((path, index) => (
-                  <li key={index} className="free">
-                    {path}
-                  </li>
-                ))}
-              </ul>
-            </div>
+          <p className="free">
+            {text.criteria(
+              shown.asked,
+              sources.find(({ id }) => id === shown.asked.sessionId)?.label,
+            )}
+          </p>
+          {lists.map(
+            ({ hint, paths }) =>
+              paths.length > 0 && (
+                <div role="alert" key={hint}>
+                  {hint}
+                  <ul>
+                    {paths.map((path, index) => (
+                      <li key={index} className="free">
+                        {path}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ),
           )}
+          {shown.view.anonymous > 0 && <p role="alert">{text.anonymous(shown.view.anonymous)}</p>}
           {shown.view.unread > 0 && <p role="alert">{text.unread(shown.view.unread)}</p>}
           {shown.view.undated > 0 && <p role="alert">{text.undated(shown.view.undated)}</p>}
           {shown.view.repeated > 0 && <p>{text.repeated(shown.view.repeated)}</p>}

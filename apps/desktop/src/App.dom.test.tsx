@@ -76,7 +76,9 @@ const nothing: SearchView = {
   lostTotal: 0,
   undated: 0,
   unread: 0,
+  anonymous: 0,
   partial: [],
+  gaps: [],
   repeated: 0,
   found: [],
 };
@@ -2156,7 +2158,9 @@ it("searches the whole case and says when, from where and what it left out", asy
     lostTotal: 1,
     undated: 2,
     unread: 4,
+    anonymous: 5,
     partial: ["/origem/msgstore.db"],
+    gaps: ["/origem/outra.db"],
     repeated: 1,
     found: [found({ id: 1 }), found({ id: 2, kind: "CALL", duration: 61, text: null }, true)],
   };
@@ -2169,6 +2173,15 @@ it("searches the whole case and says when, from where and what it left out", asy
   expect(calls("search_artifacts")).toBe(0);
   fill("Procurar", "to", "2023-11-15");
   fill("Procurar", "text", "olá");
+  // Uma data a meio não é o mesmo que nenhuma.
+  const from = formOf("Procurar").querySelector("[name=from]");
+  if (!from) throw new Error("no date");
+  const validity = vi.spyOn(from as HTMLInputElement, "validity", "get");
+  validity.mockReturnValue({ badInput: true } as ValidityState);
+  await press("Procurar");
+  expect(seen()).toContain("está incompleta ou não existe");
+  expect(calls("search_artifacts")).toBe(0);
+  validity.mockRestore();
   await press("Procurar");
   const input = {
     caseId: "c1",
@@ -2185,15 +2198,18 @@ it("searches the whole case and says when, from where and what it left out", asy
   expect(invoke).toHaveBeenCalledWith("search_artifacts", { input });
   expect(document.activeElement?.textContent).toBe("Na base: 3");
   expect(seen()).toContain("Telefone Android: /origem/mmssms.db");
-  expect(seen()).toContain("Na base: 1700000000000 (mais fina do que o segundo)");
-  expect(seen()).toContain("Na base: 1700000000000 (ao segundo)");
+  expect(seen()).toContain("Na base: 1700000000000 (a base conta frações do segundo)");
+  expect(seen()).toContain("Na base: 1700000000000 (a base conta segundos)");
   expect(seen()).toContain("Chamada: recebida");
   expect(seen()).toContain("00:01:01");
   expect(seen()).toContain("O desvio do relógio do telefone é desconhecido");
   expect(seen()).toContain("/origem/msgstore.db");
   expect(seen()).toContain("4 sem as palavras que procurou");
   expect(seen()).toContain("2 sem data ficaram de fora");
-  expect(seen()).toContain("1 análise mais antiga ficou de fora");
+  expect(seen()).toContain("1 análise ficou de fora");
+  expect(seen()).toContain("5 ficaram de fora porque não se sabe ao certo de quem são");
+  expect(seen()).toContain("/origem/outra.db");
+  expect(seen()).toContain("Mensagens e chamadas, com «olá», desde 15/11/2023, até 15/11/2023");
   // O que se escreveu fica, para se mudar só uma parte.
   expect(formOf("Procurar").querySelector<HTMLInputElement>("[name=text]")?.value).toBe("olá");
 

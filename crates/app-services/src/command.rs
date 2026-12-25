@@ -1717,7 +1717,7 @@ pub struct ArtifactView {
     pub still_live: Option<bool>,
 }
 
-/// Até onde vai a data que a base guarda.
+/// A unidade em que a base conta a data. Não diz se quem a escreveu a sabia com esse rigor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1756,9 +1756,14 @@ pub struct SearchView {
     /// Não têm o que se procurou, mas falta-lhes texto, ou não se conseguiu ler.
     #[cfg_attr(test, ts(type = "number"))]
     pub unread: u64,
-    /// As bases que não se leram todas: pode lá haver mais.
+    /// Procurou-se uma pessoa, e não se sabe de quem são estas.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub anonymous: u64,
+    /// As bases que não se leram todas: pode lá haver mais, ou nomes que não se encontraram.
     pub partial: Vec<String>,
-    /// Análises da mesma base que uma mais recente, que ficaram de fora.
+    /// As outras em que pode faltar alguma coisa do que foi apagado, ou um valor.
+    pub gaps: Vec<String>,
+    /// Análises de uma base de que se usou outra, mais completa ou mais recente.
     pub repeated: u32,
     pub found: Vec<FoundView>,
 }
