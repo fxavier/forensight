@@ -58,7 +58,7 @@ pub enum MediaFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NewArtifact {
     pub row_id: i64,
-    /// `MESSAGE`, `CALL` ou `MEMBER`.
+    /// `MESSAGE`, `CALL`, `MEMBER` ou `CONTACT`.
     pub kind: &'static str,
     pub lost: bool,
     pub direction: Option<&'static str>,
@@ -156,6 +156,23 @@ pub struct ConversationRecord {
     pub first_ms: Option<i64>,
     pub last_ms: Option<i64>,
 }
+
+/// Um nome que os contactos dão a um número.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContactName {
+    pub name: String,
+    /// É o que a pessoa deu a si própria, e não o que lhe deu o dono do telefone.
+    pub own: bool,
+    /// O contacto foi apagado, ou não se sabe ao certo se o nome é deste número.
+    pub uncertain: bool,
+    /// A base de onde veio, como se chamava no telefone se se souber.
+    pub path: String,
+    /// Outra base da mesma importação dá-lhe o mesmo nome.
+    pub elsewhere: bool,
+}
+
+/// Nomes que se mostram de cada número. [`CaseDb::contact_names`] dá mais um se houver mais.
+pub const NAMES: usize = 4;
 
 /// Quantos números de cada conversa se mostram na lista.
 const PEOPLE: usize = 5;
@@ -484,7 +501,8 @@ impl CaseDb {
         limit: usize,
     ) -> Result<MissingArtifacts, StorageError> {
         let mut read = self.connection.prepare(&format!(
-            "SELECT id, time_ms, time_raw, direction, text, text_unreadable, media_kind, number, chat
+            "SELECT id, time_ms, time_raw, direction, text, text_unreadable, media_kind,
+                    CASE WHEN kind = 'CONTACT' THEN json_array(name, state) END, number, chat
              FROM artifact
              WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind = ?2 AND lost = 0
              ORDER BY time_ms DESC, id"
@@ -510,8 +528,8 @@ impl CaseDb {
                     }
                     Ok::<_, StorageError>(state.each_ref().map(Hasher::finish))
                 };
-                let content = add(1..=6)?;
-                let whole = add(7..=8)?;
+                let content = add(1..=7)?;
+                let whole = add(8..=9)?;
                 let dated = row.get_ref(1)? != ValueRef::Null;
                 visit(row.get(0)?, whole, dated.then_some(content));
             }
@@ -547,6 +565,32 @@ impl CaseDb {
         let found = found.query_map([serde_json::json!(page).to_string()], artifact)?;
         missing.page = self.with_files(found.collect::<Result<_, _>>()?)?;
         Ok(missing)
+    }
+
+    /// Os nomes que os contactos analisados da mesma importação que a análise `id` dão a cada um destes números,
+    /// escritos como em `conversation`. Os certos vêm primeiro. De outra importação não: pode ser outro telefone.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn contact_names(
+        &self,
+        id: &str,
+        keys: &[String],
+    ) -> Result<Vec<Vec<ContactName>>, StorageError> {
+        let mut found = self.connection.prepare(&names_query())?;
+        let names = keys.iter().map(|key| {
+            let found = found.query_map(params![id, key, NAMES + 1], |row| {
+                Ok(ContactName {
+                    name: row.get(0)?,
+                    own: row.get(1)?,
+                    uncertain: row.get(2)?,
+                    path: row.get(3)?,
+                    elsewhere: row.get(4)?,
+                })
+            })?;
+            Ok(found.collect::<Result<_, _>>()?)
+        });
+        names.collect()
     }
 
     /// Junta a cada mensagem os ficheiros além do primeiro.
@@ -669,6 +713,22 @@ const OWN_IMPORT: &str = "(
      JOIN job_input AS i ON i.job_number = j.number AND i.role = 'DATABASE'
      JOIN evidence_object AS own ON own.id = i.object_id WHERE j.id = ?1)";
 
+/// Os nomes de `?2` nos contactos da importação da análise `?1`.
+fn names_query() -> String {
+    format!(
+        "SELECT COALESCE(a.name, a.chat_name) AS shown, a.name IS NULL AS own,
+                -- O caminho é o da linha que tem este mínimo.
+                MIN(a.lost OR a.number_recovered OR a.state IS NOT NULL) AS uncertain,
+                (SELECT COALESCE({ORIGINAL}, e.source_path) {VISIBLE} WHERE j.number = a.job_number),
+                COUNT(DISTINCT (SELECT i.object_id FROM job_input AS i
+                                WHERE i.job_number = a.job_number AND i.role = 'DATABASE')) > 1
+         FROM artifact AS a
+         WHERE a.kind = 'CONTACT' AND a.conversation = ?2 AND shown IS NOT NULL
+           AND a.job_number IN (SELECT j.number {VISIBLE} WHERE e.session_id = {OWN_IMPORT})
+         GROUP BY shown, own ORDER BY uncertain, own, shown LIMIT ?3"
+    )
+}
+
 /// O que está selado no caso com o nome `?2`, para a análise `?1`.
 fn media_query() -> String {
     // Igual ao dos índices `evidence_object_name` e `backup_file_name`, ou não se usam.
@@ -766,7 +826,7 @@ fn conversations_query() -> String {
                   MAX(time_ms) FILTER (WHERE NOT lost) AS last_ms,
                   MIN(time_ms) AS lost_first, MAX(time_ms) AS lost_last
            FROM artifact
-           WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind <> 'MEMBER'
+           WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind IN ('MESSAGE', 'CALL')
            GROUP BY conversation)
          SELECT conversation, messages, calls, lost_messages, lost_calls,
                 CASE WHEN messages + calls THEN first_ms ELSE lost_first END AS first_shown,
@@ -782,7 +842,7 @@ fn people_query() -> String {
         "SELECT number, chat_name, name, chat IS NULL OR number IS chat,
                 number_recovered AND NOT lost, recipients
          FROM artifact
-         WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind <> 'MEMBER'
+         WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind IN ('MESSAGE', 'CALL')
            AND conversation IS ?2 AND lost = ?3
          ORDER BY time_ms DESC, id DESC"
     )
@@ -792,7 +852,7 @@ fn conversation_query() -> String {
     records_query(
         &format!(
             "SELECT id AS artifact_id FROM artifact
-           WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind <> 'MEMBER'
+           WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind IN ('MESSAGE', 'CALL')
              AND conversation IS ?2 AND lost = ?3
            ORDER BY time_ms DESC, id DESC LIMIT ?5 OFFSET ?4"
         ),
@@ -1022,6 +1082,116 @@ mod tests {
             (next.total, next.page.len(), next.readdressed),
             (3, 1, vec![])
         );
+    }
+
+    #[test]
+    fn a_number_has_the_names_of_the_contacts_of_its_import() {
+        let (_folder, mut db) = with_evidence();
+        let contact = |row, lost, name: Option<&str>, own: Option<&str>| NewArtifact {
+            kind: "CONTACT",
+            conversation: Some("+1".to_owned()),
+            name: name.map(str::to_owned),
+            chat_name: own.map(str::to_owned),
+            time_raw: None,
+            text: None,
+            ..message(row, lost, None)
+        };
+        started(&mut db, "j1", "6").unwrap();
+        db.add_parsed("j1", &batch()).unwrap();
+        let row = |lost| db.raw_rows("j1", 0, lost, 0, 1).unwrap()[0].id;
+        let (live, gone) = (row(false), row(true));
+        let new = [
+            contact(gone, true, Some("Ana"), None),
+            contact(live, false, Some("Ana"), None),
+            contact(gone, true, Some("Antiga"), None),
+            contact(live, false, None, Some("aninha")),
+            contact(live, false, None, None),
+        ];
+        db.add_artifacts("j1", &new, &[]).unwrap();
+        // Um contacto não é uma conversa.
+        assert_eq!(db.conversations("j1", 0, 9).unwrap().0, 0);
+        let names = |id: &str| {
+            let found = db.contact_names(id, &["+1".to_owned(), "+2".to_owned()]);
+            let mut found = found.unwrap();
+            assert_eq!(found.pop(), Some(Vec::new()));
+            let found = found.pop().unwrap().into_iter();
+            found
+                .map(|one| (one.name, one.own, one.uncertain))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names("j1"),
+            [
+                ("Ana".to_owned(), false, false),
+                ("aninha".to_owned(), true, false),
+                ("Antiga".to_owned(), false, true),
+            ]
+        );
+        assert_eq!(names("de outra importação"), []);
+        let found = db.contact_names("j1", &["+1".to_owned()]).unwrap();
+        assert!(
+            found[0]
+                .iter()
+                .all(|one| !one.path.is_empty() && !one.elsewhere)
+        );
+
+        let plan = format!("EXPLAIN QUERY PLAN {}", names_query());
+        let mut plan = db.connection.prepare(&plan).unwrap();
+        let steps = plan.query_map(params!["j1", "+1", 4], |row| row.get::<_, String>(3));
+        let steps: Vec<_> = steps.unwrap().map(Result::unwrap).collect();
+        let step = "a USING INDEX artifact_contact (conversation=?)";
+        assert!(steps.iter().any(|found| found.contains(step)), "{steps:#?}");
+    }
+
+    /// A migração 015 refaz as duas tabelas: nada se perde, e as regras voltam.
+    #[test]
+    fn what_was_read_before_contacts_survives_the_new_tables() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let (before, after) = super::super::MIGRATIONS.split_at(14);
+        for sql in before {
+            db.execute_batch(sql).unwrap();
+        }
+        db.pragma_update(None, "foreign_keys", false).unwrap();
+        db.execute_batch(
+            "DROP TRIGGER artifact_once;
+             DROP TRIGGER artifact_file_once;
+             INSERT INTO artifact (id, job_number, row_id, kind, lost, recently_deleted, number,
+               number_recovered, text_unreadable, conversation, subject, recipients, text_note)
+               VALUES (3, 1, 2, 'MESSAGE', 0, 0, '84', 0, 0, '=84', 's', '1, 2', 'PARTIAL');
+             INSERT INTO artifact_file VALUES (3, 1, 'IMAGE', 'p', 'n', 'c', 'm', 9, 'h', 0);",
+        )
+        .unwrap();
+        for sql in after {
+            db.execute_batch(sql).unwrap();
+        }
+        let row: String = db
+            .query_row(
+                "SELECT concat_ws('|', a.id, a.kind, number, conversation, subject, recipients, text_note,
+                   f.position, f.kind, path, f.name, caption, mime, size, sha256)
+                 FROM artifact AS a JOIN artifact_file AS f ON f.artifact_id = a.id",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(row, "3|MESSAGE|84|=84|s|1, 2|PARTIAL|1|IMAGE|p|n|c|m|9|h");
+        let target: String = db
+            .query_row(
+                "SELECT \"table\" FROM pragma_foreign_key_list('artifact_file')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(target, "artifact");
+        for change in [
+            "UPDATE artifact SET number = 'x'",
+            "DELETE FROM artifact",
+            "UPDATE artifact_file SET name = 'x'",
+            "DELETE FROM artifact_file",
+            "INSERT INTO artifact_file VALUES (3, 2, 'IMAGE', 'p', 'n', 'c', 'm', 9, 'h', 0)",
+        ] {
+            let refused = db.execute_batch(change).unwrap_err();
+            assert!(refused.to_string().contains("does not change"), "{change}");
+        }
     }
 
     #[test]

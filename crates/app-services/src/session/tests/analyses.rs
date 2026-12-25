@@ -815,14 +815,18 @@ fn an_interrupted_analysis_says_the_messages_were_not_read() {
 #[test]
 fn a_finished_analysis_that_never_looked_for_messages_is_not_complete() {
     let (app, id, objects) = App::with_evidence();
-    {
+    for (old, notes) in [
+        ("antiga", &[][..]),
+        // De quando se liam mensagens, mas ainda não os contactos.
+        ("anterior", &["CONVERSATIONS", "READ"]),
+    ] {
         let mut work = lock(&app.core.work);
         let db = app.core.db(&mut work.db).unwrap();
         let mut file = app.core.open_case(db, &id).unwrap().file;
         let source = file.analysis_source(&String::from(objects[0]));
         let source = source.unwrap().unwrap();
         let event = |event: &str| CustodyEvent {
-            id: event.to_owned(),
+            id: format!("{old}{event}"),
             actor_id: "a".to_owned(),
             actor_name: "a".to_owned(),
             action: "ANALYSIS_STARTED",
@@ -830,7 +834,7 @@ fn a_finished_analysis_that_never_looked_for_messages_is_not_complete() {
             occurred_at: "2026-12-25T10:00:00Z".to_owned(),
         };
         let started = AnalysisChange::Started(NewAnalysis {
-            id: "antiga",
+            id: old,
             parser_name: "sqlite",
             parser_version: "0.1.0",
             module_hash: "x",
@@ -844,16 +848,43 @@ fn a_finished_analysis_that_never_looked_for_messages_is_not_complete() {
             output_hash: "x",
         };
         let rest = &Batch::default();
-        let id = "antiga";
+        let id = old;
+        let notes = notes.iter().map(|code| storage_sqlite::ArtifactNote {
+            code: (*code).to_owned(),
+            subject: String::new(),
+            count: 1,
+        });
+        file.add_artifacts(id, &[], &notes.collect::<Vec<_>>())
+            .unwrap();
         let ended = AnalysisChange::Ended { id, rest, end };
         file.change_analysis(&ended, &event("e2")).unwrap();
     }
     let view = app.job(&id, "antiga");
     assert_eq!(view.job.status, JobStatus::Completed);
-    assert!(view.job.gaps && app.jobs(&id)[0].gaps);
+    let jobs = app.jobs(&id);
+    let listed = jobs.iter().find(|job| job.id == "antiga").unwrap();
+    assert!(view.job.gaps && listed.gaps);
     // Sem mensagens, não há conversas que faltem.
     let codes: Vec<_> = view.artifact_notes.iter().map(|note| &*note.code).collect();
     assert_eq!(codes, ["NOT_READ"]);
+
+    let view = app.job(&id, "anterior");
+    let codes: Vec<_> = view.artifact_notes.iter().map(|note| &*note.code).collect();
+    assert_eq!(codes, ["NO_CONTACTS"]);
+    let other_read = |kind| {
+        let input = CompareInput {
+            case_id: id.clone(),
+            job_id: "antiga".to_owned(),
+            other_job_id: "anterior".to_owned(),
+            kind,
+            skip: 0,
+        };
+        match app.core.dispatch(Command::CompareArtifacts(input)) {
+            Ok(Reply::Comparison(found)) => found.other_read,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    assert!(other_read(ArtifactKind::Message) && !other_read(ArtifactKind::Contact));
 }
 
 /// Uma análise de antes da migração 013, mesmo interrompida, não passa por ter as mensagens sem número.

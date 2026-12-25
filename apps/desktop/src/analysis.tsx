@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 
 import { ChoiceField, CredentialsForm, TextField } from "./form";
 import { COMPANION, Progress } from "./evidence";
@@ -14,6 +14,7 @@ import type {
   ImageCountsView,
   ImageView,
   JobView,
+  KnownName,
   MediaView,
   ParsedView,
   RowView,
@@ -102,7 +103,7 @@ function Rows(props: { shown: Shown; onMore: () => void }) {
   );
 }
 
-const kinds: ArtifactKind[] = ["MESSAGE", "CALL", "MEMBER"];
+const kinds: ArtifactKind[] = ["MESSAGE", "CALL", "MEMBER", "CONTACT"];
 
 /** O ficheiro de uma mensagem, e se está no caso. */
 function Media({ media }: { media: MediaView }) {
@@ -133,6 +134,26 @@ function When({ item }: { item: ArtifactView }) {
   );
 }
 
+/** O nome que os contactos dão a estes números. Nunca fica no lugar deles. */
+function Names({ of }: { of: { names: KnownName[] } }) {
+  return (
+    <>
+      {of.names.map((one, index) => (
+        <Fragment key={index}>
+          <br />
+          <small>{text.contactName(one)}</small>
+        </Fragment>
+      ))}
+      {of.names.some((one) => one.more) && (
+        <>
+          <br />
+          <small>{text.moreNames}</small>
+        </>
+      )}
+    </>
+  );
+}
+
 /** O número e o nome de quem está do outro lado. */
 function Who({ item }: { item: ArtifactView }) {
   return (
@@ -153,6 +174,7 @@ function Who({ item }: { item: ArtifactView }) {
           <small>{text.recipients(item.recipients)}</small>
         </>
       )}
+      <Names of={item} />
     </>
   );
 }
@@ -195,7 +217,9 @@ function Artifacts(props: {
   onMore: () => void;
 }) {
   const { kind, label, hint, found, readdressed, left } = props;
-  const member = kind === "MEMBER";
+  const contact = kind === "CONTACT";
+  // Nem um nem outro têm data nem texto.
+  const member = kind === "MEMBER" || contact;
   return (
     <>
       <h6>{label}</h6>
@@ -204,8 +228,8 @@ function Artifacts(props: {
         <table>
           <thead>
             <tr>
-              <th scope="col">{member ? text.group : text.time}</th>
-              <th scope="col">{member ? text.role : text.direction}</th>
+              <th scope="col">{contact ? text.contactOf : member ? text.group : text.time}</th>
+              <th scope="col">{contact ? text.situation : member ? text.role : text.direction}</th>
               <th scope="col">{text.number}</th>
               {!member && <th scope="col">{kind === "CALL" ? text.duration : text.text}</th>}
               <th scope="col">{text.origin}</th>
@@ -215,14 +239,18 @@ function Artifacts(props: {
             {found.map((item) => (
               <tr key={item.id}>
                 <th scope="row" className={member ? "free" : undefined}>
-                  {member ? (
+                  {contact ? (
+                    text.contactTitle(item)
+                  ) : member ? (
                     (item.chatName ?? item.chat ?? text.unknownNumber)
                   ) : (
                     <When item={item} />
                   )}
                 </th>
                 <td>
-                  {member ? text.roleOf(item.state) : text.directionOf(item, kind)}
+                  {contact
+                    ? text.contactState(item.state)
+                    : member ? text.roleOf(item.state) : text.directionOf(item, kind)}
                   {item.recentlyDeleted && (
                     <>
                       <br />
@@ -243,14 +271,16 @@ function Artifacts(props: {
                   )}
                 </td>
                 <td className="free">
-                  <Who item={item} />
+                  {contact ? text.contactNumber(item.number) : <Who item={item} />}
                   {!member && item.chat !== null && item.chat !== item.number && (
                     <>
                       <br />
                       <small>{text.inChat(text.person(item.chat), item.chatName)}</small>
                     </>
                   )}
-                  {item.numberRecovered && <small> {text.numberRecovered}</small>}
+                  {item.numberRecovered && (
+                    <small> {contact ? text.contactRecovered : text.numberRecovered}</small>
+                  )}
                 </td>
                 {!member && (
                   <td className="free">
@@ -431,6 +461,7 @@ function Conversations({ caseId, jobId, run }: { caseId: string; jobId: string; 
                           <small>{text.conversationPeople(one)}</small>
                         </>
                       )}
+                      <Names of={one} />
                     </th>
                     <td>{text.periodOf(one)}</td>
                     {[false, true].map((lost) => (
@@ -651,7 +682,8 @@ function Found(props: { caseId: string; view: ParsedView; others: JobView[]; run
 
   const count = (kind: ArtifactKind, lost: boolean) =>
     text.artifactCount(view.artifacts, kind, lost);
-  const some = kinds.some((kind) => count(kind, false) + count(kind, true) > 0);
+  const has = (kind: ArtifactKind) => count(kind, false) + count(kind, true) > 0;
+  const some = kinds.some(has);
   const missing = view.artifactNotes.filter((note) => !text.isInformation(note));
   return (
     <>
@@ -709,7 +741,8 @@ function Found(props: { caseId: string; view: ParsedView; others: JobView[]; run
           }}
         />
       )}
-      {some && !view.artifactNotes.some(({ code }) => code === "NO_CONVERSATIONS") && (
+      {["MESSAGE", "CALL"].some((kind) => has(kind as ArtifactKind)) &&
+        !view.artifactNotes.some(({ code }) => code === "NO_CONVERSATIONS") && (
         <Conversations caseId={caseId} jobId={view.job.id} run={run} />
       )}
       <Compare

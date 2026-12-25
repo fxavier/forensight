@@ -1310,6 +1310,7 @@ pub enum ArtifactKind {
     Call,
     /// Uma pessoa de um grupo.
     Member,
+    Contact,
 }
 
 /// Uma análise e como acabou.
@@ -1507,6 +1508,10 @@ pub struct ArtifactCounts {
     pub members: u64,
     #[cfg_attr(test, ts(type = "number"))]
     pub lost_members: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub contacts: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub lost_contacts: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1533,6 +1538,8 @@ pub struct ConversationView {
     pub name: Option<String>,
     /// Os outros números que lá aparecem, só os primeiros, e quantos são.
     pub people: Vec<String>,
+    /// Os nomes que os contactos dão a estes números.
+    pub names: Vec<KnownName>,
     #[cfg_attr(test, ts(type = "number"))]
     pub people_total: u64,
     #[cfg_attr(test, ts(type = "number"))]
@@ -1549,6 +1556,25 @@ pub struct ConversationView {
     pub first_ms: Option<i64>,
     #[cfg_attr(test, ts(type = "number | null"))]
     pub last_ms: Option<i64>,
+}
+
+/// Um nome que os contactos da mesma importação dão a um número.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct KnownName {
+    pub number: String,
+    pub name: String,
+    /// É o que a pessoa deu a si própria, e não o que lhe deu o dono do telefone.
+    pub own: bool,
+    /// O contacto foi apagado, ou não se sabe ao certo se o nome é deste número.
+    pub uncertain: bool,
+    /// A base de contactos de onde veio: uma importação pode ter mais do que um telefone.
+    pub path: String,
+    /// Outra base da mesma importação dá-lhe o mesmo nome.
+    pub elsewhere: bool,
+    /// O número tem mais nomes, que não se mostram.
+    pub more: bool,
 }
 
 /// O que não se conseguiu mostrar como mensagem ou chamada.
@@ -1635,6 +1661,8 @@ pub struct ArtifactView {
     pub chat_name: Option<String>,
     /// O nome da pessoa, como a aplicação o guarda.
     pub name: Option<String>,
+    /// Os nomes que os contactos dão a `number` e a `recipients`.
+    pub names: Vec<KnownName>,
     /// Só nas chamadas.
     pub video: Option<bool>,
     pub media: Option<MediaView>,

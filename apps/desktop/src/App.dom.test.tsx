@@ -1731,7 +1731,7 @@ it("never mixes recovered rows with the ones in the database", async () => {
       { code: "WAL_INVALID_TAIL", count: 1, detail: 3, gap: false },
       { code: "BAD_CELL", count: 2, detail: 0, gap: true },
     ],
-    artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0 },
+    artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0, contacts: 0, lostContacts: 0 },
     backup: null,
     artifactNotes: [],
   };
@@ -1764,7 +1764,7 @@ it("never mixes recovered rows with the ones in the database", async () => {
   expect(seen()).toContain("Volte a analisar para as procurar");
   await press("Ver resultados");
   expect(seen()).toContain("cd".repeat(32));
-  expect(seen()).toContain("Não se encontraram aqui mensagens nem chamadas");
+  expect(seen()).toContain("Não se encontraram aqui mensagens, chamadas nem contactos");
   // O que é normal num telefone não é um alarme.
   expect(alerts()).toContain("não se leu (2 vezes)");
   expect(alerts()).not.toContain("é de uma utilização anterior");
@@ -1844,6 +1844,7 @@ const message = (changes: Partial<ArtifactView> = {}): ArtifactView => ({
   subject: null,
   recipients: null,
   textNote: null,
+  names: [],
   table: "sms",
   origin: "LIVE",
   rowNumber: "1",
@@ -1861,7 +1862,7 @@ it("shows messages and calls, and says what it could not take from the rows", as
     job: analysis(),
     tables: [],
     warnings: [],
-    artifacts: { messages: 51, lostMessages: 1, calls: 1, lostCalls: 0, members: 1, lostMembers: 0 },
+    artifacts: { messages: 51, lostMessages: 1, calls: 1, lostCalls: 0, members: 1, lostMembers: 0, contacts: 2, lostContacts: 0 },
     backup: null,
     artifactNotes: [
       { code: "UNKNOWN_LAYOUT", subject: "calls", count: 1 },
@@ -1875,7 +1876,7 @@ it("shows messages and calls, and says what it could not take from the rows", as
   const alert = [...document.querySelectorAll("[role=alert]")].map((found) => found.textContent);
   expect(alert.join()).toContain("A tabela «calls» é de uma versão que ainda não se conhece");
   expect(alert.join()).not.toContain("12 linhas");
-  expect(seen()).toContain("12 linhas recuperadas são cópias iguais");
+  expect(seen()).toContain("12 linhas recuperadas são cópias");
 
   const show = async (label: string) => {
     const found = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
@@ -1984,6 +1985,33 @@ it("shows messages and calls, and says what it could not take from the rows", as
   expect(seen()).not.toContain("(sem texto)");
   expect(seen()).toContain("Enviada a várias pessoas: 84, 85");
 
+  // O nome dos contactos fica junto do número, e diz-se de onde vem e se é certo.
+  const known = { number: "84", name: "Ana", own: false, uncertain: false, path: "contacts2.db", elsewhere: false, more: false };
+  artifacts = [
+    message({
+      number: "84, 1@s.whatsapp.net",
+      names: [known, { number: "1@s.whatsapp.net", name: "zé", own: true, uncertain: true, path: "wa.db", elsewhere: true, more: true }],
+    }),
+  ];
+  await show("Mensagens: na base");
+  expect(seen()).toContain("84, 1");
+  expect(seen()).toContain("Nos contactos (84): Ana");
+  expect(seen()).toContain("Nome que deu a si próprio no WhatsApp (1): zé, num contacto apagado");
+  expect(seen()).toContain("Em wa.db, e noutro ficheiro da mesma importação.");
+  expect(seen()).toContain("Há mais nomes para estes números");
+
+  const person = { kind: "CONTACT", direction: null, timeMs: null, timeRaw: null, text: null } as const;
+  artifacts = [
+    message({ ...person, name: "Rui", number: "85", state: "CONTACT_DELETED" }),
+    message({ ...person, id: 99, name: null, number: null, chatName: "zé" }),
+  ];
+  await show("Contactos, por número: na base");
+  expect(seen()).toContain("Rui");
+  expect(seen()).toContain("apagado no telefone, que ainda o guarda");
+  expect(seen()).toContain("no WhatsApp, deu a si próprio o nome «zé»");
+  expect(seen()).toContain("sem número nem email");
+  expect(seen()).not.toContain("sem data");
+
   artifacts = [message({ ...group, number: "841@s.whatsapp.net", state: "ADMIN", timeMs: null, timeRaw: null })];
   await show("Pessoas dos grupos: na base");
   expect(seen()).toContain("administrador");
@@ -2004,7 +2032,7 @@ it("shows a conversation in order, with the deleted ones apart", async () => {
     job: analysis(),
     tables: [],
     warnings: [],
-    artifacts: { messages: 3, lostMessages: 1, calls: 1, lostCalls: 0, members: 0, lostMembers: 0 },
+    artifacts: { messages: 3, lostMessages: 1, calls: 1, lostCalls: 0, members: 0, lostMembers: 0, contacts: 0, lostContacts: 0 },
     backup: null,
     artifactNotes: [],
   };
@@ -2015,6 +2043,7 @@ it("shows a conversation in order, with the deleted ones apart", async () => {
     uncertain: false,
     name: "Ana",
     people: ["841234567"],
+    names: [{ number: "+258841234567", name: "Ana Sitoe", own: false, uncertain: false, path: "contacts2.db", elsewhere: false, more: false }],
     peopleTotal: 7,
     messages: 3,
     calls: 1,
@@ -2027,7 +2056,7 @@ it("shows a conversation in order, with the deleted ones apart", async () => {
     one,
     { ...one, key: "#7", address: null, name: null, people: ["84", "85"], peopleTotal: 2 },
     { ...one, key: "?85", address: "85", uncertain: true, name: null, people: [], peopleTotal: 0 },
-    { ...one, key: null, uncertain: true, address: null, name: null, people: [], peopleTotal: 0, firstMs: null },
+    { ...one, key: null, uncertain: true, address: null, name: null, names: [], people: [], peopleTotal: 0, firstMs: null },
   ];
   await openCase("REVIEWER");
   const seen = () => document.body.textContent;
@@ -2036,6 +2065,7 @@ it("shows a conversation in order, with the deleted ones apart", async () => {
   const row = (index: number) =>
     document.querySelectorAll('[aria-label="Conversas"] tbody tr')[index]?.textContent;
   expect(row(0)).toContain("Ana (+258841234567)Números: 841234567 e mais 6");
+  expect(row(0)).toContain("Nos contactos (+258841234567): Ana Sitoe");
   expect(row(0)).toContain("3 mensagens e 1 chamada1 mensagem");
   // O número que o Android dá à conversa não se mostra.
   expect(row(1)).toMatch(/^84, 85/);
@@ -2105,7 +2135,7 @@ it("compares two copies without promising that what is missing was deleted", asy
     job: analysis(),
     tables: [],
     warnings: [],
-    artifacts: { messages: 2, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0 },
+    artifacts: { messages: 2, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0, contacts: 0, lostContacts: 0 },
     backup: null,
     artifactNotes: [],
   };
@@ -2189,7 +2219,7 @@ it("opens an iPhone backup and shows its files with their names", async () => {
     job: analysis({ path }),
     tables: [],
     warnings: [],
-    artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0 },
+    artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0, contacts: 0, lostContacts: 0 },
     backup: { encrypted: true, files: 60, lostFiles: 2 },
     artifactNotes: [{ code: "BACKUP_FILES_MISSING", subject: "", count: 1 }],
   };
@@ -2285,7 +2315,7 @@ it("reads all the images of an import at once and says what each one tells", asy
     job: analysis({ parser: "exif", images: 1200, gaps: true }),
     tables: [],
     warnings: [{ code: "IMAGE_UNREADABLE", count: 1, detail: 0, gap: true }],
-    artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0 },
+    artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0, contacts: 0, lostContacts: 0 },
     backup: null,
     artifactNotes: [],
     images: { total: 1200, dated: 2, placed: 1, withCamera: 2, bare: 1197, damaged: 1 },
