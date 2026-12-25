@@ -174,7 +174,13 @@ fn wal(page_size: usize) {
     let out = Fixture::take(&format!("por confirmar {page_size}"), &path).check();
     // O SQLite só acerta o checksum de um frame reescrito quando confirma: até lá, pode ser inválido.
     // Com páginas de 64 KiB cabe tudo na cache, e nada chega ao WAL.
-    let declared = out.warned(Warn::WalUncommittedFrames) || out.warned(Warn::WalInvalidTail);
+    let declared = [
+        Warn::WalUncommittedFrames,
+        Warn::WalInvalidTail,
+        Warn::WalBroken,
+    ]
+    .into_iter()
+    .any(|kind| out.warned(kind));
     assert_eq!(declared, out.summary.wal_frames_ignored > 0);
     assert!(declared || page_size == 65536);
     assert!(
@@ -185,6 +191,9 @@ fn wal(page_size: usize) {
     db.execute_batch("rollback").unwrap();
 
     // Um byte trocado a meio: o SQLite para na última transação confirmada antes dele.
+    // Com páginas pequenas, o WAL pode ter recomeçado, e então o fim seria uma cauda antiga.
+    db.query_row("pragma wal_checkpoint(truncate)", [], |_| Ok(()))
+        .unwrap();
     for i in 0..20 {
         db.execute(
             "insert into sms(address, body) values(?1, 'depois')",
@@ -198,13 +207,19 @@ fn wal(page_size: usize) {
         wal[32 + (frames - 9) * frame + 24 + 100] ^= 0x40;
     })
     .check();
-    assert!(out.warned(Warn::WalInvalidTail));
+    assert!(out.warned(Warn::WalBroken));
+    let out = Fixture::take_with(&format!("cortado {page_size}"), &path, |wal| {
+        wal.truncate(wal.len() - page_size / 2);
+    })
+    .check();
+    assert!(out.warned(Warn::WalBroken));
     let out = Fixture::take_with(&format!("outro salt {page_size}"), &path, |wal| {
         let frames = (wal.len() - 32) / frame;
         wal[32 + (frames / 2) * frame + 8] ^= 1;
     })
     .check();
-    assert!(out.warned(Warn::WalInvalidTail));
+    // Os que vêm depois são deste salt: não é uma cauda antiga.
+    assert!(out.warned(Warn::WalBroken));
 
     // O WAL recomeçou por cima: a cauda antiga não se aplica, e diz-se que está lá.
     db.query_row("pragma wal_checkpoint(restart)", [], |_| Ok(()))
@@ -212,7 +227,7 @@ fn wal(page_size: usize) {
     db.execute_batch("insert into sms(address, body) values('depois', 'do reinício')")
         .unwrap();
     let out = Fixture::take(&format!("cauda antiga {page_size}"), &path).check();
-    assert!(out.warned(Warn::WalInvalidTail));
+    assert!(out.warned(Warn::WalInvalidTail) && !out.warned(Warn::WalBroken));
 
     let path = folder.path().join("so-wal");
     let _open = build(

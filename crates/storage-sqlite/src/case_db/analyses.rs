@@ -162,8 +162,9 @@ pub struct RowRecord {
     pub offset: u32,
     pub truncated: bool,
     pub content: Vec<u8>,
-    /// Numa linha que não está viva: há uma viva na mesma tabela com o mesmo número.
-    pub still_live: bool,
+    /// Numa linha que não está viva: há uma viva na mesma tabela com o mesmo número. `None` se não
+    /// tem número, ou se já não há uma tabela com este nome: pode só ter mudado de nome.
+    pub still_live: Option<bool>,
 }
 
 /// O que vem de uma importação anulada não se abre.
@@ -414,17 +415,18 @@ fn rows_query() -> String {
     format!(
         "WITH job AS (SELECT j.number AS number {VISIBLE} WHERE j.id = ?1)
              SELECT r.id, origin, row_number, page, page_offset, truncated, content,
-                    ?3 AND row_number IS NOT NULL AND EXISTS (
-                      SELECT 1 FROM parsed_table AS own
-                      -- Se o WAL mudou a tabela, as vivas estão na forma nova. `CROSS
-                      -- JOIN` fixa a ordem: por outra, liam-se todas as vivas por cada linha.
-                      CROSS JOIN parsed_table AS now ON now.job_number = own.job_number
-                        AND now.name = own.name AND now.previous = 0
-                      CROSS JOIN parsed_row AS alive ON alive.job_number = own.job_number
-                        AND alive.table_position = now.position
-                        AND alive.row_number = r.row_number
-                        AND alive.lost = 0
+                    CASE WHEN ?3 AND row_number IS NOT NULL THEN (
+                      -- Se o WAL mudou a tabela, as vivas estão na forma nova.
+                      SELECT MAX(EXISTS (
+                        SELECT 1 FROM parsed_row AS alive
+                        WHERE alive.job_number = now.job_number
+                          AND alive.table_position = now.position
+                          AND alive.row_number = r.row_number AND alive.lost = 0))
+                      FROM parsed_table AS own CROSS JOIN parsed_table AS now
+                        ON now.job_number = own.job_number AND now.name = own.name
+                          AND now.previous = 0
                       WHERE own.job_number = r.job_number AND own.position = r.table_position)
+                    END
              FROM parsed_row AS r
              WHERE job_number = (SELECT number FROM job) AND table_position IS ?2
                AND r.lost = ?3 AND r.id > ?4
@@ -572,7 +574,11 @@ mod tests {
             columns: Some("[\"a\"]".to_owned()),
         };
         Batch {
-            tables: vec![table(0, "sms", false), table(1, "sms", true)],
+            tables: vec![
+                table(0, "sms", false),
+                table(1, "sms", true),
+                table(2, "antiga", true),
+            ],
             rows: vec![
                 row(Some(0), "LIVE", Some(1)),
                 row(Some(0), "WAL_ONLY", Some(2)),
@@ -581,6 +587,7 @@ mod tests {
                 row(Some(0), "RECOVERED", Some(9)),
                 row(Some(0), "RECOVERED", None),
                 row(None, "RECOVERED", Some(1)),
+                row(Some(2), "SUPERSEDED", Some(1)),
             ],
             warnings: vec![
                 NewWarning {
@@ -627,7 +634,13 @@ mod tests {
             .iter()
             .map(|t| (t.position, t.live, t.lost))
             .collect();
-        assert_eq!(counts, [(Some(0), 2, 3), (Some(1), 0, 1), (None, 0, 1)]);
+        let expected = [
+            (Some(0), 2, 3),
+            (Some(1), 0, 1),
+            (Some(2), 0, 1),
+            (None, 0, 1),
+        ];
+        assert_eq!(counts, expected);
 
         let rows = |table, lost| -> Vec<_> {
             let rows = db.parsed_rows("j1", table, lost, 0, 9).unwrap().into_iter();
@@ -637,22 +650,24 @@ mod tests {
         let made = |origin: &str, number, live| (origin.to_owned(), number, live);
         assert_eq!(
             rows(Some(0), false),
-            [
-                made("LIVE", Some(1), false),
-                made("WAL_ONLY", Some(2), false)
-            ]
+            [made("LIVE", Some(1), None), made("WAL_ONLY", Some(2), None)]
         );
         assert_eq!(
             rows(Some(0), true),
             [
-                made("RECOVERED", Some(1), true),
-                made("RECOVERED", Some(9), false),
-                made("RECOVERED", None, false)
+                made("RECOVERED", Some(1), Some(true)),
+                made("RECOVERED", Some(9), Some(false)),
+                made("RECOVERED", None, None)
             ]
         );
         // A forma antiga compara-se com a nova.
-        assert_eq!(rows(Some(1), true), [made("SUPERSEDED", Some(2), true)]);
-        assert_eq!(rows(None, true), [made("RECOVERED", Some(1), false)]);
+        assert_eq!(
+            rows(Some(1), true),
+            [made("SUPERSEDED", Some(2), Some(true))]
+        );
+        assert_eq!(rows(None, true), [made("RECOVERED", Some(1), None)]);
+        // Pode só ter mudado de nome.
+        assert_eq!(rows(Some(2), true), [made("SUPERSEDED", Some(1), None)]);
         // Por páginas.
         let first = db.parsed_rows("j1", Some(0), true, 0, 2).unwrap();
         let next = db.parsed_rows("j1", Some(0), true, first[1].id, 2).unwrap();

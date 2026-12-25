@@ -425,18 +425,16 @@ impl Core {
             .file
             .parsed_rows(job_id, *table, *lost, *after, ROWS_PAGE)
             .map_err(change_error)?;
-        // Só se diz que uma linha já não está na base se a base se leu toda.
         let record = case.file.analyses(Some(job_id)).map_err(change_error)?;
         let warnings = case.file.parser_warnings(job_id).map_err(change_error)?;
+        // Só se diz que uma linha já não está na base se a base se leu toda.
         let read_all = worst(&warnings) < Severity::MayMissLive
             && record
                 .first()
-                .is_some_and(|record| record.status == "COMPLETED" && record.wal != "UNAVAILABLE");
+                .is_some_and(|record| record.status == "COMPLETED" && !beside_unread(record));
         rows.into_iter()
             .map(|row| {
-                let known = row.still_live
-                    || (*lost && read_all && table.is_some() && row.row_number.is_some());
-                let still_live = known.then_some(row.still_live);
+                let still_live = row.still_live.filter(|live| *live || read_all);
                 row_view(row, still_live)
             })
             .collect()
@@ -466,6 +464,11 @@ fn worst(warnings: &[WarningRecord]) -> Severity {
         .unwrap_or(Severity::Note)
 }
 
+/// Veio com a base um ficheiro com alterações, que não se leu.
+fn beside_unread(record: &AnalysisRecord) -> bool {
+    record.journal || record.wal == "UNAVAILABLE"
+}
+
 fn job_view(
     record: AnalysisRecord,
     worst: Severity,
@@ -485,6 +488,7 @@ fn job_view(
         "UNAVAILABLE" => WalState::Unavailable,
         _ => return Err(CommandErrorCode::CaseUnreadable.into()),
     };
+    let gaps = worst > Severity::Note || beside_unread(&record);
     Ok(JobView {
         id: record.id,
         object_id: record.object_id,
@@ -496,7 +500,7 @@ fn job_view(
         module_sha256: record.module_hash,
         wal,
         journal: record.journal,
-        gaps: worst > Severity::Note,
+        gaps,
         started_by: record.started_by,
         started_at: record.started_at,
         finished_at: record.finished_at,

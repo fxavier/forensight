@@ -9,7 +9,7 @@ use std::{
     path::{self, MAIN_SEPARATOR, Path, PathBuf},
 };
 
-use domain_acquisition::database_name;
+use domain_acquisition::{HELPERS, database_name};
 use protocol::{Id, PlanItem, ReasonCode, unix_ms};
 
 use super::imports::new_id;
@@ -35,9 +35,24 @@ pub(super) fn scan(path: &Path) -> Result<Source, CommandError> {
     let items = if metadata.is_dir() {
         scan_folder(path, MAX_ITEMS)?
     } else {
-        vec![item(path)?]
+        // Sem o que a acompanha, a uma base podem faltar as últimas alterações, e ninguém o veria.
+        let mut items = vec![item(path)?];
+        for helper in HELPERS {
+            let helper = PathBuf::from(format!("{text}{helper}"));
+            match fs::symlink_metadata(&helper) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                _ => items.push(item(&helper)?),
+            }
+        }
+        group(&mut items)?;
+        items
     };
-    if items.iter().all(|item| item.rejected.is_some()) {
+    let chosen = if metadata.is_dir() { items.len() } else { 1 };
+    if items
+        .iter()
+        .take(chosen)
+        .all(|item| item.rejected.is_some())
+    {
         return Err(unusable.into());
     }
     // A raiz de um disco não tem nome.
@@ -203,6 +218,23 @@ mod tests {
         let source = scan(folder.path()).unwrap();
         assert_eq!(source.items[4].size_bytes, 5);
         assert!(source.items[4].modified_at_ms.is_some());
+    }
+
+    #[test]
+    fn a_database_chosen_alone_brings_its_helpers() {
+        let folder = folder(&["a.db", "a.db-wal", "a.db-journal", "b.db", "b.db2"]);
+        let of = |name: &str| scan(&folder.path().join(name)).unwrap();
+        let source = of("a.db");
+        assert_eq!(source.name, "a.db");
+        let ends = ["a.db", "a.db-wal", "a.db-journal"];
+        assert_eq!(source.items.len(), ends.len());
+        for (item, end) in source.items.iter().zip(ends) {
+            assert!(item.path.ends_with(end), "{end}");
+            assert!(item.group_id.is_some() && item.group_id == source.items[0].group_id);
+        }
+        let alone = of("b.db").items;
+        assert_eq!((alone.len(), alone[0].group_id), (1, None));
+        assert_eq!(of("a.db-wal").items.len(), 1);
     }
 
     /// IMP-001.

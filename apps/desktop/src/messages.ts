@@ -321,8 +321,9 @@ const problems = new Map([
   ["ROWID_DISORDER", "Há linhas fora de ordem"],
   ["WAL_LABEL_LIMIT", "Uma tabela tem linhas a mais para comparar com a versão anterior: as linhas antigas dela não se mostram"],
   ["RECOVERY_BUDGET_EXHAUSTED", "A procura de linhas apagadas parou antes do fim: podem faltar algumas"],
-  ["SCHEMA_TOO_LARGE", "A base tem tabelas ou colunas a mais: as últimas vêm sem o nome das colunas"],
+  ["SCHEMA_TOO_LARGE", "A base tem tabelas ou colunas a mais: algumas vêm sem o nome das colunas, ou não se leram"],
   ["WARNINGS_SUPPRESSED", "Há mais avisos iguais que não se mostram"],
+  ["WAL_BROKEN", "O ficheiro «-wal» está cortado ou estragado a partir de certo ponto. Podem faltar as alterações mais recentes"],
   ["EXTRA_VALUES", "Uma linha tem mais valores do que a tabela tem colunas, e os que sobram não se mostram"],
 ]);
 
@@ -823,7 +824,7 @@ export const messages = {
           return `A analisar. ${by}`;
         case "COMPLETED":
           return job.gaps
-            ? `Terminada, mas não se conseguiu ler tudo: veja os avisos nos resultados. ${by}`
+            ? `Terminada, mas não se conseguiu ler tudo: veja os avisos. ${by}`
             : `Completa. ${by}`;
         case "INCOMPLETE":
           return `Incompleta: ${stops.get(job.stopReason ?? "") ?? job.stopReason ?? "motivo desconhecido"}. O que se vê aqui não é tudo. ${by}`;
@@ -834,7 +835,7 @@ export const messages = {
     walUnavailable:
       "Este ficheiro tinha um companheiro «-wal», com as alterações mais recentes, que não ficou selado. Podem faltar as últimas mensagens.",
     journal:
-      "Este ficheiro tinha um companheiro «-journal», que ainda não se lê. Se o telefone parou a meio de uma alteração, podem aparecer aqui linhas que a aplicação do telefone teria desfeito.",
+      "Este ficheiro tinha um companheiro «-journal», que ainda não se lê. Se o telefone parou a meio de uma alteração, podem aparecer aqui linhas que ela não chegou a gravar, e outras que ainda existem podem aparecer só como recuperadas.",
     readBy: (job: JobView) =>
       `${job.wal === "INCLUDED" ? "Lido com o seu ficheiro «-wal», que tem as alterações mais recentes, pelo" : "Lido pelo"} leitor de ${job.parser === "sqlite" ? "SQLite" : job.parser} ${job.parserVersion}, SHA-256:`,
     warnings: "Atenção: não se conseguiu ler tudo.",

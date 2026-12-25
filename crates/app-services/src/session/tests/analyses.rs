@@ -239,6 +239,7 @@ fn what_was_not_read_in_full_is_not_said_to_be_gone() {
     for (warning, stop, gaps, still_live) in [
         (Warn::FreelistBroken, None, true, Some(false)),
         (Warn::BadCell, None, true, None),
+        (Warn::WalBroken, None, true, None),
         (Warn::WalOldFrames, Some(ParseStop::Time), false, None),
     ] {
         assert_eq!(app.code(analyse(&id, objects[0])), None);

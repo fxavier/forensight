@@ -116,6 +116,8 @@ pub enum Warn {
     BytesAfterEnd,
     /// O registo tem mais valores do que a tabela tem colunas: os que sobram não se mostram.
     ExtraValues,
+    /// O WAL tem alterações desta utilização que não se conseguem ler: podem faltar as mais recentes.
+    WalBroken,
 }
 
 /// O que falta, quando há um aviso.
@@ -160,6 +162,7 @@ const WARNINGS: &[(Warn, &str)] = &[
     (Warn::BasePagesReplaced, "BASE_PAGES_REPLACED"),
     (Warn::BytesAfterEnd, "BYTES_AFTER_END"),
     (Warn::ExtraValues, "EXTRA_VALUES"),
+    (Warn::WalBroken, "WAL_BROKEN"),
 ];
 
 impl Warn {
@@ -361,6 +364,6 @@ mod tests {
         assert_eq!(Warn::severity("NEW_ONE"), Severity::MayMissLive);
         assert_eq!(Warn::from_number(0), None);
         assert_eq!(Warn::from_number(WARNINGS.len() as u8 + 1), None);
-        assert_eq!(WARNINGS.last().map(|last| last.0), Some(Warn::ExtraValues));
+        assert_eq!(WARNINGS.last().map(|last| last.0), Some(Warn::WalBroken));
     }
 }

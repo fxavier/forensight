@@ -101,9 +101,22 @@ pub fn index<W: ReadAt + ?Sized, S: Sink>(w: &W, cx: &mut Ctx<'_, S>) -> Option<
     if valid > applied {
         cx.warn(Warn::WalUncommittedFrames, 0, valid - applied);
     }
-    if total > valid {
-        // Cauda antiga de um WAL reiniciado ou corrupção: nunca é aplicada, mas é declarada.
-        cx.warn(Warn::WalInvalidTail, 0, total - valid);
+    // O que sobra nunca é aplicado, mas é declarado. Num WAL que recomeçou, é tudo de outro salt; um
+    // frame deste salt, ou os seus restos, é uma alteração que não se conseguiu ler.
+    let rest = size.saturating_sub(off).div_ceil(fsz);
+    if rest > 0 {
+        let old = (0..rest).all(|n| {
+            let mut head = [0u8; 16];
+            cx.step(1)
+                && w.read_at(off + n * fsz, &mut head).is_ok()
+                && (be32(&head, 8), be32(&head, 12)) != (Some(salt.0), Some(salt.1))
+        });
+        let kind = if old {
+            Warn::WalInvalidTail
+        } else {
+            Warn::WalBroken
+        };
+        cx.warn(kind, 0, rest);
     }
     cx.sum.wal_frames_applied = applied as u32;
     out.applied = applied as u32;

@@ -14,7 +14,7 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use protocol::{
@@ -271,15 +271,17 @@ fn kill_when(
     patience: Duration,
     expired: &AtomicBool,
 ) {
-    let started = Instant::now();
+    // Somam-se as esperas: no Windows, o relógio também conta o tempo em que o computador dormiu.
+    let mut waited = Duration::ZERO;
     while !done.load(Ordering::Acquire) {
-        let late = started.elapsed() > patience;
+        let late = waited > patience;
         if late || cancelled.load(Ordering::Acquire) {
             expired.store(late, Ordering::Release);
             let _ = child.kill();
             return;
         }
         thread::sleep(POLL);
+        waited += POLL;
     }
 }
 

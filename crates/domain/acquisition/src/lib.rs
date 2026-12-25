@@ -80,11 +80,14 @@ impl SessionStatus {
     }
 }
 
+/// O que se junta ao nome de uma base SQLite nos seus ficheiros auxiliares.
+pub const HELPERS: [&str; 3] = ["-wal", "-shm", "-journal"];
+
 /// O nome da base SQLite a que este ficheiro pertence, ou o próprio nome se não for auxiliar de
 /// nenhuma.
 #[must_use]
 pub fn database_name(name: &str) -> &str {
-    ["-wal", "-shm", "-journal"]
+    HELPERS
         .into_iter()
         .find_map(|suffix| name.strip_suffix(suffix))
         // Também recebe caminhos: um ficheiro chamado só `-wal` não é auxiliar de nada.
