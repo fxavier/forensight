@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ChoiceField, CredentialsForm, TextField } from "./form";
 import { COMPANION, Progress } from "./evidence";
@@ -10,6 +10,7 @@ import type {
   BackupFileView,
   CellView,
   ComparisonView,
+  ConversationView,
   ImageCountsView,
   ImageView,
   JobView,
@@ -119,6 +120,54 @@ function Media({ media }: { media: MediaView }) {
   );
 }
 
+/** A data, neste computador e em UTC, ou porque não há uma. */
+function When({ item }: { item: ArtifactView }) {
+  if (item.timeMs === null)
+    return item.timeRaw === null ? text.noTime(item.truncated) : text.badTime(item.timeRaw);
+  return (
+    <>
+      {text.timeOf(item.timeMs)}
+      <br />
+      <small>{text.utc(item.timeMs)}</small>
+    </>
+  );
+}
+
+/** O número e o nome de quem está do outro lado. */
+function Who({ item }: { item: ArtifactView }) {
+  return (
+    <>
+      {/* Numa mensagem enviada para um grupo não falta nada: só há o grupo. */}
+      {item.number !== null
+        ? text.person(item.number)
+        : (item.chat === null || item.direction !== "OUTGOING") && text.unknownNumber}
+      {item.name !== null && (
+        <>
+          <br />
+          {item.name}
+        </>
+      )}
+    </>
+  );
+}
+
+/** O que se escreveu, ou quanto durou, e o ficheiro. */
+function Body({ item, kind }: { item: ArtifactView; kind: ArtifactKind }) {
+  return (
+    <>
+      {kind === "CALL"
+        ? text.durationOf(item.duration)
+        : item.textUnreadable
+          ? text.unreadable(item.truncated)
+          : item.text !== null
+            ? text.textOf(item.text)
+            : item.media === null && text.noText}
+      {item.cut && <small> {text.cut(item.size)}</small>}
+      {item.media !== null && <Media media={item.media} />}
+    </>
+  );
+}
+
 function Artifacts(props: {
   kind: ArtifactKind;
   label: string;
@@ -152,16 +201,8 @@ function Artifacts(props: {
                 <th scope="row" className={member ? "free" : undefined}>
                   {member ? (
                     (item.chatName ?? item.chat ?? text.unknownNumber)
-                  ) : item.timeMs !== null ? (
-                    <>
-                      {text.timeOf(item.timeMs)}
-                      <br />
-                      <small>{text.utc(item.timeMs)}</small>
-                    </>
-                  ) : item.timeRaw === null ? (
-                    text.noTime(item.truncated)
                   ) : (
-                    text.badTime(item.timeRaw)
+                    <When item={item} />
                   )}
                 </th>
                 <td>
@@ -186,16 +227,7 @@ function Artifacts(props: {
                   )}
                 </td>
                 <td className="free">
-                  {/* Numa mensagem enviada para um grupo não falta nada: só há o grupo. */}
-                  {item.number !== null
-                    ? text.person(item.number)
-                    : (item.chat === null || item.direction !== "OUTGOING") && text.unknownNumber}
-                  {item.name !== null && (
-                    <>
-                      <br />
-                      {item.name}
-                    </>
-                  )}
+                  <Who item={item} />
                   {!member && item.chat !== null && item.chat !== item.number && (
                     <>
                       <br />
@@ -206,15 +238,7 @@ function Artifacts(props: {
                 </td>
                 {!member && (
                   <td className="free">
-                    {kind === "CALL"
-                      ? text.durationOf(item.duration)
-                      : item.textUnreadable
-                        ? text.unreadable(item.truncated)
-                        : item.text !== null
-                          ? text.textOf(item.text)
-                          : item.media === null && text.noText}
-                    {item.cut && <small> {text.cut(item.size)}</small>}
-                    {item.media !== null && <Media media={item.media} />}
+                    <Body item={item} kind={kind} />
                   </td>
                 )}
                 <td>
@@ -237,6 +261,198 @@ function Artifacts(props: {
         <button type="button" onClick={props.onMore}>
           {text.more(left)}
         </button>
+      )}
+    </>
+  );
+}
+
+/** O que se disse numa conversa, da mais antiga para a mais recente. */
+function Talk(props: {
+  conversation: ConversationView;
+  lost: boolean;
+  found: ArtifactView[];
+  onMore: () => void;
+}) {
+  const { conversation, lost, found } = props;
+  const label = text.talk(conversation, lost);
+  const left = text.conversationCount(conversation, lost) - found.length;
+  const heading = useRef<HTMLHeadingElement>(null);
+  // Abre-se por baixo de uma lista comprida: sem isto, parecia que o botão não fazia nada.
+  useEffect(() => {
+    heading.current?.focus();
+  }, []);
+  return (
+    <>
+      <h6 ref={heading} tabIndex={-1} className="free">
+        {label}
+      </h6>
+      <p>{text.talkHint}</p>
+      {lost && <p>{text.lostArtifactsHint}</p>}
+      {left > 0 && (
+        <button type="button" onClick={props.onMore}>
+          {text.earlier(left)}
+        </button>
+      )}
+      <ol className="talk" aria-label={label}>
+        {/* Vêm da mais recente para a mais antiga. */}
+        {[...found].reverse().map((item) => (
+          <li key={item.id} className={item.direction === "OUTGOING" ? "out free" : "free"}>
+            <p>
+              <strong>{text.talkKind(item)}</strong>
+              {/* Numa mensagem enviada para um grupo, só há o grupo. */}
+              {(item.number !== null || item.chat === null || item.direction !== "OUTGOING") && (
+                <>
+                  <br />
+                  {text.talkWho(item)}
+                  <Who item={item} />
+                </>
+              )}
+              {item.numberRecovered && <small> {text.numberRecovered}</small>}
+            </p>
+            {item.recentlyDeleted && <strong>{text.recentlyDeleted}</strong>}
+            <div>
+              <Body item={item} kind={item.kind} />
+            </div>
+            {item.service !== null && (
+              <p>
+                <small>{item.service}</small>
+              </p>
+            )}
+            {item.kind === "CALL" && text.videoOf(item) !== null && <p>{text.videoOf(item)}</p>}
+            <p>
+              <When item={item} />
+            </p>
+            {lost ? (
+              <p>
+                <strong>{text.originOf(item)}</strong> <small>{text.place(item)}</small>
+              </p>
+            ) : (
+              <details>
+                <summary>{text.origin}</summary>
+                <p>
+                  {text.originOf(item)} <small>{text.place(item)}</small>
+                </p>
+              </details>
+            )}
+          </li>
+        ))}
+      </ol>
+    </>
+  );
+}
+
+/** As conversas de uma análise, por pessoa ou por grupo. */
+function Conversations({ caseId, jobId, run }: { caseId: string; jobId: string; run: Run }) {
+  const [list, setList] = useState<{ total: number; all: ConversationView[] } | null>(null);
+  const [talk, setTalk] = useState<{
+    conversation: ConversationView;
+    lost: boolean;
+    found: ArtifactView[];
+    /** Quantas vezes se abriu uma: a mesma outra vez também se mostra de novo. */
+    turn: number;
+  } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const execute = async (work: () => Promise<string | null>) => {
+    if (busy) return;
+    setBusy(true);
+    setError(await work());
+    setBusy(false);
+  };
+  const more = (all: ConversationView[]) =>
+    execute(() =>
+      run("list_conversations", { caseId, jobId, skip: all.length }, (page) => {
+        setList({ total: page.total, all: [...all, ...page.conversations] });
+      }),
+    );
+  const open = (conversation: ConversationView, lost: boolean, found: ArtifactView[]) =>
+    execute(() =>
+      run(
+        "get_conversation",
+        { caseId, jobId, key: conversation.key, lost, skip: found.length },
+        (page) => {
+          setTalk((before) => ({
+            conversation,
+            lost,
+            found: [...found, ...page],
+            turn: (before?.turn ?? 0) + (found.length === 0 ? 1 : 0),
+          }));
+        },
+      ),
+    );
+
+  const left = list === null ? 0 : list.total - list.all.length;
+  return (
+    <>
+      <h6>{text.conversations}</h6>
+      {list === null && error !== null && <p role="alert">{error}</p>}
+      {list === null ? (
+        <button type="button" onClick={() => void more([])}>
+          {text.showConversations}
+        </button>
+      ) : (
+        <>
+          <p>{text.conversationsHint}</p>
+          <div className="scroll" tabIndex={0} role="group" aria-label={text.conversations}>
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">{text.conversation}</th>
+                  <th scope="col">{text.period}</th>
+                  <th scope="col">{text.inBase}</th>
+                  <th scope="col">{text.lost}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {list.all.map((one) => (
+                  <tr key={one.key ?? ""}>
+                    <th scope="row" className="free">
+                      {text.conversationTitle(one)}
+                      {text.conversationPeople(one) !== null && (
+                        <>
+                          <br />
+                          <small>{text.conversationPeople(one)}</small>
+                        </>
+                      )}
+                    </th>
+                    <td>{text.periodOf(one)}</td>
+                    {[false, true].map((lost) => (
+                      <td key={String(lost)}>
+                        {text.conversationCount(one, lost) === 0 ? (
+                          text.count(0)
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label={text.talk(one, lost)}
+                            onClick={() => void open(one, lost, [])}
+                          >
+                            {text.conversationCounts(one, lost)}
+                          </button>
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {left > 0 && (
+            <button type="button" onClick={() => void more(list.all)}>
+              {text.more(left)}
+            </button>
+          )}
+          {error !== null && <p role="alert">{error}</p>}
+          {talk && (
+            <Talk
+              key={talk.turn}
+              conversation={talk.conversation}
+              lost={talk.lost}
+              found={talk.found}
+              onMore={() => void open(talk.conversation, talk.lost, talk.found)}
+            />
+          )}
+        </>
       )}
     </>
   );
@@ -476,6 +692,9 @@ function Found(props: { caseId: string; view: ParsedView; others: JobView[]; run
             void show(shown.kind, shown.lost, shown.found);
           }}
         />
+      )}
+      {some && !view.artifactNotes.some(({ code }) => code === "NO_CONVERSATIONS") && (
+        <Conversations caseId={caseId} jobId={view.job.id} run={run} />
       )}
       <Compare
         caseId={caseId}

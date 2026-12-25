@@ -8,13 +8,15 @@ use std::{
 use domain_processing::records::{self, Kind, Lookup, Table, Text, Value};
 use parser_sqlite::wire::{self, Layout, Owned};
 use storage_sqlite::{
-    ArtifactMedia, ArtifactNote, ArtifactRecord, CaseDb, MediaFile, NewArtifact, RawRow,
+    ArtifactMedia, ArtifactNote, ArtifactRecord, CaseDb, ConversationRecord, MediaFile,
+    NewArtifact, RawRow,
 };
 
 use super::{Core, Work, analyses, cases::change_error, imports::count};
 use crate::command::{
     ArtifactCounts, ArtifactKind, ArtifactNoteView, ArtifactView, ArtifactsInput, CommandError,
-    CommandErrorCode, CompareInput, ComparisonView, MediaState, MediaView,
+    CommandErrorCode, CompareInput, ComparisonView, ConversationInput, ConversationView,
+    ConversationsInput, ConversationsView, MediaState, MediaView,
 };
 
 /// Linhas de cada vez, a ler e a escrever.
@@ -26,6 +28,10 @@ const TEXT_SHOWN: usize = 5_000;
 
 /// A nota de que se procuraram mensagens e chamadas em todas as linhas.
 const READ: &str = "READ";
+/// A de que se sabe a conversa de cada uma. As análises de versões anteriores do programa não a têm.
+const CONVERSATIONS: &str = "CONVERSATIONS";
+/// Conversas de cada vez no ecrã.
+const CONVERSATIONS_PAGE: u32 = 200;
 
 /// Tira as mensagens e as chamadas das linhas guardadas, antes de se registar o fim da análise.
 ///
@@ -39,6 +45,13 @@ pub(super) fn derive(
     layouts: &[Layout],
     mut notes: Vec<ArtifactNote>,
 ) -> Result<(), CommandError> {
+    // Antes de tudo: também o que ficar a meio diz a conversa de cada mensagem.
+    let note = ArtifactNote {
+        code: CONVERSATIONS.to_owned(),
+        subject: String::new(),
+        count: 1,
+    };
+    file.add_artifacts(id, &[], &[note]).map_err(change_error)?;
     let tables: Vec<_> = layouts
         .iter()
         .map(|layout| Table {
@@ -78,11 +91,14 @@ pub(super) fn derive(
                 for row in rows {
                     let values = content(&row)?;
                     let values = borrowed(&values);
-                    let Some(record) =
+                    let Some(mut record) =
                         records::read(source, row.row_number, &values, row.truncated, &lookup)
                     else {
                         continue;
                     };
+                    // À parte: uma cópia apagada é igual, mesmo que já não se saiba a conversa dela.
+                    let thread = std::mem::take(&mut record.thread);
+                    let conversation = record.conversation(&thread, lost);
                     if source.kind == Kind::Call
                         && record.chat.is_some()
                         && record.number.as_ref().is_none_or(|all| !all.contains(", "))
@@ -125,7 +141,8 @@ pub(super) fn derive(
                         },
                         text_unreadable,
                         chat: record.chat,
-                        chat_name: record.chat_name,
+                        chat_name: record.chat_name.or_else(|| thread.name(lost)),
+                        conversation,
                         name: record.name,
                         video: record.video,
                         media: record.media.map(|media| ArtifactMedia {
@@ -257,9 +274,16 @@ pub(super) fn summary(
             count: 1,
         });
     }
+    if !counts.is_empty() && !notes.iter().any(|note| note.code == CONVERSATIONS) {
+        notes.push(ArtifactNote {
+            code: "NO_CONVERSATIONS".to_owned(),
+            subject: String::new(),
+            count: 1,
+        });
+    }
     let notes = notes
         .into_iter()
-        .filter(|note| note.code != READ)
+        .filter(|note| ![READ, CONVERSATIONS].contains(&&*note.code))
         .map(|note| ArtifactNoteView {
             code: note.code,
             subject: note.subject,
@@ -291,6 +315,39 @@ impl Core {
         let found = case
             .file
             .artifacts(&input.job_id, kind, input.lost, input.skip, PAGE);
+        views(&case.file, &input.job_id, found.map_err(change_error)?)
+    }
+
+    /// Uma página das conversas de uma análise.
+    pub(super) fn conversations(
+        &self,
+        work: &mut Work,
+        input: &ConversationsInput,
+    ) -> Result<ConversationsView, CommandError> {
+        let db = self.db(&mut work.db)?;
+        let case = self.open_case(db, &input.case_id)?;
+        let found = case
+            .file
+            .conversations(&input.job_id, input.skip, CONVERSATIONS_PAGE);
+        let (total, found) = found.map_err(change_error)?;
+        Ok(ConversationsView {
+            total,
+            conversations: found.into_iter().map(conversation_view).collect(),
+        })
+    }
+
+    /// Uma página das mensagens e das chamadas de uma conversa, juntas.
+    pub(super) fn conversation(
+        &self,
+        work: &mut Work,
+        input: &ConversationInput,
+    ) -> Result<Vec<ArtifactView>, CommandError> {
+        let db = self.db(&mut work.db)?;
+        let case = self.open_case(db, &input.case_id)?;
+        let key = input.key.as_deref();
+        let found = case
+            .file
+            .conversation(&input.job_id, key, input.lost, input.skip, PAGE);
         views(&case.file, &input.job_id, found.map_err(change_error)?)
     }
 
@@ -344,6 +401,26 @@ const fn kind(kind: ArtifactKind) -> &'static str {
         ArtifactKind::Member => Kind::Member,
     }
     .as_str()
+}
+
+fn conversation_view(found: ConversationRecord) -> ConversationView {
+    let key = found.key.as_deref().unwrap_or_default();
+    let known = key.strip_prefix('=').or_else(|| key.strip_prefix('?'));
+    ConversationView {
+        // O número que o telefone dá a uma conversa não diz nada a ninguém.
+        address: known.map(str::to_owned),
+        uncertain: !key.starts_with(['=', '#']),
+        key: found.key,
+        name: found.name,
+        people: found.people,
+        people_total: found.people_total,
+        messages: found.messages,
+        calls: found.calls,
+        lost_messages: found.lost_messages,
+        lost_calls: found.lost_calls,
+        first_ms: found.first_ms,
+        last_ms: found.last_ms,
+    }
 }
 
 /// O que se mostra destes registos da análise `job_id`, com o ficheiro de cada mensagem se está no caso.
@@ -411,6 +488,11 @@ fn view(record: ArtifactRecord, media: Option<MediaView>, read_all: bool) -> Art
     let cut = shown.as_ref().is_some_and(|(_, cut)| *cut);
     ArtifactView {
         id: record.id,
+        kind: match &*record.kind {
+            "CALL" => ArtifactKind::Call,
+            "MEMBER" => ArtifactKind::Member,
+            _ => ArtifactKind::Message,
+        },
         direction: record.direction,
         state: record.state,
         recently_deleted: record.recently_deleted,

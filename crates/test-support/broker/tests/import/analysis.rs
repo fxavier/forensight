@@ -1,8 +1,9 @@
 //! Analisar evidência selada, com o parser no seu processo.
 
 use app_services::{
-    ArtifactKind, ArtifactView, ArtifactsInput, BesideState, CompareInput, JobInput, JobStatus,
-    JobView, MediaState, ParsedView, RowView, RowsInput, StartProcessingInput,
+    ArtifactKind, ArtifactView, ArtifactsInput, BesideState, CompareInput, ConversationInput,
+    ConversationsInput, ConversationsView, JobInput, JobStatus, JobView, MediaState, ParsedView,
+    RowView, RowsInput, StartProcessingInput,
 };
 use rusqlite::Connection;
 
@@ -98,6 +99,32 @@ impl Lab {
                 return all;
             }
             all.extend(page);
+        }
+    }
+
+    fn conversations(&self, job: &JobView) -> ConversationsView {
+        let input = ConversationsInput {
+            case_id: self.case_id.clone(),
+            job_id: job.id.clone(),
+            skip: 0,
+        };
+        match self.app.dispatch(Command::ListConversations(input)) {
+            Ok(Reply::Conversations(found)) => found,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    fn conversation(&self, job: &JobView, key: Option<&str>, lost: bool) -> Vec<ArtifactView> {
+        let input = ConversationInput {
+            case_id: self.case_id.clone(),
+            job_id: job.id.clone(),
+            key: key.map(str::to_owned),
+            lost,
+            skip: 0,
+        };
+        match self.app.dispatch(Command::GetConversation(input)) {
+            Ok(Reply::Artifacts(found)) => found,
+            other => panic!("unexpected {other:?}"),
         }
     }
 
@@ -664,6 +691,32 @@ fn whatsapp_messages_come_with_their_people_and_files() {
         ]
     );
     assert_eq!((view.artifacts.members, view.artifacts.calls), (3, 2));
+
+    // ART-004: as mensagens e as chamadas de cada um juntas, e as apagadas à parte.
+    let all = lab.conversations(&view.job);
+    let seen: Vec<_> = all
+        .conversations
+        .iter()
+        .map(|one| {
+            let counts = (one.messages, one.calls);
+            (one.address.as_deref(), one.name.as_deref(), counts)
+        })
+        .collect();
+    let known = [
+        (Some("120@g.us"), Some("Família"), (5, 1)),
+        (Some("841@s.whatsapp.net"), None, (1, 1)),
+    ];
+    assert_eq!((all.total, &*seen), (2, &known[..]));
+    assert!(all.conversations[1].lost_messages > 0);
+    let ana = Some("=841@s.whatsapp.net");
+    let kinds: Vec<_> = lab
+        .conversation(&view.job, ana, false)
+        .iter()
+        .map(|found| found.kind)
+        .collect();
+    assert_eq!(kinds, [ArtifactKind::Message, ArtifactKind::Call]);
+    let lost = lab.conversation(&view.job, ana, true);
+    assert!(lost.iter().all(|found| found.origin == "RECOVERED"));
 }
 
 fn base64(hex: &str) -> String {
@@ -869,6 +922,12 @@ fn measure_a_large_database() {
     let found = lab.app.dispatch(Command::CompareArtifacts(input));
     assert!(matches!(found, Ok(Reply::Comparison(found)) if found.total == 0));
     println!("comparação em {:?}", started.elapsed());
+    let started = Instant::now();
+    let all = lab.conversations(&view.job);
+    println!("{} conversas em {:?}", all.total, started.elapsed());
+    let started = Instant::now();
+    let found = lab.conversation(&view.job, all.conversations[0].key.as_deref(), false);
+    println!("{} de uma em {:?}", found.len(), started.elapsed());
 }
 
 fn kill(pid: &str) {

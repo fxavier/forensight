@@ -4,7 +4,7 @@
 //! Android no AOSP (`MmsSmsDatabaseHelper`, versão 69, e `CallLogDatabaseHelper`, versão 12), e as do
 //! iPhone no iLEAPP (iOS 12 a 26). O que não se sabe fica por dizer; nunca se adivinha.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use crate::{
     apple::attributed_text,
@@ -126,6 +126,97 @@ pub struct Record {
     /// Só nas chamadas.
     pub video: Option<bool>,
     pub media: Option<Media>,
+    /// O que se sabe da conversa em que o telefone a pôs.
+    pub thread: Thread,
+}
+
+/// A conversa de uma mensagem ou de uma chamada, como o telefone a guarda.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub enum Thread {
+    /// Não há outra além da que se tem com a pessoa.
+    #[default]
+    Person,
+    /// O Android só lhe dá um número.
+    Numbered(i64),
+    /// Uma conversa que pode ser de um grupo.
+    Chat(Chat),
+}
+
+/// O que se conseguiu saber de uma conversa.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Chat {
+    /// O que a própria mensagem diz dela, que serve mesmo que não se saiba o endereço.
+    pub id: Option<String>,
+    /// O endereço, e se se soube por uma linha apagada.
+    pub address: Option<Address>,
+    /// O nome que alguém lhe deu.
+    pub name: Option<String>,
+}
+
+impl Chat {
+    /// O endereço, se se pode confiar nele: ao que está na base não o diz uma linha apagada.
+    fn trusted(&self, lost: bool) -> Option<&String> {
+        let (address, address_lost) = self.address.as_ref()?;
+        (lost || !address_lost).then_some(address)
+    }
+}
+
+impl Record {
+    /// O que é igual em tudo o que o telefone mostrava junto. O primeiro carácter diz o que é o resto:
+    /// `=` um endereço, `#` o número que o Android dá à conversa, `~` uma conversa de que não se sabe o
+    /// endereço, e `?` a pessoa de uma mensagem que não se sabe em que conversa estava. `None` se não se
+    /// sabe nada disto. `lost` diz se o registo já não está na base.
+    #[must_use]
+    pub fn conversation(&self, thread: &Thread, lost: bool) -> Option<String> {
+        let number = self.number.as_deref();
+        let person = number.filter(|_| lost || !self.number_recovered);
+        let person = person.map(whole_number);
+        match thread {
+            Thread::Person => person.map(|person| format!("={person}")),
+            Thread::Numbered(id) => Some(format!("#{id}")),
+            // Uma mensagem de um grupo não passa por ser privada só porque não se sabe o grupo.
+            Thread::Chat(chat) => (chat.trusted(lost))
+                .map(|address| format!("={}", whole_number(address)))
+                .or_else(|| chat.id.as_ref().map(|id| format!("~{id}")))
+                .or_else(|| person.map(|person| format!("?{person}"))),
+        }
+    }
+}
+
+impl Thread {
+    /// O nome da conversa, se se pode confiar nele.
+    #[must_use]
+    pub fn name(self, lost: bool) -> Option<String> {
+        match self {
+            Self::Chat(chat) if chat.trusted(lost).is_some() => chat.name,
+            _ => None,
+        }
+    }
+}
+
+/// O mesmo número, escrito de uma só maneira: o Android guarda-o como veio da rede ou como foi marcado.
+///
+/// Só junta o que é de certeza igual: num telefone de Moçambique, `84 123 4567` é `+258841234567`. O
+/// resto fica como está, porque dividir uma conversa vê-se, e juntar duas pessoas não.
+fn whole_number(number: &str) -> String {
+    let written = |c: char| c.is_ascii_digit() || " -().+".contains(c);
+    if !number.chars().all(written) || number.rfind('+').is_some_and(|place| place > 0) {
+        return number.to_owned();
+    }
+    let digits: String = number.chars().filter(char::is_ascii_digit).collect();
+    let mobile =
+        |digits: &str| digits.len() == 9 && matches!(digits.as_bytes(), [b'8', b'2'..=b'7', ..]);
+    if number.starts_with('+') {
+        return format!("+{digits}");
+    }
+    if mobile(&digits) {
+        return format!("+258{digits}");
+    }
+    let local = digits.strip_prefix("00").unwrap_or(&digits);
+    if local.strip_prefix("258").is_some_and(mobile) {
+        return format!("+{local}");
+    }
+    number.to_owned()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,7 +246,7 @@ impl Format {
     /// As colunas sem as quais não se conhece esta versão, e as que só algumas versões têm.
     const fn columns(self) -> (&'static [&'static str], &'static [&'static str]) {
         match self {
-            Self::AndroidSms => (&["address", "date", "type", "body"], &[]),
+            Self::AndroidSms => (&["address", "date", "type", "body"], &["thread_id"]),
             Self::AndroidCalls => (&["number", "date", "duration", "type"], &[]),
             Self::AppleMessages => (
                 &["text", "handle_id", "date", "is_from_me"],
@@ -190,7 +281,7 @@ pub struct Source {
 pub(crate) enum Help {
     /// Os endereços: `ROWID` e `id`.
     Handles,
-    /// As conversas: `ROWID` e `chat_identifier`.
+    /// As conversas: `ROWID`, `chat_identifier` e `display_name`.
     Chats,
     /// A conversa de cada mensagem.
     ChatOf,
@@ -256,7 +347,7 @@ pub fn plan(tables: &[Table<'_>]) -> Plan {
                 continue;
             }
             name => {
-                let (help, wanted): (_, &[_]) = match name {
+                let (help, wanted): (_, &[&str]) = match name {
                     name if same(name, "handle") => (Help::Handles, &["id"]),
                     name if same(name, "chat") => (Help::Chats, &["chat_identifier"]),
                     name if same(name, "chat_message_join") => {
@@ -267,7 +358,11 @@ pub fn plan(tables: &[Table<'_>]) -> Plan {
                     }
                     _ => continue,
                 };
-                match find(table, wanted, &[]) {
+                let optional: &[_] = match help {
+                    Help::Chats => &["display_name"],
+                    _ => &[],
+                };
+                match find(table, wanted, optional) {
                     Some(columns) if apple => plan.helpers.push(Helper {
                         table: index,
                         help,
@@ -325,13 +420,15 @@ const MAX_LOOKUP: usize = 100 << 20;
 const MAX_MEDIA: usize = 200 << 20;
 
 /// Um endereço, e se veio de uma linha apagada.
-type Address = (String, bool);
+pub type Address = (String, bool);
 
 /// O que as tabelas auxiliares dizem.
 #[derive(Debug, Default)]
 pub struct Lookup {
     handles: HashMap<i64, Address>,
     chats: HashMap<i64, Address>,
+    /// O nome das conversas que têm um.
+    chat_names: HashMap<i64, String>,
     /// A conversa, e se a ligação veio de uma linha apagada.
     chat_of: HashMap<i64, (i64, bool)>,
     recently_deleted: HashSet<i64>,
@@ -350,6 +447,14 @@ impl Lookup {
             (Help::WhatsApp(_), _) => Facts::size(values, &helper.columns),
             (_, Value::Text(text) | Value::Blob(text)) => text.len(),
             _ => 0,
+        };
+        let name = match helper.help {
+            Help::Chats => at(values, &helper.columns, 1),
+            _ => Value::Null,
+        };
+        let size = match name {
+            Value::Text(text) | Value::Blob(text) => size.saturating_add(text.len()),
+            _ => size,
         };
         let (spent, full, most) = match helper.help {
             Help::WhatsApp(help) if help.is_media() => {
@@ -372,8 +477,16 @@ impl Lookup {
                     Help::Handles => &mut self.handles,
                     _ => &mut self.chats,
                 };
-                if let (Some(row), Some(address)) = (row, string(first)) {
-                    map.entry(row).or_insert((address, lost));
+                if let (Some(row), Some(address)) = (row, string(first))
+                    && let Entry::Vacant(place) = map.entry(row)
+                {
+                    place.insert((address, lost));
+                    // Do mesmo sítio que o endereço: um nome apagado não entra numa conversa que está na base.
+                    if helper.help == Help::Chats
+                        && let Some(name) = string(name)
+                    {
+                        self.chat_names.insert(row, name);
+                    }
                 }
             }
             Help::ChatOf | Help::RecentlyDeleted => {
@@ -412,10 +525,22 @@ impl Lookup {
         if let Some(found) = handle.and_then(|handle| self.handles.get(&handle)) {
             return Some(found.clone());
         }
-        let (chat, link_lost) = self.chat_of.get(&message?)?;
-        let (address, lost) = self.chats.get(chat)?;
-        // Basta que um dos dois passos venha de uma linha apagada.
-        Some((address.clone(), *lost || *link_lost))
+        self.chat(message).address
+    }
+
+    /// A conversa de uma mensagem do iPhone. Sem nada se não se sabe qual é.
+    fn chat(&self, message: Option<i64>) -> Chat {
+        let link = message.and_then(|message| self.chat_of.get(&message));
+        let Some((chat, link_lost)) = link else {
+            return Chat::default();
+        };
+        Chat {
+            id: (!link_lost).then(|| format!("chat {chat}")),
+            // Basta que um dos dois passos venha de uma linha apagada.
+            address: (self.chats.get(chat))
+                .map(|(address, lost)| (address.clone(), *lost || *link_lost)),
+            name: self.chat_names.get(chat).cloned(),
+        }
     }
 }
 
@@ -464,6 +589,10 @@ pub fn read(
                     Text::Unreadable
                 } else {
                     plain(value(3))
+                },
+                thread: match integer(value(4)) {
+                    Some(id) if id > 0 => Thread::Numbered(id),
+                    _ => Thread::Person,
                 },
                 ..Record::default()
             }
@@ -531,6 +660,7 @@ pub fn read(
                     (Text::None, _) if cut(0) || cut(5) => Text::Unreadable,
                     (text, _) => text,
                 },
+                thread: Thread::Chat(lookup.chat(row)),
                 ..Record::default()
             }
         }
@@ -701,6 +831,69 @@ mod tests {
             // Uma data impossível não se mostra como data, mas o que lá está vê-se.
             assert_eq!(record.time_ms, None);
             assert_eq!(record.time_raw.as_deref(), Some("1"));
+        }
+    }
+
+    /// Um número escrito de duas maneiras é uma conversa; dois números diferentes nunca o são.
+    #[test]
+    fn a_conversation_joins_only_what_is_surely_the_same() {
+        for same in [
+            "841234567",
+            "84 123 4567",
+            "+258 84-123-4567",
+            "258841234567",
+            "00258841234567",
+        ] {
+            assert_eq!(whole_number(same), "+258841234567", "{same}");
+        }
+        for other in [
+            "811234567",
+            "0841234567",
+            "1234567",
+            "M-Pesa",
+            "ana@exemplo.mz",
+            "84+1234567",
+            "",
+            "*123#",
+        ] {
+            assert_eq!(whole_number(other), other);
+        }
+        assert_eq!(whole_number("+27 84 123 4567"), "+27841234567");
+
+        let plan = single("sms", &["address", "date", "type", "body", "thread_id"]);
+        let key = |thread| {
+            let values = [
+                Value::Text(b"841234567"),
+                Value::Int(1),
+                Value::Int(1),
+                Value::Null,
+                thread,
+            ];
+            let record = read(&plan.sources[0], None, &values, false, &Lookup::default()).unwrap();
+            record.conversation(&record.thread, false).unwrap()
+        };
+        assert_eq!(key(Value::Int(7)), "#7");
+        assert_eq!(key(Value::Int(0)), "=+258841234567");
+        assert_eq!(key(Value::Null), "=+258841234567");
+    }
+
+    #[test]
+    fn an_iphone_message_goes_to_its_chat_unless_only_a_deleted_row_says_so() {
+        let (plan, lookup) = apple();
+        // Sem saber a conversa, uma mensagem de alguém não passa por privada: pode ser de um grupo.
+        for (row, handle, lost, conversation) in [
+            (50, 1, false, Some("=chat123")),
+            (52, 1, false, Some("?+258840000001")),
+            (52, 1, true, Some("=chat123")),
+            (1, 1, false, Some("?+258840000001")),
+            // Enviada: o número veio pelo mesmo caminho apagado, e também não chega.
+            (52, 0, false, None),
+            (52, 0, true, Some("=chat123")),
+        ] {
+            let values = message(Value::Text(b"Ola"), handle, 0, Value::Null);
+            let record = read(&plan.sources[0], Some(row), &values, false, &lookup).unwrap();
+            let found = record.conversation(&record.thread, lost);
+            assert_eq!(found.as_deref(), conversation, "{row} {handle} {lost}");
         }
     }
 

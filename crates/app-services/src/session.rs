@@ -389,6 +389,12 @@ impl Core {
             Command::ListArtifacts(input) => {
                 return Ok(Reply::Artifacts(self.job_artifacts(&mut work, &input)?));
             }
+            Command::ListConversations(input) => {
+                return Ok(Reply::Conversations(self.conversations(&mut work, &input)?));
+            }
+            Command::GetConversation(input) => {
+                return Ok(Reply::Artifacts(self.conversation(&mut work, &input)?));
+            }
             Command::CompareArtifacts(input) => {
                 return Ok(Reply::Comparison(
                     self.compare_artifacts(&mut work, &input)?,

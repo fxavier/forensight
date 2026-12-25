@@ -4,6 +4,9 @@ import type {
   ArtifactsInput,
   CompareInput,
   ComparisonView,
+  ConversationInput,
+  ConversationsInput,
+  ConversationsView,
   BackupFilesInput,
   BackupFilesView,
   ArtifactView,
@@ -107,6 +110,8 @@ export interface Commands {
   get_job: [JobInput, ParsedView];
   list_job_rows: [RowsInput, RowView[]];
   list_artifacts: [ArtifactsInput, ArtifactView[]];
+  list_conversations: [ConversationsInput, ConversationsView];
+  get_conversation: [ConversationInput, ArtifactView[]];
   compare_artifacts: [CompareInput, ComparisonView];
   list_images: [ImagesInput, ImageView[]];
   list_backup_files: [BackupFilesInput, BackupFilesView];

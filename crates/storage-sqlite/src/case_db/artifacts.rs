@@ -74,6 +74,8 @@ pub struct NewArtifact {
     pub text_unreadable: bool,
     pub chat: Option<String>,
     pub chat_name: Option<String>,
+    /// O que é igual em tudo o que o telefone mostrava junto.
+    pub conversation: Option<String>,
     pub name: Option<String>,
     pub video: Option<bool>,
     pub media: Option<ArtifactMedia>,
@@ -97,6 +99,7 @@ pub struct ArtifactCount {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArtifactRecord {
     pub id: i64,
+    pub kind: String,
     pub direction: Option<String>,
     pub state: Option<String>,
     pub recently_deleted: bool,
@@ -123,6 +126,27 @@ pub struct ArtifactRecord {
     pub version: Option<(String, u64)>,
     pub still_live: Option<bool>,
 }
+
+/// O que se sabe de uma conversa.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ConversationRecord {
+    /// `None` junta as mensagens e chamadas sem conversa nem número.
+    pub key: Option<String>,
+    pub name: Option<String>,
+    /// Os números que lá aparecem além de `key`, só os primeiros, e quantos são.
+    pub people: Vec<String>,
+    pub people_total: u64,
+    pub messages: u64,
+    pub calls: u64,
+    pub lost_messages: u64,
+    pub lost_calls: u64,
+    /// Do que está na base; ou, se já não está lá nada, do resto. O nome e os números também.
+    pub first_ms: Option<i64>,
+    pub last_ms: Option<i64>,
+}
+
+/// Quantos números de cada conversa se mostram na lista.
+const PEOPLE: usize = 5;
 
 /// O que está numa cópia e falta noutra.
 #[derive(Debug, Default)]
@@ -212,9 +236,10 @@ impl CaseDb {
                 "INSERT INTO artifact (job_number, row_id, kind, lost, direction, state, number,
                    number_recovered, service, time_raw, time_ms, duration, text, text_unreadable,
                    recently_deleted, chat, chat_name, name, video, media_kind, media_path,
-                   media_name, media_caption, media_mime, media_size, media_sha256, media_recovered)
+                   media_name, media_caption, media_mime, media_size, media_sha256, media_recovered,
+                   conversation)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                   ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+                   ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
             )?;
             for new in artifacts {
                 let media = new.media.as_ref();
@@ -246,6 +271,7 @@ impl CaseDb {
                     media.and_then(|media| media.size),
                     media.map(|media| &media.sha256),
                     media.is_some_and(|media| media.recovered),
+                    new.conversation,
                 ])?;
             }
             let mut insert = transaction.prepare(
@@ -314,6 +340,92 @@ impl CaseDb {
     ) -> Result<Vec<ArtifactRecord>, StorageError> {
         let mut found = self.connection.prepare(&artifacts_query())?;
         let found = found.query_map(params![id, kind, lost, skip, limit], artifact)?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
+    /// Quantas conversas há, e uma página delas: primeiro as que têm alguma coisa na base, da mais
+    /// recente para a mais antiga.
+    ///
+    /// ponytail: cada página volta a contar tudo. Com 500 mil mensagens são 2,5 segundos, quase todos a
+    /// decifrar o índice; se for preciso mais depressa, guarda-se o resumo quando a análise acaba.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn conversations(
+        &self,
+        id: &str,
+        skip: u32,
+        limit: u32,
+    ) -> Result<(u64, Vec<ConversationRecord>), StorageError> {
+        let mut found = self.connection.prepare(&conversations_query())?;
+        let mut rows = found.query(params![id, skip, limit])?;
+        let (mut total, mut all) = (0, Vec::new());
+        while let Some(row) = rows.next()? {
+            total = row.get(7)?;
+            all.push(ConversationRecord {
+                key: row.get(0)?,
+                messages: row.get(1)?,
+                calls: row.get(2)?,
+                lost_messages: row.get(3)?,
+                lost_calls: row.get(4)?,
+                first_ms: row.get(5)?,
+                last_ms: row.get(6)?,
+                ..ConversationRecord::default()
+            });
+        }
+        // Só os da página: ir buscá-los é o que demora.
+        let mut people = self.connection.prepare(&people_query())?;
+        for one in &mut all {
+            let lost = one.messages + one.calls == 0;
+            // Sem o primeiro carácter, que diz o que é o resto.
+            let address = one.key.as_deref().and_then(|key| key.get(1..));
+            let mut seen = HashSet::new();
+            let (mut chat_name, mut name) = (None, None);
+            let mut rows = people.query(params![id, one.key, lost])?;
+            while let Some(row) = rows.next()? {
+                // Ao que está na base, uma linha apagada não dá um nome nem um número.
+                if row.get(4)? {
+                    continue;
+                }
+                let numbers: Option<String> = row.get(0)?;
+                if chat_name.is_none() {
+                    chat_name = row.get(1)?;
+                }
+                // Num grupo, o nome é o de quem escreveu, e não o da conversa.
+                if name.is_none() && row.get(3)? {
+                    name = row.get(2)?;
+                }
+                // Uma chamada pode ter várias pessoas.
+                for number in numbers.iter().flat_map(|all| all.split(", ")) {
+                    if Some(number) == address || seen.contains(number) {
+                        continue;
+                    }
+                    if one.people.len() < PEOPLE {
+                        one.people.push(number.to_owned());
+                    }
+                    seen.insert(number.to_owned());
+                }
+            }
+            one.name = chat_name.or(name);
+            one.people_total = seen.len() as u64;
+        }
+        Ok((total, all))
+    }
+
+    /// As mensagens e as chamadas de uma conversa, como em [`Self::artifacts`].
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn conversation(
+        &self,
+        id: &str,
+        key: Option<&str>,
+        lost: bool,
+        skip: u32,
+        limit: u32,
+    ) -> Result<Vec<ArtifactRecord>, StorageError> {
+        let mut found = self.connection.prepare(&conversation_query())?;
+        let found = found.query_map(params![id, key, lost, skip, limit], artifact)?;
         Ok(found.collect::<Result<_, _>>()?)
     }
 
@@ -393,6 +505,7 @@ impl CaseDb {
         })?;
         let mut found = self.connection.prepare(&records_query(
             "SELECT value AS artifact_id FROM json_each(?1)",
+            "a.id",
         ))?;
         let found = found.query_map([serde_json::json!(page).to_string()], artifact)?;
         missing.page = found.collect::<Result<_, _>>()?;
@@ -518,6 +631,7 @@ fn media_query() -> String {
 fn artifact(row: &Row<'_>) -> rusqlite::Result<ArtifactRecord> {
     Ok(ArtifactRecord {
         id: row.get(0)?,
+        kind: row.get(33)?,
         direction: row.get(1)?,
         state: row.get(2)?,
         number: row.get(3)?,
@@ -559,16 +673,67 @@ fn artifact(row: &Row<'_>) -> rusqlite::Result<ArtifactRecord> {
 
 /// Os resultados de uma análise acabada não mudam: saltar um número deles dá sempre a mesma página.
 fn artifacts_query() -> String {
-    records_query(&format!(
-        "SELECT id AS artifact_id FROM artifact
+    records_query(
+        &format!(
+            "SELECT id AS artifact_id FROM artifact
            WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1)
              AND kind = ?2 AND lost = ?3
            ORDER BY time_ms DESC, id LIMIT ?5 OFFSET ?4"
-    ))
+        ),
+        "a.id",
+    )
 }
 
-/// Os registos cujo `artifact_id` vem de `shown`, por data.
-fn records_query(shown: &str) -> String {
+/// Só o índice `artifact_conversation`. As pessoas de um grupo não são mensagens dele.
+fn conversations_query() -> String {
+    format!(
+        "WITH counted AS (
+           SELECT conversation,
+                  SUM(kind = 'MESSAGE' AND NOT lost) AS messages,
+                  SUM(kind = 'CALL' AND NOT lost) AS calls,
+                  SUM(kind = 'MESSAGE' AND lost) AS lost_messages,
+                  SUM(kind = 'CALL' AND lost) AS lost_calls,
+                  MIN(time_ms) FILTER (WHERE NOT lost) AS first_ms,
+                  MAX(time_ms) FILTER (WHERE NOT lost) AS last_ms,
+                  MIN(time_ms) AS lost_first, MAX(time_ms) AS lost_last
+           FROM artifact
+           WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind <> 'MEMBER'
+           GROUP BY conversation)
+         SELECT conversation, messages, calls, lost_messages, lost_calls,
+                CASE WHEN messages + calls THEN first_ms ELSE lost_first END AS first_shown,
+                CASE WHEN messages + calls THEN last_ms ELSE lost_last END AS last_shown,
+                COUNT(*) OVER ()
+         FROM counted
+         ORDER BY messages + calls = 0, last_shown DESC, conversation LIMIT ?3 OFFSET ?2"
+    )
+}
+
+fn people_query() -> String {
+    format!(
+        "SELECT number, chat_name, name, chat IS NULL OR number IS chat,
+                number_recovered AND NOT lost
+         FROM artifact
+         WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind <> 'MEMBER'
+           AND conversation IS ?2 AND lost = ?3
+         ORDER BY time_ms DESC, id DESC"
+    )
+}
+
+fn conversation_query() -> String {
+    records_query(
+        &format!(
+            "SELECT id AS artifact_id FROM artifact
+           WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind <> 'MEMBER'
+             AND conversation IS ?2 AND lost = ?3
+           ORDER BY time_ms DESC, id DESC LIMIT ?5 OFFSET ?4"
+        ),
+        // Com a mesma data, a que foi escrita depois é a mais recente.
+        "a.id DESC",
+    )
+}
+
+/// Os registos cujo `artifact_id` vem de `shown`, por data, e com a mesma data por `tie`.
+fn records_query(shown: &str, tie: &str) -> String {
     format!(
         "WITH shown AS MATERIALIZED ({shown})
          SELECT a.id, direction, state, number, number_recovered, service, time_raw, time_ms,
@@ -579,10 +744,10 @@ fn records_query(shown: &str) -> String {
                 CASE WHEN a.lost AND row_number IS NOT NULL THEN {STILL_LIVE} END,
                 recently_deleted, chat, chat_name, a.name, video, media_kind, media_path, media_name,
                 media_caption, media_mime, media_size, media_sha256, media_recovered,
-                version_place, version_offset
+                version_place, version_offset, a.kind
          FROM shown CROSS JOIN artifact AS a ON a.id = artifact_id
          CROSS JOIN parsed_row AS r ON r.id = a.row_id
-         ORDER BY time_ms DESC, a.id"
+         ORDER BY time_ms DESC, {tie}"
     )
 }
 
@@ -612,6 +777,7 @@ mod tests {
             text_unreadable: false,
             chat: None,
             chat_name: None,
+            conversation: Some("84".to_owned()),
             name: None,
             video: None,
             media: None,
@@ -790,6 +956,135 @@ mod tests {
             "f USING INDEX backup_file_name (<expr>=?)",
         ] {
             assert!(steps.iter().any(|found| found.contains(step)), "{steps:#?}");
+        }
+    }
+
+    #[test]
+    fn conversations_keep_the_deleted_ones_apart() {
+        let (_folder, mut db) = with_evidence();
+        started(&mut db, "j1", "6").unwrap();
+        db.add_parsed("j1", &batch()).unwrap();
+        let row = |lost| db.raw_rows("j1", 0, lost, 0, 1).unwrap()[0].id;
+        let (live, gone) = (row(false), row(true));
+        let of = |key: Option<&str>, lost, time_ms, number: &str| NewArtifact {
+            conversation: key.map(str::to_owned),
+            number: Some(number.to_owned()),
+            ..message(if lost { gone } else { live }, lost, time_ms)
+        };
+        let group = |name: Option<&str>, lost, time_ms, number: &str| NewArtifact {
+            chat: Some("g".to_owned()),
+            chat_name: name.map(str::to_owned),
+            name: Some("quem escreveu".to_owned()),
+            ..of(Some("=g"), lost, time_ms, number)
+        };
+        let new = [
+            of(Some("=+1"), false, Some(5), "1"),
+            NewArtifact {
+                kind: "CALL",
+                name: Some("Ana".to_owned()),
+                ..of(Some("=+1"), false, Some(6), "+1, 1, 2")
+            },
+            // De uma linha apagada: nem o nome nem o número são certos.
+            NewArtifact {
+                number_recovered: true,
+                ..group(Some("nome apagado"), false, None, "11")
+            },
+            // Uma apagada mais recente não muda a conversa de lugar.
+            of(Some("=+1"), true, Some(99), "outro"),
+            of(Some("=só apagadas"), true, Some(100), "3"),
+            group(None, false, None, "7"),
+            group(None, false, Some(8), "8"),
+            group(Some("nome apagado"), true, Some(9), "9"),
+            // Uma pessoa do grupo não é uma mensagem.
+            NewArtifact {
+                kind: "MEMBER",
+                ..of(Some("=g"), false, None, "10")
+            },
+            of(None, false, None, "x"),
+        ];
+        db.add_artifacts("j1", &new, &[]).unwrap();
+        let rest = Batch::default();
+        db.change_analysis(&end("j1", &rest, COMPLETED), &event("7"))
+            .unwrap();
+
+        let (total, found) = db.conversations("j1", 0, 9).unwrap();
+        assert_eq!(total, 4);
+        let seen: Vec<_> = found
+            .iter()
+            .map(|one| {
+                let counts = [one.messages, one.calls, one.lost_messages, one.lost_calls];
+                let people = one.people.join(" ");
+                (
+                    one.key.as_deref(),
+                    one.name.as_deref(),
+                    people,
+                    counts,
+                    one.last_ms,
+                )
+            })
+            .collect();
+        let people = |text: &str| text.to_owned();
+        assert_eq!(
+            seen,
+            [
+                (Some("=g"), None, people("8 7"), [3, 0, 1, 0], Some(8)),
+                (
+                    Some("=+1"),
+                    Some("Ana"),
+                    people("1 2"),
+                    [1, 1, 1, 0],
+                    Some(6)
+                ),
+                (None, None, people("x"), [1, 0, 0, 0], None),
+                (
+                    Some("=só apagadas"),
+                    None,
+                    people("3"),
+                    [0, 0, 1, 0],
+                    Some(100)
+                ),
+            ]
+        );
+        assert_eq!(db.conversations("j1", 1, 1).unwrap().1, found[1..2]);
+        assert_eq!(db.conversations("outra", 0, 9).unwrap(), (0, vec![]));
+
+        let read = |key, lost, skip| -> Vec<_> {
+            let found = db.conversation("j1", key, lost, skip, 9).unwrap();
+            found
+                .into_iter()
+                .map(|one| (one.kind, one.time_ms))
+                .collect()
+        };
+        let (sms, call) = ("MESSAGE".to_owned(), "CALL".to_owned());
+        let both = [(call, Some(6)), (sms.clone(), Some(5))];
+        assert_eq!(read(Some("=+1"), false, 0), both);
+        assert_eq!(read(Some("=+1"), false, 1), both[1..]);
+        assert_eq!(read(Some("=+1"), true, 0), [(sms.clone(), Some(99))]);
+        assert_eq!(read(None, false, 0), [(sms, None)]);
+
+        // Pelo índice, sem abrir as mensagens; e sem as ordenar, se são as de uma conversa.
+        for (query, count) in [
+            (conversations_query(), 3),
+            (people_query(), 3),
+            (conversation_query(), 5),
+        ] {
+            let plan = format!("EXPLAIN QUERY PLAN {query}");
+            let mut plan = db.connection.prepare(&plan).unwrap();
+            let values = [const { rusqlite::types::Value::Null }; 5];
+            let values = rusqlite::params_from_iter(values.into_iter().take(count));
+            let steps = plan.query_map(values, |row| row.get::<_, String>(3));
+            let steps: Vec<_> = steps.unwrap().map(Result::unwrap).collect();
+            let index = "artifact USING COVERING INDEX artifact_conversation";
+            assert!(
+                steps.iter().any(|found| found.contains(index)),
+                "{steps:#?}"
+            );
+            // Só as linhas da página se ordenam outra vez, depois de escolhidas.
+            let mut choosing = steps
+                .iter()
+                .take_while(|step| !step.starts_with("SCAN shown"));
+            let sorted = choosing.any(|step| step.contains("TEMP B-TREE"));
+            assert!(!sorted || query == conversations_query(), "{steps:#?}");
         }
     }
 

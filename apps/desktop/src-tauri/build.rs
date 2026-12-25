@@ -43,6 +43,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "get_job",
         "list_job_rows",
         "list_artifacts",
+        "list_conversations",
+        "get_conversation",
         "compare_artifacts",
         "list_images",
         "list_backup_files",

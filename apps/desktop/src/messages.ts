@@ -9,6 +9,7 @@ import type {
   BreakKind,
   CaseStatus,
   CellView,
+  ConversationView,
   CheckpointView,
   CommandErrorCode,
   CustodyEntry,
@@ -1030,6 +1031,68 @@ export const messages = {
     artifactsOf: (kind: ArtifactKind, lost: boolean): string =>
       `${messages.analysis.kinds[kind]}: ${lost ? "apagadas ou antigas" : "na base"}`,
     inBase: "Na base",
+    conversations: "Conversas",
+    showConversations: "Ver as conversas",
+    conversationsHint:
+      "Cada linha é uma pessoa ou um grupo desta análise. As mensagens apagadas ou antigas abrem-se à parte. Só se juntam números que são de certeza o mesmo, e por isso a mesma pessoa pode aparecer em mais do que uma linha. As datas são as deste computador e as do que está na base: as apagadas podem ser de antes ou de depois.",
+    conversation: "Pessoa ou grupo",
+    period: "Da primeira à última",
+    periodOf: ({ firstMs, lastMs }: ConversationView) =>
+      firstMs === null || lastMs === null
+        ? "sem data"
+        : firstMs === lastMs
+          ? exactTime.format(new Date(firstMs))
+          : `${exactTime.format(new Date(firstMs))} a ${exactTime.format(new Date(lastMs))}`,
+    conversationTitle: ({ key, address, name, people, uncertain }: ConversationView): string => {
+      const known = address === null ? null : messages.analysis.person(address);
+      // Pode ser de um grupo: não passa por uma conversa a dois.
+      if (uncertain)
+        return key === null
+          ? "Sem número nem conversa que se saiba ao certo"
+          : known === null
+            ? `${name === null ? "Conversa" : `«${name}», conversa`} que não se conseguiu identificar${name !== null || people.length === 0 ? "" : `, com ${people.map((one) => messages.analysis.person(one)).join(", ")}`}`
+            : `${known}: não se sabe se a dois ou num grupo`;
+      if (name !== null) return known === null ? name : `${name} (${known})`;
+      if (known !== null) return known;
+      return people.length === 0
+        ? "Conversa sem número"
+        : people.map((one) => messages.analysis.person(one)).join(", ");
+    },
+    /** Todos os números que lá estão, para se ver o que se juntou. */
+    conversationPeople: ({ key, address, name, people, peopleTotal }: ConversationView) => {
+      const more = peopleTotal - people.length;
+      const rest = more > 0 ? ` e mais ${number.format(more)}` : "";
+      // Já estão no título.
+      if (address === null && name === null && key !== null) return more > 0 ? rest.trim() : null;
+      return people.length === 0
+        ? null
+        : `Números: ${people.map((one) => messages.analysis.person(one)).join(", ")}${rest}`;
+    },
+    conversationCount: (
+      { messages, calls, lostMessages, lostCalls }: ConversationView,
+      lost: boolean,
+    ) => (lost ? lostMessages + lostCalls : messages + calls),
+    conversationCounts: (
+      { messages, calls, lostMessages, lostCalls }: ConversationView,
+      lost: boolean,
+    ) => {
+      const [texts, rings] = lost ? [lostMessages, lostCalls] : [messages, calls];
+      return [
+        texts > 0 && `${number.format(texts)} ${texts === 1 ? "mensagem" : "mensagens"}`,
+        rings > 0 && `${number.format(rings)} ${rings === 1 ? "chamada" : "chamadas"}`,
+      ]
+        .filter(Boolean)
+        .join(" e ");
+    },
+    talk: (conversation: ConversationView, lost: boolean): string =>
+      `${messages.analysis.conversationTitle(conversation)}: ${lost ? "apagadas ou antigas" : "na base"}`,
+    talkKind: (item: ArtifactView): string =>
+      `${item.kind === "CALL" ? "Chamada" : "Mensagem"}: ${messages.analysis.directionOf(item, item.kind).toLowerCase()}`,
+    /** Numa chamada estão todas as pessoas, e não se sabe qual delas ligou. */
+    talkWho: ({ direction, kind }: ArtifactView) =>
+      kind === "CALL" ? "Com: " : direction === "OUTGOING" ? "Para: " : direction === "INCOMING" ? "De: " : "",
+    talkHint: "Da mais antiga para a mais recente. As que não têm data aparecem antes das outras.",
+    earlier: (left: number) => `Mostrar anteriores (faltam ${number.format(left)})`,
     lostArtifactsHint:
       "Foram encontradas em espaço que a base já não usa, ou substituídas por alterações mais recentes. Podem ter erros: confirme cada uma antes de tirar conclusões.",
     compare: "Comparar com outra cópia",
@@ -1071,6 +1134,8 @@ export const messages = {
           return "Esta base tem dados nas tabelas antigas e nas novas do WhatsApp. A mesma mensagem, ou a mesma pessoa, pode aparecer duas vezes.";
         case "NOT_READ":
           return "Esta análise não procurou mensagens e chamadas em todas as linhas. Podem faltar algumas, ou todas: analise o ficheiro outra vez.";
+        case "NO_CONVERSATIONS":
+          return "Esta análise é de uma versão anterior do programa, que não juntava as mensagens em conversas. Para as ver, analise o ficheiro outra vez.";
         case "ROWS_WITHOUT_TABLE":
           return `Há ${number.format(count)} linhas recuperadas que não se sabe de que tabela são, e algumas podem ser mensagens ou chamadas. Estão mais abaixo, em «Não se sabe de que tabela».`;
         case "BACKUP_LIST_UNKNOWN":
@@ -1118,7 +1183,7 @@ export const messages = {
     fileEmpty: "Ficheiro vazio",
     /** Normal numa base em uso, e não um alarme. */
     isInformation: ({ code }: ArtifactNoteView) =>
-      code === "COPIES_HIDDEN" || code === "ROWS_WITHOUT_TABLE",
+      ["COPIES_HIDDEN", "ROWS_WITHOUT_TABLE", "NO_CONVERSATIONS"].includes(code),
     recentlyDeleted: "Apagada no telefone, que ainda a guarda por uns dias.",
     time: "Data e hora neste computador",
     /** Se falta uma parte da linha, a data podia estar lá. */

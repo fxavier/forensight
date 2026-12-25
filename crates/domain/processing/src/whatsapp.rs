@@ -7,8 +7,8 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::records::{
-    Columns, Direction, Helper, Kind, Media, Plan, Record, Source, Table, Text, Value,
-    apple_seconds, at, find, from_me, integer, plain, possible, raw, same, seconds, string,
+    Chat, Columns, Direction, Helper, Kind, Media, Plan, Record, Source, Table, Text, Thread,
+    Value, apple_seconds, at, find, from_me, integer, plain, possible, raw, same, seconds, string,
 };
 
 const SERVICE: &str = "WhatsApp";
@@ -546,13 +546,14 @@ fn message(
         number: sender.or(person),
         number_recovered: lost,
         service: Some(SERVICE.to_owned()),
-        chat: parties.chat,
-        chat_name: parties.chat_name.clone().filter(|_| group),
-        name: if group {
+        // Sem o endereço não se sabe se o nome é de uma pessoa ou de um grupo.
+        chat_name: (parties.chat_name.clone()).filter(|_| group || parties.chat.is_none()),
+        name: if group || parties.chat.is_none() {
             parties.name
         } else {
             parties.name.or(parties.chat_name)
         },
+        chat: parties.chat,
         text,
         media: media.filter(Media::says_something),
         ..Record::default()
@@ -577,6 +578,14 @@ pub(crate) fn read(
             plain(value(place))
         }
     };
+    // O mesmo com o grupo de uma chamada: não passa por ser com uma só pessoa.
+    let alone = |place| {
+        if truncated && value(place) == Value::Absent {
+            Thread::Chat(Chat::default())
+        } else {
+            Thread::Person
+        }
+    };
     let record = match format {
         Format::Messages => {
             let chat = integer(value(0));
@@ -585,9 +594,18 @@ pub(crate) fn read(
                 return None;
             }
             let kind = android_type(integer(value(3)));
-            let jid = found.take(facts.number(Help::Chats, chat, 0));
+            let jid = facts.number(Help::Chats, chat, 0);
+            let address = jid.and_then(|(jid, jid_lost)| {
+                let (address, lost) = facts.person(Some(jid))?;
+                Some((address, lost || jid_lost))
+            });
+            let thread = Chat {
+                id: chat.map(|chat| format!("chat {chat}")),
+                address: address.clone(),
+                name: None,
+            };
             let parties = Parties {
-                chat: found.take(facts.person(jid)),
+                chat: found.take(address),
                 chat_name: found.take(facts.text(Help::Chats, chat, 1)),
                 sender: found.take(facts.person(integer(value(5)))),
                 name: None,
@@ -597,6 +615,7 @@ pub(crate) fn read(
             let mut record = message(kind, direction, parties, text(4), media, found.lost);
             record.waiting(integer(value(6)));
             Record {
+                thread: Thread::Chat(thread),
                 time_raw: raw(value(2)),
                 time_ms: integer(value(2)).and_then(possible),
                 ..record
@@ -605,6 +624,10 @@ pub(crate) fn read(
         Format::OldMessages => {
             let chat = string(value(0)).filter(|chat| chat != "-1")?;
             let status = integer(value(6));
+            let thread = Chat {
+                address: Some((chat.clone(), false)),
+                ..Chat::default()
+            };
             let kind = match (android_type(integer(value(5))), status) {
                 (kind @ Type::Event(_), _) => kind,
                 // O nome do grupo mudou, ou alguém entrou: ninguém escreveu isto.
@@ -635,6 +658,7 @@ pub(crate) fn read(
             let mut record = message(kind, direction, parties, text(3), media, found.lost);
             record.waiting(status);
             Record {
+                thread: Thread::Chat(thread),
                 time_raw: raw(value(2)),
                 time_ms: integer(value(2)).and_then(possible),
                 ..record
@@ -651,6 +675,16 @@ pub(crate) fn read(
                 direction: from_me(value(1)),
                 state,
                 number: found.take(facts.person(integer(value(0)))),
+                thread: group.map_or_else(
+                    || alone(6),
+                    |group| {
+                        Thread::Chat(Chat {
+                            id: Some(format!("jid {group}")),
+                            address: facts.person(Some(group)),
+                            name: None,
+                        })
+                    },
+                ),
                 chat: found.take(facts.person(group)),
                 chat_name: found.take(group.and_then(|group| facts.subjects.get(&group)).cloned()),
                 service: Some(SERVICE.to_owned()),
@@ -698,8 +732,18 @@ pub(crate) fn read(
             let kind = apple_type(integer(value(3)));
             let member = integer(value(5));
             let other = || string(value(6)).or_else(|| string(value(7)));
-            let chat = found.take(facts.text(Help::AppleChats, session, 0));
-            let chat = chat.or_else(other);
+            let address = facts.text(Help::AppleChats, session, 0);
+            // O que a própria mensagem diz vale mais do que uma linha apagada.
+            let address = match address {
+                Some((_, false)) => address,
+                _ => other().map(|jid| (jid, false)).or(address),
+            };
+            let thread = Chat {
+                id: session.map(|session| format!("chat {session}")),
+                address: address.clone(),
+                name: None,
+            };
+            let chat = found.take(address);
             let sender = found.take(facts.text(Help::AppleMembers, member, 0));
             let name = found.take(facts.text(Help::AppleMembers, member, 1));
             let own = sender
@@ -724,6 +768,7 @@ pub(crate) fn read(
                 record.state = Some("MAYBE_NOT_SENT");
             }
             Record {
+                thread: Thread::Chat(thread),
                 time_raw: raw(value(2)),
                 time_ms: seconds(value(2)).and_then(apple_seconds),
                 ..record
@@ -751,6 +796,15 @@ pub(crate) fn read(
                     Some(_) => Some("UNKNOWN_RESULT"),
                 },
                 number: people,
+                thread: string(value(4)).map_or_else(
+                    || alone(4),
+                    |group| {
+                        Thread::Chat(Chat {
+                            address: Some((group, false)),
+                            ..Chat::default()
+                        })
+                    },
+                ),
                 chat: string(value(4)),
                 service: Some(SERVICE.to_owned()),
                 time_raw: raw(value(0)),
@@ -1019,6 +1073,102 @@ mod tests {
         assert!(found[0].media.as_ref().unwrap().recovered);
         assert_eq!(found[1].number.as_deref(), Some("b@s.whatsapp.net"));
         assert!(found[1].number_recovered);
+    }
+
+    /// Nem uma linha apagada nem um palpite põem o que está na base numa conversa.
+    #[test]
+    fn a_chat_that_is_not_known_is_not_the_private_one_of_who_wrote() {
+        use Value::Int;
+        let at = Int(1_700_000_000_000);
+        let message = |chat, sender| [Int(chat), Int(0), at, Int(0), t("olá"), Int(sender)];
+        let (known, deleted, unknown) = (message(1, 0), message(2, 1), message(3, 1));
+        let tables: &[Rows<'_>] = &[
+            (
+                "jid",
+                &["raw_string"],
+                &[(1, &[t("a@s.whatsapp.net")]), (4, &[t("1@g.us")])],
+            ),
+            (
+                "chat",
+                &["jid_row_id", "subject"],
+                &[(1, &[Int(1), NULL]), (3, &[Int(8), t("Obra")])],
+            ),
+            ("message_media", &["message_row_id", "file_path"], &[]),
+            (
+                "message",
+                &[
+                    "chat_row_id",
+                    "from_me",
+                    "timestamp",
+                    "message_type",
+                    "text_data",
+                    "sender_jid_row_id",
+                ],
+                &[(1, &known), (2, &deleted), (3, &unknown)],
+            ),
+            (
+                "call_log",
+                &[
+                    "jid_row_id",
+                    "from_me",
+                    "timestamp",
+                    "duration",
+                    "video_call",
+                    "call_result",
+                    "group_jid_row_id",
+                ],
+                &[
+                    (1, &[Int(1), Int(0), at, Int(1), Int(0), Int(5), Int(0)]),
+                    (2, &[Int(1), Int(0), at, Int(1), Int(0), Int(5), Int(77)]),
+                    (3, &[Int(9), Int(0), at, Int(1), Int(0), Int(5), Int(0)]),
+                ],
+            ),
+        ];
+        let lost: &[Rows<'_>] = &[
+            ("jid", &[], &[(9, &[t("b@s.whatsapp.net")])]),
+            ("chat", &[], &[(2, &[Int(4)])]),
+        ];
+        let found = all(tables, lost);
+        let keys = |lost| -> Vec<_> {
+            let keys = found.iter();
+            keys.map(|record| {
+                record
+                    .conversation(&record.thread, lost)
+                    .unwrap_or_default()
+            })
+            .collect()
+        };
+        // O nome é da conversa, e não de quem escreveu.
+        let names = (found[2].chat_name.as_deref(), found[2].name.as_deref());
+        assert_eq!(names, (Some("Obra"), None));
+        // Falta à linha a parte que diria o grupo.
+        let columns: Columns = (0..7).map(Some).collect();
+        let cut = [Int(1), Int(0), at, Int(1), Int(0), Int(5)];
+        for (truncated, conversation) in [(true, "?a@s.whatsapp.net"), (false, "=a@s.whatsapp.net")]
+        {
+            let mut values = cut.to_vec();
+            values.push(Value::Absent);
+            let mut facts = Facts::default();
+            let jid: Columns = vec![Some(0)];
+            facts.add(Help::Jids, &jid, Some(1), &[t("a@s.whatsapp.net")], false);
+            let call = read(Format::Calls, &columns, None, &values, truncated, &facts).unwrap();
+            let found = call.conversation(&call.thread, true);
+            assert_eq!(found.as_deref(), Some(conversation));
+        }
+        let person = "=a@s.whatsapp.net";
+        assert_eq!(
+            keys(false),
+            [person, "~chat 2", "~chat 3", person, "~jid 77", ""]
+        );
+        let gone = [
+            person,
+            "=1@g.us",
+            "~chat 3",
+            person,
+            "~jid 77",
+            "=b@s.whatsapp.net",
+        ];
+        assert_eq!(keys(true), gone);
     }
 
     #[test]
