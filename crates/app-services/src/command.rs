@@ -57,6 +57,7 @@ pub enum Command {
     ListArtifacts(ArtifactsInput),
     CompareArtifacts(CompareInput),
     ListConversations(ConversationsInput),
+    SearchArtifacts(SearchInput),
     GetConversation(ConversationInput),
     ListBackupFiles(BackupFilesInput),
     ListImages(ImagesInput),
@@ -439,6 +440,7 @@ impl Command {
             | Self::ListArtifacts(_)
             | Self::CompareArtifacts(_)
             | Self::ListConversations(_)
+            | Self::SearchArtifacts(_)
             | Self::GetConversation(_)
             | Self::ListBackupFiles(_)
             | Self::ListImages(_)
@@ -487,6 +489,7 @@ pub enum Reply {
     JobRows(Vec<RowView>),
     Artifacts(Vec<ArtifactView>),
     Conversations(ConversationsView),
+    Search(SearchView),
     Comparison(ComparisonView),
     BackupFiles(BackupFilesView),
     Images(Vec<ImageView>),
@@ -1248,6 +1251,34 @@ pub struct ArtifactsInput {
     pub skip: u32,
 }
 
+/// O que se procura em todas as análises do caso. O que fica vazio não filtra.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SearchInput {
+    pub case_id: String,
+    /// Palavras, ou partes delas, que têm de aparecer todas.
+    pub text: String,
+    /// Um número, uma parte dele, ou um nome.
+    pub person: String,
+    /// Milissegundos desde 1970, em UTC.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub from_ms: Option<i64>,
+    /// O primeiro instante que já não conta.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub until_ms: Option<i64>,
+    /// `ANDROID`, `IPHONE` ou `WHATSAPP`.
+    pub application: Option<String>,
+    /// Só o que veio nesta importação.
+    pub session_id: Option<String>,
+    /// `null` para as mensagens e as chamadas.
+    pub kind: Option<ArtifactKind>,
+    /// As que não estão vivas na base, em vez das que estão. Nunca vêm juntas.
+    pub lost: bool,
+    /// Quantas já se têm.
+    pub skip: u32,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1684,6 +1715,52 @@ pub struct ArtifactView {
     pub truncated: bool,
     pub version: Option<VersionView>,
     pub still_live: Option<bool>,
+}
+
+/// Até onde vai a data que a base guarda.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum TimePrecision {
+    Second,
+    Millisecond,
+}
+
+/// Um resultado da pesquisa, e de onde veio.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FoundView {
+    /// A base, com o nome que tinha no telefone se se souber.
+    pub path: String,
+    /// Como em `SearchInput`.
+    pub application: Option<String>,
+    /// `null` se não há uma data.
+    pub time_precision: Option<TimePrecision>,
+    pub artifact: ArtifactView,
+}
+
+/// Uma página do que se encontrou, e o que não se pôde ver.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SearchView {
+    /// Quantas estão na base, e quantas não. Os números que se seguem são das duas juntas.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub total: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub lost_total: u64,
+    /// Ficaram de fora porque se pediram datas e estas não têm uma.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub undated: u64,
+    /// Não têm o que se procurou, mas falta-lhes texto, ou não se conseguiu ler.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unread: u64,
+    /// As bases que não se leram todas: pode lá haver mais.
+    pub partial: Vec<String>,
+    /// Análises da mesma base que uma mais recente, que ficaram de fora.
+    pub repeated: u32,
+    pub found: Vec<FoundView>,
 }
 
 /// O que se encontrou ao comparar duas cópias.

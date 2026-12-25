@@ -515,7 +515,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - `EVIDENCE_OBJECT(session_id, acquired_at)`, `EVIDENCE_OBJECT(hash_value)` non-unique, `EVIDENCE_OBJECT(object_group_id)`.
 - `ARTIFACT(job_number, kind, lost, time_ms, id)`; `ARTIFACT(job_number, conversation, lost, time_ms, id, kind, number, number_recovered, chat, chat_name, name, recipients)` without the people of groups.
 - `BACKUP_FILE(job_number, lost, domain, path, id)`, `BACKUP_FILE(object_id)`.
-- FTS5 over artifact content. Allowed because `case.db` is encrypted; index tables stay inside it.
+- No index over artifact content: `search_artifacts` reads it all. Measured with 500 000 messages, it takes 2.5 s on the development machine; an FTS5 index made the analysis write 2 to 4 times slower, and its word form misses parts of words and emoji. FTS5 is still allowed if a basic machine needs it, because `case.db` is encrypted; index tables would stay inside it.
 
 ## Retention and deletion
 

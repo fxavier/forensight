@@ -124,6 +124,7 @@ mod imports;
 mod packages;
 mod recovery;
 mod scan;
+mod search;
 mod verifications;
 
 /// Para que se está a confirmar uma palavra-passe. Decide o que fica na auditoria se falhar.
@@ -399,6 +400,9 @@ impl Core {
                 return Ok(Reply::Comparison(
                     self.compare_artifacts(&mut work, &input)?,
                 ));
+            }
+            Command::SearchArtifacts(input) => {
+                return Ok(Reply::Search(self.search_artifacts(&mut work, &input)?));
             }
             Command::ListBackupFiles(input) => {
                 return Ok(Reply::BackupFiles(self.backup_files(&mut work, &input)?));

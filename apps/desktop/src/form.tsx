@@ -22,6 +22,7 @@ export function TextField(props: {
   hint?: string;
   /** `off` para a de outra coisa, que ninguém deve sugerir nem guardar. */
   password?: "current-password" | "new-password" | "off";
+  type?: "date";
   autoFocus?: boolean;
 }) {
   const id = useId();
@@ -31,7 +32,7 @@ export function TextField(props: {
       <input
         id={id}
         name={props.name}
-        type={props.password ? "password" : "text"}
+        type={props.password ? "password" : (props.type ?? "text")}
         autoComplete={props.password ?? "off"}
         autoCapitalize="none"
         spellCheck={false}
@@ -74,6 +75,8 @@ export function CredentialsForm(props: {
   children: ReactNode;
   /** Devolve o texto do erro, ou `null` se correu bem. */
   onValues: (values: Map<string, string>) => Promise<string | null>;
+  /** Fica como está depois de correr bem, para se mudar só uma parte. */
+  keep?: boolean;
 }) {
   const titleId = useId();
   const [busy, setBusy] = useState(false);
@@ -91,7 +94,7 @@ export function CredentialsForm(props: {
     setBusy(false);
     setError(failure);
     if (failure === null) {
-      form.reset();
+      if (!props.keep) form.reset();
     } else {
       inputs.find((input) => input.type === "password")?.focus();
     }

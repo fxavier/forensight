@@ -30,6 +30,8 @@ import type {
   ImageCountsView,
   ImageView,
   PlaceView,
+  FoundView,
+  TimePrecision,
 } from "./generated";
 
 const retry = (seconds: number | null) => {
@@ -1370,6 +1372,60 @@ export const messages = {
       }
     },
     cut: (size: number) => `… (cortado: tem ${bytes(size)})`,
+    rawTime: (raw: string, precision: TimePrecision | null | undefined) =>
+      `Na base: ${raw} (${precision === "MILLISECOND" ? "mais fina do que o segundo" : "ao segundo"})`,
+    fromBase: (found: FoundView | undefined) => {
+      if (found === undefined) return "";
+      const application = messages.search.applications[found.application ?? ""];
+      return application === undefined ? found.path : `${application}: ${found.path}`;
+    },
+  },
+  search: {
+    heading: "Pesquisa e timeline",
+    title: "Procurar em todo o caso",
+    submit: "Procurar",
+    hint: "Deixe tudo vazio para ver a timeline: as mensagens e chamadas de todas as análises, da mais recente para a mais antiga. Só se procura no que já foi analisado e reconhecido como mensagem, chamada, contacto ou membro de um grupo. O que está só nas outras tabelas, nas imagens ou em ficheiros por analisar não aparece aqui.",
+    text: "Palavras",
+    textHint:
+      "Aparece o que tiver todas, mesmo dentro de outras palavras, com ou sem acentos: no texto, no assunto, nos ficheiros, nos nomes e nos números.",
+    person: "Pessoa",
+    personHint:
+      "Um número, uma parte dele, ou um nome. O nome procura-se nas mensagens, nos grupos e nos contactos já analisados da mesma importação. De uma mensagem enviada para um grupo só se sabe o grupo, e não quem a recebeu.",
+    from: "Desde o dia",
+    to: "Até ao dia",
+    periodHint: "Dias inteiros, no fuso deste computador. O que não tem data fica de fora, e é contado.",
+    badDate: "Uma das datas não existe.",
+    badPeriod: "O primeiro dia é depois do último.",
+    all: "Todas",
+    application: "Aplicação",
+    applicationHint: "A de que é a base, e não a de cada mensagem.",
+    applications: {
+      ANDROID: "Telefone Android",
+      IPHONE: "iPhone",
+      WHATSAPP: "WhatsApp",
+    } as Record<string, string>,
+    kind: "O que procurar",
+    talks: "Mensagens e chamadas",
+    kindHint: "Os contactos e os membros de grupos não têm data, e procuram-se à parte.",
+    import: "Importação",
+    importHint:
+      "Escolha uma para ver só um telefone, se cada um foi importado à parte. Se há duas cópias da mesma base, a mesma mensagem aparece uma vez por cada uma.",
+    results: "Resultados da pesquisa",
+    found: (lost: boolean, count: number) =>
+      `${lost ? "Apagadas ou antigas" : "Na base"}: ${number.format(count)}`,
+    other: (lost: boolean, count: number) =>
+      `Ver ${lost ? "as apagadas ou antigas" : "as que estão na base"} (${number.format(count)})`,
+    partial:
+      "Estas bases não se leram todas, ou têm partes que não se conhecem. Pode haver mais do que o que aqui aparece:",
+    unread: (count: number) =>
+      `${number.format(count)} sem as palavras que procurou, mas com texto que falta ou que não se conseguiu ler. Podem tê-las: procure sem palavras para as ver.`,
+    undated: (count: number) =>
+      `${number.format(count)} sem data ficaram de fora, na base ou apagadas. Procure sem datas para as ver, no fim.`,
+    repeated: (count: number) =>
+      `${number.format(count)} ${count === 1 ? "análise mais antiga ficou" : "análises mais antigas ficaram"} de fora, porque a mesma base foi analisada outra vez.`,
+    changed: "Houve análises ou importações que mudaram entretanto. Procure outra vez.",
+    clock:
+      "A primeira data está no fuso deste computador, e a segunda em UTC. A base guarda-a contada em UTC, sem dizer o fuso em que o telefone estava. O desvio do relógio do telefone é desconhecido: se estava errado, a data também está.",
   },
   users: {
     title: "Utilizadores",

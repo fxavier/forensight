@@ -143,6 +143,8 @@ pub struct NewWarning {
 pub struct AnalysisRecord {
     pub id: String,
     pub object_id: String,
+    /// A importação de onde veio.
+    pub session_id: String,
     pub path: String,
     /// Como em [`AnalysisSource`].
     pub original: Option<String>,
@@ -411,7 +413,8 @@ impl CaseDb {
                     started_by_name, j.started_at,
                     j.finished_at, {ORIGINAL},
                     (SELECT COUNT(*) FROM job_input AS image
-                     WHERE image.job_number = j.number AND image.role = 'IMAGE')
+                     WHERE image.job_number = j.number AND image.role = 'IMAGE'),
+                    e.session_id
              {VISIBLE} WHERE ?1 IS NULL OR j.id = ?1 ORDER BY j.number DESC"
         ))?;
         let found = found.query_map([only], |row| {
@@ -432,8 +435,22 @@ impl CaseDb {
                 finished_at: row.get(13)?,
                 original: row.get(14)?,
                 images: row.get(15)?,
+                session_id: row.get(16)?,
             })
         })?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
+    /// O nome de cada tabela de uma análise, e as colunas dela em JSON se se souberem, sem contar as linhas.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn table_layouts(&self, id: &str) -> Result<Vec<(String, Option<String>)>, StorageError> {
+        let mut found = self.connection.prepare(&format!(
+            "SELECT name, columns_json FROM parsed_table
+             WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) ORDER BY position"
+        ))?;
+        let found = found.query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(found.collect::<Result<_, _>>()?)
     }
 

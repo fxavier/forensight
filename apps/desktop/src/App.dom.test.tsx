@@ -6,6 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type {
   ArtifactView,
+  FoundView,
+  SearchView,
   ComparisonView,
   ConversationView,
   BackupFilesView,
@@ -69,6 +71,16 @@ let backupFiles: BackupFilesView = { total: 0, files: [] };
 let images: ImageView[] = [];
 let rows: RowView[] = [];
 let artifacts: ArtifactView[] = [];
+const nothing: SearchView = {
+  total: 0,
+  lostTotal: 0,
+  undated: 0,
+  unread: 0,
+  partial: [],
+  repeated: 0,
+  found: [],
+};
+let searched = nothing;
 let conversations: ConversationView[] = [];
 let copies: ComparisonView;
 let chosen = true;
@@ -312,6 +324,7 @@ beforeEach(async () => {
       return Promise.resolve({ total: conversations.length + 1, conversations });
     if (command === "get_conversation") return Promise.resolve(artifacts);
     if (command === "compare_artifacts") return Promise.resolve(copies);
+    if (command === "search_artifacts") return Promise.resolve(searched);
     if (command === "list_images") return Promise.resolve(images);
     if (command === "list_backup_files") return Promise.resolve(backupFiles);
     if (command === "select_import_source") {
@@ -2127,6 +2140,81 @@ it("shows a conversation in order, with the deleted ones apart", async () => {
   await press("Ver resultados");
   expect(seen()).toContain("não juntava as mensagens em conversas");
   expect(seen()).not.toContain("Ver as conversas");
+});
+
+it("searches the whole case and says when, from where and what it left out", async () => {
+  jobs = [analysis()];
+  imports = [sealed()];
+  const found = (changes: Partial<ArtifactView>, second = false): FoundView => ({
+    path: "/origem/mmssms.db",
+    application: "ANDROID",
+    timePrecision: second ? "SECOND" : "MILLISECOND",
+    artifact: message(changes),
+  });
+  searched = {
+    total: 3,
+    lostTotal: 1,
+    undated: 2,
+    unread: 4,
+    partial: ["/origem/msgstore.db"],
+    repeated: 1,
+    found: [found({ id: 1 }), found({ id: 2, kind: "CALL", duration: 61, text: null }, true)],
+  };
+  await openCase("REVIEWER");
+  const seen = () => document.body.textContent;
+  fill("Procurar", "from", "2023-11-15");
+  fill("Procurar", "to", "2023-11-14");
+  await press("Procurar");
+  expect(seen()).toContain("O primeiro dia é depois do último");
+  expect(calls("search_artifacts")).toBe(0);
+  fill("Procurar", "to", "2023-11-15");
+  fill("Procurar", "text", "olá");
+  await press("Procurar");
+  const input = {
+    caseId: "c1",
+    text: "olá",
+    person: "",
+    fromMs: new Date(2023, 10, 15).getTime(),
+    untilMs: new Date(2023, 10, 16).getTime(),
+    application: null,
+    sessionId: null,
+    kind: null,
+    lost: false,
+    skip: 0,
+  };
+  expect(invoke).toHaveBeenCalledWith("search_artifacts", { input });
+  expect(document.activeElement?.textContent).toBe("Na base: 3");
+  expect(seen()).toContain("Telefone Android: /origem/mmssms.db");
+  expect(seen()).toContain("Na base: 1700000000000 (mais fina do que o segundo)");
+  expect(seen()).toContain("Na base: 1700000000000 (ao segundo)");
+  expect(seen()).toContain("Chamada: recebida");
+  expect(seen()).toContain("00:01:01");
+  expect(seen()).toContain("O desvio do relógio do telefone é desconhecido");
+  expect(seen()).toContain("/origem/msgstore.db");
+  expect(seen()).toContain("4 sem as palavras que procurou");
+  expect(seen()).toContain("2 sem data ficaram de fora");
+  expect(seen()).toContain("1 análise mais antiga ficou de fora");
+  // O que se escreveu fica, para se mudar só uma parte.
+  expect(formOf("Procurar").querySelector<HTMLInputElement>("[name=text]")?.value).toBe("olá");
+
+  searched = { ...searched, found: [found({ id: 3 })] };
+  await press("Mostrar mais (faltam 1)");
+  expect(invoke).toHaveBeenCalledWith("search_artifacts", { input: { ...input, skip: 2 } });
+  expect(document.querySelectorAll("[aria-label='Resultados da pesquisa'] tbody tr")).toHaveLength(3);
+
+  searched = { ...searched, found: [found({ id: 4, origin: "RECOVERED", stillLive: false })] };
+  await press("Ver as apagadas ou antigas (1)");
+  expect(invoke).toHaveBeenCalledWith("search_artifacts", { input: { ...input, lost: true } });
+  expect(document.activeElement?.textContent).toBe("Apagadas ou antigas: 1");
+  expect(seen()).toContain("Podem ter erros: confirme cada uma");
+  expect(document.querySelectorAll("[aria-label='Resultados da pesquisa'] tbody tr")).toHaveLength(1);
+
+  // Uma página de outros resultados não se junta a estes.
+  searched = { ...searched, total: 60 };
+  await press("Ver as que estão na base (3)");
+  searched = { ...searched, total: 61 };
+  await press("Mostrar mais (faltam 59)");
+  expect(seen()).toContain("Procure outra vez");
 });
 
 it("compares two copies without promising that what is missing was deleted", async () => {

@@ -3,7 +3,7 @@
 use app_services::{
     ArtifactKind, ArtifactView, ArtifactsInput, BesideState, CompareInput, ConversationInput,
     ConversationsInput, ConversationsView, JobInput, JobStatus, JobView, MediaState, ParsedView,
-    RowView, RowsInput, StartProcessingInput,
+    RowView, RowsInput, SearchInput, SearchView, StartProcessingInput, TimePrecision,
 };
 use rusqlite::Connection;
 
@@ -336,6 +336,164 @@ fn contacts_name_the_numbers_of_their_own_import() {
     fs::rename(origin.join("mmssms.db"), origin.join("outro.db")).unwrap();
     lab.import_all();
     assert_eq!(names(&lab.analysed("outro.db").job), []);
+}
+
+/// SEARCH-001 e TL-001: procura-se em todas as análises do caso, e cada resultado diz de onde veio, quando, e com
+/// que precisão. O que não se pôde ver é dito.
+#[test]
+fn a_search_finds_what_is_in_every_analysis_and_says_what_it_left_out() {
+    let lab = Lab::new();
+    let origin = lab.folder.join("origem");
+    let open = |name: &str, sql: &str| {
+        let db = Connection::open(origin.join(name)).unwrap();
+        db.execute_batch(sql).unwrap();
+    };
+    open(
+        "mmssms.db",
+        "PRAGMA secure_delete = off;
+         CREATE TABLE sms (_id INTEGER PRIMARY KEY, thread_id INTEGER, address TEXT,
+           date INTEGER, type INTEGER, body TEXT);
+         INSERT INTO sms VALUES (1, 1, '+258841234567', 1700000000123, 1, 'A POLÍCIA vem às 10 🚓'),
+           (2, 2, '+27841234567', 1700000300000, 2, 'paga amanhã'),
+           (3, 1, '841234567', 0, 1, 'polícia sem data'),
+           (4, 1, '+258841234567', 1700000100000, 1, 'a policia foi avisada');
+         DELETE FROM sms WHERE _id = 4;",
+    );
+    open(
+        "msgstore.db",
+        "CREATE TABLE messages (_id INTEGER PRIMARY KEY, key_remote_jid TEXT, key_from_me INTEGER,
+           timestamp INTEGER, data TEXT, media_wa_type TEXT, remote_resource TEXT, status INTEGER);
+         INSERT INTO messages VALUES (1, '258841234567@s.whatsapp.net', 1, 1700000200000, 'sou eu', '0', NULL, 5);",
+    );
+    open(
+        "wa.db",
+        "CREATE TABLE wa_contacts (_id INTEGER PRIMARY KEY, jid TEXT, number TEXT, display_name TEXT, wa_name TEXT);
+         INSERT INTO wa_contacts VALUES (1, '258841234567@s.whatsapp.net', '841234567', 'Ana Sitoe', NULL);",
+    );
+    lab.import_all();
+    for name in ["mmssms.db", "msgstore.db", "wa.db"] {
+        lab.analysed(name);
+    }
+    let all = || SearchInput {
+        case_id: lab.case_id.clone(),
+        text: String::new(),
+        person: String::new(),
+        from_ms: None,
+        until_ms: None,
+        application: None,
+        session_id: None,
+        kind: None,
+        lost: false,
+        skip: 0,
+    };
+    let search = |input| match lab.app.dispatch(Command::SearchArtifacts(input)) {
+        Ok(Reply::Search(found)) => found,
+        other => panic!("unexpected {other:?}"),
+    };
+    let texts = |view: &SearchView| -> Vec<_> {
+        let found = view.found.iter();
+        found
+            .map(|one| one.artifact.text.clone().unwrap())
+            .collect()
+    };
+
+    // A timeline: tudo, por data, e o que não tem uma vem no fim.
+    let timeline = search(all());
+    let (first, last) = ("A POLÍCIA vem às 10 🚓", "polícia sem data");
+    assert_eq!(texts(&timeline), ["paga amanhã", "sou eu", first, last]);
+    assert_eq!((timeline.total, timeline.lost_total), (4, 1));
+    assert_eq!((timeline.undated, timeline.unread), (0, 0));
+    assert!(timeline.partial.is_empty(), "{:?}", timeline.partial);
+    let one = &timeline.found[2];
+    assert_eq!(one.application.as_deref(), Some("ANDROID"));
+    assert!(one.path.ends_with("mmssms.db"));
+    assert_eq!(one.artifact.origin, "LIVE");
+    assert_eq!(one.artifact.time_raw.as_deref(), Some("1700000000123"));
+    assert_eq!(one.time_precision, Some(TimePrecision::Millisecond));
+    // Sem uma data que se saiba, também não se sabe a precisão.
+    assert_eq!(timeline.found[3].time_precision, None);
+    let after = search(SearchInput { skip: 3, ..all() });
+    assert_eq!((texts(&after), after.total), (vec![last.to_owned()], 4));
+
+    // Sem acentos, e as apagadas à parte.
+    let police = |lost| {
+        search(SearchInput {
+            text: "policia".to_owned(),
+            lost,
+            ..all()
+        })
+    };
+    assert_eq!(texts(&police(false)), [first, last]);
+    let lost = police(true);
+    assert_eq!(
+        (texts(&lost), lost.lost_total),
+        (vec!["a policia foi avisada".to_owned()], 1)
+    );
+    assert_eq!(lost.found[0].artifact.origin, "RECOVERED");
+    let emoji = search(SearchInput {
+        text: "🚓".to_owned(),
+        ..all()
+    });
+    assert_eq!(texts(&emoji), [first]);
+
+    // A pessoa, por número ou pelo nome que lhe dão os contactos, em todas as aplicações.
+    for person in ["84 123 4567", "ana sitoe"] {
+        let found = search(SearchInput {
+            person: person.to_owned(),
+            ..all()
+        });
+        assert_eq!(texts(&found), ["sou eu", first, last], "{person}");
+    }
+    let whatsapp = SearchInput {
+        person: "Ana".to_owned(),
+        application: Some("WHATSAPP".to_owned()),
+        ..all()
+    };
+    assert_eq!(texts(&search(whatsapp)), ["sou eu"]);
+
+    // As datas deixam de fora o que não tem uma, e isso é dito.
+    let day = search(SearchInput {
+        from_ms: Some(1_700_000_000_123),
+        until_ms: Some(1_700_000_200_000),
+        ..all()
+    });
+    assert_eq!((texts(&day), day.undated), (vec![first.to_owned()], 1));
+    let contacts = search(SearchInput {
+        kind: Some(ArtifactKind::Contact),
+        text: "ana".to_owned(),
+        ..all()
+    });
+    assert_eq!(contacts.total, 1);
+
+    // A mesma base analisada outra vez não repete as mensagens.
+    lab.analysed("mmssms.db");
+    let again = search(all());
+    assert_eq!((again.total, again.repeated), (4, 1));
+    let session = lab.evidence()[0].session_id.clone();
+    let only = search(SearchInput {
+        session_id: Some(session),
+        ..all()
+    });
+    assert_eq!(only.total, 4);
+    let none = search(SearchInput {
+        session_id: Some("x".to_owned()),
+        ..all()
+    });
+    assert_eq!((none.total, none.found.len()), (0, 0));
+
+    // Noutro telefone, os contactos deste não dizem quem é.
+    fs::remove_file(origin.join("wa.db")).unwrap();
+    fs::remove_file(origin.join("msgstore.db")).unwrap();
+    fs::rename(origin.join("mmssms.db"), origin.join("outro.db")).unwrap();
+    lab.import_all();
+    lab.analysed("outro.db");
+    let of = |person: &str| {
+        search(SearchInput {
+            person: person.to_owned(),
+            ..all()
+        })
+    };
+    assert_eq!((of("ana").total, of("841234567").total), (3, 5));
 }
 
 /// O Android escreve o nome de uma chamada depois dela. A linha de antes, que fica no `-wal`, não a faz passar por
@@ -1095,6 +1253,29 @@ fn measure_a_large_database() {
     let started = Instant::now();
     let found = lab.conversation(&view.job, all.conversations[0].key.as_deref(), false);
     println!("{} de uma em {:?}", found.len(), started.elapsed());
+    for (text, person) in [("", ""), ("não existe", ""), ("", "841234567"), ("", "ana")] {
+        let input = SearchInput {
+            case_id: lab.case_id.clone(),
+            text: text.to_owned(),
+            person: person.to_owned(),
+            from_ms: None,
+            until_ms: None,
+            application: None,
+            session_id: None,
+            kind: None,
+            lost: false,
+            skip: 0,
+        };
+        let started = Instant::now();
+        let Ok(Reply::Search(found)) = lab.app.dispatch(Command::SearchArtifacts(input)) else {
+            panic!("a pesquisa falhou");
+        };
+        println!(
+            "{} com «{text}{person}» em {:?}",
+            found.total,
+            started.elapsed()
+        );
+    }
 }
 
 fn kill(pid: &str) {

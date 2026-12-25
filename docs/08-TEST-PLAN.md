@@ -91,8 +91,8 @@ Wine results do not count as Windows certification. Windows 10 is not supported 
 - `TXT-001`: the values of a JSON and of an XML file equal to those of an independent reader (`serde_json`, `quick-xml`), and a damaged file says so and keeps what came before. Tested in `crates/parsers/structured-text` and with the real processes in `import/images.rs`.
 - `LIC-001`: after the trial or the licence ends, nothing new is created, and existing cases still open, verify and export.
 - `LIC-002`: an altered, foreign or expired licence is refused, and setting the clock back does not extend it.
-- `SEARCH-001`: search and filters over content return source and origin label.
-- `TL-001`: timeline shows timezone source, precision and offset.
+- `SEARCH-001`: search and filters over content return source and origin label, and say what could not be searched. Tested in `session/search.rs`, with the real processes in `import/analysis.rs`, and in the interface.
+- `TL-001`: timeline shows timezone source, precision and offset. Tested with `SEARCH-001`: the timeline is a search for nothing. The offset is always unknown until a device is connected (ADR-018).
 
 ### Operation
 - `OFFLINE-001`: complete workflow with network disabled; no egress and no listening TCP port. In CI, `scripts/test-installer.ps1` starts the product with the network adapters disabled, and `scripts/test-journey.ps1` runs the complete workflow with the network on while Windows audits connections and listening ports: none may be from the app, the broker or WebView2. On 2026-12-24 the complete workflow also passed on Windows 11 x64 with no network adapter.

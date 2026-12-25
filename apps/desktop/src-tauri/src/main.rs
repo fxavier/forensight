@@ -17,7 +17,7 @@ use app_services::{
     ConversationsInput, CreateCaseInput, CreateUserInput, CustodyInput, Dispatcher,
     ExportPackageInput, ImagesInput, ImportInput, ImportItemsInput, JobInput, LoginInput,
     PrepareImportInput, PreviewExportInput, ReadImagesInput, ReauthenticateInput, RecoverCaseInput,
-    ReopenCaseInput, Reply, RestoreCaseMemberInput, RowsInput, SelectSourceInput,
+    ReopenCaseInput, Reply, RestoreCaseMemberInput, RowsInput, SearchInput, SelectSourceInput,
     SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput, StartProcessingInput,
     TestRecoveryKeyInput, Timeouts, UserInput, VerifyEvidenceInput, VerifyUserKeyInput,
     VoidImportInput,
@@ -298,6 +298,11 @@ fn list_conversations(dispatcher: State<'_, Dispatcher>, input: ConversationsInp
 }
 
 #[tauri::command(async)]
+fn search_artifacts(dispatcher: State<'_, Dispatcher>, input: SearchInput) -> Answer {
+    dispatcher.dispatch(Command::SearchArtifacts(input))
+}
+
+#[tauri::command(async)]
 fn get_conversation(dispatcher: State<'_, Dispatcher>, input: ConversationInput) -> Answer {
     dispatcher.dispatch(Command::GetConversation(input))
 }
@@ -455,6 +460,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             list_artifacts,
             list_conversations,
             get_conversation,
+            search_artifacts,
             compare_artifacts,
             list_images,
             list_backup_files,

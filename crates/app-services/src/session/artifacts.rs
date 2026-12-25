@@ -290,6 +290,27 @@ pub(super) fn was_read(notes: &[ArtifactNote]) -> bool {
     notes.iter().any(|note| note.code == READ)
 }
 
+/// Se uma análise encontrou tudo o que a base tem deste tipo.
+pub(super) fn whole(
+    file: &CaseDb,
+    id: &str,
+    kind: Option<ArtifactKind>,
+) -> Result<bool, CommandError> {
+    let notes = file.artifact_notes(id).map_err(change_error)?;
+    let unknown = [
+        "UNKNOWN_LAYOUT",
+        "NUMBERS_MISSING",
+        "NOT_READ",
+        // As MMS, ou o texto de algumas.
+        "MMS_NOT_SHOWN",
+        "MEDIA_MISSING",
+    ];
+    Ok(analyses::read_all(file, id)?
+        && was_read(&notes)
+        && (kind != Some(ArtifactKind::Contact) || notes.iter().any(|note| note.code == CONTACTS))
+        && !notes.iter().any(|note| unknown.contains(&&*note.code)))
+}
+
 /// Quantas há de cada, e o que ficou por dizer.
 pub(super) fn summary(
     file: &CaseDb,
@@ -420,35 +441,22 @@ impl Core {
         );
         let found = found.map_err(change_error)?;
         let other = &input.other_job_id;
-        let notes = file.artifact_notes(other).map_err(change_error)?;
         let counts = file.artifact_counts(other).map_err(change_error)?;
         let mut same_kind = counts
             .iter()
             .filter(|found| !found.lost && found.kind == kind(input.kind));
-        let unknown = [
-            "UNKNOWN_LAYOUT",
-            "NUMBERS_MISSING",
-            "NOT_READ",
-            // As MMS, ou o texto de algumas.
-            "MMS_NOT_SHOWN",
-            "MEDIA_MISSING",
-        ];
         Ok(ComparisonView {
             total: found.total,
             readdressed_total: found.readdressed_total,
             readdressed: found.readdressed,
             other_total: same_kind.next().map_or(0, |found| found.count),
-            other_read: analyses::read_all(file, other)?
-                && was_read(&notes)
-                && (input.kind != ArtifactKind::Contact
-                    || notes.iter().any(|note| note.code == CONTACTS))
-                && !notes.iter().any(|note| unknown.contains(&&*note.code)),
+            other_read: whole(file, other, Some(input.kind))?,
             artifacts: views(file, &input.job_id, found.page)?,
         })
     }
 }
 
-const fn kind(kind: ArtifactKind) -> &'static str {
+pub(super) const fn kind(kind: ArtifactKind) -> &'static str {
     match kind {
         ArtifactKind::Message => Kind::Message,
         ArtifactKind::Call => Kind::Call,
@@ -541,7 +549,7 @@ fn conversation_view(found: ConversationRecord) -> ConversationView {
 }
 
 /// O que se mostra destes registos da análise `job_id`, com o ficheiro de cada mensagem se está no caso.
-fn views(
+pub(super) fn views(
     file: &CaseDb,
     job_id: &str,
     found: Vec<ArtifactRecord>,
