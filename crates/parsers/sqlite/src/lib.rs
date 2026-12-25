@@ -118,6 +118,66 @@ pub enum Warn {
     ExtraValues,
 }
 
+/// Os números de [`Warn`], por ordem, e o nome de cada um para quem os guarda.
+const WARNINGS: &[(Warn, &str)] = &[
+    (Warn::BadHeader, "BAD_HEADER"),
+    (Warn::PageUnreadable, "PAGE_UNREADABLE"),
+    (Warn::PageRevisited, "PAGE_REVISITED"),
+    (Warn::BadPageType, "BAD_PAGE_TYPE"),
+    (Warn::BadCell, "BAD_CELL"),
+    (Warn::CellsOverlap, "CELLS_OVERLAP"),
+    (Warn::OverflowBroken, "OVERFLOW_BROKEN"),
+    (Warn::RecordTooLarge, "RECORD_TOO_LARGE"),
+    (Warn::BadRecord, "BAD_RECORD"),
+    (Warn::TooDeep, "TOO_DEEP"),
+    (Warn::SchemaNotInterpreted, "SCHEMA_NOT_INTERPRETED"),
+    (Warn::VirtualTableSkipped, "VIRTUAL_TABLE_SKIPPED"),
+    (Warn::WalHeaderInvalid, "WAL_HEADER_INVALID"),
+    (Warn::WalUncommittedFrames, "WAL_UNCOMMITTED_FRAMES"),
+    (Warn::WalInvalidTail, "WAL_INVALID_TAIL"),
+    (Warn::WalTooManyFrames, "WAL_TOO_MANY_FRAMES"),
+    (Warn::FreelistBroken, "FREELIST_BROKEN"),
+    (Warn::PagesUnaccounted, "PAGES_UNACCOUNTED"),
+    (Warn::BudgetExhausted, "BUDGET_EXHAUSTED"),
+    (Warn::BaseViewUnreadable, "BASE_VIEW_UNREADABLE"),
+    (Warn::RowidDisorder, "ROWID_DISORDER"),
+    (Warn::WalLabelLimit, "WAL_LABEL_LIMIT"),
+    (Warn::RecoveryBudgetExhausted, "RECOVERY_BUDGET_EXHAUSTED"),
+    (Warn::SchemaTooLarge, "SCHEMA_TOO_LARGE"),
+    (Warn::WarningsSuppressed, "WARNINGS_SUPPRESSED"),
+    (Warn::WalOldFrames, "WAL_OLD_FRAMES"),
+    (Warn::BasePagesReplaced, "BASE_PAGES_REPLACED"),
+    (Warn::BytesAfterEnd, "BYTES_AFTER_END"),
+    (Warn::ExtraValues, "EXTRA_VALUES"),
+];
+
+impl Warn {
+    /// `None` se o número não for de nenhum aviso.
+    pub fn from_number(number: u8) -> Option<Self> {
+        let index = usize::from(number).checked_sub(1)?;
+        WARNINGS.get(index).map(|(warning, _)| *warning)
+    }
+
+    /// O nome fica guardado com os resultados: não muda.
+    pub fn code(self) -> &'static str {
+        let index = (self as usize).wrapping_sub(1);
+        WARNINGS.get(index).map_or("", |(_, code)| code)
+    }
+}
+
+impl Origin {
+    /// O nome fica guardado com os resultados: não muda.
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Live => "LIVE",
+            Self::WalOnly => "WAL_ONLY",
+            Self::WalModified => "WAL_MODIFIED",
+            Self::Superseded => "SUPERSEDED",
+            Self::Recovered => "RECOVERED",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Meta {
     pub origin: Origin,
@@ -246,5 +306,23 @@ impl<'s, S: Sink> Ctx<'s, S> {
             self.hidden += 1;
             self.sum.suppressed += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_warning_has_its_number_and_a_name_of_its_own() {
+        let mut codes = std::collections::BTreeSet::new();
+        for (index, (warning, code)) in WARNINGS.iter().enumerate() {
+            assert_eq!(*warning as usize, index + 1);
+            assert_eq!(Warn::from_number(*warning as u8), Some(*warning));
+            assert!(warning.code() == *code && codes.insert(code));
+        }
+        assert_eq!(Warn::from_number(0), None);
+        assert_eq!(Warn::from_number(WARNINGS.len() as u8 + 1), None);
+        assert_eq!(WARNINGS.last().map(|last| last.0), Some(Warn::ExtraValues));
     }
 }

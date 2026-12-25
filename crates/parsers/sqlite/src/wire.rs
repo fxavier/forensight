@@ -130,7 +130,7 @@ pub struct Layout {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum Event {
+pub enum Event<'a> {
     /// A tabela é a última de `Decoder::tables`.
     Table,
     Row {
@@ -142,9 +142,11 @@ pub enum Event {
         offset: u16,
         truncated: bool,
         values: Vec<Owned>,
+        /// Os mesmos valores, como vieram: guardam-se assim e leem-se com [`values`].
+        content: &'a [u8],
     },
     Warn {
-        kind: u8,
+        kind: Warn,
         table: Option<usize>,
         page: u32,
         detail: u64,
@@ -187,6 +189,38 @@ impl<'a> R<'a> {
         let n = self.u32()?;
         self.take(n as usize)
     }
+    /// Os valores de uma linha, até ao ponto que os acaba.
+    fn values(&mut self) -> Option<Vec<Owned>> {
+        let mut values = Vec::new();
+        loop {
+            if values.len() > MAX_COLUMNS {
+                return None;
+            }
+            values.push(match self.u8()? {
+                b'.' => return Some(values),
+                b'n' => Owned::Null,
+                b'a' => {
+                    let n = usize::from(u16::from_le_bytes(self.arr()?));
+                    if values.len() + n > MAX_COLUMNS {
+                        return None;
+                    }
+                    values.extend(std::iter::repeat_n(Owned::Absent, n));
+                    continue;
+                }
+                b'i' => Owned::Int(i64::from_le_bytes(self.arr()?)),
+                b'f' => Owned::Real(self.u64()?),
+                b't' => Owned::Text(self.bytes()?.to_vec()),
+                b'b' => Owned::Blob(self.bytes()?.to_vec()),
+                _ => return None,
+            });
+        }
+    }
+}
+
+/// Os valores de uma linha guardada. `None` se não for o `content` de um [`Event::Row`].
+pub fn values(content: &[u8]) -> Option<Vec<Owned>> {
+    let mut r = R(content);
+    r.values().filter(|_| r.0.is_empty())
 }
 
 /// Lê a saída do parser, bloco a bloco e pela ordem. Não confia nela.
@@ -221,7 +255,7 @@ impl Decoder {
     pub fn decode(
         &mut self,
         block: &[u8],
-        mut f: impl FnMut(&[Layout], Event),
+        mut f: impl FnMut(&[Layout], Event<'_>),
     ) -> Result<(), &'static str> {
         let mut r = R(block);
         while !r.0.is_empty() {
@@ -252,7 +286,7 @@ impl Decoder {
         }
     }
 
-    fn event(&mut self, r: &mut R<'_>) -> Option<Event> {
+    fn event<'a>(&mut self, r: &mut R<'a>) -> Option<Event<'a>> {
         if self.state != State::Reading {
             return None;
         }
@@ -287,7 +321,7 @@ impl Decoder {
                 Some(Event::Table)
             }
             b'w' => Some(Event::Warn {
-                kind: r.u8()?,
+                kind: Warn::from_number(r.u8()?)?,
                 table: self.known(r.u32()?)?,
                 page: r.u32()?,
                 detail: r.u64()?,
@@ -330,30 +364,10 @@ impl Decoder {
                     return None;
                 }
                 let columns = layout.and_then(|t| t.columns.as_ref()).map(Vec::len);
-                let mut values = Vec::new();
-                loop {
-                    if values.len() > MAX_COLUMNS {
-                        return None;
-                    }
-                    values.push(match r.u8()? {
-                        b'.' => break,
-                        b'n' => Owned::Null,
-                        b'a' => {
-                            let n = usize::from(u16::from_le_bytes(r.arr()?));
-                            if values.len() + n > MAX_COLUMNS {
-                                return None;
-                            }
-                            values.extend(std::iter::repeat_n(Owned::Absent, n));
-                            continue;
-                        }
-                        b'i' => Owned::Int(i64::from_le_bytes(r.arr()?)),
-                        b'f' => Owned::Real(r.u64()?),
-                        b't' => Owned::Text(r.bytes()?.to_vec()),
-                        b'b' => Owned::Blob(r.bytes()?.to_vec()),
-                        _ => return None,
-                    });
-                }
-                if values.len() > MAX_COLUMNS || columns.is_some_and(|n| n != values.len()) {
+                let before = r.0;
+                let values = r.values()?;
+                let content = before.get(..before.len() - r.0.len())?;
+                if columns.is_some_and(|n| n != values.len()) {
                     return None;
                 }
                 self.rows += 1;
@@ -365,6 +379,7 @@ impl Decoder {
                     offset,
                     truncated: flags & 1 != 0,
                     values,
+                    content,
                 })
             }
             _ => None,

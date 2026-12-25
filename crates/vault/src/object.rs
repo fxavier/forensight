@@ -4,7 +4,7 @@
 //! por isso trocar, repetir, retirar ou cortar segmentos falha a autenticação. O cabeçalho e o
 //! identificador do objeto entram na derivação da chave: alterá-los dá outra chave.
 
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 
 use aead_stream::{NewStream, Nonce, StreamBE32, StreamPrimitive};
 use aes_gcm::{Aes256Gcm, KeyInit};
@@ -16,7 +16,7 @@ use zeroize::{Zeroize, Zeroizing};
 use crate::VaultError;
 
 /// Conteúdo em claro de cada segmento, exceto o último, que pode ter menos.
-pub(crate) const SEGMENT: usize = 1024 * 1024;
+pub(crate) const SEGMENT: usize = protocol::SEGMENT as usize;
 pub(crate) const TAG: usize = 16;
 const MAGIC: &[u8; 8] = b"FSVOBJ\x00\x01";
 const SALT: usize = 32;
@@ -186,6 +186,79 @@ pub fn read_object(
     }
 }
 
+/// Lê segmentos de um objeto por qualquer ordem. Cada um é autenticado antes de se entregar.
+pub struct ObjectReader<R> {
+    input: R,
+    stream: Stream,
+    last: u32,
+    size: u64,
+}
+
+/// O que um segmento ocupa em disco.
+const STORED: u64 = (SEGMENT + TAG) as u64;
+
+impl<R: Read + Seek> ObjectReader<R> {
+    /// Confirma o último segmento, que é o que diz onde o objeto acaba.
+    ///
+    /// # Errors
+    /// [`VaultError::Integrity`] se o objeto estiver cortado, ou não for deste identificador e
+    /// desta chave; e os de leitura.
+    pub fn new(mut input: R, vault_key: &[u8; 32], object: Id) -> Result<Self, VaultError> {
+        let mut header = [0; HEADER];
+        if read_full(&mut input, &mut header)? != HEADER || !header.starts_with(MAGIC) {
+            return Err(VaultError::Integrity);
+        }
+        let stored = input.seek(SeekFrom::End(0))?;
+        let body = stored
+            .checked_sub(HEADER as u64)
+            .filter(|body| *body > 0)
+            .ok_or(VaultError::Integrity)?;
+        let count = body.div_ceil(STORED);
+        let size = count
+            .checked_mul(TAG as u64)
+            .and_then(|tags| body.checked_sub(tags))
+            .ok_or(VaultError::Integrity)?;
+        let last = u32::try_from(count.saturating_sub(1)).map_err(|_| VaultError::Integrity)?;
+        let mut reader = Self {
+            input,
+            stream: stream(vault_key, object, &header)?,
+            last,
+            size,
+        };
+        reader.segment(last)?;
+        Ok(reader)
+    }
+
+    /// Bytes do conteúdo em claro.
+    #[must_use]
+    pub const fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// O conteúdo do segmento `index`: 1 MiB, ou o que sobrar no último.
+    ///
+    /// # Errors
+    /// [`VaultError::Integrity`] se o segmento não existir ou se não for o que foi escrito; e os de
+    /// leitura.
+    pub fn segment(&mut self, index: u32) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        if index > self.last {
+            return Err(VaultError::Integrity);
+        }
+        let position = u64::from(index)
+            .checked_mul(STORED)
+            .and_then(|position| position.checked_add(HEADER as u64))
+            .ok_or(VaultError::Integrity)?;
+        self.input.seek(SeekFrom::Start(position))?;
+        let mut segment = Zeroizing::new(vec![0; SEGMENT + TAG]);
+        let read = read_full(&mut self.input, &mut segment)?;
+        segment.truncate(read);
+        self.stream
+            .decrypt_in_place(index, index == self.last, &[], &mut *segment)
+            .map_err(|_| VaultError::Integrity)?;
+        Ok(segment)
+    }
+}
+
 /// Enche `buffer` até onde houver conteúdo e diz quanto leu.
 fn read_full(input: &mut impl Read, buffer: &mut [u8]) -> Result<usize, VaultError> {
     let mut filled = 0;
@@ -322,6 +395,63 @@ mod tests {
         altered[HEADER..HEADER + SEGMENT + TAG]
             .copy_from_slice(&other[HEADER..HEADER + SEGMENT + TAG]);
         assert!(is_refused(&altered));
+    }
+
+    /// O mesmo que a leitura seguida, por qualquer ordem, e com as mesmas recusas.
+    #[test]
+    fn segments_are_read_in_any_order_and_each_is_verified() {
+        type Reader<'a> = ObjectReader<std::io::Cursor<&'a [u8]>>;
+        fn reader(object: &[u8]) -> Result<Reader<'_>, VaultError> {
+            Reader::new(std::io::Cursor::new(object), &KEY, id(1))
+        }
+        for size in [0, 1, SEGMENT, SEGMENT + 1, 3 * SEGMENT, 3 * SEGMENT + 5] {
+            let content = content(size);
+            let (_, object) = seal(&content, SEGMENT);
+            let mut reader = reader(&object).unwrap();
+            assert_eq!(reader.size(), size as u64);
+            let parts: Vec<&[u8]> = if size == 0 {
+                vec![&[]]
+            } else {
+                content.chunks(SEGMENT).collect()
+            };
+            for (index, part) in parts.iter().enumerate().rev() {
+                assert!(
+                    *reader.segment(index as u32).unwrap() == *part,
+                    "{size}/{index}"
+                );
+            }
+            let beyond = reader.segment(parts.len() as u32);
+            assert!(matches!(beyond, Err(VaultError::Integrity)));
+        }
+        let (_, object) = seal(&content(2 * SEGMENT + 9), SEGMENT);
+        // Cortado, mesmo entre segmentos, ou aumentado: vê-se logo ao abrir.
+        for length in [
+            0,
+            7,
+            HEADER,
+            HEADER + 3,
+            HEADER + SEGMENT + TAG,
+            object.len() - 1,
+        ] {
+            let cut = reader(&object[..length]);
+            assert!(matches!(cut, Err(VaultError::Integrity)), "{length}");
+        }
+        assert!(reader(&[&object[..], &[0]].concat()).is_err());
+        // Alterado a meio: só falha esse segmento.
+        let mut altered = object.clone();
+        altered[HEADER + SEGMENT + TAG + 5] ^= 1;
+        let mut damaged = reader(&altered).unwrap();
+        assert!(damaged.segment(0).is_ok());
+        assert!(matches!(damaged.segment(1), Err(VaultError::Integrity)));
+        // Trocado de lugar.
+        let mut swapped = object.clone();
+        swapped.copy_within(HEADER..HEADER + SEGMENT + TAG, HEADER + SEGMENT + TAG);
+        let mut reader = reader(&swapped).unwrap();
+        assert!(matches!(reader.segment(1), Err(VaultError::Integrity)));
+        for (key, object_id) in [(KEY, id(2)), ([8; 32], id(1))] {
+            let wrong = Reader::new(std::io::Cursor::new(&object[..]), &key, object_id);
+            assert!(matches!(wrong, Err(VaultError::Integrity)));
+        }
     }
 
     #[test]

@@ -22,10 +22,10 @@ use protocol::{
     HELLO, HelloRequest, HelloResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START, Id,
     JOURNAL_PENDING, JOURNAL_RESUME, LastCheckpointRequest, LastCheckpointResponse, Lookup,
     Message, MessageType, OBJECT_COMMIT, OBJECT_VERIFY, Outcome, PACKAGE_BEGIN, PACKAGE_PART,
-    PACKAGE_WRITE, Payload, PendingRequest, ProtocolVersion, Request, Response, ResponseCache,
-    ResumeRequest, SignCheckpointResponse, SignedPosition, StartIngestRequest, Timestamp,
-    VerifyRequest, WritePackageRequest, carries_secrets, from_payload, read_line, to_payload,
-    write_message,
+    PACKAGE_WRITE, PARSE_START, Payload, PendingRequest, ProtocolVersion, Request, Response,
+    ResponseCache, ResumeRequest, SignCheckpointResponse, SignedPosition, StartIngestRequest,
+    StartParseRequest, Timestamp, VerifyRequest, WritePackageRequest, carries_secrets,
+    from_payload, read_line, to_payload, write_message,
 };
 use vault::Vault;
 
@@ -168,6 +168,13 @@ fn answer(
                 ingests.verify(request.correlation_id, &verify, expected, key)
             })
             .map(|()| Payload::new()),
+        PARSE_START => parse(payload)
+            .and_then(|start: StartParseRequest| {
+                let version = start.case_key_version;
+                let key = identities.vault_key(start.case_id, version, &start.wrapped_key)?;
+                ingests.parse(request.correlation_id, start, key)
+            })
+            .and_then(|started| reply(&started)),
         // Sem sessão: também se assina o fim de uma importação que acabou com ela bloqueada.
         CHECKPOINT_SIGN => parse(payload)
             .and_then(|position| {

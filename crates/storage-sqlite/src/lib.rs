@@ -13,10 +13,12 @@ pub use app_db::{
     UserRecord,
 };
 pub use case_db::{
-    AnchorRecord, CaseDb, CaseFileChange, CaseInfo, CheckpointRecord, CustodyEvent, EvidenceRecord,
-    FullItemRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord, IncidentRecord,
-    NewCaseFile, NewCheckpoint, NewEvidence, NewImport, NewVerification, ObjectDetails,
-    ObjectRecord, SealedRecord, UnsettledImport, VerificationChange, VerificationRecord,
+    AnalysisChange, AnalysisEnd, AnalysisRecord, AnalysisSource, AnchorRecord, Batch, CaseDb,
+    CaseFileChange, CaseInfo, CheckpointRecord, CustodyEvent, EvidenceRecord, FullItemRecord,
+    ImportChange, ImportCounts, ImportItemRecord, ImportRecord, IncidentRecord, NewAnalysis,
+    NewCaseFile, NewCheckpoint, NewEvidence, NewImport, NewRow, NewTable, NewVerification,
+    NewWarning, ObjectDetails, ObjectRecord, RowRecord, SealedRecord, SourceObject, TableRecord,
+    UnsettledImport, VerificationChange, VerificationRecord, WalRecord, WarningRecord,
     recovery_files,
 };
 pub use connection::StorageError;

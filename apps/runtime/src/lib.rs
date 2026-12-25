@@ -8,7 +8,9 @@ mod checkpoint;
 mod identity;
 mod ingest;
 mod package;
+mod parse;
 
 pub use acquire::acquire;
 pub use broker::run;
+pub use parse::parse;
 pub use vault::Vault;

@@ -1,0 +1,202 @@
+//! Análise: o pedido da aplicação, a saída do parser e o que o broker diz ao worker
+//! (`docs/06-INTEGRATION-CONTRACTS.md`, secções 3 e 6).
+
+use serde::{Deserialize, Serialize};
+
+use crate::values::{Id, Sha256Hex};
+
+/// Analisa um objeto selado. Responde logo, com a identidade do módulo; a saída chega em eventos
+/// com a mesma correlação. Pára-se com `ingest.cancel`, e `ingest.finished` leva o `jobId`.
+pub const PARSE_START: &str = "parse.start";
+/// Evento: um pedaço da saída do parser, por ordem.
+pub const PARSE_OUTPUT: &str = "parse.output";
+/// Evento: o parser acabou, e como. Depois só vem `ingest.finished`.
+pub const PARSE_FINISHED: &str = "parse.finished";
+
+/// Pedido do broker ao worker. A resposta vem depois da saída.
+pub const PARSE_RUN: &str = "parse.run";
+/// Pedido do worker ao broker, enquanto analisa. A resposta é um frame de dados.
+pub const SEGMENT_READ: &str = "segment.read";
+
+/// Conteúdo de cada segmento de um objeto, exceto o último, que pode ter menos.
+pub const SEGMENT: u64 = 1024 * 1024;
+/// Bytes de saída em cada mensagem. Em base64, cabem numa linha.
+pub const OUTPUT_PART: usize = 512 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Parser {
+    Sqlite,
+}
+
+impl Parser {
+    /// O texto do contrato, o mesmo do JSON.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Sqlite => "sqlite",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct StartParseRequest {
+    pub job_id: Id,
+    pub case_id: Id,
+    pub case_key_version: u32,
+    /// Cópia do utilizador da sessão.
+    pub wrapped_key: String,
+    pub parser: Parser,
+    /// Pela ordem que o parser espera: para `sqlite`, a base e depois o WAL, ou `null`.
+    pub sources: Vec<Option<ParseSource>>,
+}
+
+/// Um objeto selado, como o caso o registou.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ParseSource {
+    pub object_id: Id,
+    pub size_bytes: u64,
+}
+
+/// O que vai analisar. Fica com cada resultado (`PROC-001`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartParseResponse {
+    pub parser_version: String,
+    pub module_sha256: Sha256Hex,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParseOutput {
+    pub job_id: Id,
+    /// O bloco continua no evento seguinte: só se descodifica inteiro.
+    pub more: bool,
+    #[serde(with = "base64_text")]
+    pub data: Vec<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParseFinished {
+    pub job_id: Id,
+    /// `null` se o módulo chegou ao fim. Se a saída está completa, só ela o diz.
+    pub stop: Option<ParseStop>,
+}
+
+/// Porque uma análise parou antes do fim. O que já tinha saído continua a servir.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ParseStop {
+    /// O parser falhou.
+    Crashed,
+    Memory,
+    Instructions,
+    Time,
+    Output,
+    /// O processo que o corre acabou, ou não cumpriu o contrato.
+    WorkerFailed,
+    Cancelled,
+    /// O objeto já não é o que foi selado.
+    Altered,
+    /// O objeto não está no cofre.
+    Missing,
+    /// O disco não o deixou ler.
+    Unreadable,
+}
+
+impl ParseStop {
+    /// O texto do contrato, o mesmo do JSON.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Crashed => "CRASHED",
+            Self::Memory => "MEMORY",
+            Self::Instructions => "INSTRUCTIONS",
+            Self::Time => "TIME",
+            Self::Output => "OUTPUT",
+            Self::WorkerFailed => "WORKER_FAILED",
+            Self::Cancelled => "CANCELLED",
+            Self::Altered => "ALTERED",
+            Self::Missing => "MISSING",
+            Self::Unreadable => "UNREADABLE",
+        }
+    }
+}
+
+/// O worker nunca sabe que objetos são: só o tamanho de cada um.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RunParseRequest {
+    pub parser: Parser,
+    pub sizes: Vec<Option<u64>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadSegmentRequest {
+    /// Posição em `sizes`.
+    pub source: usize,
+    pub index: u32,
+}
+
+/// Resposta do worker a [`PARSE_RUN`], depois da saída.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ParseRan {
+    pub stop: Option<ParseStop>,
+}
+
+mod base64_text {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use serde::{Deserialize as _, Deserializer, Serializer, de::Error as _};
+
+    pub fn serialize<S: Serializer>(data: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&STANDARD.encode(data))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        STANDARD
+            .decode(text)
+            .map_err(|_| D::Error::custom("invalid base64"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{MAX_MESSAGE, from_payload, to_payload};
+
+    #[test]
+    fn a_full_part_of_the_output_fits_in_a_message() {
+        let output = ParseOutput {
+            job_id: Id::random(),
+            more: true,
+            data: (0..OUTPUT_PART).map(|i| (i % 256) as u8).collect(),
+        };
+        let payload = to_payload(&output).unwrap();
+        assert!(serde_json::to_vec(&payload).unwrap().len() < MAX_MESSAGE * 3 / 4);
+        assert_eq!(from_payload::<ParseOutput>(payload).unwrap(), output);
+    }
+
+    #[test]
+    fn the_text_of_a_stop_is_the_one_in_the_contract() {
+        for stop in [
+            ParseStop::Crashed,
+            ParseStop::Memory,
+            ParseStop::Instructions,
+            ParseStop::Time,
+            ParseStop::Output,
+            ParseStop::WorkerFailed,
+            ParseStop::Cancelled,
+            ParseStop::Altered,
+            ParseStop::Missing,
+            ParseStop::Unreadable,
+        ] {
+            assert_eq!(serde_json::to_value(stop).unwrap(), stop.as_str());
+        }
+    }
+}

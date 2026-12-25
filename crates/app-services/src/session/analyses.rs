@@ -1,0 +1,570 @@
+//! Analisar a evidência: o parser corre num processo isolado, e aqui guarda-se o que ele leu.
+//!
+//! Corre como uma verificação: uma coisa de cada vez, sem esperar pelo fim. O que o parser entrega
+//! não é de confiança. Só o princípio e o fim ficam na custódia; uma análise que não chegou ao fim é
+//! sempre dita incompleta, e o que ela já tinha lido continua a ver-se.
+
+use parser_sqlite::{
+    Summary,
+    wire::{self, Decoder, Event as Parsed, Layout, Owned},
+};
+use protocol::{
+    CancelIngestRequest, INGEST_CANCEL, Id, PARSE_START, ParseFinished, ParseOutput, ParseSource,
+    ParseStop, Parser, Payload, Sha256Hex, StartParseRequest, StartParseResponse,
+};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use storage_sqlite::{
+    AnalysisChange, AnalysisEnd, AnalysisRecord, Batch, NewAnalysis, NewRow, NewTable, NewWarning,
+    RowRecord, SourceObject, TableRecord, WalRecord,
+};
+
+use super::{
+    Core, Work, action,
+    cases::{change_error, person},
+    imports::{Job, Running, new_id, parse_id},
+    report,
+};
+use crate::{
+    broker::RequestError,
+    command::{
+        CellKind, CellView, CommandError, CommandErrorCode, JobInput, JobStatus, JobView,
+        ParsedView, RowView, RowsInput, StartProcessingInput, TableView, WalState, WarningView,
+    },
+    keys::ask,
+};
+
+/// Linhas de cada vez no ecrã.
+const ROWS_PAGE: u32 = 50;
+/// Colunas e caracteres de cada linha no ecrã. O que não cabe é dito.
+const COLUMNS_SHOWN: usize = 200;
+const TEXT_SHOWN: usize = 500;
+/// Bytes do princípio de um valor binário.
+const BLOB_SHOWN: usize = 16;
+/// O que se junta antes de escrever: cada escrita espera pelo disco.
+const FLUSH: usize = 4 << 20;
+/// Mais do que um parser consegue ter na memória.
+const MAX_BLOCK: usize = 64 << 20;
+
+/// O que uma análise em curso já leu.
+pub(super) struct Analysis {
+    /// O bloco que ainda não chegou todo.
+    block: Vec<u8>,
+    decoder: Decoder,
+    hash: Sha256,
+    summary: Option<Summary>,
+    batch: Batch,
+    /// Bytes em `batch`.
+    waiting: usize,
+    /// Porque vai ficar incompleta.
+    stop: Option<&'static str>,
+    /// O broker já disse como acabou.
+    finished: bool,
+    pub(super) cancelled_by: Option<String>,
+}
+
+impl Analysis {
+    fn new() -> Self {
+        Self {
+            block: Vec::new(),
+            decoder: Decoder::default(),
+            hash: Sha256::new(),
+            summary: None,
+            batch: Batch::default(),
+            waiting: 0,
+            stop: None,
+            finished: false,
+            cancelled_by: None,
+        }
+    }
+
+    /// Junta um pedaço da saída. `Err` se não for o que um parser pode dizer.
+    fn receive(&mut self, output: &ParseOutput) -> Result<(), ()> {
+        if self.block.len().saturating_add(output.data.len()) > MAX_BLOCK {
+            return Err(());
+        }
+        self.block.extend_from_slice(&output.data);
+        if output.more {
+            return Ok(());
+        }
+        let block = std::mem::take(&mut self.block);
+        self.hash.update(&block);
+        self.waiting = self.waiting.saturating_add(block.len());
+        let Self {
+            decoder,
+            batch,
+            summary,
+            ..
+        } = self;
+        let decoded = decoder.decode(&block, |tables, event| match event {
+            Parsed::Table => batch.tables.extend(table(tables)),
+            Parsed::Row {
+                origin,
+                table,
+                rowid,
+                page,
+                offset,
+                truncated,
+                values: _,
+                content,
+            } => batch.rows.push(NewRow {
+                table,
+                origin: origin.code(),
+                row_number: rowid,
+                page,
+                offset,
+                truncated,
+                content: content.to_vec(),
+            }),
+            Parsed::Warn {
+                kind,
+                table,
+                page,
+                detail,
+            } => batch.warnings.push(NewWarning {
+                code: kind.code(),
+                table,
+                page,
+                detail,
+            }),
+            Parsed::End(end) => *summary = Some(end),
+        });
+        decoded.map_err(|_| ())
+    }
+}
+
+fn table(tables: &[Layout]) -> Option<NewTable> {
+    let last = tables.last()?;
+    Some(NewTable {
+        position: tables.len().saturating_sub(1),
+        name: last.name.clone(),
+        previous: last.previous,
+        columns: last.columns.as_ref().map(|names| json!(names).to_string()),
+    })
+}
+
+impl Core {
+    /// Começa a analisar um objeto selado, com o seu WAL se o houver. Não espera pelo fim.
+    pub(super) fn start_processing(
+        &self,
+        work: &mut Work,
+        input: &StartProcessingInput,
+    ) -> Result<(), CommandError> {
+        if work.running.is_some() {
+            return Err(CommandErrorCode::ImportRunning.into());
+        }
+        let user_id = self.session()?.user_id;
+        let db = self.db(&mut work.db)?;
+        let case = self.open_case(db, &input.case_id)?;
+        if case.info.status != "OPEN" {
+            return Err(CommandErrorCode::CaseChanged.into());
+        }
+        let users = db.users()?;
+        let operator = users.iter().find(|user| user.id == user_id);
+        let operator = operator.ok_or(CommandErrorCode::AccountChanged)?;
+        let source = case.file.analysis_source(&input.object_id);
+        let source = source.map_err(change_error)?;
+        let source = source.ok_or(CommandErrorCode::NothingToAnalyse)?;
+        let wal = match &source.wal {
+            WalRecord::Sealed(wal) => Some(wal),
+            WalRecord::None | WalRecord::Unavailable => None,
+        };
+        let mut running = Running {
+            session_id: new_id()?,
+            case_id: parse_id(&input.case_id)?,
+            key_version: case.copy.key_version,
+            operator_id: user_id,
+            operator_name: person(operator),
+            job: Job::Analysis(Box::new(Analysis::new())),
+            file: case.file,
+        };
+        let parser = Parser::Sqlite;
+        let request = StartParseRequest {
+            job_id: running.session_id,
+            case_id: running.case_id,
+            case_key_version: case.copy.key_version,
+            wrapped_key: case.copy.wrapped_key,
+            parser,
+            sources: vec![
+                Some(parse_source(&source.object)?),
+                wal.map(parse_source).transpose()?,
+            ],
+        };
+        let started: Result<StartParseResponse, _> = ask(&*self.broker, PARSE_START, &request);
+        if matches!(started, Err(RequestError::TimedOut)) {
+            // Pode ter começado: só um processo novo garante que não continua às escondidas.
+            self.broker.replace();
+        }
+        let StartParseResponse {
+            parser_version,
+            module_sha256,
+        } = started?;
+        // Os eventos do broker esperam por `work`, que está ocupado.
+        let id = String::from(running.session_id);
+        let object =
+            |object: &SourceObject| json!({"objectId": object.object_id, "sha256": object.sha256});
+        let detail = json!({
+            "jobId": id,
+            "object": object(&source.object),
+            "wal": wal.map(object),
+            "walState": source.wal.as_str(),
+            "parser": parser.as_str(),
+            "parserVersion": parser_version,
+            "moduleSha256": module_sha256,
+        });
+        let change = AnalysisChange::Started(NewAnalysis {
+            id: &id,
+            parser_name: parser.as_str(),
+            parser_version: &parser_version,
+            module_hash: module_sha256.as_str(),
+            source: &source,
+        });
+        let recorded = self
+            .custody_event(&running, None, action::ANALYSIS_STARTED, detail)
+            .and_then(|event| {
+                let changed = running.file.change_analysis(&change, &event);
+                changed.map_err(change_error)
+            });
+        if let Err(error) = recorded {
+            self.cancel_job_in_broker(running.session_id);
+            return Err(error);
+        }
+        self.begin(work, running);
+        Ok(())
+    }
+
+    fn cancel_job_in_broker(&self, session_id: Id) {
+        let request = CancelIngestRequest { session_id };
+        let cancelled: Result<Payload, _> = ask(&*self.broker, INGEST_CANCEL, &request);
+        if let Err(error) = cancelled {
+            report("analysis not cancelled", &error.into());
+        }
+    }
+
+    /// Guarda um pedaço do que o parser leu.
+    pub(super) fn parse_output(&self, running: &mut Running, output: &ParseOutput) {
+        let Job::Analysis(analysis) = &mut running.job else {
+            return;
+        };
+        // Depois de uma falha, o resto já não tem sítio.
+        if output.job_id != running.session_id || analysis.stop.is_some() {
+            return;
+        }
+        let stop = if analysis.receive(output).is_err() {
+            Some("MALFORMED")
+        } else if analysis.waiting >= FLUSH {
+            let batch = std::mem::take(&mut analysis.batch);
+            analysis.waiting = 0;
+            let id = String::from(running.session_id);
+            let added = running.file.add_parsed(&id, &batch).map_err(change_error);
+            added
+                .map_err(|error| report("analysis not stored", &error))
+                .err()
+                .map(|()| "NOT_STORED")
+        } else {
+            None
+        };
+        if stop.is_some() {
+            analysis.stop = stop;
+            self.cancel_job_in_broker(running.session_id);
+        }
+    }
+
+    pub(super) fn parse_finished(running: &mut Running, finished: &ParseFinished) {
+        if let Job::Analysis(analysis) = &mut running.job
+            && finished.job_id == running.session_id
+        {
+            // O que se viu aqui explica melhor do que a paragem que isso provocou.
+            let stop = finished.stop.map(ParseStop::as_str);
+            analysis.stop = analysis.stop.or(stop);
+            analysis.finished = true;
+        }
+    }
+
+    /// Regista como acabou. Só está completa se o parser o disse, e se tudo ficou guardado.
+    pub(super) fn analysis_ended(&self, running: &mut Running) {
+        let Job::Analysis(analysis) = &mut running.job else {
+            return;
+        };
+        let batch = std::mem::take(&mut analysis.batch);
+        let summary = analysis.summary.filter(|_| analysis.decoder.ended());
+        let hash = Sha256Hex::from_digest(&analysis.hash.clone().finalize().into());
+        let result = match (analysis.stop, summary) {
+            _ if !analysis.finished => Err("INTERRUPTED"),
+            (Some(stop), _) => Err(stop),
+            (None, None) => Err("NO_END"),
+            (None, Some(summary)) => Ok(summary),
+        };
+        let cancelled_by = analysis.cancelled_by.clone();
+        let recorded = self.record_analysis(running, &batch, result, &hash, cancelled_by.as_ref());
+        let Err(error) = recorded else { return };
+        report("analysis not stored", &error);
+        // Sem espaço para as linhas, pode ainda haver para dizer que faltam.
+        let empty = Batch::default();
+        let result = Err("NOT_STORED");
+        if let Err(error) = self.record_analysis(running, &empty, result, &hash, None) {
+            // Fica sem fim, e é como interrompida que se mostra.
+            report("analysis end not recorded", &error);
+        }
+    }
+
+    fn record_analysis(
+        &self,
+        running: &mut Running,
+        rest: &Batch,
+        result: Result<Summary, &'static str>,
+        hash: &Sha256Hex,
+        cancelled_by: Option<&String>,
+    ) -> Result<(), CommandError> {
+        let id = String::from(running.session_id);
+        let (action, mut detail, end) = match result {
+            Ok(summary) => (
+                action::ANALYSIS_COMPLETED,
+                json!({
+                    "rows": summary.rows,
+                    "warnings": summary.warnings,
+                    "outputSha256": hash,
+                }),
+                AnalysisEnd::Completed {
+                    rows: summary.rows,
+                    warnings: summary.warnings,
+                    output_hash: hash.as_str(),
+                },
+            ),
+            Err(reason) => (
+                action::ANALYSIS_INCOMPLETE,
+                json!({
+                    "reasonCode": reason,
+                    // Só se parou por causa disso.
+                    "cancelledBy": cancelled_by
+                        .filter(|_| reason == ParseStop::Cancelled.as_str()),
+                }),
+                AnalysisEnd::Incomplete { reason },
+            ),
+        };
+        if let Value::Object(detail) = &mut detail {
+            detail.insert("jobId".to_owned(), json!(id));
+        }
+        let event = self.custody_event(running, None, action, detail)?;
+        let change = AnalysisChange::Ended { id: &id, rest, end };
+        let changed = running.file.change_analysis(&change, &event);
+        changed.map_err(change_error)
+    }
+
+    /// As análises do caso, da mais recente para a mais antiga.
+    pub(super) fn jobs(
+        &self,
+        work: &mut Work,
+        case_id: &str,
+    ) -> Result<Vec<JobView>, CommandError> {
+        let current = current(work);
+        let db = self.db(&mut work.db)?;
+        let case = self.open_case(db, case_id)?;
+        let found = case.file.analyses(None).map_err(change_error)?;
+        found
+            .into_iter()
+            .map(|record| job_view(record, current.as_deref()))
+            .collect()
+    }
+
+    /// As tabelas e os avisos de uma análise.
+    pub(super) fn job(
+        &self,
+        work: &mut Work,
+        input: &JobInput,
+    ) -> Result<ParsedView, CommandError> {
+        let current = current(work);
+        let db = self.db(&mut work.db)?;
+        let case = self.open_case(db, &input.case_id)?;
+        let file = &case.file;
+        let found = file.analyses(Some(&input.job_id)).map_err(change_error)?;
+        // Também se a importação foi anulada entretanto.
+        let record = found.into_iter().next();
+        let record = record.ok_or(CommandErrorCode::NothingToAnalyse)?;
+        let tables = file.parsed_tables(&input.job_id).map_err(change_error)?;
+        let warnings = file.parser_warnings(&input.job_id).map_err(change_error)?;
+        Ok(ParsedView {
+            job: job_view(record, current.as_deref())?,
+            tables: tables
+                .into_iter()
+                .map(table_view)
+                .collect::<Result<_, _>>()?,
+            warnings: warnings
+                .into_iter()
+                .map(|warning| WarningView {
+                    code: warning.code,
+                    count: warning.count,
+                    detail: warning.detail,
+                })
+                .collect(),
+        })
+    }
+
+    /// Uma página de linhas de uma tabela: as vivas, ou as que já não o estão.
+    pub(super) fn job_rows(
+        &self,
+        work: &mut Work,
+        input: &RowsInput,
+    ) -> Result<Vec<RowView>, CommandError> {
+        let db = self.db(&mut work.db)?;
+        let case = self.open_case(db, &input.case_id)?;
+        let RowsInput {
+            job_id,
+            table,
+            lost,
+            after,
+            ..
+        } = input;
+        let rows = case
+            .file
+            .parsed_rows(job_id, *table, *lost, *after, ROWS_PAGE)
+            .map_err(change_error)?;
+        rows.into_iter().map(row_view).collect()
+    }
+}
+
+/// O trabalho que está a correr agora.
+fn current(work: &Work) -> Option<String> {
+    let running = work.running.as_ref();
+    running.map(|running| String::from(running.session_id))
+}
+
+fn parse_source(object: &SourceObject) -> Result<ParseSource, CommandError> {
+    // Uma linha que não se consegue ler foi alterada na base.
+    let object_id = Id::try_from(object.object_id.clone());
+    Ok(ParseSource {
+        object_id: object_id.map_err(|_| CommandErrorCode::CaseUnreadable)?,
+        size_bytes: object.size_bytes,
+    })
+}
+
+fn job_view(record: AnalysisRecord, current: Option<&str>) -> Result<JobView, CommandError> {
+    let status = match &*record.status {
+        // Ficou assim porque a aplicação foi morta.
+        "RUNNING" if current != Some(&*record.id) => JobStatus::Interrupted,
+        "RUNNING" => JobStatus::Running,
+        "COMPLETED" => JobStatus::Completed,
+        "INCOMPLETE" => JobStatus::Incomplete,
+        _ => return Err(CommandErrorCode::CaseUnreadable.into()),
+    };
+    let wal = match &*record.wal {
+        "NONE" => WalState::None,
+        "INCLUDED" => WalState::Included,
+        "UNAVAILABLE" => WalState::Unavailable,
+        _ => return Err(CommandErrorCode::CaseUnreadable.into()),
+    };
+    Ok(JobView {
+        id: record.id,
+        object_id: record.object_id,
+        path: record.path,
+        status,
+        stop_reason: record.stop_reason,
+        parser: record.parser_name,
+        parser_version: record.parser_version,
+        module_sha256: record.module_hash,
+        wal,
+        warnings: record.warnings,
+        started_by: record.started_by,
+        started_at: record.started_at,
+        finished_at: record.finished_at,
+    })
+}
+
+fn table_view(record: TableRecord) -> Result<TableView, CommandError> {
+    let columns: Option<Vec<String>> = record
+        .columns
+        .map(|columns| serde_json::from_str(&columns))
+        .transpose()
+        .map_err(|_| CommandErrorCode::CaseUnreadable)?;
+    let hidden = columns.as_ref().map_or(0, |columns| {
+        super::imports::count(columns.len().saturating_sub(COLUMNS_SHOWN))
+    });
+    Ok(TableView {
+        position: record.position,
+        name: record.name,
+        previous: record.previous,
+        columns: columns.map(|columns| columns.into_iter().take(COLUMNS_SHOWN).collect()),
+        hidden_columns: hidden,
+        live: record.live,
+        superseded: record.superseded,
+        recovered: record.recovered,
+    })
+}
+
+fn row_view(record: RowRecord) -> Result<RowView, CommandError> {
+    let values = wire::values(&record.content).ok_or(CommandErrorCode::CaseUnreadable)?;
+    Ok(RowView {
+        id: record.id,
+        origin: record.origin,
+        number: record.row_number.map(|number| number.to_string()),
+        page: record.page,
+        offset: record.offset,
+        truncated: record.truncated,
+        still_live: record.still_live,
+        hidden_values: super::imports::count(values.len().saturating_sub(COLUMNS_SHOWN)),
+        values: values.iter().take(COLUMNS_SHOWN).map(cell).collect(),
+    })
+}
+
+fn cell(value: &Owned) -> CellView {
+    let (kind, text, cut) = match value {
+        Owned::Null => (CellKind::Null, String::new(), false),
+        Owned::Absent => (CellKind::Absent, String::new(), false),
+        // Em texto: o JavaScript perderia os algarismos de um inteiro grande.
+        Owned::Int(number) => (CellKind::Integer, number.to_string(), false),
+        Owned::Real(bits) => (CellKind::Real, f64::from_bits(*bits).to_string(), false),
+        Owned::Text(bytes) => {
+            // Cada carácter ocupa no máximo quatro bytes: não se converte o que não se mostra.
+            let start = bytes.get(..TEXT_SHOWN * 4).unwrap_or(bytes);
+            let text = String::from_utf8_lossy(start);
+            let shown: String = text.chars().take(TEXT_SHOWN).collect();
+            let cut = shown.len() < text.len() || start.len() < bytes.len();
+            (CellKind::Text, shown, cut)
+        }
+        Owned::Blob(bytes) => {
+            let start = bytes.iter().take(BLOB_SHOWN);
+            let shown = start.map(|byte| format!("{byte:02x}")).collect();
+            (CellKind::Blob, shown, bytes.len() > BLOB_SHOWN)
+        }
+    };
+    let size = match value {
+        Owned::Text(bytes) | Owned::Blob(bytes) => super::imports::count(bytes.len()),
+        _ => 0,
+    };
+    CellView {
+        kind,
+        text,
+        cut,
+        size,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cell_shows_its_value_and_says_what_it_cut() {
+        let text = |value: &str| cell(&Owned::Text(value.as_bytes().to_vec()));
+        let short = text("Olá");
+        assert_eq!((&*short.text, short.cut, short.size), ("Olá", false, 4));
+        let exact = "ã".repeat(TEXT_SHOWN);
+        assert!(!text(&exact).cut);
+        for long in [exact + "x", "😀".repeat(TEXT_SHOWN + 1), "a".repeat(9_000)] {
+            let shown = text(&long);
+            assert!(shown.cut && long.starts_with(&shown.text));
+            assert_eq!(shown.text.chars().count(), TEXT_SHOWN);
+        }
+        // Bytes que não são texto não escondem que ali há alguma coisa.
+        assert_eq!(cell(&Owned::Text(vec![b'a', 0xff])).text, "a\u{fffd}");
+        let blob = cell(&Owned::Blob(vec![0xab; 20]));
+        assert_eq!(
+            (blob.text, blob.cut, blob.size),
+            ("ab".repeat(16), true, 20)
+        );
+        let big = cell(&Owned::Int(i64::MAX));
+        assert_eq!(big.text, "9223372036854775807");
+        assert_eq!(cell(&Owned::Real(0.1_f64.to_bits())).text, "0.1");
+        assert_eq!(cell(&Owned::Absent).kind, CellKind::Absent);
+    }
+}

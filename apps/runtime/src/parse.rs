@@ -1,0 +1,435 @@
+//! Análise de um objeto selado: o worker, que corre o parser, e o broker, que lhe dá os bytes.
+//!
+//! O worker não tem chaves nem conhece o cofre. Pede cada segmento pelo número, e recebe-o já
+//! decifrado e autenticado. O que ele devolve não é de confiança: leu bytes hostis.
+
+use std::{
+    collections::{HashMap, HashSet},
+    fs::File,
+    io::{self, BufReader, ErrorKind, Write},
+    process::{self, Child, ExitCode},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    thread,
+    time::Duration,
+};
+
+use protocol::{
+    Frame, FrameKind, Id, Message, MessageType, OUTPUT_PART, Outcome, PARSE_RUN, ParseRan,
+    ParseStop, Parser, ReadSegmentRequest, Request, RunParseRequest, SEGMENT, SEGMENT_READ,
+    Sha256Hex, from_payload, read_frame, to_payload, write_frame,
+};
+use vault::{ObjectReader, VaultError};
+use wasm_host::{Limits, Source, SourceLost, Sources, Stop};
+use zeroize::Zeroizing;
+
+use crate::ingest::{Worker, report};
+
+/// Segmentos que o worker guarda: uma base até 256 MiB lê-se uma só vez.
+const CACHED: usize = 256;
+/// De quanto em quanto tempo se vê se alguém mandou parar.
+const POLL: Duration = Duration::from_millis(50);
+
+/// O módulo de cada parser, e a sua identidade (`PROC-001`).
+const fn module(parser: Parser) -> &'static [u8] {
+    match parser {
+        Parser::Sqlite => wasm_host::SQLITE,
+    }
+}
+
+pub(crate) fn module_hash(parser: Parser) -> Sha256Hex {
+    Sha256Hex::of(module(parser))
+}
+
+/// Tudo o que um worker pode enviar, com folga para a marca de cada frame.
+fn limits(sizes: &[Option<u64>]) -> Limits {
+    Limits::for_input(sizes.iter().flatten().copied().fold(0, u64::saturating_add))
+}
+
+// ---- Worker ----
+
+/// Atende um só pedido do broker, pelo stdin e pelo stdout.
+pub fn parse() -> ExitCode {
+    let (sender, frames) = mpsc::channel();
+    // Noutra thread: se o broker morrer enquanto o parser trabalha, o canal fecha-se e isto acaba.
+    let reader = thread::Builder::new().spawn(move || {
+        let mut input = BufReader::new(io::stdin());
+        while let Ok(Some(frame)) = read_frame(&mut input) {
+            if sender.send(frame).is_err() {
+                break;
+            }
+        }
+        process::exit(0);
+    });
+    if reader.is_err() {
+        return ExitCode::FAILURE;
+    }
+    match work(frames, io::stdout()) {
+        Some(()) => ExitCode::SUCCESS,
+        None => ExitCode::FAILURE,
+    }
+}
+
+/// O canal com o broker, usado pelas fontes e pela saída, uma de cada vez.
+struct Channel<W> {
+    frames: mpsc::Receiver<Frame>,
+    output: W,
+    /// Os segmentos usados há menos tempo, com a vez em que o foram.
+    cache: HashMap<(usize, u32), (u64, Vec<u8>)>,
+    turn: u64,
+}
+
+impl<W: Write> Channel<W> {
+    fn segment(&mut self, source: usize, index: u32) -> Option<&[u8]> {
+        self.turn = self.turn.wrapping_add(1);
+        let key = (source, index);
+        if !self.cache.contains_key(&key) {
+            let request = request(SEGMENT_READ, &ReadSegmentRequest { source, index })?;
+            let bytes = serde_json::to_vec(&request).ok()?;
+            write_frame(&mut self.output, FrameKind::Control, &bytes).ok()?;
+            let frame = self.frames.recv().ok()?;
+            if frame.kind != FrameKind::Data {
+                return None;
+            }
+            if self.cache.len() >= CACHED {
+                let oldest = self.cache.iter().min_by_key(|(_, (turn, _))| *turn);
+                let oldest = oldest.map(|(key, _)| *key)?;
+                self.cache.remove(&oldest);
+            }
+            self.cache.insert(key, (0, frame.payload));
+        }
+        let (turn, bytes) = self.cache.get_mut(&key)?;
+        *turn = self.turn;
+        Some(bytes)
+    }
+
+    /// Um bloco, em frames que cabem num evento. O primeiro byte diz se continua.
+    fn send(&mut self, block: &[u8]) -> Option<()> {
+        let mut parts = block.chunks(OUTPUT_PART).peekable();
+        while let Some(part) = parts.next() {
+            let more = u8::from(parts.peek().is_some());
+            let frame = [&[more], part].concat();
+            write_frame(&mut self.output, FrameKind::Data, &frame).ok()?;
+        }
+        Some(())
+    }
+}
+
+struct Remote<W> {
+    channel: Arc<Mutex<Channel<W>>>,
+    source: usize,
+    size: u64,
+}
+
+impl<W: Write> Source for Remote<W> {
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    fn read(&mut self, mut offset: u64, mut buffer: &mut [u8]) -> Result<(), SourceLost> {
+        let mut channel = self.channel.lock().unwrap_or_else(PoisonError::into_inner);
+        while !buffer.is_empty() {
+            let index = u32::try_from(offset / SEGMENT).map_err(|_| SourceLost)?;
+            let within = usize::try_from(offset % SEGMENT).map_err(|_| SourceLost)?;
+            let segment = channel.segment(self.source, index).ok_or(SourceLost)?;
+            // Um segmento mais curto do que o tamanho prometia não pode dar uma volta sem fim.
+            let from = segment.get(within..).filter(|from| !from.is_empty());
+            let from = from.ok_or(SourceLost)?;
+            let length = from.len().min(buffer.len());
+            let (now, later) = buffer.split_at_mut(length);
+            now.copy_from_slice(from.get(..length).ok_or(SourceLost)?);
+            buffer = later;
+            offset = offset.saturating_add(length as u64);
+        }
+        Ok(())
+    }
+}
+
+fn work(frames: mpsc::Receiver<Frame>, output: impl Write + Send + 'static) -> Option<()> {
+    let first = frames.recv().ok()?;
+    let Ok(Message::Request(request)) = Message::decode(&first.payload) else {
+        return None;
+    };
+    if first.kind != FrameKind::Control || request.message_type.as_str() != PARSE_RUN {
+        return None;
+    }
+    let run: RunParseRequest = from_payload(request.payload.clone()).ok()?;
+    let channel = Arc::new(Mutex::new(Channel {
+        frames,
+        output,
+        cache: HashMap::new(),
+        turn: 0,
+    }));
+    let sources: Sources = run
+        .sizes
+        .iter()
+        .enumerate()
+        .map(|(source, size)| {
+            size.map(|size| -> Box<dyn Source + Send> {
+                Box::new(Remote {
+                    channel: Arc::clone(&channel),
+                    source,
+                    size,
+                })
+            })
+        })
+        .collect();
+    let blocks = Arc::clone(&channel);
+    let send = move |block: &[u8]| {
+        let mut channel = blocks.lock().unwrap_or_else(PoisonError::into_inner);
+        channel.send(block).is_some()
+    };
+    let ran = wasm_host::run(
+        module(run.parser),
+        sources,
+        limits(&run.sizes),
+        Box::new(send),
+    );
+    let stop = match ran {
+        Ok(()) => None,
+        Err(Stop::Crashed) => Some(ParseStop::Crashed),
+        Err(Stop::Memory) => Some(ParseStop::Memory),
+        Err(Stop::Instructions) => Some(ParseStop::Instructions),
+        Err(Stop::Time) => Some(ParseStop::Time),
+        Err(Stop::Output) => Some(ParseStop::Output),
+        // O broker já não ouve, ou não deu o que se pediu: não há a quem responder.
+        Err(Stop::SourceLost | Stop::Closed) => return None,
+    };
+    let payload = to_payload(&ParseRan { stop }).ok()?;
+    let response = serde_json::to_vec(&request.respond(Outcome::Payload(payload))).ok()?;
+    let mut channel = channel.lock().unwrap_or_else(PoisonError::into_inner);
+    write_frame(&mut channel.output, FrameKind::Control, &response).ok()
+}
+
+fn request(message_type: &str, payload: &impl serde::Serialize) -> Option<Request> {
+    Some(Request::new(
+        MessageType::try_from(message_type.to_owned()).ok()?,
+        Id::random(),
+        to_payload(payload).ok()?,
+    ))
+}
+
+// ---- Broker ----
+
+/// Corre o parser num processo novo sobre `sources`. `output` recebe cada pedaço da saída e se ele
+/// continua no seguinte; `progress`, os bytes que o parser já leu, sem contar duas vezes os mesmos.
+/// Devolve porque parou, ou `None` se chegou ao fim.
+pub(crate) fn analyse(
+    parser: Parser,
+    sources: &mut [Option<ObjectReader<File>>],
+    cancelled: &AtomicBool,
+    output: &mut dyn FnMut(bool, &[u8]) -> Option<()>,
+    progress: &mut dyn FnMut(u64),
+) -> Option<ParseStop> {
+    let Ok(mut worker) = Worker::start("parse") else {
+        return Some(ParseStop::WorkerFailed);
+    };
+    let Worker {
+        child,
+        input,
+        output: frames,
+    } = &mut worker;
+    let done = AtomicBool::new(false);
+    let result = thread::scope(|scope| {
+        // Um parser num ciclo não envia nada: só se pára por fora.
+        let watch = thread::Builder::new();
+        let watching = watch.spawn_scoped(scope, || kill_when(child, cancelled, &done));
+        let result = match watching {
+            Ok(_) => converse(parser, sources, input, frames, output, progress),
+            Err(_) => Err(ParseStop::WorkerFailed),
+        };
+        done.store(true, Ordering::Release);
+        result
+    });
+    match result {
+        // Pode ter acabado antes de o pedido chegar: então está completa.
+        Err(ParseStop::WorkerFailed) if cancelled.load(Ordering::Acquire) => {
+            Some(ParseStop::Cancelled)
+        }
+        Ok(stop) => stop,
+        Err(stop) => Some(stop),
+    }
+}
+
+fn kill_when(child: &mut Child, cancelled: &AtomicBool, done: &AtomicBool) {
+    while !done.load(Ordering::Acquire) {
+        if cancelled.load(Ordering::Acquire) {
+            let _ = child.kill();
+            return;
+        }
+        thread::sleep(POLL);
+    }
+}
+
+fn converse(
+    parser: Parser,
+    sources: &mut [Option<ObjectReader<File>>],
+    input: &mut impl Write,
+    frames: &mut impl io::BufRead,
+    output: &mut dyn FnMut(bool, &[u8]) -> Option<()>,
+    progress: &mut dyn FnMut(u64),
+) -> Result<Option<ParseStop>, ParseStop> {
+    let failed = ParseStop::WorkerFailed;
+    let sizes: Vec<_> = sources
+        .iter()
+        .map(|source| source.as_ref().map(ObjectReader::size))
+        .collect();
+    let mut allowed = limits(&sizes).output;
+    let run = request(PARSE_RUN, &RunParseRequest { parser, sizes }).ok_or(failed)?;
+    let bytes = serde_json::to_vec(&run).map_err(|_| failed)?;
+    write_frame(input, FrameKind::Control, &bytes).map_err(|_| failed)?;
+    let mut seen = HashSet::new();
+    loop {
+        let frame = read_frame(frames).map_err(|_| failed)?.ok_or(failed)?;
+        if frame.kind == FrameKind::Data {
+            let (more, part) = match frame.payload.split_first() {
+                Some((more @ (0 | 1), part)) if !part.is_empty() && part.len() <= OUTPUT_PART => {
+                    (*more == 1, part)
+                }
+                _ => return Err(failed),
+            };
+            // O limite é do worker; aqui só se impede que um comprometido encha o disco.
+            allowed = allowed.checked_sub(part.len() as u64).ok_or(failed)?;
+            // Sem quem ouça, o processo está a acabar.
+            output(more, part).ok_or(failed)?;
+            continue;
+        }
+        match Message::decode(&frame.payload) {
+            Ok(Message::Request(request)) if request.message_type.as_str() == SEGMENT_READ => {
+                let ReadSegmentRequest { source, index } =
+                    from_payload(request.payload).map_err(|_| failed)?;
+                let reader = sources.get_mut(source).and_then(Option::as_mut);
+                let reader = reader.ok_or(failed)?;
+                // Pedir o que não existe é falta do worker, e não do objeto.
+                if u64::from(index).saturating_mul(SEGMENT) >= reader.size() {
+                    return Err(failed);
+                }
+                let segment: Zeroizing<Vec<u8>> = reader.segment(index).map_err(lost)?;
+                write_frame(input, FrameKind::Data, &segment).map_err(|_| failed)?;
+                if seen.insert((source, index)) {
+                    progress(segment.len() as u64);
+                }
+            }
+            Ok(Message::Response(response)) if response.request_id == run.request_id => {
+                let Outcome::Payload(payload) = response.outcome else {
+                    return Err(failed);
+                };
+                let ParseRan { stop } = from_payload(payload).map_err(|_| failed)?;
+                return match stop {
+                    None
+                    | Some(
+                        ParseStop::Crashed
+                        | ParseStop::Memory
+                        | ParseStop::Instructions
+                        | ParseStop::Time
+                        | ParseStop::Output,
+                    ) => Ok(stop),
+                    // Do objeto e do cancelamento sabe o broker.
+                    _ => Err(failed),
+                };
+            }
+            _ => return Err(failed),
+        }
+    }
+}
+
+/// O que se diz de um objeto que o cofre não consegue ler.
+pub(crate) fn lost(error: VaultError) -> ParseStop {
+    match error {
+        VaultError::Integrity => ParseStop::Altered,
+        VaultError::Io(error) if error.kind() == ErrorKind::NotFound => ParseStop::Missing,
+        error => {
+            report(&error);
+            ParseStop::Unreadable
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Read};
+
+    use super::*;
+
+    /// O que o broker conclui de um worker que envia isto, e quanta saída deixou passar.
+    fn heard(frames: impl Read) -> (Result<Option<ParseStop>, ParseStop>, u64) {
+        let mut passed = 0;
+        let result = converse(
+            Parser::Sqlite,
+            &mut [None, None],
+            &mut io::sink(),
+            &mut BufReader::new(frames),
+            &mut |_, part| {
+                passed += part.len() as u64;
+                Some(())
+            },
+            &mut |_| panic!("nothing to read"),
+        );
+        (result, passed)
+    }
+
+    fn frame(kind: FrameKind, payload: &[u8]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        write_frame(&mut bytes, kind, payload).unwrap();
+        bytes
+    }
+
+    #[test]
+    fn a_worker_outside_the_contract_is_not_believed() {
+        let control =
+            |request: Request| frame(FrameKind::Control, &serde_json::to_vec(&request).unwrap());
+        let read = |source, index| {
+            control(request(SEGMENT_READ, &ReadSegmentRequest { source, index }).unwrap())
+        };
+        // Uma resposta certa, a um pedido que não é este.
+        let other = request(PARSE_RUN, &ParseRan { stop: None }).unwrap();
+        let ran = to_payload(&ParseRan { stop: None }).unwrap();
+        let ran = serde_json::to_vec(&other.respond(Outcome::Payload(ran))).unwrap();
+        for (name, bytes) in [
+            ("silence", vec![]),
+            ("garbage", vec![0xff; 64]),
+            ("no mark", frame(FrameKind::Data, &[])),
+            ("no content", frame(FrameKind::Data, &[0])),
+            ("bad mark", frame(FrameKind::Data, &[2, 1])),
+            ("too big", frame(FrameKind::Data, &vec![1; OUTPUT_PART + 2])),
+            ("not json", frame(FrameKind::Control, b"{")),
+            ("no such source", read(1, 0)),
+            ("beyond the sources", read(usize::MAX, 0)),
+            (
+                "another request",
+                control(request("parse.start", &ParseRan { stop: None }).unwrap()),
+            ),
+            ("another answer", frame(FrameKind::Control, &ran)),
+        ] {
+            let (result, passed) = heard(Cursor::new(bytes));
+            assert_eq!(
+                (result, passed),
+                (Err(ParseStop::WorkerFailed), 0),
+                "{name}"
+            );
+        }
+        // O que veio antes de falhar serviu.
+        let (result, passed) = heard(Cursor::new(frame(FrameKind::Data, &[0, 7, 7])));
+        assert_eq!((result, passed), (Err(ParseStop::WorkerFailed), 2));
+    }
+
+    /// Um worker comprometido não enche o disco.
+    #[test]
+    fn output_without_end_is_cut() {
+        struct Forever(Vec<u8>, usize);
+        impl Read for Forever {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let count = Read::read(&mut &self.0[self.1..], buffer)?;
+                self.1 = (self.1 + count) % self.0.len();
+                Ok(count)
+            }
+        }
+        let part = frame(FrameKind::Data, &vec![1; OUTPUT_PART + 1]);
+        let (result, passed) = heard(Forever(part, 0));
+        assert_eq!(result, Err(ParseStop::WorkerFailed));
+        assert_eq!(passed, limits(&[]).output);
+    }
+}

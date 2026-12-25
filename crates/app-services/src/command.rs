@@ -48,6 +48,11 @@ pub enum Command {
     ListImportItems(ImportItemsInput),
     VerifyEvidence(VerifyEvidenceInput),
     CancelVerification(CaseInput),
+    StartProcessing(StartProcessingInput),
+    CancelJob(CaseInput),
+    ListJobs(CaseInput),
+    GetJob(JobInput),
+    ListJobRows(RowsInput),
     CreateCheckpoint(CaseInput),
     AnchorCheckpoint(AnchorCheckpointInput),
     /// A pasta vem do diálogo nativo, aberto pelo host, e nunca da interface.
@@ -410,7 +415,9 @@ impl Command {
                 },
                 _,
             )
-            | Self::CancelExport(_) => only(&[Role::Examiner, Role::LabManager])?,
+            | Self::CancelExport(_)
+            | Self::StartProcessing(_)
+            | Self::CancelJob(_) => only(&[Role::Examiner, Role::LabManager])?,
             // A pertença ao caso é verificada a seguir, pela cópia da chave.
             Self::GetCase(_)
             | Self::ListCustody(_)
@@ -418,6 +425,9 @@ impl Command {
             | Self::ListImportItems(_)
             | Self::VerifyEvidence(_)
             | Self::CancelVerification(_)
+            | Self::ListJobs(_)
+            | Self::GetJob(_)
+            | Self::ListJobRows(_)
             | Self::VerifyCustody(..)
             | Self::RestoreCaseMember(_) => only(&[
                 Role::Operator,
@@ -458,6 +468,9 @@ pub enum Reply {
     ImportPlan(ImportPlanView),
     Evidence(Vec<ImportView>),
     ImportItems(Vec<ImportItemView>),
+    Jobs(Vec<JobView>),
+    Job(ParsedView),
+    JobRows(Vec<RowView>),
     SavedCheckpoint(SavedCheckpoint),
     CustodyComparison(CustodyComparison),
     ExportPreview(ExportPreview),
@@ -496,6 +509,7 @@ pub enum ActivityKind {
     Verification,
     /// Um pacote a sair.
     Export,
+    Analysis,
 }
 
 /// Estado da `app.db`.
@@ -1125,6 +1139,174 @@ pub struct IncidentView {
     pub detected_at: String,
 }
 
+/// Analisar um objeto selado. O WAL que veio com ele vai junto.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct StartProcessingInput {
+    pub case_id: String,
+    pub object_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct JobInput {
+    pub case_id: String,
+    pub job_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RowsInput {
+    pub case_id: String,
+    pub job_id: String,
+    /// `null` para as linhas que não se sabe de que tabela são.
+    pub table: Option<u32>,
+    /// As que já não estão vivas, em vez das que estão. Nunca vêm juntas.
+    pub lost: bool,
+    /// O `id` da última que já se tem, ou zero.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub after: i64,
+}
+
+/// Uma análise e como acabou.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct JobView {
+    pub id: String,
+    pub object_id: String,
+    pub path: String,
+    pub status: JobStatus,
+    /// Porque ficou incompleta.
+    pub stop_reason: Option<String>,
+    pub parser: String,
+    pub parser_version: String,
+    pub module_sha256: String,
+    pub wal: WalState,
+    /// `null` se não chegou ao fim.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub warnings: Option<u64>,
+    pub started_by: String,
+    /// RFC 3339, em UTC.
+    pub started_at: String,
+    pub finished_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum JobStatus {
+    Running,
+    Completed,
+    /// Parou antes do fim: pode faltar muita coisa.
+    Incomplete,
+    /// A aplicação foi morta a meio.
+    Interrupted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum WalState {
+    None,
+    Included,
+    /// Veio um WAL, mas não ficou selado: faltam as alterações mais recentes.
+    Unavailable,
+}
+
+/// O que uma análise encontrou.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ParsedView {
+    pub job: JobView,
+    pub tables: Vec<TableView>,
+    pub warnings: Vec<WarningView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct TableView {
+    /// `null` para as linhas que não se sabe de que tabela são.
+    pub position: Option<u32>,
+    pub name: Option<String>,
+    /// Como a tabela era antes do WAL.
+    pub previous: bool,
+    /// `null` se não se percebeu a declaração.
+    pub columns: Option<Vec<String>>,
+    pub hidden_columns: u32,
+    /// Linhas na base, tal como estava.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub live: u64,
+    /// Versões que o WAL substituiu ou apagou.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub superseded: u64,
+    /// Encontradas em espaço livre.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub recovered: u64,
+}
+
+/// Avisos iguais, juntos.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct WarningView {
+    pub code: String,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub count: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub detail: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct RowView {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub id: i64,
+    /// `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED` ou `RECOVERED`.
+    pub origin: String,
+    /// O número da linha na tabela.
+    pub number: Option<String>,
+    pub page: u32,
+    pub offset: u32,
+    /// Falta uma parte.
+    pub truncated: bool,
+    /// Há uma linha viva com o mesmo número: esta pode ser uma versão antiga dela.
+    pub still_live: bool,
+    pub values: Vec<CellView>,
+    pub hidden_values: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CellView {
+    pub kind: CellKind,
+    pub text: String,
+    /// Há mais do que se mostra.
+    pub cut: bool,
+    /// Bytes, num texto ou num valor binário.
+    pub size: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum CellKind {
+    Null,
+    /// Coluna que não está gravada nesta linha.
+    Absent,
+    Integer,
+    Real,
+    Text,
+    Blob,
+}
+
 /// Porque um comando falhou. A interface traduz o código; nunca há texto livre.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1212,6 +1394,8 @@ pub enum CommandErrorCode {
     ImportRunning,
     /// O caso não tem evidência selada, ou o objeto não é evidência selada deste caso.
     NothingToVerify,
+    /// O objeto não é evidência selada deste caso, ou a importação de que veio foi anulada.
+    NothingToAnalyse,
     /// A custódia já não tem o que o broker assinou: não se assina por cima.
     CustodyRegressed,
     /// A cadeia de custódia está partida: não se assina.

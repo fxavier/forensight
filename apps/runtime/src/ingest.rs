@@ -21,18 +21,20 @@ use protocol::{
     IMPORT_PROVIDER, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PROGRESS,
     ITEM_READ, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemRead, MAX_PLAN,
     Message, MessageType, OBJECT_VERIFIED, ObjectReady, ObjectVerified, Outcome, PACKAGE_FINISHED,
-    PackageFailure, PackageFinished, PackagePartRequest, PendingObject, PendingObjects, PlanItem,
+    PARSE_FINISHED, PARSE_OUTPUT, PackageFailure, PackageFinished, PackagePartRequest,
+    ParseFinished, ParseOutput, ParseSource, ParseStop, PendingObject, PendingObjects, PlanItem,
     PlanPartRequest, ProtocolVersion, ReasonCode, Request, ResumeRequest, Sha256, Sha256Hex,
-    StartIngestRequest, Timestamp, VerifyFailure, VerifyRequest, from_payload, read_frame,
-    to_payload, write_frame,
+    StartIngestRequest, StartParseRequest, StartParseResponse, Timestamp, VerifyFailure,
+    VerifyRequest, from_payload, read_frame, to_payload, write_frame,
 };
 use serde::Serialize;
-use vault::{Digest, Entry, Pending, State, Vault, VaultError};
+use vault::{Digest, Entry, ObjectReader, Pending, State, Vault, VaultError};
 use zeroize::Zeroizing;
 
 use crate::{
     broker::{Output, send},
     package::{Draft, Package},
+    parse,
 };
 
 /// Intervalo mínimo entre dois sinais de progresso.
@@ -254,6 +256,30 @@ impl<W: Write + Send + 'static> Ingests<W> {
                 |object, read: &mut Read<'_>| vault.verify(case_id, object, &vault_key, read);
             let _ = verify(id, &expected, &read, events, cancelled);
         })
+    }
+
+    /// Analisa um objeto. Devolve o que o vai fazer, sem esperar pelo fim.
+    pub(crate) fn parse(
+        &mut self,
+        correlation_id: Id,
+        request: StartParseRequest,
+        vault_key: VaultKey,
+    ) -> Result<StartParseResponse, ErrorCode> {
+        if self.busy.load(Ordering::Acquire) || !matches!(request.sources.as_slice(), [Some(_), _])
+        {
+            return Err(ErrorCode::ProtocolViolation);
+        }
+        let started = StartParseResponse {
+            parser_version: env!("CARGO_PKG_VERSION").to_owned(),
+            module_sha256: parse::module_hash(request.parser),
+        };
+        let vault = self.vault.clone();
+        self.run(correlation_id, request.job_id, move |events, cancelled| {
+            let stop = analyse(&request, &vault, &vault_key, events, cancelled);
+            let job_id = request.job_id;
+            let _ = events.emit(PARSE_FINISHED, &ParseFinished { job_id, stop });
+        })?;
+        Ok(started)
     }
 
     /// Cria o ficheiro de um pacote. Devolve o código que o abre, se for cifrado.
@@ -580,6 +606,65 @@ fn verify(
     Some(())
 }
 
+/// Dá ao parser os objetos já autenticados, e à aplicação o que ele disser deles. Devolve porque
+/// parou antes do fim.
+fn analyse(
+    request: &StartParseRequest,
+    vault: &Vault,
+    vault_key: &VaultKey,
+    events: &Events<impl Write>,
+    cancelled: &AtomicBool,
+) -> Option<ParseStop> {
+    let sources = request.sources.iter().map(|source| {
+        let Some(ParseSource {
+            object_id,
+            size_bytes,
+        }) = source
+        else {
+            return Ok(None);
+        };
+        let reader = vault.open(request.case_id, *object_id, vault_key);
+        let reader = reader.map_err(parse::lost)?;
+        // Outro tamanho é outro objeto.
+        if reader.size() == *size_bytes {
+            Ok(Some(reader))
+        } else {
+            Err(ParseStop::Altered)
+        }
+    });
+    let mut sources = match sources.collect::<Result<Vec<_>, _>>() {
+        Ok(sources) => sources,
+        Err(stop) => return Some(stop),
+    };
+    let sizes = sources.iter().flatten().map(ObjectReader::size);
+    let mut meter = Meter {
+        events,
+        progress: IngestProgress {
+            session_id: request.job_id,
+            done_bytes: 0,
+            total_bytes: sizes.fold(0, u64::saturating_add),
+        },
+        last: Instant::now(),
+    };
+    let mut output = |more, data: &[u8]| {
+        events.emit(
+            PARSE_OUTPUT,
+            &ParseOutput {
+                job_id: request.job_id,
+                more,
+                data: data.to_vec(),
+            },
+        )
+    };
+    parse::analyse(
+        request.parser,
+        &mut sources,
+        cancelled,
+        &mut output,
+        &mut |bytes| meter.add(bytes),
+    )
+}
+
 /// Só sai um pacote com todos os objetos, tal como o caso os registou.
 fn fill_package(
     mut draft: Draft,
@@ -717,7 +802,7 @@ impl<W: Write> Job<'_, '_, W> {
         // viessem pertenceriam a este ficheiro.
         let received = slot
             .take()
-            .map_or_else(Worker::start, Ok)
+            .map_or_else(|| Worker::start("acquire"), Ok)
             .and_then(|mut worker| {
                 // ponytail: só se dá por isso ao receber um bloco. Um disco que deixe de responder
                 // prende o cancelamento; matar o worker de outra thread resolveria.
@@ -745,20 +830,21 @@ impl<W: Write> Job<'_, '_, W> {
     }
 }
 
-/// O processo que lê os ficheiros. Morre ao ser largado, e também se este processo morrer, porque
+/// Um processo que lê ficheiros ou os analisa. Morre ao ser largado, e também se este processo morrer, porque
 /// o canal se fecha.
-struct Worker {
-    child: Child,
-    input: ChildStdin,
-    output: BufReader<ChildStdout>,
+pub(crate) struct Worker {
+    pub(crate) child: Child,
+    pub(crate) input: ChildStdin,
+    pub(crate) output: BufReader<ChildStdout>,
 }
 
 impl Worker {
-    fn start() -> Result<Self, ReasonCode> {
+    /// `mode` é o do executável: `acquire` ou `parse`.
+    pub(crate) fn start(mode: &str) -> Result<Self, ReasonCode> {
         let start = || -> io::Result<Option<Self>> {
             let mut command = Command::new(env::current_exe()?);
             command
-                .arg("acquire")
+                .arg(mode)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::inherit());

@@ -2,3 +2,5 @@
 channel = "1.100.1"
 profile = "minimal"
 components = ["rustfmt", "clippy"]
+# Os parsers correm em WebAssembly: `crates/wasm-host/build.rs` compila-os.
+targets = ["wasm32-unknown-unknown"]

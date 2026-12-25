@@ -16,6 +16,7 @@ protocol = { path = "../../crates/protocol" }
 serde = "1.0.230"
 serde_json = "1.0.157"
 vault = { path = "../../crates/vault" }
+wasm-host = { path = "../../crates/wasm-host" }
 zeroize = "1.9.2"
 
 [dev-dependencies]

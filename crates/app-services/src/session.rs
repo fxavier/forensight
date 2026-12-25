@@ -96,6 +96,11 @@ mod action {
     pub const VERIFICATION_FAILED: &str = "VERIFICATION_FAILED";
     pub const VERIFICATION_CANCELLED: &str = "VERIFICATION_CANCELLED";
     pub const VERIFICATION_INTERRUPTED: &str = "VERIFICATION_INTERRUPTED";
+    /// O parser, a sua versão e o SHA-256 do módulo, e os objetos que vai ler.
+    pub const ANALYSIS_STARTED: &str = "ANALYSIS_STARTED";
+    pub const ANALYSIS_COMPLETED: &str = "ANALYSIS_COMPLETED";
+    /// Parou antes do fim, e porquê. O que já tinha lido fica no caso.
+    pub const ANALYSIS_INCOMPLETE: &str = "ANALYSIS_INCOMPLETE";
     pub const IMPORT_VOIDED: &str = "IMPORT_VOIDED";
     pub const IMPORT_RESTORED: &str = "IMPORT_RESTORED";
     /// Alguém declarou onde guardou um checkpoint, fora da máquina.
@@ -108,6 +113,7 @@ mod action {
     pub const PACKAGE_EXPORT_FAILED: &str = "PACKAGE_EXPORT_FAILED";
 }
 
+mod analyses;
 mod cases;
 mod checkpoints;
 mod exports;
@@ -364,6 +370,15 @@ impl Core {
             Command::VerifyEvidence(input) => self.verify_evidence(&mut work, &input)?,
             Command::CancelVerification(input) => {
                 self.cancel_verification(&mut work, &input.case_id)?;
+            }
+            Command::StartProcessing(input) => self.start_processing(&mut work, &input)?,
+            Command::CancelJob(input) => self.cancel_job(&mut work, &input.case_id)?,
+            Command::ListJobs(input) => {
+                return Ok(Reply::Jobs(self.jobs(&mut work, &input.case_id)?));
+            }
+            Command::GetJob(input) => return Ok(Reply::Job(self.job(&mut work, &input)?)),
+            Command::ListJobRows(input) => {
+                return Ok(Reply::JobRows(self.job_rows(&mut work, &input)?));
             }
             Command::CreateCheckpoint(input) => {
                 self.create_checkpoint(&mut work, &input.case_id)?;

@@ -18,11 +18,7 @@ fn main() -> ExitCode {
             forensight_runtime::run(NativeKeyStore::new(KEYSTORE_SERVICE), vault)
         }
         [mode] if mode == "acquire" => forensight_runtime::acquire(),
-        // Falha sempre: sucesso sem trabalho feito seria um falso positivo.
-        [mode] if mode == "parse" => {
-            eprintln!("forensight-runtime: modo ainda não implementado");
-            ExitCode::from(2)
-        }
+        [mode] if mode == "parse" => forensight_runtime::parse(),
         _ => {
             eprintln!("uso: forensight-runtime broker <pasta de dados> | acquire | parse");
             ExitCode::from(2)

@@ -9,10 +9,11 @@ use protocol::{
     INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START, IssuePasswordRequest, IssuePasswordResponse,
     JOURNAL_PENDING, JOURNAL_RESUME, LastCheckpointRequest, LastCheckpointResponse, OBJECT_COMMIT,
     OBJECT_VERIFY, OpenCaseRequest, OpenCaseResponse, PACKAGE_BEGIN, PACKAGE_PART, PACKAGE_WRITE,
-    PackagePartRequest, Payload, PendingObject, PendingObjects, PendingRequest, PlanPartRequest,
-    RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, RECOVERY_OPEN_CASE, RecoverCaseRequest, ResumeRequest,
-    STORAGE_UNLOCK, SignCheckpointRequest, SignCheckpointResponse, SignedPosition,
-    StartIngestRequest, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
+    PARSE_START, PackagePartRequest, Payload, PendingObject, PendingObjects, PendingRequest,
+    PlanPartRequest, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, RECOVERY_OPEN_CASE,
+    RecoverCaseRequest, ResumeRequest, STORAGE_UNLOCK, Sha256Hex, SignCheckpointRequest,
+    SignCheckpointResponse, SignedPosition, StartIngestRequest, StartParseRequest,
+    StartParseResponse, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
     USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK,
     VaultUnlockRequest, VerifyRequest, WritePackageRequest, from_payload, to_payload,
 };
@@ -22,11 +23,12 @@ use time::OffsetDateTime;
 use super::*;
 use crate::command::{
     AnchorCheckpointInput, CaseCreated, CaseInput, CheckpointInput, CreateCaseInput, CustodyInput,
-    ExportKind, ExportPackageInput, ImportInput, ImportItemsInput, PrepareImportInput,
-    PreviewExportInput, RecoverCaseInput, ReopenCaseInput, RestoreCaseMemberInput,
-    SetCaseMemberInput, StartImportInput, VerifyEvidenceInput,
+    ExportKind, ExportPackageInput, ImportInput, ImportItemsInput, JobInput, PrepareImportInput,
+    PreviewExportInput, RecoverCaseInput, ReopenCaseInput, RestoreCaseMemberInput, RowsInput,
+    SetCaseMemberInput, StartImportInput, StartProcessingInput, VerifyEvidenceInput,
 };
 
+mod analyses;
 mod cases;
 mod checkpoints;
 mod exports;
@@ -74,6 +76,7 @@ struct FakeBroker {
     resumed: Vec<ResumeRequest>,
     /// Verificações pedidas, e a lista de cada uma.
     verifies: Vec<(VerifyRequest, String)>,
+    parses: Vec<StartParseRequest>,
     /// O que já assinou, por ordem.
     signed: Vec<SignCheckpointRequest>,
     /// Pacotes começados: o pedido, o que veio nas partes e a lista dos objetos.
@@ -366,6 +369,14 @@ impl Channel for Mutex<FakeBroker> {
                 assert_eq!(id, Some(request.verify_id));
                 fake.verifies.push((request, list));
                 Ok(Payload::new())
+            }
+            PARSE_START => {
+                fake.parses.push(from_payload(payload).unwrap());
+                let started = StartParseResponse {
+                    parser_version: "0.1.0".to_owned(),
+                    module_sha256: Sha256Hex::from_digest(&[9; 32]),
+                };
+                Ok(to_payload(&started).unwrap())
             }
             PACKAGE_BEGIN => {
                 let request: BeginPackageRequest = from_payload(payload).unwrap();
@@ -774,7 +785,24 @@ fn every_command() -> Vec<Command> {
             object_id: None,
         })),
         Command::VerifyEvidence(_) => Some(Command::CancelVerification(case("x"))),
-        Command::CancelVerification(_) => Some(Command::CreateCheckpoint(case("x"))),
+        Command::CancelVerification(_) => Some(Command::StartProcessing(StartProcessingInput {
+            case_id: "x".to_owned(),
+            object_id: "x".to_owned(),
+        })),
+        Command::StartProcessing(_) => Some(Command::CancelJob(case("x"))),
+        Command::CancelJob(_) => Some(Command::ListJobs(case("x"))),
+        Command::ListJobs(_) => Some(Command::GetJob(JobInput {
+            case_id: "x".to_owned(),
+            job_id: "x".to_owned(),
+        })),
+        Command::GetJob(_) => Some(Command::ListJobRows(RowsInput {
+            case_id: "x".to_owned(),
+            job_id: "x".to_owned(),
+            table: None,
+            lost: false,
+            after: 0,
+        })),
+        Command::ListJobRows(_) => Some(Command::CreateCheckpoint(case("x"))),
         Command::CreateCheckpoint(_) => Some(Command::AnchorCheckpoint(AnchorCheckpointInput {
             case_id: "x".to_owned(),
             checkpoint_id: "x".to_owned(),
@@ -854,8 +882,8 @@ fn each_state_only_runs_its_commands() {
     // create_recovery_key, test_recovery_key, list_cases, create_case, get_case, list_custody,
     // set_case_member, close_case, reopen_case, archive_case, reset_user, restore_case_member,
     // select_import_source, prepare_import, start_import, list_evidence, list_import_items,
-    // cancel_import, verify_evidence, cancel_verification, create_checkpoint, anchor_checkpoint,
-    // save_checkpoint, verify_custody, void_import, restore_voided_import,
+    // cancel_import, verify_evidence, cancel_verification, start_processing, cancel_job, list_jobs,
+    // get_job, list_job_rows, create_checkpoint, anchor_checkpoint, save_checkpoint, verify_custody, void_import, restore_voided_import,
     // list_recoverable_cases, recover_case_access, preview_export, export_package, cancel_export.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
@@ -905,6 +933,11 @@ fn each_state_only_runs_its_commands() {
             no,
             no,
             no,
+            no,
+            no,
+            no,
+            no,
+            no,
             no
         ]
     );
@@ -914,7 +947,7 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no
+            no, no, no, no, no, no, no
         ]
     );
     let no = Some(SessionActive);
@@ -927,7 +960,7 @@ fn each_state_only_runs_its_commands() {
             None, no, no, None, None, None, no, None, None, missing, missing, unknown, None, never,
             never, None, never, never, never, never, never, never, never, missing, never, never,
             never, never, never, never, never, never, never, never, never, never, never, never,
-            never, never, never, never, never, never
+            never, never, never, never, never, never, never, never, never, never, never
         ]
     );
     let own = Some(VerifierNotAllowed);
@@ -966,6 +999,11 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             never,
+            absent,
+            absent,
+            absent,
+            absent,
+            absent,
             absent,
             absent,
             absent,
@@ -1018,6 +1056,11 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             absent,
+            absent,
+            absent,
+            absent,
+            absent,
+            absent,
             Some(CommandErrorCode::InvalidCheckpoint),
             absent,
             absent,
@@ -1034,7 +1077,7 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no
+            no, no, no, no, no, no, no
         ]
     );
 }
