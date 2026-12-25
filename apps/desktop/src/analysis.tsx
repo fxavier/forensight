@@ -4,6 +4,8 @@ import { CredentialsForm } from "./form";
 import { Progress } from "./evidence";
 import type {
   Activity,
+  ArtifactKind,
+  ArtifactView,
   CellView,
   JobView,
   ParsedView,
@@ -93,8 +95,193 @@ function Rows(props: { shown: Shown; onMore: () => void }) {
   );
 }
 
+const kinds: ArtifactKind[] = ["MESSAGE", "CALL"];
+
+function Artifacts(props: {
+  kind: ArtifactKind;
+  lost: boolean;
+  found: ArtifactView[];
+  left: number;
+  onMore: () => void;
+}) {
+  const { kind, lost, found, left } = props;
+  const label = text.artifactsOf(kind, lost);
+  return (
+    <>
+      <h6>{label}</h6>
+      {lost && <p>{text.lostArtifactsHint}</p>}
+      <div className="scroll" tabIndex={0} role="group" aria-label={label}>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">{text.time}</th>
+              <th scope="col">{text.direction}</th>
+              <th scope="col">{text.number}</th>
+              <th scope="col">{kind === "CALL" ? text.duration : text.text}</th>
+              <th scope="col">{text.origin}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {found.map((item) => (
+              <tr key={item.id}>
+                <th scope="row">
+                  {item.timeMs !== null ? (
+                    <>
+                      {text.timeOf(item.timeMs)}
+                      <br />
+                      <small>{text.utc(item.timeMs)}</small>
+                    </>
+                  ) : item.timeRaw === null ? (
+                    text.noTime(item.truncated)
+                  ) : (
+                    text.badTime(item.timeRaw)
+                  )}
+                </th>
+                <td>
+                  {text.directionOf(item, kind)}
+                  {item.recentlyDeleted && (
+                    <>
+                      <br />
+                      <strong>{text.recentlyDeleted}</strong>
+                    </>
+                  )}
+                  {item.service !== null && (
+                    <>
+                      <br />
+                      <small className="free">{item.service}</small>
+                    </>
+                  )}
+                </td>
+                <td className="free">
+                  {item.number ?? text.unknownNumber}
+                  {item.numberRecovered && <small> {text.numberRecovered}</small>}
+                </td>
+                <td className="free">
+                  {kind === "CALL"
+                    ? text.durationOf(item.duration)
+                    : item.textUnreadable
+                      ? text.unreadable(item.truncated)
+                      : item.text === null
+                        ? text.noText
+                        : text.textOf(item.text)}
+                  {item.cut && <small> {text.cut(item.size)}</small>}
+                </td>
+                <td>
+                  {text.originOf(item)}
+                  <br />
+                  <small>{text.place(item)}</small>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {left > 0 && (
+        <button type="button" onClick={props.onMore}>
+          {text.more(left)}
+        </button>
+      )}
+    </>
+  );
+}
+
+/** As mensagens e as chamadas de uma análise, e o que não se conseguiu tirar dela. */
+function Found(props: { caseId: string; view: ParsedView; run: Run }) {
+  const { caseId, view, run } = props;
+  const [shown, setShown] = useState<{
+    kind: ArtifactKind;
+    lost: boolean;
+    found: ArtifactView[];
+  } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const show = async (kind: ArtifactKind, lost: boolean, found: ArtifactView[]) => {
+    if (busy) return;
+    setBusy(true);
+    setError(
+      await run(
+        "list_artifacts",
+        { caseId, jobId: view.job.id, kind, lost, skip: found.length },
+        (page) => {
+          setShown({ kind, lost, found: [...found, ...page] });
+        },
+      ),
+    );
+    setBusy(false);
+  };
+
+  const count = (kind: ArtifactKind, lost: boolean) =>
+    text.artifactCount(view.artifacts, kind, lost);
+  const some = kinds.some((kind) => count(kind, false) + count(kind, true) > 0);
+  const missing = view.artifactNotes.filter((note) => !text.isInformation(note));
+  return (
+    <>
+      <h6>{text.artifacts}</h6>
+      {error !== null && <p role="alert">{error}</p>}
+      {missing.length > 0 && (
+        <ul role="alert" className="free">
+          {missing.map((note) => (
+            <li key={note.code + note.subject}>{text.artifactNote(note)}</li>
+          ))}
+        </ul>
+      )}
+      {!some && missing.length === 0 && <p>{text.noArtifacts(view.job.status === "COMPLETED")}</p>}
+      {some && (
+        <table>
+          <thead>
+            <tr>
+              <td />
+              <th scope="col">{text.inBase}</th>
+              <th scope="col">{text.lost}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {kinds.map((kind) => (
+              <tr key={kind}>
+                <th scope="row">{text.kinds[kind]}</th>
+                {[false, true].map((lost) => (
+                  <td key={String(lost)}>
+                    {count(kind, lost) === 0 ? (
+                      text.count(0)
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={text.artifactsOf(kind, lost)}
+                        onClick={() => {
+                          void show(kind, lost, []);
+                        }}
+                      >
+                        {text.count(count(kind, lost))}
+                      </button>
+                    )}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {view.artifactNotes.filter(text.isInformation).map((note) => (
+        <p key={note.code}>{text.artifactNote(note)}</p>
+      ))}
+      {shown && (
+        <Artifacts
+          {...shown}
+          left={count(shown.kind, shown.lost) - shown.found.length}
+          onMore={() => {
+            void show(shown.kind, shown.lost, shown.found);
+          }}
+        />
+      )}
+    </>
+  );
+}
+
 /** O que uma análise encontrou. */
 function Results(props: {
+  caseId: string;
+  run: Run;
   view: ParsedView;
   shown: Shown | null;
   onShow: (table: TableView, lost: boolean) => void;
@@ -129,6 +316,8 @@ function Results(props: {
           </ul>
         </details>
       )}
+      <Found key={view.job.id} caseId={props.caseId} view={view} run={props.run} />
+      <h6>{text.allTables}</h6>
       {view.tables.length === 0 ? (
         <p>{text.noTables}</p>
       ) : (
@@ -272,6 +461,8 @@ export function AnalysisPanel(props: {
             )}
             {opened && (
               <Results
+                caseId={caseId}
+                run={run}
                 view={view}
                 shown={shown}
                 onShow={(table, lost) => {

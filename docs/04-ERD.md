@@ -97,7 +97,7 @@ erDiagram
   INGEST_SESSION ||--o{ EVIDENCE_OBJECT : produces
   PLAN_ITEM |o--o{ EVIDENCE_OBJECT : yields
   EVIDENCE_OBJECT |o--o{ EVIDENCE_OBJECT : derived_from
-  EVIDENCE_OBJECT ||--o{ ARTIFACT : parsed_into
+  PARSED_ROW ||--o{ ARTIFACT : read_as
   PROCESSING_JOB ||--o{ PARSED_TABLE : declares
   PROCESSING_JOB ||--o{ PARSED_ROW : reads_out
   PARSED_TABLE |o--o{ PARSED_ROW : holds
@@ -106,6 +106,7 @@ erDiagram
   PROCESSING_JOB ||--o{ JOB_INPUT : reads
   EVIDENCE_OBJECT ||--o{ JOB_INPUT : used_by
   PROCESSING_JOB ||--o{ ARTIFACT : creates
+  PROCESSING_JOB ||--o{ ARTIFACT_NOTE : leaves
   PROCESSING_JOB ||--o{ PARSER_WARNING : reports
   CUSTODY_EVENT ||--o| CHECKPOINT : covered_by
   EXPORT ||--|{ EXPORT_ITEM : includes
@@ -286,18 +287,28 @@ erDiagram
     int detail
   }
   ARTIFACT {
-    string id PK
-    string evidence_object_id FK
-    string processing_job_id FK
-    string artifact_type
-    string source_locator
-    string origin
-    boolean truncated
-    string normalized_json
+    int id PK
+    int job_number FK
+    int row_id FK
+    string kind
+    boolean lost
+    string direction
+    string state
+    boolean recently_deleted
+    string number
+    boolean number_recovered
+    string service
     string time_raw
-    datetime time_utc
-    string timezone_source
-    string time_precision
+    int time_ms
+    int duration
+    string text
+    boolean text_unreadable
+  }
+  ARTIFACT_NOTE {
+    int job_number PK,FK
+    string code PK
+    string subject PK
+    int count
   }
   CUSTODY_EVENT {
     int seq PK
@@ -335,7 +346,9 @@ erDiagram
   }
 ```
 
-`PROCESSING_JOB` is `RUNNING`, `COMPLETED` or `INCOMPLETE`, with the reason in `stop_reason`; a `RUNNING` one that is not the job in progress was cut by the death of the application, and is shown as interrupted. `wal` is `UNAVAILABLE` when the database came with a `-wal` that was not sealed, and `journal` says that it came with a `-journal`, which is not read. `PARSED_ROW` keeps what a parser read, without loss and in the format it came in (`content`), so a later reader of messages never has to run the parser again: `origin` is `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED` or `RECOVERED`, and `lost` marks the last two, which no query returns together with the others. A row with no `table_position` is one that nobody knows the table of. The parsed tables and rows are results and not evidence: they can be made again from the sealed object with the same module. No command changes them, and those of a voided import are not shown. `ARTIFACT` comes with the first reader of messages (#53).
+`PROCESSING_JOB` is `RUNNING`, `COMPLETED` or `INCOMPLETE`, with the reason in `stop_reason`; a `RUNNING` one that is not the job in progress was cut by the death of the application, and is shown as interrupted. `wal` is `UNAVAILABLE` when the database came with a `-wal` that was not sealed, and `journal` says that it came with a `-journal`, which is not read. `PARSED_ROW` keeps what a parser read, without loss and in the format it came in (`content`), so a later reader of messages never has to run the parser again: `origin` is `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED` or `RECOVERED`, and `lost` marks the last two, which no query returns together with the others. A row with no `table_position` is one that nobody knows the table of. The parsed tables and rows are results and not evidence: they can be made again from the sealed object with the same module. No command changes them, and those of a voided import are not shown.
+
+`ARTIFACT` is a message or a call read from one `PARSED_ROW`, which holds its origin and its place; `NULL` always means that it is not known. `time_ms` counts from 1970 in UTC, is `NULL` for an impossible date, and `time_raw` keeps what the database has. `lost` follows the row. A recovered copy equal to one already kept is left out and counted. `ARTIFACT_NOTE` says what is not there: a table of an unknown version (`UNKNOWN_LAYOUT`), MMS (`MMS_NOT_SHOWN`), copies left out (`COPIES_HIDDEN`), numbers that could not be looked up (`NUMBERS_MISSING`), and recovered rows of no known table (`ROWS_WITHOUT_TABLE`). `READ` is the last one written, and says that every row was looked at: without it, as in a job cut short or made before migration 008, the app shows `NOT_READ` and never "nothing found". `recently_deleted` marks a message that the user deleted and the iPhone still keeps. Both are written before the job ends, and never change after it.
 
 `BOOKMARK` and `NOTE` (FR-028) are added in 0.2, in tables that never reference back into evidence.
 
@@ -383,7 +396,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 | `EVIDENCE_OBJECT.hash_origin` | `DEVICE_AND_HOST`, `HOST_ONLY` |
 | `VERIFICATION.result` | `COMPLETED` (reached every object, whether they passed or not), `CANCELLED`, `INTERRUPTED` |
 | `INTEGRITY_INCIDENT.reason_code` | `ALTERED`, `MISSING`, `UNREADABLE` |
-| `ARTIFACT.origin` | `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED`, `RECOVERED` |
+| `PARSED_ROW.origin` | `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED`, `RECOVERED` |
 | `EXPORT.kind` | `REPORT`, `EVIDENCE_PACKAGE`, `CASE_BACKUP` |
 
 ## Model constraints
@@ -415,7 +428,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 
 - `INGEST_SESSION(created_at)`.
 - `EVIDENCE_OBJECT(session_id, acquired_at)`, `EVIDENCE_OBJECT(hash_value)` non-unique, `EVIDENCE_OBJECT(object_group_id)`.
-- `ARTIFACT(evidence_object_id, artifact_type)`, `ARTIFACT(time_utc)`.
+- `ARTIFACT(job_number, kind, lost, time_ms, id)`.
 - FTS5 over artifact content. Allowed because `case.db` is encrypted; index tables stay inside it.
 
 ## Retention and deletion

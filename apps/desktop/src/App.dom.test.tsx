@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import type {
+  ArtifactView,
   Activity,
   AppStatus,
   CaseMember,
@@ -60,6 +61,7 @@ let imports: ImportView[] = [];
 let jobs: JobView[] = [];
 let parsed: ParsedView | null = null;
 let rows: RowView[] = [];
+let artifacts: ArtifactView[] = [];
 let chosen = true;
 let exportCode: string | null = null;
 let unresolved: number | null = 0;
@@ -291,6 +293,7 @@ beforeEach(async () => {
     if (command === "list_jobs") return Promise.resolve(jobs);
     if (command === "get_job") return Promise.resolve(parsed);
     if (command === "list_job_rows") return Promise.resolve(rows);
+    if (command === "list_artifacts") return Promise.resolve(artifacts);
     if (command === "select_import_source") {
       return Promise.resolve(
         chosen ? { selectionId: "s1", name: "chat.db", files: 1, sizeBytes: 2048 } : null,
@@ -1704,6 +1707,8 @@ it("never mixes recovered rows with the ones in the database", async () => {
       { code: "WAL_OLD_FRAMES", count: 1, detail: 3, gap: false },
       { code: "BAD_CELL", count: 2, detail: 0, gap: true },
     ],
+    artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0 },
+    artifactNotes: [],
   };
   jobs = [parsed.job, analysis({ id: "j2", wal: "UNAVAILABLE", status: "INTERRUPTED" })];
   const row = (changes: Partial<RowView>): RowView => ({
@@ -1732,6 +1737,7 @@ it("never mixes recovered rows with the ones in the database", async () => {
   expect(seen()).toContain("«-journal»");
   await press("Ver resultados");
   expect(seen()).toContain("cd".repeat(32));
+  expect(seen()).toContain("Não se encontraram aqui mensagens nem chamadas");
   // O que é normal num telefone não é um alarme.
   expect(alerts()).toContain("não se leu (2 vezes)");
   expect(alerts()).not.toContain("onde não se procuraram");
@@ -1758,7 +1764,7 @@ it("never mixes recovered rows with the ones in the database", async () => {
   rows = [row({ id: 9, origin: "RECOVERED", number: "5", stillLive: false })];
   await show("sms: apagadas ou antigas");
   expect(seen()).not.toContain("Na base.");
-  expect(seen()).toContain("Recuperada: não se encontrou na base uma linha com este número.");
+  expect(seen()).toContain("Recuperada: não se encontrou na base uma linha com este número de linha.");
   rows = [row({ id: 10, origin: "RECOVERED", stillLive: true, truncated: true })];
   await press("Mostrar mais (faltam 50)");
   expect(invoke).toHaveBeenCalledWith("list_job_rows", {
@@ -1775,4 +1781,106 @@ it("never mixes recovered rows with the ones in the database", async () => {
   });
   expect(seen()).toContain("não se sabe se ainda está na base");
   expect(seen()).toContain("Valor 2");
+});
+
+it("shows messages and calls, and says what it could not take from the rows", async () => {
+  parsed = {
+    job: analysis(),
+    tables: [],
+    warnings: [],
+    artifacts: { messages: 51, lostMessages: 1, calls: 1, lostCalls: 0 },
+    artifactNotes: [
+      { code: "UNKNOWN_LAYOUT", subject: "calls", count: 1 },
+      { code: "COPIES_HIDDEN", subject: "", count: 12 },
+    ],
+  };
+  jobs = [parsed.job];
+  const item = (changes: Partial<ArtifactView>): ArtifactView => ({
+    id: 1,
+    direction: "INCOMING",
+    state: null,
+    recentlyDeleted: false,
+    number: "+258841234567",
+    numberRecovered: false,
+    service: null,
+    timeRaw: "1700000000000",
+    timeMs: 1_700_000_000_000,
+    duration: null,
+    text: "olá \ufffc",
+    textUnreadable: false,
+    cut: false,
+    size: 4,
+    table: "sms",
+    origin: "LIVE",
+    rowNumber: "1",
+    page: 2,
+    offset: 40,
+    truncated: false,
+    stillLive: null,
+    ...changes,
+  });
+  await openCase("REVIEWER");
+  const seen = () => document.body.textContent;
+  await press("Ver resultados");
+  const alert = [...document.querySelectorAll("[role=alert]")].map((found) => found.textContent);
+  expect(alert.join()).toContain("A tabela «calls» é de uma versão que ainda não se conhece");
+  expect(alert.join()).not.toContain("12 linhas");
+  expect(seen()).toContain("12 linhas recuperadas são cópias iguais");
+
+  const show = async (label: string) => {
+    const found = document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    await act(async () => {
+      found?.click();
+      await Promise.resolve();
+    });
+  };
+  artifacts = [
+    item({ recentlyDeleted: true }),
+    item({ id: 2, direction: "OUTGOING", state: "NOT_SENT", text: null, textUnreadable: true }),
+  ];
+  await show("Mensagens: na base");
+  expect(invoke).toHaveBeenCalledWith("list_artifacts", {
+    input: { caseId: "c1", jobId: "j1", kind: "MESSAGE", lost: false, skip: 0 },
+  });
+  expect(seen()).toContain("olá [anexo]");
+  expect(seen()).toContain("2023-11-14 22:13:20.000 UTC");
+  expect(seen()).toContain("Apagada no telefone, que ainda a guarda");
+  // O que não saiu do telefone não aparece como enviado.
+  expect(seen()).toContain("De saída: o envio falhou");
+  expect(seen()).not.toContain("Enviada");
+  // Um texto que não se leu não passa por vazio.
+  expect(seen()).toContain("Tem um texto que não se conseguiu ler.");
+  await press("Mostrar mais (faltam 49)");
+  expect(invoke).toHaveBeenCalledWith("list_artifacts", {
+    input: { caseId: "c1", jobId: "j1", kind: "MESSAGE", lost: false, skip: 2 },
+  });
+
+  artifacts = [
+    item({
+      origin: "RECOVERED",
+      stillLive: false,
+      timeMs: null,
+      timeRaw: "77",
+      numberRecovered: true,
+    }),
+  ];
+  await show("Mensagens: apagadas ou antigas");
+  expect(seen()).toContain("Recuperada: não se encontrou na base");
+  expect(seen()).toContain("data impossível: 77");
+  expect(seen()).toContain("O número veio de uma linha apagada");
+  expect(seen()).not.toContain("Na base.");
+
+  artifacts = [
+    item({ origin: "RECOVERED", truncated: true, timeMs: null, timeRaw: null, text: null, textUnreadable: true }),
+  ];
+  await show("Mensagens: apagadas ou antigas");
+  // O que estava na parte que falta não passa por não existir.
+  expect(seen()).not.toContain("sem data");
+  expect(seen()).toContain("Pode ter um texto");
+
+  artifacts = [item({ text: null, state: "MISSED", duration: 3725, number: null })];
+  await show("Chamadas: na base");
+  expect(seen()).toContain("Recebida: não atendida");
+  expect(seen()).toContain("01:02:05");
+  expect(seen()).toContain("não se sabe");
 });

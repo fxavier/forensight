@@ -228,7 +228,7 @@ O spike 001 provou a leitura e a recuperação em bases sintéticas. Aqui faz-se
 
 ## DF-012 — Organização
 **Aceitação**
-- Conversas com imagens, vídeos e áudio, e contactos com os seus números.
+- Conversas com imagens, vídeos e áudio, incluindo as MMS do Android, e contactos com os seus números.
 - Timeline com valor bruto, timezone, precisão e desvio.
 - Pesquisa de conteúdo na base cifrada do caso, com filtros por pessoa, data, aplicação e origem.
 - Bookmarks e notas separados da evidência.

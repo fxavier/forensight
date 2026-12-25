@@ -114,6 +114,7 @@ mod action {
 }
 
 mod analyses;
+mod artifacts;
 mod cases;
 mod checkpoints;
 mod exports;
@@ -379,6 +380,9 @@ impl Core {
             Command::GetJob(input) => return Ok(Reply::Job(self.job(&mut work, &input)?)),
             Command::ListJobRows(input) => {
                 return Ok(Reply::JobRows(self.job_rows(&mut work, &input)?));
+            }
+            Command::ListArtifacts(input) => {
+                return Ok(Reply::Artifacts(self.job_artifacts(&mut work, &input)?));
             }
             Command::CreateCheckpoint(input) => {
                 self.create_checkpoint(&mut work, &input.case_id)?;
