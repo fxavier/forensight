@@ -40,7 +40,9 @@ function Stop-App($app) {
 
 # A aplicação, o broker e o WebView2 que ela arrancou.
 function Get-Family($app) {
-  $all = Get-CimInstance Win32_Process
+  # O Windows reutiliza os números: um processo mais antigo do que a aplicação pode dizer-se filho dela.
+  $since = $app.StartTime.AddSeconds(-1)
+  $all = Get-CimInstance Win32_Process | Where-Object { $_.CreationDate -ge $since }
   $ids = @($app.Id)
   do {
     $before = $ids.Count

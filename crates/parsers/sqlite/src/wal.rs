@@ -1,0 +1,112 @@
+//! Índice do WAL: só frames com salt e checksum válidos e anteriores ao último commit.
+use crate::raw::be32;
+use crate::{Ctx, ReadAt, Sink, Warn};
+use std::collections::BTreeMap;
+
+#[derive(Debug, Default)]
+pub struct WalIndex {
+    /// página -> offset dos dados da página no ficheiro WAL
+    pub pages: BTreeMap<u32, u64>,
+    pub page_size: u32,
+    pub db_pages: u32,
+    /// Frames confirmados, incluindo os que outro mais recente substitui.
+    pub applied: u32,
+}
+
+fn sum(be: bool, data: &[u8], mut s: (u32, u32)) -> (u32, u32) {
+    let word = |x: [u8; 4]| {
+        if be {
+            u32::from_be_bytes(x)
+        } else {
+            u32::from_le_bytes(x)
+        }
+    };
+    for [a, b, c, d, e, f, g, h] in data.as_chunks::<8>().0 {
+        s.0 = s.0.wrapping_add(word([*a, *b, *c, *d])).wrapping_add(s.1);
+        s.1 = s.1.wrapping_add(word([*e, *f, *g, *h])).wrapping_add(s.0);
+    }
+    s
+}
+
+pub fn index<W: ReadAt + ?Sized, S: Sink>(w: &W, cx: &mut Ctx<'_, S>) -> Option<WalIndex> {
+    let size = w.size();
+    if size == 0 {
+        return None;
+    }
+    let mut h = [0u8; 32];
+    let hdr = (|| {
+        w.read_at(0, &mut h).ok()?;
+        let magic = be32(&h, 0)?;
+        let be = match magic {
+            0x377f_0682 => false,
+            0x377f_0683 => true,
+            _ => return None,
+        };
+        let ps = be32(&h, 8)?;
+        if be32(&h, 4)? != 3_007_000 || !(512..=65536).contains(&ps) || !ps.is_power_of_two() {
+            return None;
+        }
+        let s = sum(be, h.get(..24)?, (0, 0));
+        (s == (be32(&h, 24)?, be32(&h, 28)?)).then_some((be, ps, (be32(&h, 16)?, be32(&h, 20)?), s))
+    })();
+    let Some((be, ps, salt, mut s)) = hdr else {
+        cx.warn(Warn::WalHeaderInvalid, 0, size);
+        return None;
+    };
+    let fsz = u64::from(ps) + 24;
+    let total = (size - 32) / fsz;
+    let mut out = WalIndex {
+        page_size: ps,
+        ..Default::default()
+    };
+    let mut pending: Vec<(u32, u64)> = Vec::new();
+    let mut buf = vec![0u8; ps as usize + 24];
+    let (mut valid, mut applied, mut off) = (0u64, 0u64, 32u64);
+    while valid < total {
+        if valid >= u64::from(cx.limits.max_wal_frames) {
+            cx.warn(Warn::WalTooManyFrames, 0, total);
+            break;
+        }
+        if !cx.step(u64::from(ps) / 64) || w.read_at(off, &mut buf).is_err() {
+            break;
+        }
+        let (Some(pg), Some(commit), Some(s1), Some(s2), Some(c1), Some(c2)) = (
+            be32(&buf, 0),
+            be32(&buf, 4),
+            be32(&buf, 8),
+            be32(&buf, 12),
+            be32(&buf, 16),
+            be32(&buf, 20),
+        ) else {
+            break;
+        };
+        if (s1, s2) != salt || pg == 0 {
+            break;
+        }
+        let n = sum(be, buf.get(..8).unwrap_or(&[]), s);
+        let n = sum(be, buf.get(24..).unwrap_or(&[]), n);
+        if n != (c1, c2) {
+            break;
+        }
+        s = n;
+        pending.push((pg, off + 24));
+        valid += 1;
+        off += fsz;
+        if commit != 0 {
+            out.pages.extend(pending.drain(..));
+            out.db_pages = commit;
+            applied = valid;
+        }
+    }
+    if valid > applied {
+        cx.warn(Warn::WalUncommittedFrames, 0, valid - applied);
+    }
+    if total > valid {
+        // Cauda antiga de um WAL reiniciado ou corrupção: nunca é aplicada, mas é declarada.
+        cx.warn(Warn::WalInvalidTail, 0, total - valid);
+    }
+    cx.sum.wal_frames_applied = applied as u32;
+    out.applied = applied as u32;
+    cx.sum.wal_frames_ignored = u32::try_from(total - applied).unwrap_or(u32::MAX);
+    (applied > 0).then_some(out)
+}

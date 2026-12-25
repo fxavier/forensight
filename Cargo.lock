@@ -2638,6 +2638,11 @@ version = "0.1.0"
 [[package]]
 name = "parser-sqlite"
 version = "0.1.0"
+dependencies = [
+ "parser-api",
+ "rusqlite",
+ "tempfile",
+]
 
 [[package]]
 name = "parser-structured-text"

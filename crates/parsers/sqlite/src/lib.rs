@@ -1,3 +1,250 @@
-//! Parser de SQLite.
+//! Leitor forense de SQLite com WAL. Só lê: nunca aplica um checkpoint nem repara.
+//!
+//! As linhas vivas são iguais às do SQLite oficial. As recuperadas são indícios: saem sempre com a
+//! origem `Recovered`, e nunca se podem apresentar como vivas. O que não se leu gera um aviso.
+//!
+//! Não se procuram apagados nas tabelas `WITHOUT ROWID`, nos índices em uso nem na lista de tabelas
+//! (`sqlite_schema`).
+//! Nasceu no spike 001, e foi revisto para o produto.
 
 #![forbid(unsafe_code)]
+#![deny(
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic
+)]
+
+use parser_api::{ReadAt, ReadError};
+use std::collections::BTreeMap;
+
+mod analyze;
+mod btree;
+mod carve;
+mod raw;
+mod schema;
+mod view;
+mod wal;
+pub mod wire;
+
+pub use analyze::analyze;
+
+/// O máximo que o SQLite aceita. Mais do que isto só numa base feita para esgotar a memória.
+pub(crate) const MAX_COLUMNS: usize = 32_767;
+/// Avisos de cada tipo por tabela. O resto conta-se em `WarningsSuppressed`.
+const WARNINGS_PER_TABLE: u32 = 100;
+const MAX_WARNINGS: u64 = 100_000;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// Um registo maior não se lê, e gera um aviso. Tem de caber três vezes na memória do módulo.
+    pub max_record: usize,
+    /// Trabalho para ler o que está vivo.
+    pub max_steps: u64,
+    /// Trabalho para recuperar. É à parte, para que uma base estragada não o gaste à custa do que está vivo.
+    pub max_recovery_steps: u64,
+    pub max_wal_frames: u32,
+}
+
+impl Limits {
+    /// O trabalho cresce com o tamanho da entrada, e com mais nada.
+    pub fn for_input(bytes: u64) -> Self {
+        Limits {
+            max_record: 4 << 20,
+            max_steps: bytes.saturating_mul(32).saturating_add(100_000_000),
+            max_recovery_steps: bytes.saturating_mul(64).saturating_add(200_000_000),
+            max_wal_frames: 1_000_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Origin {
+    /// Viva e igual na base sem WAL.
+    Live = b'L',
+    /// Viva; não estava assim na base sem o WAL. Se o WAL refez a tabela, são todas.
+    WalOnly = b'W',
+    /// Viva; o WAL alterou o conteúdo.
+    WalModified = b'M',
+    /// Não viva: versão da base substituída ou apagada pelo WAL.
+    Superseded = b'S',
+    /// Recuperada de espaço livre. Pode ser uma cópia antiga de uma linha que ainda está viva: o SQLite
+    /// muda as linhas de página sem limpar o sítio onde estavam.
+    Recovered = b'R',
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Warn {
+    /// Os números fazem parte do formato de saída: não se reutilizam nem se trocam.
+    BadHeader = 1,
+    PageUnreadable,
+    PageRevisited,
+    BadPageType,
+    BadCell,
+    CellsOverlap,
+    OverflowBroken,
+    RecordTooLarge,
+    BadRecord,
+    TooDeep,
+    SchemaNotInterpreted,
+    VirtualTableSkipped,
+    WalHeaderInvalid,
+    WalUncommittedFrames,
+    WalInvalidTail,
+    WalTooManyFrames,
+    FreelistBroken,
+    PagesUnaccounted,
+    /// A leitura parou antes do fim: podem faltar linhas vivas.
+    BudgetExhausted,
+    BaseViewUnreadable,
+    RowidDisorder,
+    /// Linhas a mais para comparar: as antigas desta tabela não se mostram, e algumas iguais podem vir
+    /// como só do WAL.
+    WalLabelLimit,
+    /// A recuperação parou antes do fim. As linhas vivas não são afetadas.
+    RecoveryBudgetExhausted,
+    SchemaTooLarge,
+    /// Avisos desta tabela que não se mostram, por serem muitos.
+    WarningsSuppressed,
+    /// Versões anteriores de páginas, no WAL, onde não se procuraram apagados.
+    WalOldFrames,
+    /// Páginas da base que o WAL substituiu, onde não se procuraram apagados.
+    BasePagesReplaced,
+    /// Bytes depois do fim da base, que o SQLite ignora e onde não se procurou nada.
+    BytesAfterEnd,
+    /// O registo tem mais valores do que a tabela tem colunas: os que sobram não se mostram.
+    ExtraValues,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Meta {
+    pub origin: Origin,
+    /// O número que `Sink::table` deu. `None` numa linha recuperada que não serve em nenhuma tabela, ou em
+    /// mais do que uma: não se escolhe. Numa recuperada, a tabela é sempre uma dedução pela forma: se a
+    /// tabela verdadeira já não existir, pode ser outra igual.
+    pub table: Option<u32>,
+    pub rowid: Option<i64>,
+    pub page: u32,
+    pub offset: u16,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Value<'a> {
+    Null,
+    Int(i64),
+    Real(f64),
+    /// Texto em UTF-8, ou os bytes de origem, se não forem UTF-8 válido.
+    Text(std::borrow::Cow<'a, [u8]>),
+    Blob(&'a [u8]),
+    /// Coluna declarada mas não gravada no registo, ou que ficou na parte que falta de uma linha truncada.
+    Absent,
+}
+
+/// Uma declaração de tabela. Os números começam em zero e seguem a ordem em que aparecem.
+pub struct Table<'a> {
+    pub name: &'a str,
+    /// Como a tabela era antes do WAL, quando já não é igual: só as linhas `Superseded` e `Recovered`
+    /// a usam.
+    pub previous: bool,
+    /// `None` se não se percebeu a declaração: os valores saem então pela ordem em que estão gravados.
+    pub columns: Option<&'a mut dyn Iterator<Item = &'a str>>,
+}
+
+pub trait Sink {
+    /// Todas as tabelas vêm antes de todas as linhas.
+    fn table(&mut self, table: Table<'_>);
+    fn row(&mut self, meta: &Meta, values: &mut dyn Iterator<Item = Value<'_>>);
+    fn warn(&mut self, kind: Warn, table: Option<u32>, page: u32, detail: u64);
+    /// Sempre no fim. Sem ele, a análise foi cortada.
+    fn end(&mut self, summary: &Summary);
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Summary {
+    pub page_size: u32,
+    pub pages: u32,
+    pub rows: u64,
+    pub warnings: u64,
+    /// Dos `warnings`, os que não se mostraram um a um.
+    pub suppressed: u64,
+    pub wal_frames_applied: u32,
+    pub wal_frames_ignored: u32,
+}
+
+pub(crate) struct Ctx<'s, S: Sink> {
+    pub sink: &'s mut S,
+    steps: u64,
+    recovery: u64,
+    pub limits: Limits,
+    pub sum: Summary,
+    table: Option<u32>,
+    seen: BTreeMap<u8, u32>,
+    hidden: u64,
+}
+
+impl<'s, S: Sink> Ctx<'s, S> {
+    pub fn new(sink: &'s mut S, limits: Limits) -> Self {
+        Ctx {
+            sink,
+            steps: limits.max_steps,
+            recovery: limits.max_recovery_steps,
+            limits,
+            sum: Summary::default(),
+            table: None,
+            seen: BTreeMap::new(),
+            hidden: 0,
+        }
+    }
+
+    /// `false` quando o trabalho acabou. O aviso sai uma só vez.
+    pub fn step(&mut self, n: u64) -> bool {
+        let done = self.steps == 0;
+        self.steps = self.steps.saturating_sub(n);
+        if self.steps == 0 && !done {
+            self.warn(Warn::BudgetExhausted, 0, 0);
+        }
+        self.steps > 0
+    }
+
+    pub fn recovery_step(&mut self, n: u64) -> bool {
+        let done = self.recovery == 0;
+        self.recovery = self.recovery.saturating_sub(n);
+        if self.recovery == 0 && !done {
+            self.warn(Warn::RecoveryBudgetExhausted, 0, 0);
+        }
+        self.recovery > 0
+    }
+
+    /// Os avisos que se seguem são desta tabela, e têm o seu próprio limite: o que se passa numa tabela
+    /// não esconde o que se passa noutra.
+    pub fn enter(&mut self, table: Option<u32>) {
+        if self.hidden > 0 {
+            self.sink
+                .warn(Warn::WarningsSuppressed, self.table, 0, self.hidden);
+        }
+        self.hidden = 0;
+        self.seen.clear();
+        self.table = table;
+    }
+
+    pub fn warn(&mut self, kind: Warn, page: u32, detail: u64) {
+        self.sum.warnings += 1;
+        let seen = self.seen.entry(kind as u8).or_default();
+        *seen = seen.saturating_add(1);
+        let shown = self.sum.warnings - self.sum.suppressed;
+        // Os que saem uma só vez, e dizem que falta alguma coisa, nunca se escondem.
+        let once = matches!(
+            kind,
+            Warn::BudgetExhausted | Warn::RecoveryBudgetExhausted | Warn::PagesUnaccounted
+        );
+        if once || (*seen <= WARNINGS_PER_TABLE && shown <= MAX_WARNINGS) {
+            self.sink.warn(kind, self.table, page, detail);
+        } else {
+            self.hidden += 1;
+            self.sum.suppressed += 1;
+        }
+    }
+}
