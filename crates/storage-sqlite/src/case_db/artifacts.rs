@@ -1062,7 +1062,7 @@ mod tests {
         assert_eq!(read(Some("=+1"), true, 0), [(sms.clone(), Some(99))]);
         assert_eq!(read(None, false, 0), [(sms, None)]);
 
-        // Pelo índice, sem abrir as mensagens nem as ordenar.
+        // Pelo índice, sem abrir as mensagens; e sem as ordenar, se são as de uma conversa.
         for (query, count) in [
             (conversations_query(), 3),
             (people_query(), 3),
@@ -1079,6 +1079,12 @@ mod tests {
                 steps.iter().any(|found| found.contains(index)),
                 "{steps:#?}"
             );
+            // Só as linhas da página se ordenam outra vez, depois de escolhidas.
+            let mut choosing = steps
+                .iter()
+                .take_while(|step| !step.starts_with("SCAN shown"));
+            let sorted = choosing.any(|step| step.contains("TEMP B-TREE"));
+            assert!(!sorted || query == conversations_query(), "{steps:#?}");
         }
     }
 

@@ -299,9 +299,14 @@ function Talk(props: {
           <li key={item.id} className={item.direction === "OUTGOING" ? "out free" : "free"}>
             <p>
               <strong>{text.talkKind(item)}</strong>
-              <br />
-              {text.talkWho(item)}
-              <Who item={item} />
+              {/* Numa mensagem enviada para um grupo, só há o grupo. */}
+              {(item.number !== null || item.chat === null || item.direction !== "OUTGOING") && (
+                <>
+                  <br />
+                  {text.talkWho(item)}
+                  <Who item={item} />
+                </>
+              )}
               {item.numberRecovered && <small> {text.numberRecovered}</small>}
             </p>
             {item.recentlyDeleted && <strong>{text.recentlyDeleted}</strong>}
@@ -343,6 +348,8 @@ function Conversations({ caseId, jobId, run }: { caseId: string; jobId: string; 
     conversation: ConversationView;
     lost: boolean;
     found: ArtifactView[];
+    /** Quantas vezes se abriu uma: a mesma outra vez também se mostra de novo. */
+    turn: number;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -365,7 +372,12 @@ function Conversations({ caseId, jobId, run }: { caseId: string; jobId: string; 
         "get_conversation",
         { caseId, jobId, key: conversation.key, lost, skip: found.length },
         (page) => {
-          setTalk({ conversation, lost, found: [...found, ...page] });
+          setTalk((before) => ({
+            conversation,
+            lost,
+            found: [...found, ...page],
+            turn: (before?.turn ?? 0) + (found.length === 0 ? 1 : 0),
+          }));
         },
       ),
     );
@@ -433,7 +445,7 @@ function Conversations({ caseId, jobId, run }: { caseId: string; jobId: string; 
           {error !== null && <p role="alert">{error}</p>}
           {talk && (
             <Talk
-              key={`${String(talk.lost)} ${talk.conversation.key ?? ""}`}
+              key={talk.turn}
               conversation={talk.conversation}
               lost={talk.lost}
               found={talk.found}

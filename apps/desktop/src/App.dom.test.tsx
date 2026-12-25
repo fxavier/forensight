@@ -1998,7 +1998,7 @@ it("shows a conversation in order, with the deleted ones apart", async () => {
     name: "Ana",
     people: ["841234567"],
     peopleTotal: 7,
-    messages: 2,
+    messages: 3,
     calls: 1,
     lostMessages: 1,
     lostCalls: 0,
@@ -2018,7 +2018,7 @@ it("shows a conversation in order, with the deleted ones apart", async () => {
   const row = (index: number) =>
     document.querySelectorAll('[aria-label="Conversas"] tbody tr')[index]?.textContent;
   expect(row(0)).toContain("Ana (+258841234567)Números: 841234567 e mais 6");
-  expect(row(0)).toContain("2 mensagens e 1 chamada1 mensagem");
+  expect(row(0)).toContain("3 mensagens e 1 chamada1 mensagem");
   // O número que o Android dá à conversa não se mostra.
   expect(row(1)).toMatch(/^84, 85/);
   expect(seen()).not.toContain("#7");
@@ -2033,6 +2033,7 @@ it("shows a conversation in order, with the deleted ones apart", async () => {
   };
   artifacts = [
     message({ id: 2, text: null, kind: "CALL", direction: "OUTGOING", duration: 61, service: "FaceTime" }),
+    message({ id: 3, text: "ao grupo", direction: "OUTGOING", number: null, chat: "1@g.us" }),
     message({ id: 1, text: "primeira" }),
   ];
   await open("Ana (+258841234567): na base");
@@ -2043,14 +2044,23 @@ it("shows a conversation in order, with the deleted ones apart", async () => {
   // Lê-se de cima para baixo, da mais antiga para a mais recente.
   expect(items()[0]).toContain("Mensagem: recebida");
   expect(items()[0]).toContain("primeira");
-  expect(items()[1]).toContain("Chamada: feita");
-  expect(items()[1]).toContain("00:01:01");
-  expect(items()[1]).toContain("Para: +258841234567");
-  expect(items()[1]).toContain("FaceTime");
-  expect(document.activeElement?.textContent).toBe("Ana (+258841234567): na base");
+  // Para um grupo não falta ninguém.
+  expect(items()[1]).toContain("ao grupo");
+  expect(items()[1]).not.toContain("Para:");
+  expect(items()[2]).toContain("Chamada: feita");
+  expect(items()[2]).toContain("00:01:01");
+  expect(items()[2]).toContain("Com: +258841234567");
+  expect(items()[2]).toContain("FaceTime");
+  const focused = () => document.activeElement?.textContent;
+  expect(focused()).toBe("Ana (+258841234567): na base");
+  // A mesma outra vez também leva lá.
+  document.querySelector<HTMLButtonElement>("button")?.focus();
+  expect(focused()).not.toContain("Ana");
+  await open("Ana (+258841234567): na base");
+  expect(focused()).toBe("Ana (+258841234567): na base");
   await press("Mostrar anteriores (faltam 1)");
   expect(invoke).toHaveBeenCalledWith("get_conversation", {
-    input: { caseId: "c1", jobId: "j1", key: "=+258841234567", lost: false, skip: 2 },
+    input: { caseId: "c1", jobId: "j1", key: "=+258841234567", lost: false, skip: 3 },
   });
 
   artifacts = [message({ origin: "RECOVERED", stillLive: false, text: "apagada" })];

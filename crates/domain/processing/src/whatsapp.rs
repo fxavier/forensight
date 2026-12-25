@@ -546,13 +546,14 @@ fn message(
         number: sender.or(person),
         number_recovered: lost,
         service: Some(SERVICE.to_owned()),
-        chat: parties.chat,
-        chat_name: parties.chat_name.clone().filter(|_| group),
-        name: if group {
+        // Sem o endereço não se sabe se o nome é de uma pessoa ou de um grupo.
+        chat_name: (parties.chat_name.clone()).filter(|_| group || parties.chat.is_none()),
+        name: if group || parties.chat.is_none() {
             parties.name
         } else {
             parties.name.or(parties.chat_name)
         },
+        chat: parties.chat,
         text,
         media: media.filter(Media::says_something),
         ..Record::default()
@@ -575,6 +576,14 @@ pub(crate) fn read(
             Text::Unreadable
         } else {
             plain(value(place))
+        }
+    };
+    // O mesmo com o grupo de uma chamada: não passa por ser com uma só pessoa.
+    let alone = |place| {
+        if truncated && value(place) == Value::Absent {
+            Thread::Chat(Chat::default())
+        } else {
+            Thread::Person
         }
     };
     let record = match format {
@@ -666,13 +675,16 @@ pub(crate) fn read(
                 direction: from_me(value(1)),
                 state,
                 number: found.take(facts.person(integer(value(0)))),
-                thread: group.map_or(Thread::Person, |group| {
-                    Thread::Chat(Chat {
-                        id: Some(format!("jid {group}")),
-                        address: facts.person(Some(group)),
-                        name: None,
-                    })
-                }),
+                thread: group.map_or_else(
+                    || alone(6),
+                    |group| {
+                        Thread::Chat(Chat {
+                            id: Some(format!("jid {group}")),
+                            address: facts.person(Some(group)),
+                            name: None,
+                        })
+                    },
+                ),
                 chat: found.take(facts.person(group)),
                 chat_name: found.take(group.and_then(|group| facts.subjects.get(&group)).cloned()),
                 service: Some(SERVICE.to_owned()),
@@ -721,7 +733,11 @@ pub(crate) fn read(
             let member = integer(value(5));
             let other = || string(value(6)).or_else(|| string(value(7)));
             let address = facts.text(Help::AppleChats, session, 0);
-            let address = address.or_else(|| Some((other()?, false)));
+            // O que a própria mensagem diz vale mais do que uma linha apagada.
+            let address = match address {
+                Some((_, false)) => address,
+                _ => other().map(|jid| (jid, false)).or(address),
+            };
             let thread = Chat {
                 id: session.map(|session| format!("chat {session}")),
                 address: address.clone(),
@@ -780,12 +796,15 @@ pub(crate) fn read(
                     Some(_) => Some("UNKNOWN_RESULT"),
                 },
                 number: people,
-                thread: string(value(4)).map_or(Thread::Person, |group| {
-                    Thread::Chat(Chat {
-                        address: Some((group, false)),
-                        ..Chat::default()
-                    })
-                }),
+                thread: string(value(4)).map_or_else(
+                    || alone(4),
+                    |group| {
+                        Thread::Chat(Chat {
+                            address: Some((group, false)),
+                            ..Chat::default()
+                        })
+                    },
+                ),
                 chat: string(value(4)),
                 service: Some(SERVICE.to_owned()),
                 time_raw: raw(value(0)),
@@ -1069,7 +1088,11 @@ mod tests {
                 &["raw_string"],
                 &[(1, &[t("a@s.whatsapp.net")]), (4, &[t("1@g.us")])],
             ),
-            ("chat", &["jid_row_id"], &[(1, &[Int(1)])]),
+            (
+                "chat",
+                &["jid_row_id", "subject"],
+                &[(1, &[Int(1), NULL]), (3, &[Int(8), t("Obra")])],
+            ),
             ("message_media", &["message_row_id", "file_path"], &[]),
             (
                 "message",
@@ -1115,6 +1138,23 @@ mod tests {
             })
             .collect()
         };
+        // O nome é da conversa, e não de quem escreveu.
+        let names = (found[2].chat_name.as_deref(), found[2].name.as_deref());
+        assert_eq!(names, (Some("Obra"), None));
+        // Falta à linha a parte que diria o grupo.
+        let columns: Columns = (0..7).map(Some).collect();
+        let cut = [Int(1), Int(0), at, Int(1), Int(0), Int(5)];
+        for (truncated, conversation) in [(true, "?a@s.whatsapp.net"), (false, "=a@s.whatsapp.net")]
+        {
+            let mut values = cut.to_vec();
+            values.push(Value::Absent);
+            let mut facts = Facts::default();
+            let jid: Columns = vec![Some(0)];
+            facts.add(Help::Jids, &jid, Some(1), &[t("a@s.whatsapp.net")], false);
+            let call = read(Format::Calls, &columns, None, &values, truncated, &facts).unwrap();
+            let found = call.conversation(&call.thread, true);
+            assert_eq!(found.as_deref(), Some(conversation));
+        }
         let person = "=a@s.whatsapp.net";
         assert_eq!(
             keys(false),

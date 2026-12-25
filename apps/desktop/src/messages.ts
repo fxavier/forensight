@@ -1050,7 +1050,7 @@ export const messages = {
         return key === null
           ? "Sem número nem conversa que se saiba ao certo"
           : known === null
-            ? `Conversa que não se conseguiu identificar${people.length === 0 ? "" : `, com ${people.map((one) => messages.analysis.person(one)).join(", ")}`}`
+            ? `${name === null ? "Conversa" : `«${name}», conversa`} que não se conseguiu identificar${name !== null || people.length === 0 ? "" : `, com ${people.map((one) => messages.analysis.person(one)).join(", ")}`}`
             : `${known}: não se sabe se a dois ou num grupo`;
       if (name !== null) return known === null ? name : `${name} (${known})`;
       if (known !== null) return known;
@@ -1088,8 +1088,9 @@ export const messages = {
       `${messages.analysis.conversationTitle(conversation)}: ${lost ? "apagadas ou antigas" : "na base"}`,
     talkKind: (item: ArtifactView): string =>
       `${item.kind === "CALL" ? "Chamada" : "Mensagem"}: ${messages.analysis.directionOf(item, item.kind).toLowerCase()}`,
-    talkWho: ({ direction }: ArtifactView) =>
-      direction === "OUTGOING" ? "Para: " : direction === "INCOMING" ? "De: " : "",
+    /** Numa chamada estão todas as pessoas, e não se sabe qual delas ligou. */
+    talkWho: ({ direction, kind }: ArtifactView) =>
+      kind === "CALL" ? "Com: " : direction === "OUTGOING" ? "Para: " : direction === "INCOMING" ? "De: " : "",
     talkHint: "Da mais antiga para a mais recente. As que não têm data aparecem antes das outras.",
     earlier: (left: number) => `Mostrar anteriores (faltam ${number.format(left)})`,
     lostArtifactsHint:
