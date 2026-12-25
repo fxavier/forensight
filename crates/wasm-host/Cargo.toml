@@ -3,3 +3,10 @@ name = "wasm-host"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+# Linha LTS (ADR-005). Sem WASI, sem cache em disco e sem compilar em paralelo.
+wasmtime = { version = "48.0.12", default-features = false, features = ["cranelift", "runtime", "std"] }
+
+[dev-dependencies]
+wat = "1"

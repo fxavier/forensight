@@ -32,7 +32,7 @@ passwordRequired: boolean,
  */
 key: KeyStatus | null, };
 
-export type ActivityKind = "IMPORT" | "RECOVERY" | "VERIFICATION" | "EXPORT";
+export type ActivityKind = "IMPORT" | "RECOVERY" | "VERIFICATION" | "EXPORT" | "ANALYSIS";
 
 export type Activity = { kind: ActivityKind, percent: number, };
 
@@ -42,7 +42,7 @@ export type AppStatus = { version: string, broker: BrokerState, storage: Storage
  */
 activity: Activity | null, };
 
-export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "NOTHING_TO_VERIFY" | "CUSTODY_REGRESSED" | "CUSTODY_BROKEN" | "CHECKPOINTS_DAMAGED" | "INVALID_LOCATION" | "INVALID_CHECKPOINT" | "CHECKPOINT_OF_ANOTHER_CASE" | "FILE_NOT_SAVED" | "EXPORT_LEFT_BEHIND" | "TOO_MANY_OBJECTS" | "NOTHING_TO_EXPORT" | "EXPORT_CANCELLED" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
+export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "NOTHING_TO_VERIFY" | "NOTHING_TO_ANALYSE" | "CUSTODY_REGRESSED" | "CUSTODY_BROKEN" | "CHECKPOINTS_DAMAGED" | "INVALID_LOCATION" | "INVALID_CHECKPOINT" | "CHECKPOINT_OF_ANOTHER_CASE" | "FILE_NOT_SAVED" | "EXPORT_LEFT_BEHIND" | "TOO_MANY_OBJECTS" | "NOTHING_TO_EXPORT" | "EXPORT_CANCELLED" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
 
 export type CommandError = { code: CommandErrorCode, 
 /**
@@ -511,3 +511,105 @@ export type VerifyEvidenceInput = { caseId: string,
  * `null` para todo o caso.
  */
 objectId: string | null, };
+
+export type StartProcessingInput = { caseId: string, objectId: string, };
+
+export type JobInput = { caseId: string, jobId: string, };
+
+export type RowsInput = { caseId: string, jobId: string, 
+/**
+ * `null` para as linhas que não se sabe de que tabela são.
+ */
+table: number | null, 
+/**
+ * As que já não estão vivas, em vez das que estão. Nunca vêm juntas.
+ */
+lost: boolean, 
+/**
+ * O `id` da última que já se tem, ou zero.
+ */
+after: number, };
+
+export type JobStatus = "RUNNING" | "COMPLETED" | "INCOMPLETE" | "INTERRUPTED";
+
+export type WalState = "NONE" | "INCLUDED" | "UNAVAILABLE";
+
+export type JobView = { id: string, objectId: string, path: string, status: JobStatus, 
+/**
+ * Porque ficou incompleta.
+ */
+stopReason: string | null, parser: string, parserVersion: string, moduleSha256: string, wal: WalState, 
+/**
+ * Veio também um `-journal` com conteúdo, que não se lê.
+ */
+journal: boolean, 
+/**
+ * Há avisos de que não se leu tudo, mesmo que tenha chegado ao fim.
+ */
+gaps: boolean, startedBy: string, 
+/**
+ * RFC 3339, em UTC.
+ */
+startedAt: string, finishedAt: string | null, };
+
+export type TableView = { 
+/**
+ * `null` para as linhas que não se sabe de que tabela são.
+ */
+position: number | null, name: string | null, 
+/**
+ * Como a tabela era antes do WAL.
+ */
+previous: boolean, 
+/**
+ * `null` se não se percebeu a declaração.
+ */
+columns: Array<string> | null, hiddenColumns: number, 
+/**
+ * Linhas na base, tal como estava.
+ */
+live: number, 
+/**
+ * As que já não estão na base: versões que o WAL substituiu ou apagou, e o que se encontrou em
+ * espaço livre.
+ */
+lost: number, };
+
+export type WarningView = { code: string, count: number, detail: number, 
+/**
+ * Diz que pode faltar alguma coisa. Os outros são normais numa base em uso.
+ */
+gap: boolean, };
+
+export type ParsedView = { job: JobView, tables: Array<TableView>, warnings: Array<WarningView>, };
+
+export type CellKind = "NULL" | "ABSENT" | "INTEGER" | "REAL" | "TEXT" | "BLOB";
+
+export type CellView = { kind: CellKind, text: string, 
+/**
+ * Há mais do que se mostra.
+ */
+cut: boolean, 
+/**
+ * Bytes, num texto ou num valor binário.
+ */
+size: number, };
+
+export type RowView = { id: number, 
+/**
+ * `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED` ou `RECOVERED`.
+ */
+origin: string, 
+/**
+ * O número da linha na tabela.
+ */
+number: string | null, page: number, offset: number, 
+/**
+ * Falta uma parte.
+ */
+truncated: boolean, 
+/**
+ * Há uma linha viva com o mesmo número: esta pode ser uma versão antiga dela. `null` se não se
+ * pode saber, ou se a linha está viva.
+ */
+stillLive: boolean | null, values: Array<CellView>, hiddenValues: number, };

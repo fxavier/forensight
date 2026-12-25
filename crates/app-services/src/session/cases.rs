@@ -549,7 +549,7 @@ impl Core {
         let importing = work
             .running
             .as_ref()
-            .is_some_and(|running| running.seals_in(case_id));
+            .is_some_and(|running| running.writes_in(case_id));
         let db = self.db(&mut work.db)?;
         let case = self.open_case(db, case_id)?;
         // Recusar depois o objeto deixá-lo-ia por registar: espera-se pelo fim.

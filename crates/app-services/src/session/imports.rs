@@ -12,9 +12,9 @@ use protocol::{
     INGEST_CANCEL, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PLAN_PART,
     INGEST_PROGRESS, INGEST_START, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished,
     JOURNAL_PENDING, JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT, OBJECT_VERIFIED, ObjectReady,
-    PACKAGE_FINISHED, Payload, PendingObjects, PendingRequest, PlanItem, PlanPartRequest,
-    PlanVersion, ProviderId, ReasonCode, ResumeRequest, Sha256, StartIngestRequest, Timestamp,
-    from_payload,
+    PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, Payload, PendingObjects, PendingRequest,
+    PlanItem, PlanPartRequest, PlanVersion, ProviderId, ReasonCode, ResumeRequest, Sha256,
+    StartIngestRequest, Timestamp, from_payload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 use super::{
     Core, Work, action,
+    analyses::Analysis,
     cases::{change_error, custody_event, person},
     lock,
     packages::Outgoing,
@@ -82,6 +83,7 @@ pub(super) enum Job {
     Recovery,
     Verification(Check),
     Export(Outgoing),
+    Analysis(Box<Analysis>),
 }
 
 /// Um trabalho em curso. Mantém a base do caso aberta: a sessão da pessoa pode bloquear ou
@@ -103,7 +105,12 @@ impl Running {
 
     /// Se o caso está a receber evidência.
     pub(super) fn seals_in(&self, case_id: &str) -> bool {
-        self.is_for(case_id) && !matches!(self.job, Job::Verification(_) | Job::Export(_))
+        self.is_for(case_id) && matches!(self.job, Job::Import { .. } | Job::Recovery)
+    }
+
+    /// Se escreve neste caso o que ele só recebe aberto.
+    pub(super) fn writes_in(&self, case_id: &str) -> bool {
+        self.seals_in(case_id) || (self.is_for(case_id) && matches!(self.job, Job::Analysis(_)))
     }
 
     /// Se é este caso que se está a verificar.
@@ -121,7 +128,7 @@ impl Running {
         match self.job {
             Job::Import { .. } => self.session_id == session_id,
             Job::Recovery => true,
-            Job::Verification(_) | Job::Export(_) => false,
+            Job::Verification(_) | Job::Export(_) | Job::Analysis(_) => false,
         }
     }
 
@@ -131,6 +138,7 @@ impl Running {
             Job::Recovery => ActivityKind::Recovery,
             Job::Verification(_) => ActivityKind::Verification,
             Job::Export(_) => ActivityKind::Export,
+            Job::Analysis(_) => ActivityKind::Analysis,
         }
     }
 }
@@ -466,6 +474,8 @@ impl Core {
                 }
             }
             OBJECT_VERIFIED => self.object_verified(running, &parse(payload)?)?,
+            PARSE_OUTPUT => self.parse_output(running, &parse(payload)?),
+            PARSE_FINISHED => Self::parse_finished(running, &parse(payload)?),
             PACKAGE_FINISHED => Self::package_finished(running, parse(payload)?),
             INGEST_PROGRESS => {
                 let progress: IngestProgress = parse(payload)?;
@@ -487,6 +497,7 @@ impl Core {
                         Job::Recovery => self.sweep(&mut running).map(|_| ())?,
                         Job::Verification(_) => self.verification_ended(work, &mut running)?,
                         Job::Export(_) => self.export_ended(&mut running),
+                        Job::Analysis(_) => self.analysis_ended(&mut running),
                         Job::Import { cancelled, .. } => {
                             let counts = running.file.import_counts(&String::from(session_id));
                             // Sem se saber o que ficou, não se diz que acabou.
@@ -583,6 +594,7 @@ impl Core {
                 Job::Import { .. } => self.finish(&mut running, SessionStatus::Interrupted),
                 Job::Recovery => {}
                 Job::Export(_) => self.export_ended(&mut running),
+                Job::Analysis(_) => self.analysis_ended(&mut running),
                 Job::Verification(_) => {
                     if let Err(error) = self.verification_ended(work, &mut running) {
                         report("verification end not recorded", &error);

@@ -145,6 +145,14 @@ impl Core {
         })
     }
 
+    /// Manda parar a análise que corre neste caso. O que ela já leu fica, dito incompleto.
+    pub(super) fn cancel_job(&self, work: &mut Work, case_id: &str) -> Result<(), CommandError> {
+        self.stop(work, case_id, |job| match job {
+            Job::Analysis(analysis) => Some(&mut analysis.cancelled_by),
+            _ => None,
+        })
+    }
+
     /// `cancelled_by` diz onde se guarda quem parou o trabalho, se é um dos que se quer parar.
     fn stop(
         &self,

@@ -127,3 +127,9 @@ dd,
 .free {
   overflow-wrap: anywhere;
 }
+
+/* Uma base tem as colunas que tiver: é a tabela que desliza, e não a página. */
+.scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}

@@ -7,6 +7,7 @@ import {
 } from "react";
 
 import { EvidenceList, ImportSourceForm, VerificationPanel } from "./evidence";
+import { AnalysisPanel } from "./analysis";
 import { CheckpointPanel } from "./checkpoints";
 import { ExportPanel } from "./export";
 import { CredentialsForm, TextField, focus } from "./form";
@@ -16,6 +17,7 @@ import type {
   CaseView,
   CustodyView,
   ImportView,
+  JobView,
   RecoverableCases,
   Role,
   SessionStatus,
@@ -447,6 +449,7 @@ function CaseDetails(props: {
 }
 
 const CREATORS: Role[] = ["OPERATOR", "LAB_MANAGER"];
+const ANALYSTS: Role[] = ["EXAMINER", "LAB_MANAGER"];
 
 /** O caso à vista. */
 interface Opened {
@@ -454,6 +457,7 @@ interface Opened {
   custody: CustodyView;
   users: UserSummary[];
   imports: ImportView[];
+  jobs: JobView[];
   /** Muda quando a pessoa o abre ou muda, e não quando se atualiza sozinho. */
   shown: number;
 }
@@ -506,6 +510,7 @@ export function CasesPanel({
     let view: CaseView | undefined;
     let users: UserSummary[] = [];
     let imports: ImportView[] = [];
+    let jobs: JobView[] = [];
     return (
       (await run("get_case", { caseId }, (reply) => {
         view = reply;
@@ -518,8 +523,11 @@ export function CasesPanel({
       (await run("list_evidence", { caseId }, (reply) => {
         imports = reply;
       })) ??
+      (await run("list_jobs", { caseId }, (reply) => {
+        jobs = reply;
+      })) ??
       (await run("list_custody", { caseId, before: null }, (custody) => {
-        if (view) onRead({ view, custody, users, imports });
+        if (view) onRead({ view, custody, users, imports, jobs });
       }))
     );
   };
@@ -601,13 +609,17 @@ export function CasesPanel({
     setError(unseen && text.changedButUnseen(unseen));
   };
 
-  /** Sem `execute`, que apagava o erro de `reopen`: nessa altura a verificação já começou. */
-  const verify = async (caseId: string, objectId: string) => {
+  /** Sem `execute`, que apagava o erro de `reopen`: nessa altura o trabalho já começou. */
+  const begin = async (
+    command: "verify_evidence" | "start_processing",
+    caseId: string,
+    objectId: string,
+  ) => {
     if (busy) return;
     setLeft(false);
     setError(null);
     setBusy(true);
-    const failure = await run("verify_evidence", { caseId, objectId });
+    const failure = await run(command, { caseId, objectId });
     if (failure === null) await reopen(caseId);
     else setError(failure);
     setBusy(false);
@@ -774,8 +786,16 @@ export function CasesPanel({
                 activity={activity}
                 verifying={opened.view.verifying}
                 onVerify={(objectId) => {
-                  void verify(opened.view.id, objectId);
+                  void begin("verify_evidence", opened.view.id, objectId);
                 }}
+                onAnalyse={
+                  ANALYSTS.includes(session.role) &&
+                  opened.view.status === "OPEN"
+                    ? (objectId) => {
+                        void begin("start_processing", opened.view.id, objectId);
+                      }
+                    : null
+                }
                 voiding={
                   session.role === "LAB_MANAGER"
                     ? {
@@ -789,6 +809,14 @@ export function CasesPanel({
                 onMore={(item) => {
                   void execute(() => showItems(opened, item));
                 }}
+              />
+              <AnalysisPanel
+                caseId={opened.view.id}
+                jobs={opened.jobs}
+                activity={activity}
+                canAnalyse={ANALYSTS.includes(session.role)}
+                run={run}
+                onCancelled={() => update(opened.view.id)}
               />
               {CREATORS.includes(session.role) &&
                 opened.view.status === "OPEN" && (

@@ -138,6 +138,12 @@ text_value!(
 );
 
 impl Sha256Hex {
+    /// SHA-256 de `bytes`.
+    #[must_use]
+    pub fn of(bytes: &[u8]) -> Self {
+        Self::from_digest(&<sha2::Sha256 as sha2::Digest>::digest(bytes).into())
+    }
+
     /// `text` já tem o formato, por construção.
     pub(crate) fn trusted(text: String) -> Self {
         Self(text)

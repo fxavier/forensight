@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     VaultError,
-    object::{Digest, ObjectWriter, read_object},
+    object::{Digest, ObjectReader, ObjectWriter, read_object},
 };
 
 /// A que pertence um objeto por selar.
@@ -238,6 +238,20 @@ impl Vault {
     ) -> Result<Digest, VaultError> {
         let path = object_path(&self.case(case_id), object_id);
         read_object(File::open(path)?, vault_key, object_id, sink)
+    }
+
+    /// Abre um objeto para o ler aos pedaços, por qualquer ordem.
+    ///
+    /// # Errors
+    /// Os de [`ObjectReader::new`], e se o objeto não existir.
+    pub fn open(
+        &self,
+        case_id: Id,
+        object_id: Id,
+        vault_key: &[u8; 32],
+    ) -> Result<ObjectReader<File>, VaultError> {
+        let path = object_path(&self.case(case_id), object_id);
+        ObjectReader::new(File::open(path)?, vault_key, object_id)
     }
 
     /// Fecha o journal de um objeto cujo resultado já está na `case.db`. Pode repetir-se.

@@ -23,9 +23,15 @@ import type {
   ImportPlanView,
   ImportSource,
   ImportView,
+  JobInput,
+  JobView,
+  ParsedView,
+  RowView,
+  RowsInput,
   PrepareImportInput,
   PreviewExportInput,
   StartImportInput,
+  StartProcessingInput,
   UserInput,
   LoginInput,
   ReauthenticateInput,
@@ -85,6 +91,11 @@ export interface Commands {
   list_import_items: [ImportItemsInput, ImportItemView[]];
   verify_evidence: [VerifyEvidenceInput, null];
   cancel_verification: [CaseInput, null];
+  start_processing: [StartProcessingInput, null];
+  cancel_job: [CaseInput, null];
+  list_jobs: [CaseInput, JobView[]];
+  get_job: [JobInput, ParsedView];
+  list_job_rows: [RowsInput, RowView[]];
   create_checkpoint: [CaseInput, null];
   anchor_checkpoint: [AnchorCheckpointInput, null];
   /** `null` se a pessoa fechar o diálogo sem escolher. */

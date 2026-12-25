@@ -98,6 +98,9 @@ erDiagram
   PLAN_ITEM |o--o{ EVIDENCE_OBJECT : yields
   EVIDENCE_OBJECT |o--o{ EVIDENCE_OBJECT : derived_from
   EVIDENCE_OBJECT ||--o{ ARTIFACT : parsed_into
+  PROCESSING_JOB ||--o{ PARSED_TABLE : declares
+  PROCESSING_JOB ||--o{ PARSED_ROW : reads_out
+  PARSED_TABLE |o--o{ PARSED_ROW : holds
   EVIDENCE_OBJECT ||--o{ INTEGRITY_INCIDENT : failed_in
   EVIDENCE_OBJECT |o--o{ VERIFICATION : checked_by
   PROCESSING_JOB ||--o{ JOB_INPUT : reads
@@ -233,24 +236,53 @@ erDiagram
     datetime detected_at
   }
   PROCESSING_JOB {
-    string id PK
+    int number PK
+    string id UK
     string status
+    string stop_reason
     string parser_name
     string parser_version
     string parser_module_hash
-    string config_hash
+    string wal
+    boolean journal
+    int row_count
+    int warning_count
+    string output_hash
+    string started_by
+    string started_by_name
     datetime started_at
     datetime finished_at
   }
   JOB_INPUT {
-    string job_id PK,FK
-    string evidence_object_id PK,FK
+    int job_number PK,FK
+    string role PK
+    string object_id FK
+  }
+  PARSED_TABLE {
+    int job_number PK,FK
+    int position PK
+    string name
+    boolean previous
+    string columns_json
+  }
+  PARSED_ROW {
+    int id PK
+    int job_number FK
+    int table_position
+    string origin
+    int row_number
+    int page
+    int page_offset
+    boolean truncated
+    blob content
+    boolean lost
   }
   PARSER_WARNING {
-    string id PK
-    string job_id FK
+    int id PK
+    int job_number FK
     string code
-    string location
+    int table_position
+    int page
     int detail
   }
   ARTIFACT {
@@ -302,6 +334,8 @@ erDiagram
     string evidence_object_id PK,FK
   }
 ```
+
+`PROCESSING_JOB` is `RUNNING`, `COMPLETED` or `INCOMPLETE`, with the reason in `stop_reason`; a `RUNNING` one that is not the job in progress was cut by the death of the application, and is shown as interrupted. `wal` is `UNAVAILABLE` when the database came with a `-wal` that was not sealed, and `journal` says that it came with a `-journal`, which is not read. `PARSED_ROW` keeps what a parser read, without loss and in the format it came in (`content`), so a later reader of messages never has to run the parser again: `origin` is `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED` or `RECOVERED`, and `lost` marks the last two, which no query returns together with the others. A row with no `table_position` is one that nobody knows the table of. The parsed tables and rows are results and not evidence: they can be made again from the sealed object with the same module. No command changes them, and those of a voided import are not shown. `ARTIFACT` comes with the first reader of messages (#53).
 
 `BOOKMARK` and `NOTE` (FR-028) are added in 0.2, in tables that never reference back into evidence.
 

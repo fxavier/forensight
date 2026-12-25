@@ -139,7 +139,7 @@ pub fn parse_with(db: &[u8], wal: Option<&[u8]>, limits: Limits) -> Output {
     let mut decoder = Decoder::default();
     let mut end = None;
     let mut encoder = Encoder::new(|block: &[u8]| {
-        let each = |tables: &[Layout], event| {
+        let each = |tables: &[Layout], event: Event<'_>| {
             let name = |t: Option<usize>| t.map_or(NO_TABLE.into(), |t| tables[t].name.clone());
             match event {
                 Event::Table => {}
@@ -150,17 +150,23 @@ pub fn parse_with(db: &[u8], wal: Option<&[u8]>, limits: Limits) -> Output {
                     detail,
                     ..
                 } => {
-                    *out.warnings.entry(kind).or_default() += 1;
-                    out.details.push((kind, name(table), detail));
+                    *out.warnings.entry(kind as u8).or_default() += 1;
+                    out.details.push((kind as u8, name(table), detail));
                 }
                 Event::Row {
                     origin,
                     table,
                     rowid,
                     values,
+                    content,
                     truncated,
                     ..
                 } => {
+                    let kept = parser_sqlite::wire::values(content);
+                    assert!(
+                        kept.as_ref() == Some(&values),
+                        "o que se guarda lê-se igual"
+                    );
                     let row = Row {
                         origin: origin as u8 as char,
                         table: name(table),

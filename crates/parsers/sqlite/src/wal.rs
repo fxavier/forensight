@@ -62,12 +62,19 @@ pub fn index<W: ReadAt + ?Sized, S: Sink>(w: &W, cx: &mut Ctx<'_, S>) -> Option<
     let mut pending: Vec<(u32, u64)> = Vec::new();
     let mut buf = vec![0u8; ps as usize + 24];
     let (mut valid, mut applied, mut off) = (0u64, 0u64, 32u64);
+    // Parou por um limite nosso, que já tem o seu aviso, e não pelo que o WAL tem.
+    let mut limited = false;
     while valid < total {
         if valid >= u64::from(cx.limits.max_wal_frames) {
             cx.warn(Warn::WalTooManyFrames, 0, total);
+            limited = true;
             break;
         }
-        if !cx.step(u64::from(ps) / 64) || w.read_at(off, &mut buf).is_err() {
+        if !cx.step(u64::from(ps) / 64) {
+            limited = true;
+            break;
+        }
+        if w.read_at(off, &mut buf).is_err() {
             break;
         }
         let (Some(pg), Some(commit), Some(s1), Some(s2), Some(c1), Some(c2)) = (
@@ -101,9 +108,25 @@ pub fn index<W: ReadAt + ?Sized, S: Sink>(w: &W, cx: &mut Ctx<'_, S>) -> Option<
     if valid > applied {
         cx.warn(Warn::WalUncommittedFrames, 0, valid - applied);
     }
-    if total > valid {
-        // Cauda antiga de um WAL reiniciado ou corrupção: nunca é aplicada, mas é declarada.
-        cx.warn(Warn::WalInvalidTail, 0, total - valid);
+    // O que sobra nunca é aplicado, mas é declarado. O SQLite soma 1 ao
+    // primeiro salt quando o WAL recomeça: uma cauda antiga só tem frames de salts anteriores. O resto,
+    // como um frame deste salt ou só zeros, é uma alteração que se perdeu.
+    let rest = size.saturating_sub(off).div_ceil(fsz);
+    if rest > 0 && !limited {
+        let old = (0..rest).all(|n| {
+            let mut head = [0u8; 16];
+            cx.step(1)
+                && w.read_at(off + n * fsz, &mut head).is_ok()
+                && be32(&head, 0) != Some(0)
+                && be32(&head, 8)
+                    .is_some_and(|found| (1..1 << 31).contains(&salt.0.wrapping_sub(found)))
+        });
+        let kind = if old {
+            Warn::WalInvalidTail
+        } else {
+            Warn::WalBroken
+        };
+        cx.warn(kind, 0, rest);
     }
     cx.sum.wal_frames_applied = applied as u32;
     out.applied = applied as u32;

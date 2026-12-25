@@ -358,10 +358,10 @@ fn the_broker_sends_numbered_heartbeats() {
 }
 
 #[test]
-fn the_other_modes_still_fail() {
+fn wrong_arguments_do_nothing() {
     for arguments in [
         &["acquire", "extra"][..],
-        &["parse"],
+        &["parse", "extra"],
         &[],
         &["broker"],
         &["broker", "pasta", "extra"],

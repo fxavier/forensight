@@ -103,9 +103,10 @@ fn main() -> ExitCode {
             forensight_runtime::run(FileKeyStore(folder), vault)
         }
         ([mode], _) if mode == "acquire" => forensight_runtime::acquire(),
+        ([mode], _) if mode == "parse" => forensight_runtime::parse(),
         _ => {
             eprintln!(
-                "usage: FORENSIGHT_TEST_KEYSTORE=<folder> test-broker broker <data folder> | acquire"
+                "usage: FORENSIGHT_TEST_KEYSTORE=<folder> test-broker broker <data folder> | acquire | parse"
             );
             ExitCode::from(2)
         }

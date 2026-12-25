@@ -21,6 +21,7 @@ mod grant;
 mod ingest;
 mod manifest;
 mod package;
+mod parse;
 mod session;
 mod values;
 
@@ -58,6 +59,11 @@ pub use package::{
     BeginPackageRequest, BeginPackageResponse, PACKAGE_BEGIN, PACKAGE_FINISHED, PACKAGE_PART,
     PACKAGE_WRITE, PackageFailure, PackageFile, PackageFinished, PackagePartRequest,
     WritePackageRequest,
+};
+pub use parse::{
+    OUTPUT_PART, PARSE_FINISHED, PARSE_OUTPUT, PARSE_RUN, PARSE_START, ParseFinished, ParseOutput,
+    ParseRan, ParseSource, ParseStop, Parser, ReadSegmentRequest, RunParseRequest, SEGMENT,
+    SEGMENT_READ, StartParseRequest, StartParseResponse,
 };
 pub use session::{
     CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN, CaseKeyRecipient, CheckPasswordRequest,

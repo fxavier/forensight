@@ -88,7 +88,7 @@ forensight/
 - Reads the files of an import, so the broker never opens hostile files (ADR-022). Rejects symbolic links and anything that is not a regular file or folder.
 
 ### Parser worker
-- Reads bytes supplied by the broker, writes derived output back to it.
+- Reads bytes supplied by the broker, which it has already decrypted and authenticated, and returns what the parser said. It never knows which object it is reading.
 - Parsers import only host functions for read, size and emit. No WASI.
 
 ### Verifier
@@ -98,7 +98,7 @@ forensight/
 
 - `VERSION` is the product version. `rust-toolchain.toml` pins the compiler.
 - Every IPC message carries `protocolVersion`. App and runtime versions are pinned together in a signed component manifest (`components.json`), checked against a key built into the app.
-- Parser modules are identified by the SHA-256 of their `.wasm`, recorded in each job.
+- Parser modules are identified by the SHA-256 of their `.wasm`, recorded in each job. `crates/wasm-host/build.rs` compiles them for `wasm32-unknown-unknown` and puts them inside `forensight-runtime`: the hash changes with the compiler and with the source, and there is no separate file to replace.
 - Wasmtime follows its LTS line.
 - Migrations are forward-only; rollback is restore from backup.
 - Locked dependencies: `Cargo.lock`, npm lockfile. `cargo-deny` checks licences and advisories; `cargo-vet` or equivalent for new crates.
