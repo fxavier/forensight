@@ -1,7 +1,7 @@
 # Backlog — ForenSight
 
 **Versão:** 2.1, alinhado com o ADR-013.
-Prioridade: P0 = bloqueia o MVP (0.1 + 0.2); P1 = primeira release utilizável; P2 = evolução.
+Prioridade: P0 = bloqueia o MVP (0.1 a 0.3); P1 = primeira release utilizável; P2 = evolução.
 
 ## Antes de começar
 
@@ -26,13 +26,16 @@ Em [`ESTIMATIVA-0.1.md`](ESTIMATIVA-0.1.md), por história. Congelada em 2026-12
 | DF-005 Identidade e casos | 0.1 | P0 | Login, perfis, membership, ciclo do caso | DF-004 |
 | DF-007 Importação e verificação | 0.1 | P0 | Ingestão sem dispositivo, selagem, reconciliação | DF-003, DF-005 |
 | DF-008 Relatório JSON e verificador | 0.1 | P0 | Pacote, âncora externa, `forensight-verify` | DF-007 |
-| DF-009 Descoberta Android | 0.2 | P0 | Identificação e capacidades | DF-002, DF-000 (spike 002) |
-| DF-010 Aquisição Android | 0.2 | P0 | Plano, aprovação, grant, itens, impacto, relógio | DF-007, DF-009 |
-| DF-011 Processamento | 0.3 | P1 | Sandbox e parsers | DF-007 |
-| DF-012 Pesquisa e timeline | 0.3 | P1 | FTS, filtros, tempo, notas | DF-011 |
-| DF-013 PDF e backup | 0.3 | P1 | Relatório PDF, backup e restauro | DF-008, DF-012 |
+| DF-011 Análise | 0.2 | P0 | Sandbox, SQLite com recuperação, SMS, chamadas, WhatsApp, leitura de backups | DF-007 |
+| DF-012 Organização | 0.2 | P0 | Conversas, contactos, timeline, pesquisa, notas | DF-011 |
+| DF-009 Descoberta Android | 0.3 | P0 | Identificação e capacidades | DF-002, DF-000 (spike 002) |
+| DF-010 Aquisição Android | 0.3 | P0 | Plano, aprovação, grant, itens, impacto, relógio | DF-007, DF-009 |
+| DF-015 iOS e interoperabilidade | 0.3 | P0 | Backup de iPhone; CASE/UCO fica para 1.x | DF-010, DF-011 |
+| DF-016 Licença | 0.3 | P0 | 30 dias experimentais e licença anual, sem Internet | DF-005 |
+| DF-013 PDF e backup | 0.2 / 0.4 | P0 / P1 | Relatório PDF (0.2); backup e restauro (0.4) | DF-008, DF-012 |
 | DF-014 Hardening e plataformas | 0.4 | P1 | macOS, Linux, sandbox do SO, retenção, pentest | DF-010, DF-013 |
-| DF-015 iOS e interoperabilidade | 1.x | P2 | Pairing/backups, CASE/UCO | DF-010, DF-011 |
+
+**Ordem alterada em 2026-12-25 por Xavier:** análise, organização, extração Android, extração iPhone e licença.
 
 A interface de cada épico é entregue com ele. Não há épico de UI separado. O ID DF-006 foi retirado na versão 2.1.
 
@@ -177,18 +180,59 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 - Hash no dispositivo comparado quando disponível.
 - Sem bypass, exploit ou recolha oculta.
 
-## DF-011 — Processamento
-**Aceitação**
-- Interface e limites do spike 001 reimplementados com qualidade de produto; o código do spike não é copiado sem revisão.
-- SQLite com WAL e `-journal`, JSON, XML, plist e EXIF.
-- Origem de cada registo sempre visível.
-- Fuzzing guiado por cobertura na CI.
+## DF-011 — Análise
 
-## DF-012 — Pesquisa e timeline
+O spike 001 provou a leitura e a recuperação em bases sintéticas. Aqui faz-se o produto. Nada disto precisa de um telefone ligado: trabalha sobre evidência já selada.
+
+### DF-011.1 Leitor de SQLite
 **Aceitação**
-- Pesquisa de conteúdo na base cifrada do caso.
+- Interface e limites do spike 001 com qualidade de produto; o código do spike não é copiado sem revisão.
+- Linhas vivas iguais às do SQLite oficial, com e sem WAL (`SQL-001`).
+- Registos recuperados sempre rotulados, e a taxa de falsos medida em todas as fixtures (`SQL-002`).
+- Nomes das colunas na saída. Uma linha que não se leu gera sempre um aviso.
+- Fuzzing na CI.
+
+### DF-011.2 Sandbox e trabalho de análise
+**Aceitação**
+- O parser corre em Wasmtime num processo próprio, só com `size`, `read_at` e `emit`.
+- Cada registo guarda o objeto, a localização, a versão e o SHA-256 do módulo (`PROC-001`).
+- Uma falha, um ciclo infinito ou o fim da memória não afetam a evidência nem a aplicação (`PROC-002`).
+- Os resultados ficam cifrados na `case.db`, e a análise fica na custódia.
+
+### DF-011.3 SMS e chamadas
+**Aceitação**
+- SMS e chamadas de Android e de iPhone: número, sentido, data, duração e texto.
+- Uma versão de base desconhecida gera aviso; nunca dá uma lista vazia sem explicação.
+
+### DF-011.4 WhatsApp
+**Aceitação**
+- Mensagens, grupos, participantes e chamadas, de Android e de iPhone.
+- Cópias cifradas `crypt14` e `crypt15` abertas com a chave dada pelo utilizador. Sem chave, diz que a falta; nunca a tenta adivinhar.
+- Imagens, vídeos e áudio ligados à mensagem. Um ficheiro que falta aparece como em falta.
+
+### DF-011.5 Backup de iPhone
+**Aceitação**
+- Backup local, cifrado ou não, com a palavra-passe dada pelo utilizador.
+- Os ficheiros aparecem com o nome e a pasta originais.
+
+### DF-011.6 Dados apagados
+**Aceitação**
+- Registos em páginas livres, blocos livres, versões antigas do WAL e `-journal`.
+- Mensagens presentes numa cópia antiga e ausentes da recente.
+- Cada registo diz como foi recuperado. Nunca se mistura com os vivos nem se promete que a recuperação é completa.
+
+### DF-011.7 JSON, XML, plist e EXIF
+**Aceitação**
+- O plist faz-se com a DF-011.5, que precisa dele. Data, local e câmara das imagens vêm do EXIF.
+- Os mesmos limites, avisos e fuzzing do leitor de SQLite.
+
+## DF-012 — Organização
+**Aceitação**
+- Conversas com imagens, vídeos e áudio, e contactos com os seus números.
 - Timeline com valor bruto, timezone, precisão e desvio.
+- Pesquisa de conteúdo na base cifrada do caso, com filtros por pessoa, data, aplicação e origem.
 - Bookmarks e notas separados da evidência.
+- Vivos e recuperados distinguem-se em todos os ecrãs e no relatório.
 
 ## DF-013 — PDF e backup
 **Aceitação**
@@ -203,8 +247,19 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 
 ## DF-015 — iOS e interoperabilidade
 **Aceitação**
-- Apenas pairing, backups e serviços documentados.
+- Backup feito com o iPhone desbloqueado e o computador aceite no telefone. Apenas pairing, backups e serviços documentados.
+- A palavra-passe do backup, e qualquer alteração dela no telefone, ficam registadas como interação.
 - Exportação CASE/UCO validada com as ferramentas da comunidade.
+
+## DF-016 — Licença
+
+Regras no ADR-024.
+
+**Aceitação**
+- 30 dias de utilização completa sem licença. O ecrã diz quantos faltam.
+- Depois, ou quando a licença anual expira, não se criam casos, importações nem extrações. Abrir, verificar, analisar o que já foi importado e exportar continua sempre possível.
+- A licença é um ficheiro assinado, verificado sem Internet.
+- Atrasar o relógio não prolonga o prazo.
 
 ## Rastreabilidade
 
@@ -238,6 +293,10 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 | FR-027 | DF-008 | EXPORT-002 |
 | FR-028 | DF-012 | A definir |
 | FR-032 | DF-007 | IMP-002 |
+| FR-033 | DF-011 | ART-001, ART-002 |
+| FR-034 | DF-011 | SQL-002, REC-001 |
+| FR-035 | DF-011, DF-015 | IOS-001 |
+| FR-036 | DF-016 | LIC-001, LIC-002 |
 | Não funcionais | DF-001, DF-002 | OFFLINE-001, IPC-001, PROC-003, INST-001, I18N-001 |
 
 ## Definition of Done
