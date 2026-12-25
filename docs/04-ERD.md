@@ -303,7 +303,7 @@ erDiagram
   }
 ```
 
-`BOOKMARK` and `NOTE` (FR-028) are added in 0.3, in tables that never reference back into evidence.
+`BOOKMARK` and `NOTE` (FR-028) are added in 0.2, in tables that never reference back into evidence.
 
 ## Ingest session states
 

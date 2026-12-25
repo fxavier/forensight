@@ -99,7 +99,7 @@ Wine results do not count as Windows certification. Windows 10 is not supported 
 
 Inventory records manufacturer, exact model, chipset, OS build, patch level, lock and setup state, USB mode, provider version, expected and observed result, date and operator.
 
-**Initial target for 0.2:** 3 manufacturers × 2 Android versions, chosen from the client's list of most frequently seized models. Only synthetic data or consented devices.
+**Initial target for 0.3:** 3 manufacturers × 2 Android versions, chosen from the client's list of most frequently seized models. Only synthetic data or consented devices.
 
 ## 5. Parser validation
 
