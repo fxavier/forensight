@@ -213,6 +213,12 @@ fn wal(page_size: usize) {
     })
     .check();
     assert!(out.warned(Warn::WalBroken));
+    let out = Fixture::take_with(&format!("zeros no fim {page_size}"), &path, |wal| {
+        let frames = (wal.len() - 32) / frame;
+        wal[32 + (frames - 5) * frame..].fill(0);
+    })
+    .check();
+    assert!(out.warned(Warn::WalBroken) && !out.warned(Warn::WalInvalidTail));
     let out = Fixture::take_with(&format!("outro salt {page_size}"), &path, |wal| {
         let frames = (wal.len() - 32) / frame;
         wal[32 + (frames / 2) * frame + 8] ^= 1;
