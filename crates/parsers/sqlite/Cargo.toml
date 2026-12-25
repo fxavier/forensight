@@ -3,3 +3,11 @@ name = "parser-sqlite"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+
+[dependencies]
+parser-api = { path = "../parser-api" }
+
+[dev-dependencies]
+# O SQLite oficial, como verdade independente; as mesmas features do storage-sqlite, para compilar uma vez.
+rusqlite = { version = "0.44.0", default-features = false, features = ["fallible_uint", "bundled-sqlcipher-vendored-openssl"] }
+tempfile = "3.27.0"
