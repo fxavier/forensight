@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-read-images"
+description = "Enables the read_images command without any pre-configured scope."
+commands.allow = ["read_images"]
+
+[[permission]]
+identifier = "deny-read-images"
+description = "Denies the read_images command without any pre-configured scope."
+commands.deny = ["read_images"]

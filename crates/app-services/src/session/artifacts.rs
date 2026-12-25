@@ -220,7 +220,7 @@ pub(super) fn content(row: &RawRow) -> Result<Vec<Owned>, CommandError> {
     wire::values(&row.content).ok_or_else(|| CommandErrorCode::CaseUnreadable.into())
 }
 
-fn borrowed(values: &[Owned]) -> Vec<Value<'_>> {
+pub(super) fn borrowed(values: &[Owned]) -> Vec<Value<'_>> {
     let value = |value| match value {
         &Owned::Null => Value::Null,
         &Owned::Absent => Value::Absent,

@@ -55,7 +55,7 @@ impl Lab {
             job_id: job_id.to_owned(),
         });
         match self.app.dispatch(get) {
-            Ok(Reply::Job(job)) => job,
+            Ok(Reply::Job(job)) => *job,
             other => panic!("unexpected {other:?}"),
         }
     }

@@ -7,9 +7,10 @@ use std::{env, error::Error, path::PathBuf, process::Command};
 
 const TARGET: &str = "wasm32-unknown-unknown";
 /// A variável com que cada um chega ao código, e a sua crate.
-const PARSERS: [(&str, &str); 2] = [
+const PARSERS: [(&str, &str); 3] = [
     ("PARSER_SQLITE", "parser-sqlite"),
     ("PARSER_STRUCTURED_TEXT", "parser-structured-text"),
+    ("PARSER_EXIF", "parser-exif"),
 ];
 
 fn main() -> Result<(), Box<dyn Error>> {

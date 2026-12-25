@@ -17,9 +17,9 @@ struct Open {
     is_dict: bool,
 }
 
-struct Reader<'a> {
-    data: &'a [u8],
-    at: usize,
+pub(crate) struct Reader<'a> {
+    pub data: &'a [u8],
+    pub at: usize,
 }
 
 enum Tag<'a> {
@@ -30,12 +30,12 @@ enum Tag<'a> {
 }
 
 impl<'a> Reader<'a> {
-    fn rest(&self) -> &'a [u8] {
+    pub fn rest(&self) -> &'a [u8] {
         self.data.get(self.at..).unwrap_or_default()
     }
 
     /// Avança até depois de `end` e devolve o que estava antes.
-    fn until(&mut self, end: &[u8]) -> Option<&'a [u8]> {
+    pub fn until(&mut self, end: &[u8]) -> Option<&'a [u8]> {
         let rest = self.rest();
         let found = rest.windows(end.len()).position(|window| window == end)?;
         self.at += found + end.len();
@@ -97,7 +97,7 @@ impl<'a> Reader<'a> {
         loop {
             let rest = self.rest();
             let length = rest.iter().position(|byte| *byte == b'<')?;
-            unescape(rest.get(..length)?, &mut text)?;
+            unescape(rest.get(..length)?, &mut text, true)?;
             self.at += length;
             let rest = self.rest();
             if rest.starts_with(b"<![CDATA[") {
@@ -121,8 +121,9 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Junta `raw` a `text`, com as entidades trocadas pelo que valem.
-fn unescape<'a>(raw: &'a [u8], text: &mut Cow<'a, [u8]>) -> Option<()> {
+/// Junta `raw` a `text`, com as entidades trocadas pelo que valem. `None` numa que não se conhece, se
+/// `strict`; senão, fica como está escrita.
+pub(crate) fn unescape<'a>(raw: &'a [u8], text: &mut Cow<'a, [u8]>, strict: bool) -> Option<()> {
     if text.is_empty() && !raw.contains(&b'&') {
         *text = Cow::Borrowed(raw);
         return Some(());
@@ -130,28 +131,64 @@ fn unescape<'a>(raw: &'a [u8], text: &mut Cow<'a, [u8]>) -> Option<()> {
     let text = text.to_mut();
     let mut pieces = raw.split(|byte| *byte == b'&');
     text.extend_from_slice(pieces.next()?);
+    // A primeira metade de um carácter que alguns programas do Android escrevem como dois.
+    let mut half: Option<u32> = None;
     for piece in pieces {
-        let end = piece.iter().take(12).position(|byte| *byte == b';')?;
-        let (name, rest) = piece.split_at_checked(end)?;
-        let character = match name {
-            b"amp" => '&',
-            b"lt" => '<',
-            b"gt" => '>',
-            b"quot" => '"',
-            b"apos" => '\'',
-            _ => {
-                let number = std::str::from_utf8(name.strip_prefix(b"#")?).ok()?;
-                let code = match number.strip_prefix(['x', 'X']) {
-                    Some(hex) => u32::from_str_radix(hex, 16),
-                    None => number.parse(),
-                };
-                char::from_u32(code.ok()?)?
+        let Some((code, rest)) = entity(piece) else {
+            if strict {
+                return None;
             }
+            if half.take().is_some() {
+                text.extend_from_slice(LOST);
+            }
+            text.push(b'&');
+            text.extend_from_slice(piece);
+            continue;
         };
+        let code = match (half.take(), code) {
+            (Some(high), 0xdc00..=0xdfff) => 0x1_0000 + ((high - 0xd800) << 10) + (code - 0xdc00),
+            (Some(_), _) => {
+                text.extend_from_slice(LOST);
+                code
+            }
+            (None, _) => code,
+        };
+        if (0xd800..=0xdbff).contains(&code) && rest.is_empty() {
+            half = Some(code);
+            continue;
+        }
+        let character = char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER);
         text.extend_from_slice(character.encode_utf8(&mut [0; 4]).as_bytes());
-        text.extend_from_slice(rest.get(1..)?);
+        text.extend_from_slice(rest);
+    }
+    if half.is_some() {
+        text.extend_from_slice(LOST);
     }
     Some(())
+}
+
+/// Um carácter que não existe, em UTF-8.
+const LOST: &[u8] = "\u{fffd}".as_bytes();
+
+/// O carácter que `piece` diz depois do `&`, e o que vem a seguir.
+fn entity(piece: &[u8]) -> Option<(u32, &[u8])> {
+    let end = piece.iter().take(12).position(|byte| *byte == b';')?;
+    let (name, rest) = piece.split_at_checked(end)?;
+    let code = match name {
+        b"amp" => '&'.into(),
+        b"lt" => '<'.into(),
+        b"gt" => '>'.into(),
+        b"quot" => '"'.into(),
+        b"apos" => '\''.into(),
+        _ => {
+            let number = std::str::from_utf8(name.strip_prefix(b"#")?).ok()?;
+            match number.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+                None => number.parse().ok()?,
+            }
+        }
+    };
+    Some((code, rest.get(1..)?))
 }
 
 fn base64(text: &[u8]) -> Option<Vec<u8>> {

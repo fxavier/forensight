@@ -118,7 +118,8 @@ impl CaseVault<'_> {
         let key = match &source.cipher {
             None => None,
             Some(cipher) => {
-                let sealed = hex::decode(&cipher.keys).map_err(|_| ParseStop::KeyMissing)?;
+                let sealed = cipher.keys.as_deref().ok_or(ParseStop::KeyMissing)?;
+                let sealed = hex::decode(sealed).map_err(|_| ParseStop::KeyMissing)?;
                 let keys = BackupKeys::open(self.key, &sealed);
                 let keys = keys.map_err(|_| ParseStop::KeyMissing)?;
                 let file_key = hex::decode(&cipher.file_key).map_err(|_| ParseStop::KeyMissing)?;

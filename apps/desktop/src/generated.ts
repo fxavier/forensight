@@ -509,6 +509,10 @@ backups: Array<BackupSource>,
  */
 copies: Array<BackupSource>, keyFiles: Array<BackupSource>, 
 /**
+ * Imagens de que falta ler a data, o local e a câmara, com `ReadImages`.
+ */
+unreadImages: number, 
+/**
  * Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
  * aconteceu.
  */
@@ -541,6 +545,8 @@ password: string | null,
  */
 keyObjectId: string | null, };
 
+export type ReadImagesInput = { caseId: string, sessionId: string, };
+
 export type JobInput = { caseId: string, jobId: string, };
 
 export type RowsInput = { caseId: string, jobId: string, 
@@ -565,7 +571,11 @@ export type JobView = { id: string, objectId: string, path: string,
 /**
  * O nome que tinha no telefone, se é de um backup de iPhone já aberto.
  */
-original: string | null, status: JobStatus, 
+original: string | null, 
+/**
+ * Quantas imagens recebeu, e `path` é a primeira. Zero se não era de imagens.
+ */
+images: number, status: JobStatus, 
 /**
  * Porque ficou incompleta.
  */
@@ -620,7 +630,11 @@ export type ParsedView = { job: JobView, tables: Array<TableView>, warnings: Arr
 /**
  * Só na análise do `Manifest.db` de um backup de iPhone que se abriu.
  */
-backup: BackupView | null, };
+backup: BackupView | null, 
+/**
+ * Só numa análise de imagens.
+ */
+images: ImageCountsView | null, };
 
 export type CellKind = "NULL" | "ABSENT" | "INTEGER" | "REAL" | "TEXT" | "BLOB";
 
@@ -853,3 +867,59 @@ modifiedMs: number | null,
  * Como em `RowView`: de onde veio a linha da lista.
  */
 origin: string, };
+
+export type ImageCountsView = { total: number, dated: number, placed: number, withCamera: number, 
+/**
+ * Lidas, e sem nenhum campo de EXIF.
+ */
+bare: number, 
+/**
+ * Não se leram, ou só em parte.
+ */
+damaged: number, };
+
+export type ImagesInput = { caseId: string, jobId: string, 
+/**
+ * Quantas já se têm.
+ */
+skip: number, };
+
+export type ImageView = { objectId: string, path: string, 
+/**
+ * O nome que tinha no telefone, se é de um backup de iPhone já aberto.
+ */
+original: string | null, 
+/**
+ * O número dela nas tabelas da análise.
+ */
+number: number, 
+/**
+ * `READ`, `PARTIAL`, `UNKNOWN` ou `UNREADABLE`.
+ */
+state: string, format: string | null, 
+/**
+ * Quantos campos tem o EXIF.
+ */
+tags: number, 
+/**
+ * A hora do relógio da câmara, como está na imagem.
+ */
+takenRaw: string | null, 
+/**
+ * De que campo veio: `ORIGINAL`, `DIGITIZED` ou `MODIFIED`.
+ */
+takenKind: string | null, 
+/**
+ * Sem o fuso não se sabe a hora em UTC, que são milissegundos desde 1970.
+ */
+takenOffset: string | null, takenMs: number | null, 
+/**
+ * A hora dos satélites, em UTC.
+ */
+gpsMs: number | null, place: PlaceView | null, 
+/**
+ * Metros.
+ */
+altitude: string | null, make: string | null, model: string | null, software: string | null, };
+
+export type PlaceView = { latitude: string, longitude: string, };

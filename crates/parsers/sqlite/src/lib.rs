@@ -160,6 +160,19 @@ pub enum Warn {
     /// O `-journal` tem uma alteração que pode não ter chegado ao fim: a base pode ter linhas que ela ia desfazer, e faltar-lhe
     /// outras, que estão entre as do `-journal`.
     JournalHot,
+    /// Não se conseguiu ler esta imagem do cofre. Nos avisos das imagens, a página é o número dela.
+    ImageUnreadable,
+    /// Uma imagem cortada ou estragada, no todo ou numa parte.
+    ImageBroken,
+    /// Não é de nenhum formato de imagem que se saiba ler, apesar do nome.
+    ImageUnknown,
+    /// Um ficheiro de texto maior do que o leitor aguenta: não se leu nada.
+    FileTooLarge,
+    /// Como `PlistBroken`, para JSON e para XML.
+    JsonBroken,
+    XmlBroken,
+    /// O texto não está na codificação que diz, ou em nenhuma que se conheça: podem faltar letras.
+    TextEncoding,
 }
 
 /// O que falta, quando há um aviso.
@@ -208,6 +221,13 @@ const WARNINGS: &[(Warn, &str)] = &[
     (Warn::PlistBroken, "PLIST_BROKEN"),
     (Warn::JournalUnreadable, "JOURNAL_UNREADABLE"),
     (Warn::JournalHot, "JOURNAL_HOT"),
+    (Warn::ImageUnreadable, "IMAGE_UNREADABLE"),
+    (Warn::ImageBroken, "IMAGE_BROKEN"),
+    (Warn::ImageUnknown, "IMAGE_UNKNOWN"),
+    (Warn::FileTooLarge, "FILE_TOO_LARGE"),
+    (Warn::JsonBroken, "JSON_BROKEN"),
+    (Warn::XmlBroken, "XML_BROKEN"),
+    (Warn::TextEncoding, "TEXT_ENCODING"),
 ];
 
 impl Warn {
@@ -235,7 +255,8 @@ impl Warn {
             | Warn::WalOldFrames
             | Warn::BasePagesReplaced
             | Warn::JournalUnreadable
-            | Warn::ExtraValues => Severity::MayMiss,
+            | Warn::ExtraValues
+            | Warn::TextEncoding => Severity::MayMiss,
             _ => Severity::MayMissLive,
         })
     }
@@ -422,6 +443,6 @@ mod tests {
         assert_eq!(Warn::severity("NEW_ONE"), Severity::MayMissLive);
         assert_eq!(Warn::from_number(0), None);
         assert_eq!(Warn::from_number(WARNINGS.len() as u8 + 1), None);
-        assert_eq!(WARNINGS.last().map(|last| last.0), Some(Warn::JournalHot));
+        assert_eq!(WARNINGS.last().map(|last| last.0), Some(Warn::TextEncoding));
     }
 }

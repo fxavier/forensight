@@ -23,6 +23,8 @@ import type {
   ExportPackageInput,
   ExportPreview,
   Exported,
+  ImagesInput,
+  ImageView,
   ImportItemView,
   ImportInput,
   ImportItemsInput,
@@ -40,6 +42,7 @@ import type {
   StartProcessingInput,
   UserInput,
   LoginInput,
+  ReadImagesInput,
   ReauthenticateInput,
   RecoveryKeyCreated,
   RecoveryKeyStatus,
@@ -98,12 +101,14 @@ export interface Commands {
   verify_evidence: [VerifyEvidenceInput, null];
   cancel_verification: [CaseInput, null];
   start_processing: [StartProcessingInput, null];
+  read_images: [ReadImagesInput, null];
   cancel_job: [CaseInput, null];
   list_jobs: [CaseInput, JobView[]];
   get_job: [JobInput, ParsedView];
   list_job_rows: [RowsInput, RowView[]];
   list_artifacts: [ArtifactsInput, ArtifactView[]];
   compare_artifacts: [CompareInput, ComparisonView];
+  list_images: [ImagesInput, ImageView[]];
   list_backup_files: [BackupFilesInput, BackupFilesView];
   create_checkpoint: [CaseInput, null];
   anchor_checkpoint: [AnchorCheckpointInput, null];

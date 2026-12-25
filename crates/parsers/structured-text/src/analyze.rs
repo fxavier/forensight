@@ -1,4 +1,4 @@
-//! Uma property list como uma tabela: uma linha por valor, com o caminho até ele.
+//! Um ficheiro como uma tabela: uma linha por valor, com o caminho até ele.
 
 use std::borrow::Cow;
 
@@ -7,10 +7,36 @@ use parser_sqlite::{Meta, Origin, Sink, Summary, Table, Value, Warn};
 
 use crate::{
     binary::{Binary, Node},
-    xml,
+    json, markup, xml,
 };
 
-pub const TABLE: &str = "plist";
+/// O que o ficheiro é, pelo nome que tem. É também o nome da tabela.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Plist,
+    Json,
+    Xml,
+}
+
+impl Format {
+    const fn table(self) -> &'static str {
+        match self {
+            Self::Plist => "plist",
+            Self::Json => "json",
+            Self::Xml => "xml",
+        }
+    }
+
+    /// O aviso de que não se percebe, no todo ou a partir de certo sítio.
+    const fn broken(self) -> Warn {
+        match self {
+            Self::Plist => Warn::PlistBroken,
+            Self::Json => Warn::JsonBroken,
+            Self::Xml => Warn::XmlBroken,
+        }
+    }
+}
+
 pub const COLUMNS: [&str; 3] = ["path", "type", "value"];
 /// O tipo de um verdadeiro ou falso, cujo valor é 1 ou 0.
 pub const BOOLEAN: &str = "boolean";
@@ -66,12 +92,12 @@ impl<S: Sink> Rows<'_, S> {
     }
 }
 
-/// Lê a lista toda. O que não se conseguir ler gera um aviso, e o resto fica.
-pub fn analyze(source: &(impl ReadAt + ?Sized), sink: &mut impl Sink) {
+/// Lê o ficheiro todo. O que não se conseguir ler gera um aviso, e o resto fica.
+pub fn analyze(source: &(impl ReadAt + ?Sized), format: Format, sink: &mut impl Sink) {
     let names = COLUMNS.map(str::to_owned);
     let mut columns = names.iter().map(String::as_str);
     sink.table(Table {
-        name: TABLE,
+        name: format.table(),
         previous: false,
         columns: Some(&mut columns),
     });
@@ -82,11 +108,28 @@ pub fn analyze(source: &(impl ReadAt + ?Sized), sink: &mut impl Sink) {
         budget: size.saturating_mul(4).saturating_add(64 << 20),
     };
     if size > MAX_SIZE {
-        rows.warn(Warn::RecordTooLarge, size);
+        rows.warn(Warn::FileTooLarge, size);
     } else {
         let mut data = vec![0; usize::try_from(size).unwrap_or_default()];
         if source.read_at(0, &mut data).is_err() {
-            rows.warn(Warn::PlistBroken, 0);
+            rows.warn(format.broken(), 0);
+        } else if format != Format::Plist {
+            let read = if format == Format::Json {
+                if std::str::from_utf8(&data).is_err() {
+                    rows.warn(Warn::TextEncoding, 0);
+                }
+                json::read(&mut rows, &data)
+            } else {
+                let (text, understood) = markup::decode(&data);
+                if !understood {
+                    rows.warn(Warn::TextEncoding, 0);
+                }
+                markup::read(&mut rows, &text)
+            };
+            // `Err` se o trabalho acabou, que já ficou dito.
+            if let Ok(Some(at)) = read {
+                rows.warn(format.broken(), at as u64);
+            }
         } else if Binary::recognises(&data) {
             match Binary::open(&data) {
                 Some(list) => {

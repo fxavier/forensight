@@ -22,7 +22,7 @@ use protocol::{
     Sha256Hex, from_payload, read_frame, to_payload, write_frame,
 };
 use vault::VaultError;
-use wasm_host::{Limits, Source, SourceLost, Sources, Stop};
+use wasm_host::{Limits, ReadFailure, Source, Sources, Stop};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -39,7 +39,8 @@ const POLL: Duration = Duration::from_millis(50);
 const fn module(parser: Parser) -> &'static [u8] {
     match parser {
         Parser::Sqlite => wasm_host::SQLITE,
-        Parser::Plist => wasm_host::STRUCTURED_TEXT,
+        Parser::Plist | Parser::Json | Parser::Xml => wasm_host::STRUCTURED_TEXT,
+        Parser::Exif => wasm_host::EXIF,
     }
 }
 
@@ -132,18 +133,24 @@ impl<W: Write> Source for Remote<W> {
         self.size
     }
 
-    fn read(&mut self, mut offset: u64, mut buffer: &mut [u8]) -> Result<(), SourceLost> {
+    fn read(&mut self, mut offset: u64, mut buffer: &mut [u8]) -> Result<(), ReadFailure> {
         let mut channel = self.channel.lock().unwrap_or_else(PoisonError::into_inner);
         while !buffer.is_empty() {
-            let index = u32::try_from(offset / SEGMENT).map_err(|_| SourceLost)?;
-            let within = usize::try_from(offset % SEGMENT).map_err(|_| SourceLost)?;
-            let segment = channel.segment(self.source, index).ok_or(SourceLost)?;
+            let index = u32::try_from(offset / SEGMENT).map_err(|_| ReadFailure::Lost)?;
+            let within = usize::try_from(offset % SEGMENT).map_err(|_| ReadFailure::Lost)?;
+            let segment = channel
+                .segment(self.source, index)
+                .ok_or(ReadFailure::Lost)?;
+            // Vazio, o broker não o conseguiu ler, e quer que se continue.
+            if segment.is_empty() {
+                return Err(ReadFailure::Skipped);
+            }
             // Um segmento mais curto do que o tamanho prometia não pode dar uma volta sem fim.
             let from = segment.get(within..).filter(|from| !from.is_empty());
-            let from = from.ok_or(SourceLost)?;
+            let from = from.ok_or(ReadFailure::Lost)?;
             let length = from.len().min(buffer.len());
             let (now, later) = buffer.split_at_mut(length);
-            now.copy_from_slice(from.get(..length).ok_or(SourceLost)?);
+            now.copy_from_slice(from.get(..length).ok_or(ReadFailure::Lost)?);
             buffer = later;
             offset = offset.saturating_add(length as u64);
         }
@@ -166,19 +173,24 @@ fn work(frames: mpsc::Receiver<Frame>, output: impl Write + Send + 'static) -> O
         cache: HashMap::new(),
         turn: 0,
     }));
-    let sources: Sources = run
-        .sizes
-        .iter()
-        .enumerate()
-        .map(|(source, size)| {
-            size.map(|size| -> Box<dyn Source + Send> {
-                Box::new(Remote {
-                    channel: Arc::clone(&channel),
-                    source,
-                    size,
-                })
+    // O módulo que lê texto sabe o que o ficheiro é pelo lugar em que vem.
+    let place = match run.parser {
+        Parser::Json => 1,
+        Parser::Xml => 2,
+        Parser::Sqlite | Parser::Plist | Parser::Exif => 0,
+    };
+    let given = run.sizes.iter().enumerate().map(|(source, size)| {
+        size.map(|size| -> Box<dyn Source + Send> {
+            Box::new(Remote {
+                channel: Arc::clone(&channel),
+                source,
+                size,
             })
         })
+    });
+    let sources: Sources = std::iter::repeat_with(|| None)
+        .take(place)
+        .chain(given)
         .collect();
     let blocks = Arc::clone(&channel);
     let send = move |block: &[u8]| {
@@ -227,6 +239,34 @@ pub(crate) fn analyse(
     output: &mut dyn FnMut(bool, &[u8]) -> Option<()>,
     progress: &mut dyn FnMut(u64),
 ) -> Option<ParseStop> {
+    let sizes: Vec<_> = sources
+        .iter()
+        .map(|source| source.as_ref().map(Input::size))
+        .collect();
+    let mut seen = HashSet::new();
+    let mut segment = |source: usize, index| {
+        let input = sources.get_mut(source).and_then(Option::as_mut);
+        let segment = input.ok_or(ParseStop::WorkerFailed)?.segment(index);
+        let segment = segment.map_err(lost)?;
+        if seen.insert((source, index)) {
+            progress(segment.len() as u64);
+        }
+        Ok(segment)
+    };
+    analyse_with(parser, &sizes, cancelled, output, &mut segment)
+}
+
+/// Um segmento de uma fonte. Vazio se não se conseguiu ler, mas se pode continuar sem ele.
+type Segments<'a> = dyn FnMut(usize, u32) -> Result<Zeroizing<Vec<u8>>, ParseStop> + 'a;
+
+/// O mesmo, com quem sabe ir buscar cada segmento. Só lhe pede os que cabem em `sizes`.
+pub(crate) fn analyse_with(
+    parser: Parser,
+    sizes: &[Option<u64>],
+    cancelled: &AtomicBool,
+    output: &mut dyn FnMut(bool, &[u8]) -> Option<()>,
+    segment: &mut Segments<'_>,
+) -> Option<ParseStop> {
     let Ok(mut worker) = Worker::start("parse") else {
         return Some(ParseStop::WorkerFailed);
     };
@@ -237,11 +277,7 @@ pub(crate) fn analyse(
     } = &mut worker;
     let done = AtomicBool::new(false);
     // O limite é do worker, e não conta as esperas. Isto só acaba com um que já não o cumpra.
-    let sizes: Vec<_> = sources
-        .iter()
-        .map(|source| source.as_ref().map(Input::size))
-        .collect();
-    let patience = limits(&sizes).time.saturating_mul(4);
+    let patience = limits(sizes).time.saturating_mul(4);
     let expired = AtomicBool::new(false);
     let result = thread::scope(|scope| {
         // Um parser num ciclo não envia nada: só se pára por fora.
@@ -250,7 +286,7 @@ pub(crate) fn analyse(
             kill_when(child, cancelled, &done, patience, &expired);
         });
         let result = match watching {
-            Ok(_) => converse(parser, sources, input, frames, output, progress),
+            Ok(_) => converse(parser, sizes, input, frames, output, segment),
             Err(_) => Err(ParseStop::WorkerFailed),
         };
         done.store(true, Ordering::Release);
@@ -290,22 +326,25 @@ fn kill_when(
 
 fn converse(
     parser: Parser,
-    sources: &mut [Option<Input>],
+    sizes: &[Option<u64>],
     input: &mut impl Write,
     frames: &mut impl io::BufRead,
     output: &mut dyn FnMut(bool, &[u8]) -> Option<()>,
-    progress: &mut dyn FnMut(u64),
+    segment: &mut Segments<'_>,
 ) -> Result<Option<ParseStop>, ParseStop> {
     let failed = ParseStop::WorkerFailed;
-    let sizes: Vec<_> = sources
-        .iter()
-        .map(|source| source.as_ref().map(Input::size))
-        .collect();
-    let mut allowed = limits(&sizes).output;
-    let run = request(PARSE_RUN, &RunParseRequest { parser, sizes }).ok_or(failed)?;
+    let mut allowed = limits(sizes).output;
+    let sizes = sizes.to_vec();
+    let run = request(
+        PARSE_RUN,
+        &RunParseRequest {
+            parser,
+            sizes: sizes.clone(),
+        },
+    );
+    let run = run.ok_or(failed)?;
     let bytes = serde_json::to_vec(&run).map_err(|_| failed)?;
     write_frame(input, FrameKind::Control, &bytes).map_err(|_| failed)?;
-    let mut seen = HashSet::new();
     loop {
         let frame = read_frame(frames).map_err(|_| failed)?.ok_or(failed)?;
         if frame.kind == FrameKind::Data {
@@ -325,17 +364,13 @@ fn converse(
             Ok(Message::Request(request)) if request.message_type.as_str() == SEGMENT_READ => {
                 let ReadSegmentRequest { source, index } =
                     from_payload(request.payload).map_err(|_| failed)?;
-                let reader = sources.get_mut(source).and_then(Option::as_mut);
-                let reader = reader.ok_or(failed)?;
+                let size = sizes.get(source).copied().flatten().ok_or(failed)?;
                 // Pedir o que não existe é falta do worker, e não do objeto.
-                if u64::from(index).saturating_mul(SEGMENT) >= reader.size() {
+                if u64::from(index).saturating_mul(SEGMENT) >= size {
                     return Err(failed);
                 }
-                let segment: Zeroizing<Vec<u8>> = reader.segment(index).map_err(lost)?;
+                let segment = segment(source, index)?;
                 write_frame(input, FrameKind::Data, &segment).map_err(|_| failed)?;
-                if seen.insert((source, index)) {
-                    progress(segment.len() as u64);
-                }
             }
             Ok(Message::Response(response)) if response.request_id == run.request_id => {
                 let Outcome::Payload(payload) = response.outcome else {
@@ -383,14 +418,14 @@ mod tests {
         let mut passed = 0;
         let result = converse(
             Parser::Sqlite,
-            &mut [None, None],
+            &[None, None],
             &mut io::sink(),
             &mut BufReader::new(frames),
             &mut |_, part| {
                 passed += part.len() as u64;
                 Some(())
             },
-            &mut |_| panic!("nothing to read"),
+            &mut |_, _| panic!("nothing to read"),
         );
         (result, passed)
     }

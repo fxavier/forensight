@@ -14,12 +14,12 @@ use std::{
 use app_services::{
     AnchorCheckpointInput, ArtifactsInput, BackupFilesInput, BootstrapInput, Broker, CaseInput,
     CheckpointInput, Command, CommandError, CommandErrorCode, CompareInput, CreateCaseInput,
-    CreateUserInput, CustodyInput, Dispatcher, ExportPackageInput, ImportInput, ImportItemsInput,
-    JobInput, LoginInput, PrepareImportInput, PreviewExportInput, ReauthenticateInput,
-    RecoverCaseInput, ReopenCaseInput, Reply, RestoreCaseMemberInput, RowsInput, SelectSourceInput,
-    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput, StartProcessingInput,
-    TestRecoveryKeyInput, Timeouts, UserInput, VerifyEvidenceInput, VerifyUserKeyInput,
-    VoidImportInput,
+    CreateUserInput, CustodyInput, Dispatcher, ExportPackageInput, ImagesInput, ImportInput,
+    ImportItemsInput, JobInput, LoginInput, PrepareImportInput, PreviewExportInput,
+    ReadImagesInput, ReauthenticateInput, RecoverCaseInput, ReopenCaseInput, Reply,
+    RestoreCaseMemberInput, RowsInput, SelectSourceInput, SetCaseMemberInput, SetPasswordInput,
+    SetUserRoleInput, StartImportInput, StartProcessingInput, TestRecoveryKeyInput, Timeouts,
+    UserInput, VerifyEvidenceInput, VerifyUserKeyInput, VoidImportInput,
 };
 use components::{Refusal, confirm};
 use tauri::{Manager, RunEvent, State, WebviewWindow};
@@ -262,6 +262,11 @@ fn start_processing(dispatcher: State<'_, Dispatcher>, input: StartProcessingInp
 }
 
 #[tauri::command(async)]
+fn read_images(dispatcher: State<'_, Dispatcher>, input: ReadImagesInput) -> Answer {
+    dispatcher.dispatch(Command::ReadImages(input))
+}
+
+#[tauri::command(async)]
 fn cancel_job(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
     dispatcher.dispatch(Command::CancelJob(input))
 }
@@ -289,6 +294,11 @@ fn list_artifacts(dispatcher: State<'_, Dispatcher>, input: ArtifactsInput) -> A
 #[tauri::command(async)]
 fn compare_artifacts(dispatcher: State<'_, Dispatcher>, input: CompareInput) -> Answer {
     dispatcher.dispatch(Command::CompareArtifacts(input))
+}
+
+#[tauri::command(async)]
+fn list_images(dispatcher: State<'_, Dispatcher>, input: ImagesInput) -> Answer {
+    dispatcher.dispatch(Command::ListImages(input))
 }
 
 #[tauri::command(async)]
@@ -426,12 +436,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             verify_evidence,
             cancel_verification,
             start_processing,
+            read_images,
             cancel_job,
             list_jobs,
             get_job,
             list_job_rows,
             list_artifacts,
             compare_artifacts,
+            list_images,
             list_backup_files,
             create_checkpoint,
             anchor_checkpoint,
@@ -523,12 +535,14 @@ mod tests {
                 "allow-verify-evidence",
                 "allow-cancel-verification",
                 "allow-start-processing",
+                "allow-read-images",
                 "allow-cancel-job",
                 "allow-list-jobs",
                 "allow-get-job",
                 "allow-list-job-rows",
                 "allow-list-artifacts",
                 "allow-compare-artifacts",
+                "allow-list-images",
                 "allow-list-backup-files",
                 "allow-create-checkpoint",
                 "allow-anchor-checkpoint",

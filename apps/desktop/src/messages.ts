@@ -25,6 +25,9 @@ import type {
   VerificationView,
   VoidView,
   WarningView,
+  ImageCountsView,
+  ImageView,
+  PlaceView,
 } from "./generated";
 
 const retry = (seconds: number | null) => {
@@ -312,6 +315,9 @@ const stops = new Map([
 const readers = new Map([
   ["sqlite", "SQLite"],
   ["plist", "property lists"],
+  ["json", "JSON"],
+  ["xml", "XML"],
+  ["exif", "EXIF"],
 ]);
 
 /** O que aconteceu a uma mensagem ou a uma chamada, se não foi o normal. */
@@ -385,13 +391,13 @@ const problems = new Map([
   ["OVERFLOW_BROKEN", "Falta a continuação de uma linha grande"],
   ["RECORD_TOO_LARGE", "Uma linha é grande de mais, e não se leu"],
   ["BAD_RECORD", "Uma linha está estragada"],
-  ["TOO_DEEP", "A base está organizada de uma forma impossível"],
+  ["TOO_DEEP", "O ficheiro está organizado de uma forma impossível"],
   ["SCHEMA_NOT_INTERPRETED", "Não se percebeu a declaração de uma tabela: os valores vêm sem o nome das colunas"],
   ["WAL_HEADER_INVALID", "O ficheiro «-wal» não é válido, e não se usou. Podem faltar as alterações mais recentes"],
   ["WAL_TOO_MANY_FRAMES", "O ficheiro «-wal» é grande de mais. Podem faltar as alterações mais recentes"],
   ["FREELIST_BROKEN", "A lista do espaço livre está estragada: podem faltar linhas apagadas"],
   ["PAGES_UNACCOUNTED", "Há partes da base que não pertencem a nada, e onde podem faltar linhas"],
-  ["BUDGET_EXHAUSTED", "A leitura parou antes do fim: podem faltar linhas que estão na base"],
+  ["BUDGET_EXHAUSTED", "A leitura parou antes do fim: pode faltar uma parte do que está no ficheiro"],
   ["BASE_VIEW_UNREADABLE", "Não se conseguiu ler a base sem as alterações mais recentes, e não se sabe o que elas mudaram"],
   ["ROWID_DISORDER", "Há linhas fora de ordem"],
   ["WAL_LABEL_LIMIT", "Uma tabela tem linhas a mais para comparar com a versão anterior: as linhas antigas dela não se mostram"],
@@ -404,6 +410,13 @@ const problems = new Map([
   ["BASE_PAGES_REPLACED", "Há zonas da base já substituídas onde não se procurou: podem faltar linhas apagadas"],
   ["JOURNAL_UNREADABLE", "O ficheiro «-journal», ou uma parte dele, não se percebe, e não se procurou ali: podem faltar linhas apagadas"],
   ["JOURNAL_HOT", "O ficheiro «-journal» tem uma alteração que pode não ter chegado ao fim: o telefone parou a meio, ou o ficheiro foi copiado enquanto a aplicação escrevia. Podem aparecer na base linhas que ela não chegou a gravar, e outras que ainda existem podem aparecer só como recuperadas do «-journal»"],
+  ["IMAGE_UNREADABLE", "Uma imagem não se conseguiu ler do cofre, e as outras leram-se. Verifique a integridade dela"],
+  ["IMAGE_BROKEN", "Uma imagem está estragada, e só se leu uma parte do que ela diz"],
+  ["IMAGE_UNKNOWN", "Um ficheiro com nome de imagem não é uma imagem que se saiba ler"],
+  ["FILE_TOO_LARGE", "O ficheiro é grande de mais para este leitor, e não se leu"],
+  ["JSON_BROKEN", "Não é um ficheiro JSON, ou está estragado a partir de certo sítio. O que se mostra é o que se leu antes disso"],
+  ["XML_BROKEN", "Não é um ficheiro XML, ou está estragado a partir de certo sítio. O que se mostra é o que se leu antes disso"],
+  ["TEXT_ENCODING", "Não se percebe como o ficheiro escreve as letras: algumas, como as que têm acentos, podem aparecer trocadas"],
   ["EXTRA_VALUES", "Uma linha tem mais valores do que a tabela tem colunas, e os que sobram não se mostram"],
 ]);
 
@@ -812,7 +825,7 @@ export const messages = {
       ANALYSIS: {
         name: "A analisar",
         running: (percent) =>
-          `Há uma análise a correr: já leu ${String(percent)}% do ficheiro.`,
+          `Há uma análise a correr: já leu ${String(percent)}%.`,
       },
     } satisfies Record<
       ActivityKind,
@@ -875,6 +888,10 @@ export const messages = {
       count === null
         ? "Não se conseguiu ver se ficou alguma coisa por apurar no cofre deste caso. Volte a abri-lo daqui a pouco."
         : `${number.format(count)} ${count === 1 ? "objeto do cofre está" : "objetos do cofre estão"} por apurar neste caso, e não ${count === 1 ? "conta" : "contam"} como evidência. Nada foi apagado. Reinicie a aplicação e volte a abrir o caso; se o aviso continuar, peça apoio antes de repetir a importação.`,
+    readImages: (count: number) =>
+      `Ler data, local e câmara de ${number.format(count)} ${count === 1 ? "imagem" : "imagens"}`,
+    readImagesHint:
+      "Lê o EXIF das imagens desta importação que ainda não se leram. Se forem muitas, leem-se por partes, e volta a aparecer este botão.",
     status: "Estado",
     counts: (item: ImportView) =>
       [
@@ -913,7 +930,7 @@ export const messages = {
     heading: "Análises",
     empty: "Ainda não foi analisado nada.",
     emptyHint:
-      "Ainda não foi analisado nada. Escolha «Analisar» num ficheiro da lista de evidência. Leem-se bases de dados SQLite, onde as aplicações dos telefones guardam as mensagens e as chamadas, e property lists da Apple («.plist»). Se importou a pasta de um backup de iPhone, abra-o primeiro.",
+      "Ainda não foi analisado nada. Escolha «Analisar» num ficheiro da lista de evidência. Leem-se bases de dados SQLite, onde as aplicações dos telefones guardam as mensagens e as chamadas, property lists da Apple («.plist»), ficheiros JSON e XML, e o que as fotografias dizem da data, do local e da câmara. Se importou a pasta de um backup de iPhone, abra-o primeiro.",
     analyse: "Analisar",
     cancel: "Cancelar a análise",
     cancelHint:
@@ -921,7 +938,7 @@ export const messages = {
     open: "Ver resultados",
     close: "Fechar resultados",
     title: (job: JobView) =>
-      `${job.original ?? job.path}, ${dateTime.format(new Date(job.startedAt))}`,
+      `${job.images > 1 ? `${number.format(job.images)} imagens` : (job.original ?? job.path)}, ${dateTime.format(new Date(job.startedAt))}`,
     statusOf: (job: JobView) => {
       const by = `Começada por ${job.startedBy}.`;
       switch (job.status) {
@@ -946,6 +963,53 @@ export const messages = {
     readBy: (job: JobView) =>
       `Lido${job.wal === "INCLUDED" ? " com o seu ficheiro «-wal», que tem as alterações mais recentes," : ""}${job.journal === "INCLUDED" ? `${job.wal === "INCLUDED" ? " e" : ""} com o seu ficheiro «-journal», que guarda partes da base como eram antes de uma alteração,` : ""} pelo leitor de ${readers.get(job.parser) ?? job.parser} ${job.parserVersion}, SHA-256:`,
     warnings: "Atenção: não se conseguiu ler tudo.",
+    images: "Imagens",
+    showImages: "Ver as imagens",
+    imageCounts: (counts: ImageCountsView) =>
+      [
+        `${number.format(counts.total)} ${counts.total === 1 ? "imagem" : "imagens"}`,
+        `${number.format(counts.dated)} com data`,
+        `${number.format(counts.placed)} com local`,
+        `${number.format(counts.withCamera)} com a câmara`,
+        `${number.format(counts.bare)} sem EXIF`,
+        counts.damaged > 0 && `${number.format(counts.damaged)} que não se leram, ou só em parte`,
+      ]
+        .filter(Boolean)
+        .join("; ") + ".",
+    imagesHint:
+      "É o que cada imagem diz de si própria, no EXIF. Pode estar errado ou ter sido alterado: a hora é a do relógio da câmara. Muitas aplicações de mensagens tiram o EXIF, e não o ter não quer dizer que a imagem foi alterada. Primeiro vêm as que têm local.",
+    image: "Imagem",
+    imageNumber: (position: number, format: string | null) =>
+      [`n.º ${number.format(position)}`, format].filter(Boolean).join(", "),
+    taken: "Data e hora neste computador",
+    takenRaw: ({ takenRaw, takenOffset }: ImageView) =>
+      takenRaw === null
+        ? "sem data"
+        : takenOffset === null
+          ? `${takenRaw}, no relógio da câmara. Não diz o fuso horário.`
+          : `${takenRaw} ${takenOffset}, no relógio da câmara`,
+    takenKind: ({ takenKind }: ImageView) =>
+      takenKind === "MODIFIED"
+        ? "É a data da última alteração, e pode não ser a da fotografia."
+        : takenKind === "DIGITIZED"
+          ? "É a data em que a imagem ficou em digital, e pode não ser a da fotografia."
+          : null,
+    gpsTime: (ms: number) => `Pelos satélites: ${exactTime.format(new Date(ms))}`,
+    imagePlace: "Local (latitude, longitude)",
+    noPlace: "sem local",
+    placeOf: ({ latitude, longitude }: PlaceView) => `${latitude}, ${longitude}`,
+    altitude: (metres: string) => `Altitude: ${metres} m`,
+    camera: "Câmara",
+    cameraOf: ({ make, model }: ImageView) =>
+      [make, model].filter((part) => part !== null).join(" ") || "não a diz",
+    software: (name: string) => `Programa: ${name}`,
+    imageState: ({ state, tags }: ImageView) =>
+      ({
+        READ: tags === 0 ? "Sem EXIF" : `Lida: ${number.format(tags)} campos de EXIF`,
+        PARTIAL: "Estragada: só se leu uma parte",
+        UNKNOWN: "Não é uma imagem que se saiba ler, apesar do nome",
+        UNREADABLE: "Não se conseguiu ler do cofre. Verifique a integridade dela",
+      })[state] ?? state,
     notes: "Observações sobre a leitura",
     warning: ({ code, count }: WarningView) =>
       `${notes.get(code) ?? problems.get(code) ?? code}${count > 1 ? ` (${number.format(count)} vezes)` : ""}.`,

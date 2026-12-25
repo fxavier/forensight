@@ -29,8 +29,10 @@ use wasmtime::{
 
 /// O leitor de SQLite, tal como foi compilado com este executável.
 pub const SQLITE: &[u8] = include_bytes!(env!("PARSER_SQLITE"));
-/// O leitor de property lists.
+/// O leitor de property lists, de JSON e de XML.
 pub const STRUCTURED_TEXT: &[u8] = include_bytes!(env!("PARSER_STRUCTURED_TEXT"));
+/// O leitor do EXIF das imagens.
+pub const EXIF: &[u8] = include_bytes!(env!("PARSER_EXIF"));
 
 const TICK: Duration = Duration::from_millis(10);
 /// Mais do que qualquer parser usa. Só serve para que um módulo não peça tabelas sem fim.
@@ -42,12 +44,18 @@ pub trait Source {
     /// Enche `buffer` a partir de `offset`. Só se pede o que está dentro do tamanho.
     ///
     /// # Errors
-    /// Se já não se puder ler: a análise pára, porque o que falta não é culpa do conteúdo.
-    fn read(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), SourceLost>;
+    /// Se não se puder ler: porque o que falta não é culpa do conteúdo, a análise pára, a não ser que o
+    /// parser possa passar à frente e dizê-lo.
+    fn read(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), ReadFailure>;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SourceLost;
+pub enum ReadFailure {
+    /// Não vale a pena continuar.
+    Lost,
+    /// Só falta isto: o parser que o diga.
+    Skipped,
+}
 
 /// Pela ordem que o parser espera. `None` se uma delas não existir.
 pub type Sources = Vec<Option<Box<dyn Source + Send>>>;
@@ -265,7 +273,8 @@ fn link(linker: &mut Linker<State>) -> wasmtime::Result<()> {
             state.waiting.store(false, Ordering::Relaxed);
             match read {
                 Ok(()) => Ok(0_i32),
-                Err(SourceLost) => Err(state.stop(Stop::SourceLost)),
+                Err(ReadFailure::Skipped) => Ok(1),
+                Err(ReadFailure::Lost) => Err(state.stop(Stop::SourceLost)),
             }
         },
     )?;
@@ -321,9 +330,12 @@ mod tests {
         fn size(&self) -> u64 {
             self.0.len() as u64
         }
-        fn read(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), SourceLost> {
+        fn read(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), ReadFailure> {
+            if self.0 == b"skip" {
+                return Err(ReadFailure::Skipped);
+            }
             if self.0 == b"lost" {
-                return Err(SourceLost);
+                return Err(ReadFailure::Lost);
             }
             let start = usize::try_from(offset).unwrap();
             buffer.copy_from_slice(&self.0[start..start + buffer.len()]);
@@ -384,6 +396,10 @@ mod tests {
             );
             assert_eq!(guest(&body, b"prova", SMALL).0, Ok(()), "{read}");
         }
+        // Uma fonte que não se conseguiu ler, e que se pode passar à frente.
+        let skipped = "(i32.ne (i32.const 1)
+            (call $read (i32.const 0) (i64.const 0) (i32.const 0) (i32.const 1)))";
+        assert_eq!(guest(skipped, b"skip", SMALL).0, Ok(()));
         let missing = "(i32.wrap_i64 (i64.add (call $size (i32.const 7)) (i64.const 1)))";
         assert_eq!(guest(missing, b"", SMALL).0, Ok(()));
     }
@@ -473,14 +489,16 @@ mod tests {
     }
 
     #[test]
-    fn the_product_module_imports_only_the_three_functions() {
-        let module = Module::new(&Engine::default(), SQLITE).unwrap();
-        let mut imports: Vec<_> = module
-            .imports()
-            .map(|import| format!("{}.{}", import.module(), import.name()))
-            .collect();
-        imports.sort();
-        assert_eq!(imports, ["fs.emit", "fs.read_at", "fs.size"]);
+    fn the_product_modules_import_only_the_three_functions() {
+        for module in [SQLITE, STRUCTURED_TEXT, EXIF] {
+            let module = Module::new(&Engine::default(), module).unwrap();
+            let mut imports: Vec<_> = module
+                .imports()
+                .map(|import| format!("{}.{}", import.module(), import.name()))
+                .collect();
+            imports.sort();
+            assert_eq!(imports, ["fs.emit", "fs.read_at", "fs.size"]);
+        }
         // Sem nenhuma fonte não há nada a dizer.
         let limits = Limits::for_input(0);
         assert_eq!(run(SQLITE, Vec::new(), limits, Box::new(|_| false)), Ok(()));
@@ -498,9 +516,9 @@ mod tests {
             fn size(&self) -> u64 {
                 self.1
             }
-            fn read(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), SourceLost> {
+            fn read(&mut self, offset: u64, buffer: &mut [u8]) -> Result<(), ReadFailure> {
                 self.0.seek(SeekFrom::Start(offset)).unwrap();
-                self.0.read_exact(buffer).map_err(|_| SourceLost)
+                self.0.read_exact(buffer).map_err(|_| ReadFailure::Lost)
             }
         }
 

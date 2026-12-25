@@ -22,7 +22,7 @@ use protocol::{
     ITEM_READ, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemRead, MAX_PLAN,
     Message, MessageType, OBJECT_VERIFIED, ObjectReady, ObjectVerified, OpenedBackup, OpenedCopy,
     Outcome, PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, PackageFailure, PackageFinished,
-    PackagePartRequest, ParseFinished, ParseOutput, ParseStop, Parser, PendingObject,
+    PackagePartRequest, ParseFinished, ParseOutput, ParseSource, ParseStop, Parser, PendingObject,
     PendingObjects, PlanItem, PlanPartRequest, ProtocolVersion, ReasonCode, Request, ResumeRequest,
     Sha256, Sha256Hex, StartIngestRequest, StartParseRequest, StartParseResponse, Timestamp,
     VerifyFailure, VerifyRequest, from_payload, read_frame, to_payload, write_frame,
@@ -266,7 +266,8 @@ impl<W: Write + Send + 'static> Ingests<W> {
         request: StartParseRequest,
         vault_key: VaultKey,
     ) -> Result<StartParseResponse, ErrorCode> {
-        // Uma base com o seu WAL e o seu `-journal`, uma cópia, ou uma property list. Só há backup numa base.
+        // Uma base com o seu WAL e o seu `-journal`, uma cópia, um ficheiro de texto, ou imagens. Só há
+        // backup numa base.
         let known = matches!(
             (
                 request.parser,
@@ -276,8 +277,16 @@ impl<W: Write + Send + 'static> Ingests<W> {
             ),
             (Parser::Sqlite, [Some(_), _, _], _, None)
                 | (Parser::Sqlite, [Some(_), None, None], None, Some(_))
-                | (Parser::Plist, [Some(_)], None, None)
+                | (
+                    Parser::Plist | Parser::Json | Parser::Xml,
+                    [Some(_)],
+                    None,
+                    None
+                )
+                | (Parser::Exif, [Some(_), ..], None, None)
         );
+        let known = known
+            && (request.parser != Parser::Exif || request.sources.iter().all(Option::is_some));
         if self.busy.load(Ordering::Acquire) || !known {
             return Err(ErrorCode::ProtocolViolation);
         }
@@ -646,6 +655,32 @@ fn analyse(
         case_id: request.case_id,
         key: vault_key,
     };
+    let mut output = |more, data: &[u8]| {
+        events.emit(
+            PARSE_OUTPUT,
+            &ParseOutput {
+                job_id: request.job_id,
+                more,
+                data: data.to_vec(),
+            },
+        )
+    };
+    let meter = |total_bytes| Meter {
+        events,
+        progress: IngestProgress {
+            session_id: request.job_id,
+            done_bytes: 0,
+            total_bytes,
+        },
+        last: Instant::now(),
+    };
+    if request.parser == Parser::Exif {
+        let images = with_keys(&request.sources);
+        let mut meter = meter(images.len() as u64);
+        return read_images(&images, &vault, cancelled, &mut output, &mut |done| {
+            meter.set(done);
+        });
+    }
     let mut open = || -> Result<Vec<Option<Input>>, ParseStop> {
         let mut sources = request.sources.iter().map(Option::as_ref);
         let mut inputs = Vec::new();
@@ -673,25 +708,7 @@ fn analyse(
         Err(stop) => return Some(stop),
     };
     let sizes = sources.iter().flatten().map(Input::size);
-    let mut meter = Meter {
-        events,
-        progress: IngestProgress {
-            session_id: request.job_id,
-            done_bytes: 0,
-            total_bytes: sizes.fold(0, u64::saturating_add),
-        },
-        last: Instant::now(),
-    };
-    let mut output = |more, data: &[u8]| {
-        events.emit(
-            PARSE_OUTPUT,
-            &ParseOutput {
-                job_id: request.job_id,
-                more,
-                data: data.to_vec(),
-            },
-        )
-    };
+    let mut meter = meter(sizes.fold(0, u64::saturating_add));
     parse::analyse(
         request.parser,
         &mut sources,
@@ -699,6 +716,53 @@ fn analyse(
         &mut output,
         &mut |bytes| meter.add(bytes),
     )
+}
+
+/// As fontes, cada uma com as chaves do seu backup.
+fn with_keys(sources: &[Option<ParseSource>]) -> Vec<ParseSource> {
+    let mut last: Option<String> = None;
+    let sources = sources.iter().flatten().cloned();
+    sources
+        .map(|mut source| {
+            if let Some(cipher) = &mut source.cipher {
+                last = cipher.keys.take().or(last.take());
+                cipher.keys.clone_from(&last);
+            }
+            source
+        })
+        .collect()
+}
+
+/// Lê o EXIF de muitas imagens. Abre-se uma de cada vez, porque podem ser milhares; a que não se
+/// conseguir ler chega ao parser vazia, e ele di-lo. `progress` recebe quantas já passaram.
+fn read_images(
+    images: &[ParseSource],
+    vault: &CaseVault<'_>,
+    cancelled: &AtomicBool,
+    output: &mut dyn FnMut(bool, &[u8]) -> Option<()>,
+    progress: &mut dyn FnMut(u64),
+) -> Option<ParseStop> {
+    let mut sizes = Vec::with_capacity(images.len());
+    for image in images {
+        if cancelled.load(Ordering::Acquire) {
+            return Some(ParseStop::Cancelled);
+        }
+        // Só abrindo uma cifrada se sabe onde ela acaba: o parser não pode ver o enchimento como falta.
+        let opened = image.cipher.as_ref().and_then(|_| vault.open(image).ok());
+        sizes.push(Some(opened.map_or(image.size_bytes, |input| input.size())));
+    }
+    let mut current: Option<(usize, Option<Input>)> = None;
+    let mut segment = |source: usize, index| {
+        if current.as_ref().is_none_or(|(open, _)| *open != source) {
+            progress(source as u64);
+            let image = images.get(source).ok_or(ParseStop::WorkerFailed)?;
+            current = Some((source, vault.open(image).ok()));
+        }
+        let input = current.as_mut().and_then(|(_, input)| input.as_mut());
+        let segment = input.and_then(|input| input.segment(index).ok());
+        Ok(segment.unwrap_or_default())
+    };
+    parse::analyse_with(Parser::Exif, &sizes, cancelled, output, &mut segment)
 }
 
 /// Só sai um pacote com todos os objetos, tal como o caso os registou.

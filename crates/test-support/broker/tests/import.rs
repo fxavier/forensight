@@ -9,6 +9,8 @@ mod backup;
 mod common;
 #[path = "import/copy.rs"]
 mod copy;
+#[path = "import/images.rs"]
+mod images;
 
 use std::{
     fs,

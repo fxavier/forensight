@@ -119,6 +119,7 @@ mod backups;
 mod cases;
 mod checkpoints;
 mod exports;
+mod images;
 mod imports;
 mod packages;
 mod recovery;
@@ -374,11 +375,14 @@ impl Core {
                 self.cancel_verification(&mut work, &input.case_id)?;
             }
             Command::StartProcessing(input) => self.start_processing(&mut work, &input)?,
+            Command::ReadImages(input) => self.read_images(&mut work, &input)?,
             Command::CancelJob(input) => self.cancel_job(&mut work, &input.case_id)?,
             Command::ListJobs(input) => {
                 return Ok(Reply::Jobs(self.jobs(&mut work, &input.case_id)?));
             }
-            Command::GetJob(input) => return Ok(Reply::Job(self.job(&mut work, &input)?)),
+            Command::GetJob(input) => {
+                return Ok(Reply::Job(Box::new(self.job(&mut work, &input)?)));
+            }
             Command::ListJobRows(input) => {
                 return Ok(Reply::JobRows(self.job_rows(&mut work, &input)?));
             }
@@ -392,6 +396,9 @@ impl Core {
             }
             Command::ListBackupFiles(input) => {
                 return Ok(Reply::BackupFiles(self.backup_files(&mut work, &input)?));
+            }
+            Command::ListImages(input) => {
+                return Ok(Reply::Images(self.job_images(&mut work, &input)?));
             }
             Command::CreateCheckpoint(input) => {
                 self.create_checkpoint(&mut work, &input.case_id)?;

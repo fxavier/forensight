@@ -32,6 +32,10 @@ pub enum Parser {
     Sqlite,
     /// Property lists da Apple.
     Plist,
+    Json,
+    Xml,
+    /// O EXIF de muitas imagens de uma vez. A que não se conseguir ler não pára as outras.
+    Exif,
 }
 
 impl Parser {
@@ -41,6 +45,9 @@ impl Parser {
         match self {
             Self::Sqlite => "sqlite",
             Self::Plist => "plist",
+            Self::Json => "json",
+            Self::Xml => "xml",
+            Self::Exif => "exif",
         }
     }
 }
@@ -54,7 +61,8 @@ pub struct StartParseRequest {
     /// Cópia do utilizador da sessão.
     pub wrapped_key: String,
     pub parser: Parser,
-    /// Pela ordem que o parser espera: para `sqlite`, a base, o WAL e o `-journal`, ou `null` no que não veio.
+    /// Pela ordem que o parser espera: para `sqlite`, a base, o WAL e o `-journal`, ou `null` no que não veio;
+    /// para `exif`, as imagens. Os outros leem um só ficheiro.
     pub sources: Vec<Option<ParseSource>>,
     /// Só para o `Manifest.db` de um backup de iPhone, que é então a primeira fonte.
     pub backup: Option<OpenBackupRequest>,
@@ -96,8 +104,9 @@ pub struct ParseSource {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BackupCipher {
-    /// As de [`OpenedBackup`].
-    pub keys: String,
+    /// As de [`OpenedBackup`]. `null` se são as da fonte cifrada anterior: são as mesmas para todo o backup, e
+    /// num pedido com milhares de imagens não cabiam repetidas.
+    pub keys: Option<String>,
     /// A chave do ficheiro, como está no backup, em hexadecimal.
     pub file_key: String,
 }
@@ -266,6 +275,14 @@ mod tests {
         let payload = to_payload(&output).unwrap();
         assert!(serde_json::to_vec(&payload).unwrap().len() < MAX_MESSAGE * 3 / 4);
         assert_eq!(from_payload::<ParseOutput>(payload).unwrap(), output);
+    }
+
+    #[test]
+    fn the_name_of_a_parser_is_the_one_in_the_contract() {
+        use Parser::{Exif, Json, Plist, Sqlite, Xml};
+        for parser in [Sqlite, Plist, Json, Xml, Exif] {
+            assert_eq!(serde_json::to_value(parser).unwrap(), parser.as_str());
+        }
     }
 
     #[test]

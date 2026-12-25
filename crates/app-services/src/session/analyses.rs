@@ -11,19 +11,21 @@ use parser_sqlite::{
 use protocol::{
     BackupCipher, CancelIngestRequest, INGEST_CANCEL, Id, OpenBackupRequest, OpenCopyRequest,
     OpenedCopy, PARSE_START, ParseFinished, ParseOutput, ParseSource, ParseStop, Parser, Payload,
-    Sha256Hex, StartParseRequest, StartParseResponse,
+    Secret, Sha256Hex, StartParseRequest, StartParseResponse,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use storage_sqlite::{
-    AnalysisChange, AnalysisEnd, AnalysisRecord, Batch, CaseDb, NewAnalysis, NewRow, NewTable,
-    NewWarning, RowRecord, SourceObject, TableRecord, WarningRecord,
+    AnalysisChange, AnalysisEnd, AnalysisRecord, AnalysisSource, Batch, CaseDb, NewAnalysis,
+    NewRow, NewTable, NewWarning, RowRecord, SourceObject, StorageError, TableRecord,
+    WarningRecord, is_image,
 };
 
 use super::{
     Core, Work, action, artifacts,
     backups::{self, Opening},
     cases::{change_error, person},
+    images,
     imports::{Job, Running, new_id, parse_id},
     report,
 };
@@ -161,37 +163,46 @@ impl Core {
         work: &mut Work,
         input: &StartProcessingInput,
     ) -> Result<(), CommandError> {
+        let (password, key_file) = (input.password.as_ref(), input.key_object_id.as_ref());
+        self.start_analysis(work, &input.case_id, password, key_file, |file| {
+            file.analysis_source(&input.object_id)
+        })
+    }
+
+    /// Começa a analisar o que `source` encontrar no caso.
+    pub(super) fn start_analysis(
+        &self,
+        work: &mut Work,
+        case_id: &str,
+        password: Option<&Secret>,
+        key_object_id: Option<&String>,
+        source: impl FnOnce(&CaseDb) -> Result<Option<AnalysisSource>, StorageError>,
+    ) -> Result<(), CommandError> {
         if work.running.is_some() {
             return Err(CommandErrorCode::ImportRunning.into());
         }
         let user_id = self.session()?.user_id;
         let db = self.db(&mut work.db)?;
-        let case = self.open_case(db, &input.case_id)?;
+        let case = self.open_case(db, case_id)?;
         if case.info.status != "OPEN" {
             return Err(CommandErrorCode::CaseChanged.into());
         }
         let users = db.users()?;
         let operator = users.iter().find(|user| user.id == user_id);
         let operator = operator.ok_or(CommandErrorCode::AccountChanged)?;
-        let source = case.file.analysis_source(&input.object_id);
-        let source = source.map_err(change_error)?;
+        let source = source(&case.file).map_err(change_error)?;
         let source = source.ok_or(CommandErrorCode::NothingToAnalyse)?;
         let (wal, journal) = (source.wal.sealed(), source.journal.sealed());
         // O conteúdo só o parser o vê: quem diz o que é, por agora, é o nome.
         let name = source.original.as_deref().unwrap_or(&source.path);
-        let parser = if name.to_ascii_lowercase().ends_with(".plist") {
-            Parser::Plist
-        } else {
-            Parser::Sqlite
-        };
+        let parser = parser(name);
         let is_copy = is_copy(name);
         let keyless = source.manifest.is_none() && !is_copy;
-        if input.password.is_some() && keyless || input.key_object_id.is_some() && !is_copy {
+        if password.is_some() && keyless || key_object_id.is_some() && !is_copy {
             return Err(CommandErrorCode::NotABackup.into());
         }
         // Quem deu a chave escolheu-a: aqui nunca se procura uma que sirva.
-        let key_file = input.key_object_id.as_ref();
-        let key_file = key_file
+        let key_file = key_object_id
             .map(|id| case.file.analysis_source(id).map_err(change_error))
             .transpose()?;
         let key_file = key_file
@@ -200,7 +211,7 @@ impl Core {
             .map(|found| found.object);
         let copy = if is_copy {
             Some(OpenCopyRequest {
-                key: input.password.clone(),
+                key: password.cloned(),
                 key_file: key_file.as_ref().map(parse_source).transpose()?,
             })
         } else {
@@ -208,7 +219,7 @@ impl Core {
         };
         let manifest = source.manifest.as_ref();
         let opening = manifest.map(|manifest| Opening {
-            database_id: input.object_id.clone(),
+            database_id: source.object.object_id.clone(),
             path: source.path.clone(),
             manifest_id: manifest.object_id.clone(),
             opened: None,
@@ -216,10 +227,21 @@ impl Core {
         let backup = manifest.map(|manifest| -> Result<_, CommandError> {
             Ok(OpenBackupRequest {
                 manifest: parse_source(manifest)?,
-                password: input.password.clone(),
+                password: password.cloned(),
             })
         });
         let mut sources = vec![Some(parse_source(&source.object)?)];
+        let mut before = source.object.cipher.as_ref();
+        for image in &source.more {
+            let mut given = parse_source(image)?;
+            if let Some((cipher, own)) = given.cipher.as_mut().zip(image.cipher.as_ref()) {
+                if before.is_some_and(|before| before.keys == own.keys) {
+                    cipher.keys = None;
+                }
+                before = Some(own);
+            }
+            sources.push(Some(given));
+        }
         if parser == Parser::Sqlite {
             for beside in [wal, journal] {
                 sources.push(beside.map(parse_source).transpose()?);
@@ -227,7 +249,7 @@ impl Core {
         }
         let mut running = Running {
             session_id: new_id()?,
-            case_id: parse_id(&input.case_id)?,
+            case_id: parse_id(case_id)?,
             key_version: case.copy.key_version,
             operator_id: user_id,
             operator_name: person(operator),
@@ -260,6 +282,7 @@ impl Core {
         let detail = json!({
             "jobId": id,
             "object": object(&source.object),
+            "images": images_detail(&source),
             "wal": wal.map(object),
             "walState": source.wal.as_str(),
             "journal": journal.map(object),
@@ -268,10 +291,10 @@ impl Core {
             "originalRecovered": source.original_recovered,
             "backup": manifest.map(|manifest| json!({
                 "manifest": object(manifest),
-                "passwordGiven": input.password.is_some(),
+                "passwordGiven": password.is_some(),
             })),
             "copy": is_copy.then(|| json!({
-                "keyGiven": input.password.is_some(),
+                "keyGiven": password.is_some(),
                 "keyFile": key_file.as_ref().map(object),
             })),
             "parser": parser.as_str(),
@@ -283,6 +306,7 @@ impl Core {
             parser_name: parser.as_str(),
             parser_version: &parser_version,
             module_hash: module_sha256.as_str(),
+            images: parser == Parser::Exif,
             source: &source,
         });
         let recorded = self
@@ -387,8 +411,10 @@ impl Core {
                         }
                         _ => Ok(Vec::new()),
                     };
-                    let derived =
-                        notes.and_then(|notes| artifacts::derive(file, &id, &layouts, notes));
+                    let derived = notes.and_then(|notes| {
+                        images::derive(file, &id, &layouts)?;
+                        artifacts::derive(file, &id, &layouts, notes)
+                    });
                     if let Err(error) = derived {
                         report("messages not derived", &error);
                     }
@@ -497,6 +523,7 @@ impl Core {
             artifacts,
             artifact_notes,
             backup: backups::summary(file, &input.job_id)?,
+            images: images::summary(file, &input.job_id)?,
             job: job_view(file, record, current.as_deref())?,
             tables: tables
                 .into_iter()
@@ -543,6 +570,36 @@ impl Core {
     }
 }
 
+/// Quem lê um ficheiro com este nome.
+fn parser(name: &str) -> Parser {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".plist") {
+        Parser::Plist
+    } else if lower.ends_with(".json") {
+        Parser::Json
+    } else if lower.ends_with(".xml") {
+        Parser::Xml
+    } else if is_image(name) {
+        Parser::Exif
+    } else {
+        Parser::Sqlite
+    }
+}
+
+/// Com muitas imagens, uma lista delas não cabia num evento: fica o SHA-256 dela, com uma linha por imagem,
+/// «identificador, espaço, SHA-256», pela ordem em que se leram. A lista está na base do caso.
+fn images_detail(source: &AnalysisSource) -> Option<Value> {
+    if source.more.is_empty() {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    for object in std::iter::once(&source.object).chain(&source.more) {
+        hash.update(format!("{} {}\n", object.object_id, object.sha256));
+    }
+    let list = Sha256Hex::from_digest(&hash.finalize().into());
+    Some(json!({"count": source.more.len() + 1, "listSha256": list}))
+}
+
 /// Se é uma cópia cifrada do WhatsApp, pelo nome.
 fn is_copy(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
@@ -562,7 +619,7 @@ fn parse_source(object: &SourceObject) -> Result<ParseSource, CommandError> {
         object_id: object_id.map_err(|_| CommandErrorCode::CaseUnreadable)?,
         size_bytes: object.size_bytes,
         cipher: object.cipher.as_ref().map(|cipher| BackupCipher {
-            keys: cipher.keys.clone(),
+            keys: Some(cipher.keys.clone()),
             file_key: cipher.file_key.clone(),
         }),
     })
@@ -625,6 +682,7 @@ fn job_view(
         object_id: record.object_id,
         path: record.path,
         original: record.original,
+        images: record.images,
         status,
         stop_reason: record.stop_reason,
         parser: record.parser_name,

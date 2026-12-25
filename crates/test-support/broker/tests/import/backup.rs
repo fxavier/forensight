@@ -412,6 +412,41 @@ fn the_files_of_a_backup_have_their_names_and_are_the_originals() {
     assert_eq!(refused, Err(CommandErrorCode::NotABackup));
 }
 
+/// As imagens de um backup cifrado leem-se decifradas, até ao fim verdadeiro de cada uma: um WebP lê-se todo.
+#[test]
+fn the_images_of_an_encrypted_backup_are_read_together() {
+    let lab = Lab::new();
+    let mut backup = Backup::new(lab.folder.join("origem").join("cifrado"), true);
+    let photos: [(&str, &[u8]); 4] = [
+        ("Media/DCIM/a.JPG", images::JPEG),
+        ("Media/DCIM/b.webp", images::WEBP),
+        ("Media/DCIM/c.HEIC", images::HEIC),
+        ("Media/DCIM/d.jpg", images::JPEG),
+    ];
+    for (name, content) in photos {
+        backup.add("CameraRollDomain", name, 1, Some(content));
+    }
+    backup.finish();
+    lab.import_all();
+    assert_eq!(lab.evidence()[0].unread_images, 0);
+    lab.opened("cifrado", Some(PASSWORD));
+    // Só com a lista aberta se sabe que são imagens.
+    assert_eq!(lab.evidence()[0].unread_images, 4);
+    let view = lab.images_read();
+    assert_eq!(view.job.status, JobStatus::Completed, "{view:?}");
+    assert!(view.warnings.is_empty(), "{:?}", view.warnings);
+    let counts = view.images.unwrap();
+    assert_eq!((counts.total, counts.placed, counts.damaged), (4, 4, 0));
+    let images = lab.images(&view.job);
+    let names: Vec<_> = images.iter().flat_map(|image| &image.original).collect();
+    assert!(
+        names
+            .iter()
+            .all(|name| name.starts_with("CameraRollDomain/Media/DCIM/"))
+    );
+    assert_eq!((names.len(), lab.evidence()[0].unread_images), (4, 0));
+}
+
 /// Medição, e não verificação: `FORENSIGHT_LARGE_FILE` é a pasta de um backup grande sem cifra. Basta ter
 /// os dois manifestos.
 #[test]

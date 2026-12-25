@@ -8,7 +8,7 @@ use storage_sqlite::{AnalysisChange, AnalysisEnd, Batch, CustodyEvent, NewAnalys
 use super::*;
 use crate::command::{
     ActivityKind, ArtifactKind, ArtifactsInput, BesideState, CompareInput, ComparisonView,
-    JobStatus, JobView, ParsedView, RowView, VersionView,
+    ImagesInput, JobStatus, JobView, ParsedView, ReadImagesInput, RowView, VersionView,
 };
 
 fn analyse(case_id: &str, object_id: Id) -> Command {
@@ -57,12 +57,14 @@ fn block_with(ended: bool, warning: Warn) -> Vec<u8> {
         warnings: 1,
         ..Summary::default()
     });
-    if !ended {
-        // O fim é a última marca, `e`, seguida de quatro u32 e três u64.
-        let end = block.len() - 41;
-        assert_eq!(block[end], b'e');
-        block.truncate(end);
-    }
+    if ended { block } else { cut(block) }
+}
+
+/// O mesmo, sem a marca do fim: `e`, seguida de quatro u32 e três u64.
+fn cut(mut block: Vec<u8>) -> Vec<u8> {
+    let end = block.len() - 41;
+    assert_eq!(block[end], b'e');
+    block.truncate(end);
     block
 }
 
@@ -106,7 +108,7 @@ impl App {
             job_id: job_id.to_owned(),
         };
         match self.core.dispatch(Command::GetJob(input)) {
-            Ok(Reply::Job(job)) => job,
+            Ok(Reply::Job(job)) => *job,
             other => panic!("unexpected {other:?}"),
         }
     }
@@ -253,6 +255,113 @@ fn custody_says_that_a_copy_was_opened_and_never_with_what() {
         assert_eq!(completed["copy"]["sha256"], *sha256.as_str());
         assert!(!format!("{events:?}").contains("segredo"));
     }
+}
+
+/// Uma só análise para todas as imagens: a custódia diz quais, e as que ela não viu voltam a pedir-se.
+#[test]
+fn the_images_of_an_import_are_one_analysis_and_custody_says_which() {
+    let names = ["a.jpg", "b.HEIC", "c.png", "nota.txt"].map(str::to_owned);
+    let (app, id, objects) = App::with_sealed(|app, id| app.import_names(id, names.into_iter()));
+    let import = || app.evidence(&id).remove(0);
+    assert_eq!(import().unread_images, 3);
+    let read = Command::ReadImages(ReadImagesInput {
+        case_id: id.clone(),
+        session_id: import().session_id,
+    });
+    assert_eq!(app.code(read), None);
+    let parse = lock(&app.broker).parses.last().unwrap().clone();
+    assert_eq!(parse.parser, protocol::Parser::Exif);
+    let asked: Vec<Id> = parse
+        .sources
+        .iter()
+        .map(|source| source.as_ref().unwrap().object_id)
+        .collect();
+    assert_eq!(asked.len(), 3);
+    assert!(asked.iter().all(|asked| objects.contains(asked)));
+
+    // Parou depois da segunda.
+    let mut data = Vec::new();
+    let mut out = Encoder::new(|bytes: &[u8]| data.extend_from_slice(bytes));
+    for (name, columns) in [
+        ("images", &["image", "format", "tags", "state"][..]),
+        ("exif", &["image", "block", "group", "tag", "name", "value"]),
+    ] {
+        out.table(Table {
+            name,
+            previous: false,
+            columns: Some(&mut columns.iter().copied()),
+        });
+    }
+    let text = |text: &'static str| Cell::Text(text.as_bytes().into());
+    let mut row = |table, image, cells: &[Cell<'static>]| {
+        let meta = Meta {
+            origin: Origin::Live,
+            table: Some(table),
+            rowid: None,
+            page: image,
+            offset: 0,
+            truncated: false,
+            version: None,
+        };
+        let first = Cell::Int(image.into());
+        out.row(
+            &meta,
+            &mut std::iter::once(first).chain(cells.iter().cloned()),
+        );
+    };
+    let date = text("2025:03:07 18:21:05");
+    let one = Cell::Int(1);
+    row(
+        1,
+        1,
+        &[one, text("exif"), Cell::Int(0x9003), Cell::Null, date],
+    );
+    // O fuso de outra imagem do mesmo ficheiro não é o desta.
+    let (other, zone) = (Cell::Int(2), text("+02:00"));
+    row(
+        1,
+        1,
+        &[other, text("exif"), Cell::Int(0x9011), Cell::Null, zone],
+    );
+    row(0, 1, &[text("JPEG"), Cell::Int(1), text("READ")]);
+    row(0, 2, &[Cell::Null, Cell::Int(0), text("UNREADABLE")]);
+    out.end(&Summary::default());
+    let data = cut(data);
+    app.output(parse.job_id, &data);
+    app.finish(parse.job_id, Some(ParseStop::Time));
+
+    let job = app.jobs(&id).remove(0);
+    assert_eq!((job.images, job.status), (3, JobStatus::Incomplete));
+    let images = ImagesInput {
+        case_id: id.clone(),
+        job_id: job.id.clone(),
+        skip: 0,
+    };
+    let Ok(Reply::Images(images)) = app.core.dispatch(Command::ListImages(images)) else {
+        panic!("no images");
+    };
+    let of = |at: usize| (images[at].number, images[at].object_id.clone());
+    assert_eq!(of(0), (1, String::from(asked[0])));
+    assert_eq!(of(1), (2, String::from(asked[1])));
+    // Sem o fuso não se inventa uma hora em UTC.
+    assert_eq!(images[0].taken_raw.as_deref(), Some("2025:03:07 18:21:05"));
+    assert_eq!(images[0].taken_ms, None);
+    assert_eq!((images.len(), import().unread_images), (2, 2));
+
+    let mut work = lock(&app.core.work);
+    let opened = app.core.open_case(app.core.db(&mut work.db).unwrap(), &id);
+    let (events, _) = opened.unwrap().file.custody().unwrap();
+    let started = events.iter().rev().nth(1).unwrap();
+    let detail = &started.payload["detail"]["images"];
+    let list: String = asked
+        .iter()
+        .map(|&asked| format!("{} {}\n", String::from(asked), "07".repeat(32)))
+        .collect();
+    assert_eq!(detail["count"], 3);
+    assert_eq!(
+        detail["listSha256"],
+        *Sha256Hex::of(list.as_bytes()).as_str()
+    );
 }
 
 /// Só está completa se o parser o disse e o broker também.
@@ -707,6 +816,7 @@ fn a_finished_analysis_that_never_looked_for_messages_is_not_complete() {
             parser_name: "sqlite",
             parser_version: "0.1.0",
             module_hash: "x",
+            images: false,
             source: &source,
         });
         file.change_analysis(&started, &event("e1")).unwrap();

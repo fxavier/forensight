@@ -105,6 +105,8 @@ erDiagram
   EVIDENCE_OBJECT |o--o{ VERIFICATION : checked_by
   PROCESSING_JOB ||--o{ JOB_INPUT : reads
   EVIDENCE_OBJECT ||--o{ JOB_INPUT : used_by
+  PROCESSING_JOB ||--o{ IMAGE : reads
+  EVIDENCE_OBJECT ||--o{ IMAGE : described_by
   PROCESSING_JOB ||--o{ ARTIFACT : creates
   PROCESSING_JOB ||--o{ ARTIFACT_NOTE : leaves
   PROCESSING_JOB ||--o{ PARSER_WARNING : reports
@@ -262,7 +264,28 @@ erDiagram
   JOB_INPUT {
     int job_number PK,FK
     string role PK
+    int position PK
     string object_id FK
+  }
+  IMAGE {
+    int id PK
+    int job_number FK
+    string object_id FK
+    int position
+    string state
+    string format
+    int tags
+    string taken_raw
+    string taken_kind
+    string taken_offset
+    int taken_ms
+    int gps_ms
+    float latitude
+    float longitude
+    float altitude
+    string make
+    string model
+    string software
   }
   PARSED_TABLE {
     int job_number PK,FK
@@ -387,6 +410,8 @@ erDiagram
 
 `ARTIFACT` is a message, a call or a person of a group (`MEMBER`) read from one `PARSED_ROW`, which holds its origin and its place; `NULL` always means that it is not known. `time_ms` counts from 1970 in UTC, is `NULL` for an impossible date, and `time_raw` keeps what the database has. `lost` follows the row. A recovered copy equal to one already kept is left out and counted. `ARTIFACT_NOTE` says what is not there: a table of an unknown version (`UNKNOWN_LAYOUT`), MMS (`MMS_NOT_SHOWN`), copies left out (`COPIES_HIDDEN`), numbers that could not be looked up (`NUMBERS_MISSING`), the same for the files of messages (`MEDIA_MISSING`), group calls with only one known person (`GROUP_CALL_PEOPLE`), iPhone calls that share one record of people (`CALL_SETS`), a WhatsApp database with rows in its old and new tables (`TWO_VERSIONS`), and recovered rows of no known table (`ROWS_WITHOUT_TABLE`). `READ` is the last one written, and says that every row was looked at: without it, as in a job cut short or made before migration 008, the app shows `NOT_READ` and never "nothing found". `recently_deleted` marks a message that the user deleted and the iPhone still keeps. `chat` is the address of the conversation, when the application tells it from the person's, and `name` the person's name; addresses stay as the database has them. The `media_*` columns are what the application says of the file of a message: `media_kind` alone means that the database knows no file, and `media_recovered` that all of them, the caption included, came from a deleted row. Whether that file is in the case is not kept: it is looked up when the message is shown, because it can be imported later. Both are written before the job ends, and never change after it.
 
+`IMAGE` is what one image says about itself in its EXIF, read from the rows of a job that may have many images: each is a `JOB_INPUT` with the role `IMAGE` and its `position`. `taken_raw` is the time of the clock of the camera, as written, and `taken_kind` the field it came from; `taken_ms` and `taken_offset` exist only when the image gives the time zone, and `gps_ms` is the time of the satellites (ADR-018). `latitude` and `longitude` are degrees, negative to the south and to the west. `NULL` always means that the image does not say it or that it cannot be understood. An image in the state `UNREADABLE` could not be read from the vault, and counts as not read. The table never changes after the job ends.
+
 `BACKUP` is an iPhone backup opened by an analysis of its `Manifest.db`, and `BACKUP_FILE` each file of its list, read from one `PARSED_ROW`. `domain` and `path` are the application and the place it had on the phone, `object_id` is `NULL` when the file is not sealed in the same import, and `lost` follows the row. Folders and links are only in the rows. `folded` is the domain and the path in lower case and without accents, for searching. `keys` and `file_key` are encrypted: the first with a key that only the broker derives, the second with one of the first, as the iPhone wrote it. `keys` is `NULL` if the backup is not encrypted. When a backup was opened more than once, the last list that was read whole gives the names. Neither table changes after the job ends.
 
 `BOOKMARK` and `NOTE` (FR-028) are added in 0.2, in tables that never reference back into evidence.
@@ -435,7 +460,9 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 | `EVIDENCE_OBJECT.hash_origin` | `DEVICE_AND_HOST`, `HOST_ONLY` |
 | `VERIFICATION.result` | `COMPLETED` (reached every object, whether they passed or not), `CANCELLED`, `INTERRUPTED` |
 | `INTEGRITY_INCIDENT.reason_code` | `ALTERED`, `MISSING`, `UNREADABLE` |
-| `JOB_INPUT.role` | `DATABASE`, `WAL`, `JOURNAL` |
+| `JOB_INPUT.role` | `DATABASE`, `WAL`, `JOURNAL`, `IMAGE` |
+| `IMAGE.state` | `READ`, `PARTIAL`, `UNKNOWN`, `UNREADABLE` |
+| `IMAGE.taken_kind` | `ORIGINAL`, `DIGITIZED`, `MODIFIED` |
 | `PARSED_ROW.version_place` | `BASE_REPLACED`, `WAL_OLD`, `WAL_UNCOMMITTED`, `JOURNAL`; NULL when the row was not in an older version of a page |
 | `PARSED_ROW.origin` | `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED`, `RECOVERED` |
 | `EXPORT.kind` | `REPORT`, `EVIDENCE_PACKAGE`, `CASE_BACKUP` |

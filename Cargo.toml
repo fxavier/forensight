@@ -50,6 +50,9 @@ opt-level = 3
 [profile.dev.package.parser-structured-text]
 opt-level = 3
 
+[profile.dev.package.parser-exif]
+opt-level = 3
+
 # Cada análise de um teste compila o parser outra vez, e decifra tudo o que lê.
 [profile.dev.package.cranelift-codegen]
 opt-level = 3

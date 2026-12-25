@@ -12,3 +12,6 @@ parser-sqlite = { path = "../sqlite" }
 [dev-dependencies]
 # Um leitor e escritor independente, que o Tauri já traz, como verdade.
 plist = "1.11.0"
+serde_json = "1.0.157"
+# O mesmo que a `plist` usa.
+quick-xml = "0.42.0"

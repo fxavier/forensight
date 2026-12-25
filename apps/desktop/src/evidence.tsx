@@ -354,6 +354,8 @@ export function EvidenceList(props: {
     password: string | null,
     keyObjectId: string | null,
   ) => Promise<string | null>;
+  /** Ler o EXIF das imagens de uma importação. Só com `onAnalyse`. */
+  onReadImages: (sessionId: string) => void;
   /** Só para o responsável, que é quem pode anular. */
   voiding: { caseId: string; run: Run; onChanged: () => Promise<void> } | null;
 }) {
@@ -396,6 +398,19 @@ export function EvidenceList(props: {
               [text.reference, item.authorizationReference ?? text.notGiven],
             ]}
           />
+          {!active && props.onAnalyse && item.unreadImages > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  props.onReadImages(item.sessionId);
+                }}
+              >
+                {text.readImages(item.unreadImages)}
+              </button>
+              <p>{text.readImagesHint}</p>
+            </>
+          )}
           {!active &&
             props.onAnalyse &&
             item.backups.map(({ objectId, path }) => (
