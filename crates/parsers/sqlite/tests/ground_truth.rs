@@ -4,27 +4,29 @@
 
 mod common;
 
-use common::{Fixture, Output, Rng, Shape, build, differences};
+use common::{Fixture, NO_TABLE, Output, Rng, Row, Shape, build, differences};
 use parser_sqlite::Warn;
 
 const ENCODINGS: [&str; 3] = ["UTF-8", "UTF-16le", "UTF-16be"];
 
-/// As linhas recuperadas têm de ter existido. Uma coluna que se perdeu conta como certa.
+/// As linhas recuperadas têm de ter existido. Uma coluna que se perdeu conta como certa, e sem tabela só vêm
+/// os valores gravados.
 fn invented(fixture: &Fixture, out: &Output) -> usize {
-    let existed = |values: &[String]| {
+    let existed = |found: &Row| {
         fixture.expected.iter().any(|r| {
-            r.values.len() == values.len()
-                && r.values
+            let stored = |v: &&String| found.table != NO_TABLE || *v != "ausente";
+            let values: Vec<_> = r.values.iter().filter(stored).collect();
+            values.len() == found.values.len()
+                && values
                     .iter()
-                    .zip(values)
-                    .all(|(a, b)| a == b || b == "ausente")
+                    .zip(&found.values)
+                    // Sem tabela, o alias do rowid é o nulo que está gravado.
+                    .all(|(a, b)| {
+                        *a == b || b == "ausente" || found.table == NO_TABLE && b == "nulo"
+                    })
         })
     };
-    let bad: Vec<_> = out
-        .recovered
-        .iter()
-        .filter(|r| !existed(&r.values))
-        .collect();
+    let bad: Vec<_> = out.recovered.iter().filter(|r| !existed(r)).collect();
     bad.iter()
         .for_each(|r| println!("{}: inventado {r:?}", fixture.name));
     bad.len()

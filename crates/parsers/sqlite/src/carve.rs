@@ -2,25 +2,83 @@
 use crate::raw::{Enc, Slot, be16, record, serial_len, text, varint};
 use crate::schema::{Aff, Col};
 use crate::{Ctx, Meta, Origin, Sink, Table, Warn, analyze::emit};
-use std::collections::BTreeMap;
 
 /// Colunas de todas as tabelas juntas. Mais do que isto não vem de uma aplicação, e gastava a memória.
 const MAX_ALL_COLUMNS: usize = 200_000;
+
+/// Quantas colunas se conferem de uma vez contra todas as tabelas.
+const PREFIX: usize = 16;
+/// Tipos de valor de um registo: nulo, inteiro, real, binário e texto. O exemplo de cada um serve a `fits`.
+const CLASSES: [u64; 5] = [0, 1, 7, 12, 13];
+
+fn class(serial: u64) -> Option<usize> {
+    match serial {
+        0 => Some(0),
+        1..=6 | 8 | 9 => Some(1),
+        7 => Some(2),
+        10 | 11 => None,
+        n if n % 2 == 0 => Some(3),
+        _ => Some(4),
+    }
+}
 
 /// As colunas gravadas, pela ordem em que estão no registo.
 struct Shape {
     table: u32,
     stored: Vec<(Aff, bool)>,
+    /// As linhas mais antigas podem ter só estas: o resto pode ter sido acrescentado depois.
+    least: usize,
 }
 
 impl Shape {
-    fn accepts(&self, slots: &[Slot]) -> bool {
-        slots.len() == self.stored.len()
-            && slots
-                .iter()
-                .zip(&self.stored)
-                .all(|(s, (aff, alias))| fits(s.serial, *aff, *alias))
+    fn accepts(&self, slots: &[Slot], work: &mut u64) -> bool {
+        (self.least..=self.stored.len()).contains(&slots.len())
+            && slots.iter().zip(&self.stored).all(|(s, (aff, alias))| {
+                *work += 1;
+                fits(s.serial, *aff, *alias)
+            })
     }
+}
+
+impl Shape {
+    /// Um valor numa coluna que aceita tudo não prova que se leu no sítio certo: um texto verdadeiro lido a
+    /// partir do meio também lá cabe. Só chega com outros dois nas colunas de um só tipo.
+    fn convinces(&self, slots: &[Slot]) -> bool {
+        let values = slots.iter().zip(&self.stored);
+        let count = |loose: bool| {
+            let of = |(s, (aff, _)): &(&Slot, &(Aff, bool))| {
+                s.serial != 0 && matches!(aff, Aff::Blob | Aff::Num) == loose
+            };
+            values.clone().filter(of).count()
+        };
+        count(true) == 0 || count(false) >= 2
+    }
+}
+
+/// A que tabela pertence um registo.
+#[derive(Clone, Copy)]
+enum Owner {
+    One(u32),
+    /// Serve em mais do que uma: não se escolhe.
+    Many,
+}
+
+impl Owner {
+    fn table(self) -> Option<u32> {
+        match self {
+            Owner::One(table) => Some(table),
+            Owner::Many => None,
+        }
+    }
+}
+
+/// Memória de trabalho da procura.
+#[derive(Default)]
+struct Scan {
+    slots: Vec<Slot>,
+    /// Um bit por cada `Shape` que ainda serve.
+    left: Vec<u64>,
+    work: u64,
 }
 
 /// As tabelas anunciadas, pelo seu número.
@@ -28,8 +86,9 @@ impl Shape {
 pub struct Layouts {
     columns: Vec<Option<Vec<Col>>>,
     shapes: Vec<Shape>,
-    /// Número de colunas gravadas -> posições em `shapes`.
-    by_len: BTreeMap<usize, Vec<usize>>,
+    /// Para cada uma das primeiras colunas e cada tipo de valor, um bit por `Shape` que o aceita ali.
+    /// Quase todos os bytes de um texto param aqui, ao fim de poucas colunas.
+    prefix: [[Vec<u64>; CLASSES.len()]; PREFIX],
     total: usize,
 }
 
@@ -87,42 +146,89 @@ impl Layouts {
                 .for_each(|(c, aff)| c.aff = *aff);
             let mut stored: Vec<_> = columns
                 .iter()
-                .filter_map(|c| Some((c.phys?, (c.aff, c.alias))))
+                .filter_map(|c| Some((c.phys?, (c.aff, c.alias), c.addable)))
                 .collect();
             stored.sort_by_key(|c| c.0);
+            // Às tabelas do próprio SQLite não se acrescentam colunas.
+            let fixed = !known.is_empty();
+            let least = stored
+                .iter()
+                .rposition(|c| fixed || !c.2)
+                .map_or(1, |i| i + 1);
             let stored: Vec<_> = stored.into_iter().map(|c| c.1).collect();
-            self.by_len
-                .entry(stored.len())
-                .or_default()
-                .push(self.shapes.len());
-            self.shapes.push(Shape { table, stored });
+            let (word, bit) = (self.shapes.len() / 64, 1u64 << (self.shapes.len() % 64));
+            for (i, by_class) in self.prefix.iter_mut().enumerate() {
+                for (bits, example) in by_class.iter_mut().zip(CLASSES) {
+                    bits.resize(word + 1, 0);
+                    let accepted = stored.get(i).is_some_and(|(a, al)| fits(example, *a, *al));
+                    if let (true, Some(w)) = (accepted, bits.last_mut()) {
+                        *w |= bit;
+                    }
+                }
+            }
+            self.shapes.push(Shape {
+                table,
+                stored,
+                least,
+            });
         }
         self.columns.push(columns);
         table
+    }
+
+    /// Quantos valores tem, no máximo, um registo desta tabela.
+    pub fn stored(&self, table: u32) -> Option<usize> {
+        let columns = self.columns(table)?;
+        Some(columns.iter().filter(|c| c.phys.is_some()).count())
     }
 
     pub fn columns(&self, table: u32) -> Option<&[Col]> {
         self.columns.get(table as usize)?.as_deref()
     }
 
-    fn widest(&self) -> usize {
-        self.by_len.last_key_value().map_or(0, |(n, _)| *n)
+    /// Junta o valor da coluna `i` ao que já se sabe. `false` se nenhuma tabela servir.
+    fn narrow(&self, i: usize, serial: u64, scan: &mut Scan) -> bool {
+        let Some(by_class) = self.prefix.get(i) else {
+            return true;
+        };
+        let Some(bits) = class(serial).and_then(|c| by_class.get(c)) else {
+            return false;
+        };
+        scan.work += bits.len() as u64;
+        if i == 0 {
+            scan.left.clear();
+            scan.left.extend_from_slice(bits);
+        } else {
+            scan.left.iter_mut().zip(bits).for_each(|(l, b)| *l &= b);
+        }
+        scan.left.iter().any(|w| *w != 0)
     }
 
-    fn accepting<'a>(&'a self, slots: &'a [Slot]) -> impl Iterator<Item = u32> + 'a {
-        self.by_len
-            .get(&slots.len())
-            .into_iter()
-            .flatten()
-            .filter_map(|i| self.shapes.get(*i))
-            .filter(|s| s.accepts(slots))
-            .map(|s| s.table)
+    fn left<'a>(&'a self, left: &'a [u64]) -> impl Iterator<Item = &'a Shape> {
+        left.iter().enumerate().flat_map(move |(i, word)| {
+            let bits = (0..64).filter(move |b| word & (1u64 << b) != 0);
+            bits.filter_map(move |b| self.shapes.get(i * 64 + b))
+        })
     }
 
-    /// A tabela onde este registo cabe, se só couber numa.
-    fn owner(&self, slots: &[Slot]) -> Option<u32> {
-        let mut tables = self.accepting(slots);
-        tables.next().filter(|_| tables.next().is_none())
+    /// As tabelas onde cabe um registo que já passou por `narrow`.
+    fn owner(&self, scan: &mut Scan) -> Option<Owner> {
+        let Scan { slots, left, work } = scan;
+        *work += left.len() as u64;
+        let mut tables = self.left(left).filter(|s| s.accepts(slots, work));
+        let first = tables.next()?.table;
+        Some(tables.next().map_or(Owner::One(first), |_| Owner::Many))
+    }
+
+    /// O mesmo, para um registo lido de outra maneira.
+    fn owner_of(&self, scan: &mut Scan) -> Option<Owner> {
+        for i in 0..scan.slots.len().min(PREFIX) {
+            let serial = scan.slots.get(i)?.serial;
+            if !self.narrow(i, serial, scan) {
+                return None;
+            }
+        }
+        self.owner(scan)
     }
 }
 
@@ -134,12 +240,25 @@ pub struct Page<'a> {
     pub enc: Enc,
     /// A tabela a que a página pertence hoje. Pode guardar restos de outra.
     pub own: Option<u32>,
+    /// Um tronco da freelist: o princípio da página foi apagado, e não se sabe o que ela era.
+    pub trunk: bool,
 }
 
 impl Page<'_> {
-    /// Uma entrada de um índice pode ter a forma de uma linha: não se diz que é de uma tabela.
-    fn was_index(&self) -> bool {
-        self.own.is_none() && matches!(self.bytes.first(), Some(2 | 10))
+    /// Uma entrada de um índice pode ter a forma de uma linha. Se a página pode ter sido de um índice, não
+    /// se diz que é de uma tabela.
+    fn may_be_index(&self, o: usize, size: Option<usize>, rowid: Option<i64>) -> bool {
+        // Antes do cabeçalho, uma linha tem o tamanho e o rowid; uma entrada de índice, só o tamanho.
+        let entry = size.is_some_and(|size| {
+            (1..=4).any(|back| {
+                let before = o.checked_sub(back).and_then(|p| varint(self.bytes, p));
+                before == Some((size as u64, o))
+            })
+        });
+        rowid.is_none()
+            && (entry
+                || self.trunk
+                || self.own.is_none() && matches!(self.bytes.first(), Some(2 | 10)))
     }
 }
 
@@ -166,10 +285,11 @@ fn weight(b: &[u8], enc: Enc) -> Option<u32> {
     let s = std::str::from_utf8(&t).ok()?;
     let mut w = 0u32;
     let mut script = 0u8;
-    let (mut chars, mut shifted) = (0usize, 0usize);
+    let (mut chars, mut shifted, mut odd) = (0usize, 0usize, 0usize);
     for c in s.chars() {
         let n = u32::from(c);
         chars += 1;
+        odd += usize::from((0x180..0x370).contains(&n));
         shifted += usize::from(n & 0xff == 0 && (0x20..0x7f).contains(&(n >> 8)));
         if (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
             || matches!(n, 0xE000..=0xF8FF | 0xFFF0..=0xFFFF)
@@ -213,6 +333,10 @@ fn weight(b: &[u8], enc: Enc) -> Option<u32> {
     // UTF-16 lido com um byte de desvio transforma "cha" em «挀栀愀»: letras de U+2000 a U+7E00 em que o
     // segundo byte é zero. Num texto verdadeiro são raras; em maioria, denunciam o desvio.
     if enc != Enc::Utf8 && shifted > 1 && shifted * 2 > chars {
+        return None;
+    }
+    // Os ponteiros das células (0x0212, 0x02E9...) lidos como UTF-16 dão letras do alfabeto fonético.
+    if odd * 2 > chars {
         return None;
     }
     Some(w)
@@ -263,56 +387,102 @@ fn intact(
     o: usize,
     layouts: &Layouts,
     enc: Enc,
-    slots: &mut Vec<Slot>,
-    work: &mut u64,
-) -> Option<usize> {
+    scan: &mut Scan,
+) -> Option<(usize, Owner)> {
     let (h, mut p) = varint(b, o)?;
     let end = o.checked_add(usize::try_from(h).ok()?)?;
-    if end <= p || end > b.len() {
-        return None;
-    }
-    slots.clear();
+    let mut room = b.len().checked_sub(end)?;
+    scan.slots.clear();
+    let mut widest = PREFIX;
     while p < end {
-        if slots.len() >= layouts.widest() {
+        let i = scan.slots.len();
+        if i == PREFIX {
+            let left = layouts.left(&scan.left).map(|s| s.stored.len());
+            widest = left.max().unwrap_or(0);
+        }
+        if i >= widest {
             return None;
         }
         let (serial, n) = varint(b, p)?;
-        *work += 1;
-        slots.push(slot(serial)?);
+        scan.work += 1;
+        let slot = slot(serial)?;
+        room = room.checked_sub(slot.len)?;
+        if !layouts.narrow(i, serial, scan) {
+            return None;
+        }
+        scan.slots.push(slot);
         p = n;
     }
-    *work += layouts.by_len.get(&slots.len()).map_or(0, Vec::len) as u64;
-    if p != end || layouts.accepting(slots).next().is_none() {
+    if p != end || scan.slots.is_empty() {
         return None;
     }
-    body(b, end, 80, enc, slots, work)
+    let owner = layouts.owner(scan)?;
+    let count = scan.slots.len();
+    let convinces = |s: &Shape| s.stored.len() == count && s.convinces(&scan.slots);
+    // Com menos colunas do que a tabela, ou valores que cabem em qualquer coluna, só se acredita com o
+    // tamanho e o rowid antes.
+    if !layouts.left(&scan.left).any(convinces) {
+        let size: usize = scan.slots.iter().map(|s| s.len).sum();
+        rowid_before(b, o, end - o + size)?;
+    }
+    let end = body(b, end, 80, enc, &mut scan.slots, &mut scan.work)?;
+    Some((end, owner))
 }
 
-/// Um registo que perdeu o tamanho do cabeçalho e, se `skip`, também o primeiro tipo.
+/// Um registo que perdeu o tamanho do cabeçalho e, se `skip`, também o primeiro tipo. Sem esse tamanho não
+/// se sabe quantas colunas tinha: a única prova é acabar onde acaba o bloco livre.
 fn beheaded(
     b: &[u8],
     o: usize,
+    block: usize,
     skip: bool,
     shape: &Shape,
     enc: Enc,
-    slots: &mut Vec<Slot>,
-    work: &mut u64,
+    scan: &mut Scan,
 ) -> Option<usize> {
-    slots.clear();
+    scan.slots.clear();
     if skip {
-        slots.push(slot(0)?);
+        scan.slots.push(slot(0)?);
     }
+    // Onde acaba o cabeçalho com cada número de colunas possível.
+    let mut ends = Vec::new();
     let mut p = o;
     for (aff, alias) in shape.stored.iter().skip(usize::from(skip)) {
-        let (serial, n) = varint(b, p)?;
-        *work += 1;
-        if !fits(serial, *aff, *alias) {
-            return None;
-        }
-        slots.push(slot(serial)?);
+        let Some((serial, n)) = varint(b, p) else {
+            break;
+        };
+        scan.work += 1;
+        let Some(slot) = slot(serial).filter(|_| fits(serial, *aff, *alias)) else {
+            break;
+        };
+        scan.slots.push(slot);
         p = n;
+        if scan.slots.len() >= shape.least {
+            ends.push((scan.slots.len(), p));
+        }
     }
-    body(b, p, 0, enc, slots, work)
+    let mut total: usize = scan.slots.iter().map(|s| s.len).sum();
+    let mut found = None;
+    for (count, header) in ends.into_iter().rev() {
+        while scan.slots.len() > count {
+            total -= scan.slots.pop().map_or(0, |s| s.len);
+        }
+        scan.work += 1;
+        let at = header.saturating_add(total);
+        // Com menos colunas do que a tabela, tem de acabar mesmo no fim do bloco.
+        let closes = if count == shape.stored.len() {
+            closes_block(b, at, block)
+        } else {
+            at <= block && block - at <= 3
+        };
+        if closes && shape.convinces(&scan.slots) {
+            found = body(b, header, 0, enc, &mut scan.slots, &mut scan.work);
+            if found.is_some() {
+                break;
+            }
+        }
+    }
+    found
 }
 
 /// Ao libertar uma célula, o SQLite escreve por cima dos seus 4 primeiros bytes: próximo bloco e tamanho.
@@ -342,7 +512,8 @@ fn rowid_before(b: &[u8], o: usize, size: usize) -> Option<i64> {
     (2..=12usize).find_map(|back| {
         let (p, n) = varint(b, o.checked_sub(back)?)?;
         let (r, m) = varint(b, n)?;
-        (p == size as u64 && m == o).then_some(r as i64)
+        // Um rowid igual ao tamanho confunde-se com uma entrada de índice, que só tem o tamanho.
+        (p == size as u64 && m == o && r != p).then_some(r as i64)
     })
 }
 
@@ -358,12 +529,12 @@ fn region<S: Sink>(
         return;
     };
     let enc = page.enc;
-    let (mut slots, mut other) = (Vec::new(), Vec::new());
+    let mut scan = Scan::default();
+    let mut other = Scan::default();
     let mut o = start;
     while o < end {
-        let mut work = 1;
-        let mut hit = intact(b, o, layouts, enc, &mut slots, &mut work)
-            .map(|e| (e, Some(e - o), layouts.owner(&slots)));
+        scan.work = 1;
+        let mut hit = intact(b, o, layouts, enc, &mut scan).map(|(e, t)| (e, Some(e - o), t));
         if let (None, Some(block)) = (hit, freeblock_end(b, o, page.usable)) {
             // Numa página viva, só se cortam cabeçalhos da tabela dela: procurar também os das outras
             // inventava linhas. Os restos de outra tabela vêm de páginas libertadas, com o cabeçalho inteiro.
@@ -374,38 +545,37 @@ fn region<S: Sink>(
                 let found = [false, true]
                     .into_iter()
                     .filter(|skip| !skip || alias)
-                    .find_map(|skip| {
-                        beheaded(b, o, skip, shape, enc, &mut other, &mut work)
-                            .filter(|e| closes_block(b, *e, block))
-                    });
-                work += 1;
+                    .find_map(|skip| beheaded(b, o, block, skip, shape, enc, &mut other));
+                scan.work += 1 + std::mem::take(&mut other.work);
                 match (&mut hit, found) {
                     (None, Some(e)) => {
-                        std::mem::swap(&mut slots, &mut other);
-                        hit = Some((e, None, layouts.owner(&slots)));
+                        let owner = layouts.owner_of(&mut other).unwrap_or(Owner::Many);
+                        std::mem::swap(&mut scan.slots, &mut other.slots);
+                        hit = Some((e, None, owner));
                     }
-                    // Também serve noutra tabela: não se escolhe.
-                    (Some(hit), Some(_)) => hit.2 = None,
+                    // Também serve noutra tabela, talvez lido de outra maneira.
+                    (Some(hit), Some(_)) => hit.2 = Owner::Many,
                     _ => {}
                 }
             }
         }
-        if !cx.recovery_step(work) {
+        if !cx.recovery_step(scan.work) {
             return;
         }
-        let Some((e, size, table)) = hit else {
+        let Some((e, size, owner)) = hit else {
             o += 1;
             continue;
         };
+        let rowid = size.and_then(|s| rowid_before(b, o, s));
         let m = Meta {
             origin: Origin::Recovered,
-            table: table.filter(|_| !page.was_index()),
-            rowid: size.and_then(|s| rowid_before(b, o, s)),
+            table: owner.table().filter(|_| !page.may_be_index(o, size, rowid)),
+            rowid,
             page: page.number,
             offset: o as u16,
             truncated: false,
         };
-        emit(&m, b, &slots, layouts, enc, cx);
+        emit(&m, b, &scan.slots, layouts, enc, cx);
         o = e.max(o + 1);
     }
 }
@@ -450,7 +620,8 @@ fn gaps<S: Sink>(
     }
 }
 
-/// Folha de uma tabela viva.
+/// Página de uma tabela viva. Uma folha que encheu passa a página interior, e guarda no meio as linhas que
+/// tinha.
 pub fn live_page<S: Sink>(
     page: &Page<'_>,
     hdr: usize,
@@ -459,12 +630,13 @@ pub fn live_page<S: Sink>(
     cx: &mut Ctx<'_, S>,
 ) {
     let b = page.bytes;
-    let end = hdr + 8 + 2 * ncell;
+    let leaf = b.get(hdr) == Some(&13);
+    let end = hdr + if leaf { 8 } else { 12 } + 2 * ncell;
     let content = be16(b, hdr + 5)
         .map_or(page.usable, |c| if c == 0 { 65536 } else { usize::from(c) })
         .min(page.usable);
     let fragmented = be16(b, hdr + 1) != Some(0) || b.get(hdr + 7) != Some(&0);
-    if fragmented {
+    if leaf && fragmented {
         gaps(page, hdr, ncell, layouts, cx);
     } else if b
         .get(end..content)
@@ -489,7 +661,9 @@ pub fn free_page<S: Sink>(
     if b.first() != Some(&13) || 8 + 2 * ncell > usable {
         return region(page, 0, usable, layouts, cx);
     }
-    let mut slots = Vec::new();
+    let mut scan = Scan::default();
+    // Células válidas não se sobrepõem. Sem isto, mil ponteiros para o mesmo registo davam mil linhas.
+    let mut room = usable;
     for i in 0..ncell {
         let Some(o) = be16(b, 8 + 2 * i).map(usize::from) else {
             continue;
@@ -498,31 +672,42 @@ pub fn free_page<S: Sink>(
             let (r, n) = varint(b, n)?;
             let p = usize::try_from(p).ok()?;
             let (l, has) = crate::btree::local(p, usable, false);
-            Some((p, r as i64, b.get(n..n.checked_add(l)?)?, has))
+            let payload = b.get(n..n.checked_add(l)?)?;
+            Some((p, r as i64, payload, has, n - o + l))
         });
         if !cx.recovery_step(1) {
             return;
         }
-        let Some((p, rowid, payload, truncated)) = cell else {
+        let Some((p, rowid, payload, truncated, size)) = cell else {
             continue;
         };
-        let read = record(payload, p, &mut slots).is_some();
+        let Some(left) = room.checked_sub(size) else {
+            cx.warn(Warn::CellsOverlap, page.number, i as u64);
+            break;
+        };
+        room = left;
+        let read = record(payload, p, &mut scan.slots).is_some();
         // Muitos ponteiros podem apontar para o mesmo cabeçalho enorme.
-        if !cx.recovery_step(slots.len() as u64) {
+        if !cx.recovery_step(scan.slots.len() as u64) {
             return;
         }
-        if !read || slots.is_empty() {
+        if !read || scan.slots.is_empty() {
             continue;
+        }
+        scan.work = 0;
+        let owner = layouts.owner_of(&mut scan);
+        if !cx.recovery_step(scan.work) {
+            return;
         }
         let m = Meta {
             origin: Origin::Recovered,
-            table: layouts.owner(&slots),
+            table: owner.and_then(Owner::table),
             rowid: Some(rowid),
             page: page.number,
             offset: o as u16,
             truncated,
         };
-        emit(&m, payload, &slots, layouts, page.enc, cx);
+        emit(&m, payload, &scan.slots, layouts, page.enc, cx);
     }
     gaps(page, 0, ncell, layouts, cx);
 }

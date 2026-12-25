@@ -3,7 +3,8 @@
 //! As linhas vivas são iguais às do SQLite oficial. As recuperadas são indícios: saem sempre com a
 //! origem `Recovered`, e nunca se podem apresentar como vivas. O que não se leu gera um aviso.
 //!
-//! Não se procuram apagados nas tabelas `WITHOUT ROWID` nem na lista de tabelas (`sqlite_schema`).
+//! Não se procuram apagados nas tabelas `WITHOUT ROWID`, nos índices em uso nem na lista de tabelas
+//! (`sqlite_schema`).
 //! Nasceu no spike 001, e foi revisto para o produto.
 
 #![forbid(unsafe_code)]
@@ -62,7 +63,7 @@ impl Limits {
 pub enum Origin {
     /// Viva e igual na base sem WAL.
     Live = b'L',
-    /// Viva; só existe por causa do WAL.
+    /// Viva; não estava assim na base sem o WAL. Se o WAL refez a tabela, são todas.
     WalOnly = b'W',
     /// Viva; o WAL alterou o conteúdo.
     WalModified = b'M',
@@ -112,6 +113,8 @@ pub enum Warn {
     BasePagesReplaced,
     /// Bytes depois do fim da base, que o SQLite ignora e onde não se procurou nada.
     BytesAfterEnd,
+    /// O registo tem mais valores do que a tabela tem colunas: os que sobram não se mostram.
+    ExtraValues,
 }
 
 #[derive(Debug, Clone, Copy)]

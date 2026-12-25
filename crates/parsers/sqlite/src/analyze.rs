@@ -79,11 +79,11 @@ fn read_schema<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
             Some(Value::Text(t)) => String::from_utf8_lossy(&t).into_owned(),
             _ => String::new(),
         };
-        let table = match s(0).as_str() {
-            "table" => true,
-            "index" => false,
-            _ => continue,
-        };
+        let kind = s(0);
+        let table = kind.eq_ignore_ascii_case("table");
+        if !table && !kind.eq_ignore_ascii_case("index") {
+            continue;
+        }
         let root = match slots.get(3).map(|s| value(&cell.payload, s, v.enc, false)) {
             Some(Value::Int(i)) => u32::try_from(i).unwrap_or(0),
             _ => 0,
@@ -131,6 +131,13 @@ impl<D: ReadAt + ?Sized, W: ReadAt + ?Sized> Rows<'_, D, W> {
     fn out<S: Sink>(&mut self, origin: Origin, table: u32, c: &Cell, cx: &mut Ctx<'_, S>) {
         if record(&c.payload, c.declared, &mut self.slots).is_none() {
             return cx.warn(Warn::BadRecord, c.page, u64::from(c.offset));
+        }
+        if self
+            .layouts
+            .stored(table)
+            .is_some_and(|n| self.slots.len() > n)
+        {
+            cx.warn(Warn::ExtraValues, c.page, u64::from(c.offset));
         }
         let m = Meta {
             origin,
@@ -212,15 +219,14 @@ where
         }
     }
     if let Some(i) = &idx {
-        let old = u64::from(i.applied).saturating_sub(i.pages.len() as u64);
+        let current = i.pages.range(..=v.pages).count() as u64;
+        let old = u64::from(i.applied).saturating_sub(current);
         if old > 0 {
             cx.warn(Warn::WalOldFrames, 0, old);
         }
-        let last = base.as_ref().map_or(0, |b| b.pages);
-        let cut = last.saturating_sub(v.pages) as usize;
-        let replaced = i.pages.range(..=last.min(v.pages)).count() + cut;
+        let replaced = base.as_ref().map_or(0, |b| replaced(b, &v, i, cx));
         if replaced > 0 {
-            cx.warn(Warn::BasePagesReplaced, 0, replaced as u64);
+            cx.warn(Warn::BasePagesReplaced, 0, replaced);
         }
     }
     let mut used = Bitmap::new(v.pages);
@@ -230,14 +236,15 @@ where
     let base = base.filter(|_| idx.is_some());
     let mut base_used = Bitmap::new(base.as_ref().map_or(0, |b| b.pages));
     let mut tmp = Vec::new();
-    let mut before: BTreeMap<String, Before> = BTreeMap::new();
+    let mut before: BTreeMap<String, Vec<Before>> = BTreeMap::new();
     match &base {
         Some(b) => {
             for e in read_schema(b, &mut base_used, cx) {
                 if e.table && e.root != 0 {
                     let index = is_index(b, e.root, &mut tmp);
                     let (root, sql) = (e.root, e.sql);
-                    before.insert(e.name, Before { root, sql, index });
+                    let same_name = before.entry(e.name).or_default();
+                    same_name.push(Before { root, sql, index });
                 }
             }
         }
@@ -258,7 +265,7 @@ where
         }
         let index = is_index(&v, e.root, &mut tmp);
         let columns = schema::columns(&e.sql, index);
-        let old = before.remove(&e.name).map(|b| {
+        let old = before.get_mut(&e.name).and_then(Vec::pop).map(|b| {
             if b.index == index && b.sql == e.sql {
                 return (b, None, true, true);
             }
@@ -285,7 +292,10 @@ where
     }
     // As que o WAL apagou por completo.
     let mut dropped = Vec::new();
-    for (name, Before { root, sql, index }) in before {
+    let gone = before
+        .into_iter()
+        .flat_map(|(name, all)| all.into_iter().map(move |b| (name.clone(), b)));
+    for (name, Before { root, sql, index }) in gone {
         let id = layouts.add(&name, true, schema::columns(&sql, index), index, cx);
         dropped.push(Tree { id, root, index });
     }
@@ -359,6 +369,29 @@ where
     if lost > 0 {
         cx.warn(Warn::PagesUnaccounted, 0, lost as u64);
     }
+}
+
+/// Páginas da base que o WAL mudou ou cortou. Depois de um checkpoint o WAL fica, mas é igual à base.
+fn replaced<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
+    base: &View<'_, D, W>,
+    v: &View<'_, D, W>,
+    index: &wal::WalIndex,
+    cx: &mut Ctx<'_, S>,
+) -> u64 {
+    let (mut a, mut b) = (Vec::new(), Vec::new());
+    let mut count = u64::from(base.pages.saturating_sub(v.pages));
+    for page in index
+        .pages
+        .range(..=base.pages.min(v.pages))
+        .map(|(n, _)| *n)
+    {
+        if !cx.step(v.ps as u64 / 64) {
+            break;
+        }
+        let same = base.page(page, &mut a).is_ok() && v.page(page, &mut b).is_ok() && a == b;
+        count += u64::from(!same);
+    }
+    count
 }
 
 /// Todas as linhas de uma tabela da base que o WAL apagou ou refez.
@@ -480,6 +513,7 @@ fn free_pages<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
         v: &View<'_, D, W>,
         bytes: &'b [u8],
         number: u32,
+        trunk: bool,
     ) -> Page<'b> {
         Page {
             bytes,
@@ -487,6 +521,7 @@ fn free_pages<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
             usable: v.usable,
             enc: v.enc,
             own: None,
+            trunk,
         }
     }
     let mut trunk = v.freelist;
@@ -506,9 +541,9 @@ fn free_pages<D: ReadAt + ?Sized, W: ReadAt + ?Sized, S: Sink>(
                 cx.warn(Warn::FreelistBroken, leaf, 1);
                 continue;
             }
-            carve::free_page(&page(v, &lp, leaf), None, layouts, cx);
+            carve::free_page(&page(v, &lp, leaf, false), None, layouts, cx);
         }
-        carve::free_page(&page(v, &tp, trunk), Some(n), layouts, cx);
+        carve::free_page(&page(v, &tp, trunk, true), Some(n), layouts, cx);
         trunk = be32(&tp, 0).unwrap_or(0);
     }
 }

@@ -1,6 +1,6 @@
 //! Interpretação mínima de CREATE TABLE: ordem física, alias de rowid e afinidade.
 use crate::MAX_COLUMNS;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Aff {
@@ -19,6 +19,8 @@ pub struct Col {
     pub phys: Option<usize>,
     pub aff: Aff,
     pub alias: bool,
+    /// Pode ter sido acrescentada depois (`ALTER TABLE ADD COLUMN`): as linhas mais antigas não a têm.
+    pub addable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -36,7 +38,8 @@ fn tokens(sql: &str) -> Option<Vec<Tok>> {
             return None;
         }
         match c {
-            c if c.is_whitespace() => {}
+            // Só estes: para o SQLite, um espaço duro (U+00A0) faz parte do nome.
+            c if c.is_ascii_whitespace() => {}
             '-' if it.peek() == Some(&'-') => {
                 it.by_ref().find(|c| *c == '\n');
             }
@@ -159,9 +162,11 @@ pub fn columns(sql: &str, without_rowid: bool) -> Option<Vec<Col>> {
         virt: bool,
         /// O tipo é só a palavra INTEGER. `INTEGER(10)` não chega para ser um alias do rowid.
         integer: bool,
+        addable: bool,
     }
     let mut cols: Vec<C> = Vec::new();
     let mut pk: Vec<String> = Vec::new();
+    let mut unique: BTreeSet<String> = BTreeSet::new();
     let mut inline_desc = false;
     for p in &parts {
         let first = p.first();
@@ -169,18 +174,26 @@ pub fn columns(sql: &str, without_rowid: bool) -> Option<Vec<Col>> {
             .iter()
             .any(|k| is(first, k))
         {
-            if let Some(i) = p.iter().position(|t| is(Some(t), "PRIMARY")) {
-                let mut expect = false;
-                for t in p.iter().skip(i + 2) {
-                    match t {
-                        Tok::Sym('(' | ',') => expect = true,
-                        Tok::Sym(')') => break,
-                        t if expect => {
-                            pk.push(name(Some(t))?.to_ascii_lowercase());
-                            expect = false;
+            let key = p.iter().position(|t| is(Some(t), "PRIMARY"));
+            let start = key.map(|i| i + 2).or_else(|| {
+                let unique = p.iter().position(|t| is(Some(t), "UNIQUE"));
+                unique.map(|i| i + 1)
+            });
+            let mut expect = false;
+            for t in start.into_iter().flat_map(|i| p.iter().skip(i)) {
+                match t {
+                    Tok::Sym('(' | ',') => expect = true,
+                    Tok::Sym(')') => break,
+                    t if expect => {
+                        let column = name(Some(t))?.to_ascii_lowercase();
+                        if key.is_some() {
+                            pk.push(column);
+                        } else {
+                            unique.insert(column);
                         }
-                        _ => {}
+                        expect = false;
                     }
+                    _ => {}
                 }
             }
             continue;
@@ -217,11 +230,21 @@ pub fn columns(sql: &str, without_rowid: bool) -> Option<Vec<Col>> {
         }
         let calculated = after
             .windows(2)
-            .any(|w| is(w.first().copied(), "AS") && w.last() == Some(&&Tok::Sym('(')));
+            .position(|w| is(w.first().copied(), "AS") && w.last() == Some(&&Tok::Sym('(')));
+        // Só conta logo a seguir ao cálculo: noutro sítio é o nome de outra coisa.
+        let stored = calculated.is_some_and(|i| is(after.get(i + 2).copied(), "STORED"));
+        let required = after
+            .windows(2)
+            .any(|w| is(w.first().copied(), "NOT") && is(w.last().copied(), "NULL"));
         cols.push(C {
             integer: !arguments && ty.len() == 1 && ty.first()?.eq_ignore_ascii_case("INTEGER"),
             ty: ty.join(" "),
-            virt: calculated && find("STORED").is_none(),
+            virt: calculated.is_some() && !stored,
+            // O SQLite recusa acrescentar as outras.
+            addable: !stored
+                && find("PRIMARY").is_none()
+                && find("UNIQUE").is_none()
+                && (!required || find("DEFAULT").is_some()),
             name: n,
         });
     }
@@ -252,15 +275,20 @@ pub fn columns(sql: &str, without_rowid: bool) -> Option<Vec<Col>> {
             next += 1;
         }
     }
+    let in_key: BTreeSet<&String> = pk.iter().collect();
     let single = pk.len() == 1 && !inline_desc && !without_rowid;
     Some(
         cols.into_iter()
             .zip(place)
-            .map(|(c, phys)| Col {
-                phys,
-                aff: affinity(&c.ty),
-                alias: single && c.integer && pk.first() == Some(&c.name.to_ascii_lowercase()),
-                name: c.name,
+            .map(|(c, phys)| {
+                let key = c.name.to_ascii_lowercase();
+                Col {
+                    phys,
+                    aff: affinity(&c.ty),
+                    alias: single && c.integer && pk.first() == Some(&key),
+                    addable: c.addable && !in_key.contains(&key) && !unique.contains(&key),
+                    name: c.name,
+                }
             })
             .collect(),
     )

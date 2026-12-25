@@ -131,6 +131,10 @@ pub const NO_TABLE: &str = "?";
 
 pub fn parse(db: &[u8], wal: Option<&[u8]>) -> Output {
     let size = db.len() + wal.map_or(0, <[u8]>::len);
+    parse_with(db, wal, Limits::for_input(size as u64))
+}
+
+pub fn parse_with(db: &[u8], wal: Option<&[u8]>, limits: Limits) -> Output {
     let mut out = Output::default();
     let mut decoder = Decoder::default();
     let mut end = None;
@@ -173,7 +177,7 @@ pub fn parse(db: &[u8], wal: Option<&[u8]>) -> Output {
         };
         decoder.decode(block, each).expect("o formato é nosso");
     });
-    let summary = analyze(db, wal, Limits::for_input(size as u64), &mut encoder);
+    let summary = analyze(db, wal, limits, &mut encoder);
     drop(encoder);
     assert!(decoder.ended());
     assert_eq!(end, Some(summary));

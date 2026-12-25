@@ -115,13 +115,14 @@ impl<'t> Cursor<'t> {
             cx.warn(Warn::BadCell, pgno, l.ncell as u64);
             l.ncell = max;
         }
-        if let (13, Some((layouts, own))) = (l.ty, self.carve) {
+        if let Some((layouts, own)) = self.carve {
             let page = Page {
                 bytes: &l.page,
                 number: pgno,
                 usable: v.usable,
                 enc: v.enc,
                 own: Some(own),
+                trunk: false,
             };
             carve::live_page(&page, l.hdr, l.ncell, layouts, cx);
         }

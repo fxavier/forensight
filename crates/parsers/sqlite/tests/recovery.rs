@@ -148,6 +148,12 @@ fn measure(case: &Deleted) -> (usize, usize, usize, usize) {
             rest.iter().all(|v| v == "ausente")
                 && (1..=case.noise as i64).contains(&r.rowid.unwrap_or(0))
         }
+        // Uma folha de `outra` que encheu passou a página interior, com as linhas de antes lá dentro.
+        Some([text]) if text.starts_with("t:viva ") => {
+            r.table != "msg"
+                && r.rowid
+                    .is_none_or(|id| *text == format!("t:viva {}", id - 1))
+        }
         Some(values) => real
             .get(values)
             .is_some_and(|id| r.table == table && r.rowid.is_none_or(|r| r == *id)),
@@ -159,6 +165,9 @@ fn measure(case: &Deleted) -> (usize, usize, usize, usize) {
         numbered * 10 > out.recovered.len() * 9,
         "só {numbered} com número"
     );
+    for r in out.recovered.iter().filter(|r| !is_real(r)).take(4) {
+        println!("inventada: {r:.300?}");
+    }
     println!(
         "{:5} {:8} {:40} {found}/{expected}, {} recuperadas, {invented} inventadas",
         case.page_size,

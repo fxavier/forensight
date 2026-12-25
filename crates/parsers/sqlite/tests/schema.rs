@@ -49,13 +49,19 @@ fn unusual_declarations_give_the_right_values() {
     let path = folder.path().join("db");
     drop(open(
         &path,
-        "create table curta(id integer(10) primary key, t text); insert into curta values(7, 'a');
+        "pragma foreign_keys=off; create table curta(id integer(10) primary key, t text); insert into curta values(7, 'a');
          create table normal(id INTEGER primary key, t text); insert into normal values(7, 'a');
          create table gravada(a int, stored text, primary_ text check (stored <> 'as (x)'));
          insert into gravada values(1, 'b', 'c');
          create table calculada(a int, b int as (a+1), c text default ('stored'), d int as (a) stored);
          insert into calculada(a, c) values(1, 'x');
-         create table depois(a, id integer, primary key(id)); insert into depois values('z', 3);",
+         create table depois(a, id integer, primary key(id)); insert into depois values('z', 3);
+         create table inversa(id integer primary key desc, t text); insert into inversa values(77, 'a');
+         create table dura(id \u{a0}integer primary key, t text); insert into dura values(77, 'a');
+         create table regra(a int, b int as (a+1) constraint stored not null, c text, d text);
+         insert into regra(a, c, d) values(1, 'C', 'D');
+         create table aponta(a int, b int as (a+1) references stored(x), c text);
+         insert into aponta(a, c) values(1, 'C');",
     ));
     let out = Fixture::take("declarações", &path).check();
     assert!(out.warnings.is_empty(), "{:?}", out.details);
@@ -210,4 +216,134 @@ fn places_that_are_not_searched_are_declared() {
     let out = parse(&longer, None);
     let after = (Warn::BytesAfterEnd as u8, NO_TABLE.to_owned(), 5000);
     assert!(out.details.contains(&after), "{:?}", out.details);
+}
+
+const RECEIVED: &str = "create table recebidas(id integer primary key, quem text, corpo text);
+     with recursive n(i) as (select 1 union all select i+1 from n where i<2000)
+     insert into recebidas select i, '+258841234567', 'mensagem recebida ' || i from n;";
+
+fn bytes(sql: &str) -> Vec<u8> {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("db");
+    drop(open(&path, sql));
+    std::fs::read(&path).unwrap()
+}
+
+/// O apagado vem do meio de páginas em uso. Uma coluna nova não pode fazer perder as linhas antigas.
+#[test]
+fn rows_deleted_inside_live_pages_come_back() {
+    let mut counts = Vec::new();
+    for change in ["", "alter table recebidas add column lida int default 0;"] {
+        let sql = format!("{RECEIVED} {change} delete from recebidas where id % 2 = 0;");
+        let out = parse(&bytes(&sql), None);
+        // Umas poucas podem ser de um índice: numa página que perdeu o princípio, ou com um rowid igual ao
+        // tamanho do registo.
+        let unsure = out
+            .recovered
+            .iter()
+            .filter(|r| r.table != "recebidas")
+            .count();
+        assert!(unsure <= 5, "{unsure} sem tabela");
+        let rows: std::collections::BTreeSet<_> = out
+            .recovered
+            .iter()
+            .map(|r| {
+                assert_eq!(r.values[1], "t:+258841234567");
+                let number = r.values[2].strip_prefix("t:mensagem recebida ").unwrap();
+                let number: i64 = number.parse().unwrap();
+                assert!(number <= 2000 && r.rowid.is_none_or(|id| id == number));
+                assert!(
+                    r.table == NO_TABLE || r.values.len() == 3 + usize::from(!change.is_empty())
+                );
+                number
+            })
+            .filter(|n| n % 2 == 0)
+            .collect();
+        counts.push(rows.len());
+    }
+    assert!(counts.iter().all(|n| *n > 900), "{counts:?} de 1000");
+}
+
+#[test]
+fn an_older_shorter_row_is_not_given_to_a_table_with_that_shape_today() {
+    let out = parse(
+        &bytes(&format!(
+            "create table enviadas(id integer primary key, quem text, corpo text); {RECEIVED}
+             alter table recebidas add column lida int default 0; delete from recebidas;"
+        )),
+        None,
+    );
+    assert!(out.recovered.len() > 1900);
+    assert!(out.recovered.iter().all(|r| r.table != "enviadas"));
+}
+
+/// As entradas de um índice repetem dados das linhas, mas não são linhas de nenhuma tabela.
+#[test]
+fn index_entries_are_not_rows_of_a_table() {
+    for after in [
+        "",
+        "with recursive n(i) as (select 1 union all select i+1 from n where i<400)
+         insert into contas select 'titular ' || i, i from n;",
+    ] {
+        let out = parse(
+            &bytes(&format!(
+                "create table sms(id integer primary key, corpo text);
+                 create table contas(titular text, saldo int); insert into contas values('eu', 1);
+                 create index ix on sms(corpo);
+                 with recursive n(i) as (select 1 union all select i+1 from n where i<3000)
+                 insert into sms select i, 'mensagem para maputo numero ' || (1000000+i*37%9999) from n;
+                 drop index ix; {after}"
+            )),
+            None,
+        );
+        let wrong = |r: &&Row| r.table == "contas" && r.values[0].contains("maputo");
+        assert_eq!(out.recovered.iter().find(wrong), None);
+    }
+}
+
+/// Uma folha que enche passa a página interior, e guarda no meio as linhas que tinha.
+#[test]
+fn rows_left_in_an_interior_page_come_back() {
+    let out = parse(
+        &bytes(
+            "create table msg(id integer primary key, quem text, corpo text);
+             insert into msg values(1, 'primeira', 'esta perde o fim, por baixo dos ponteiros');
+             insert into msg values(2, '+258841234567', 'mensagem secreta para amanha');
+             with recursive n(i) as (select 3 union all select i+1 from n where i<300)
+             insert into msg select i, '+258840000000', 'outra mensagem qualquer ' || i from n;
+             update msg set corpo = 'nada' where id = 2;",
+        ),
+        None,
+    );
+    let secret = |r: &&Row| r.values.iter().any(|v| v.contains("secreta"));
+    assert!(out.recovered.iter().any(|r| secret(&r)));
+    assert!(!out.rows.iter().any(|r| secret(&r)));
+}
+
+/// Depois de um checkpoint o WAL fica no disco, mas não muda nada na base.
+#[test]
+fn a_wal_already_copied_to_the_base_replaces_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("db");
+    let db = open(
+        &path,
+        "pragma journal_mode=wal; create table m(a text); insert into m values('x');",
+    );
+    db.query_row("pragma wal_checkpoint(passive)", [], |_| Ok(()))
+        .unwrap();
+    let out = Fixture::take("copiado", &path).check();
+    assert!(out.summary.wal_frames_applied > 0);
+    assert!(!out.warned(Warn::BasePagesReplaced));
+}
+
+#[test]
+fn a_renamed_column_does_not_pass_as_the_old_one() {
+    let out = with_wal(
+        "create table t(a text, b text); insert into t values('x', 'y');",
+        "alter table t rename column b to c;",
+    )
+    .parse();
+    assert_eq!(values(&out.rows, 'W', "t"), [["t:x", "t:y"]]);
+    assert_eq!(previous(&out, "t"), ["a", "b"]);
+    assert_eq!(values(&out.rows, 'S', "t"), [["t:x", "t:y"]]);
 }

@@ -253,3 +253,64 @@ fn damaged_output_is_refused_without_stopping_the_host() {
     // A maioria das mudanças cai dentro de um texto, e aí a saída continua bem formada.
     assert!(refused > 1_000, "{refused}");
 }
+
+/// O que a saída não pode dizer, mesmo bem formada.
+#[test]
+fn an_impossible_output_is_refused() {
+    let table = |previous: u8, name: &str| {
+        let mut b = vec![b'c', previous];
+        b.extend_from_slice(&u32::try_from(name.len()).unwrap().to_le_bytes());
+        b.extend_from_slice(name.as_bytes());
+        b.push(b'.');
+        b
+    };
+    let row = |origin: u8, table: u32, values: &[u8]| {
+        let mut b = vec![b'r', origin, 0];
+        b.extend_from_slice(&[0; 14]);
+        b.extend_from_slice(&table.to_le_bytes());
+        b.extend_from_slice(values);
+        b.push(b'.');
+        b
+    };
+    let end = |rows: u64| {
+        let mut b = vec![b'e'];
+        b.extend_from_slice(&[0; 16]);
+        b.extend_from_slice(&rows.to_le_bytes());
+        b.extend_from_slice(&[0; 16]);
+        b
+    };
+    let read = |parts: &[Vec<u8>]| {
+        let mut decoder = Decoder::default();
+        let ok = decoder.decode(&parts.concat(), |_, _| ()).is_ok();
+        // Depois de uma recusa, nada mais se aceita.
+        assert_eq!(ok, decoder.decode(&[], |_, _| ()).is_ok() && ok);
+        assert!(ok || decoder.decode(&end(0), |_, _| ()).is_err());
+        assert!(!ok || decoder.ended());
+        ok
+    };
+    let now = || table(0, "t");
+    assert!(read(&[now(), row(b'L', 0, b"n"), end(1)]));
+    assert!(
+        !read(&[now(), row(b'L', 0, b"n"), end(99)]),
+        "faltam linhas"
+    );
+    assert!(
+        !read(&[now(), row(b'L', 0, b"n"), now(), end(1)]),
+        "tabela tarde"
+    );
+    assert!(
+        !read(&[table(1, "t"), row(b'L', 0, b"n"), end(1)]),
+        "viva na forma antiga"
+    );
+    assert!(read(&[table(1, "t"), row(b'S', 0, b"n"), end(1)]));
+    assert!(
+        !read(&[now(), row(b'L', 1, b"n"), end(1)]),
+        "tabela por anunciar"
+    );
+    assert!(!read(&[now(), end(0), end(0)]), "depois do fim");
+    assert!(
+        !read(&[now(), row(b'L', 0, &[b'n'; 40_000]), end(1)]),
+        "colunas a mais"
+    );
+    assert!(!read(&[now().repeat(1_000_000), end(0)]), "tabelas a mais");
+}

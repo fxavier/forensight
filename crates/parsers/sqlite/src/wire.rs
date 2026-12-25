@@ -193,13 +193,27 @@ impl<'a> R<'a> {
 #[derive(Default)]
 pub struct Decoder {
     pub tables: Vec<Layout>,
-    ended: bool,
+    /// Memória gasta com as tabelas.
+    spent: usize,
+    rows: u64,
+    state: State,
 }
+
+#[derive(Default, PartialEq)]
+enum State {
+    #[default]
+    Reading,
+    Ended,
+    Failed,
+}
+
+/// O parser não aceita mais do que 4 MiB de declarações, de agora e de antes do WAL.
+const MAX_TABLES: usize = 48 << 20;
 
 impl Decoder {
     /// Só é verdade quando o parser chegou ao fim.
     pub fn ended(&self) -> bool {
-        self.ended
+        self.state == State::Ended
     }
 
     /// Descodifica um bloco completo. `Err` se o guest violar o formato: o que já saiu continua dito, mas
@@ -211,10 +225,22 @@ impl Decoder {
     ) -> Result<(), &'static str> {
         let mut r = R(block);
         while !r.0.is_empty() {
-            let event = self.event(&mut r).ok_or("bloco malformado")?;
+            let event = match self.event(&mut r) {
+                Some(event) => event,
+                None => {
+                    self.state = State::Failed;
+                    return Err("bloco malformado");
+                }
+            };
             f(&self.tables, event);
         }
         Ok(())
+    }
+
+    /// `None` quando as tabelas já ocupam memória a mais.
+    fn spend(&mut self, text: usize) -> Option<()> {
+        self.spent += 64 + text;
+        (self.spent <= MAX_TABLES).then_some(())
     }
 
     fn known(&self, id: u32) -> Option<Option<usize>> {
@@ -227,18 +253,24 @@ impl Decoder {
     }
 
     fn event(&mut self, r: &mut R<'_>) -> Option<Event> {
-        if self.ended {
+        if self.state != State::Reading {
             return None;
         }
         match r.u8()? {
-            b'c' => {
+            // Todas as tabelas vêm antes das linhas.
+            b'c' if self.rows == 0 => {
                 let flags = r.u8()?;
                 let name = r.text()?;
+                self.spend(name.len())?;
                 let mut columns = Vec::new();
                 loop {
                     match r.u8()? {
                         b'.' => break,
-                        b't' if columns.len() < MAX_COLUMNS => columns.push(r.text()?),
+                        b't' if columns.len() < MAX_COLUMNS => {
+                            let column = r.text()?;
+                            self.spend(column.len())?;
+                            columns.push(column);
+                        }
                         _ => return None,
                     }
                 }
@@ -261,8 +293,7 @@ impl Decoder {
                 detail: r.u64()?,
             }),
             b'e' => {
-                self.ended = true;
-                Some(Event::End(Summary {
+                let summary = Summary {
                     page_size: r.u32()?,
                     pages: r.u32()?,
                     wal_frames_applied: r.u32()?,
@@ -270,7 +301,13 @@ impl Decoder {
                     rows: r.u64()?,
                     warnings: r.u64()?,
                     suppressed: r.u64()?,
-                }))
+                };
+                // Linhas perdidas pelo caminho não podem passar por uma análise completa.
+                if summary.rows != self.rows {
+                    return None;
+                }
+                self.state = State::Ended;
+                Some(Event::End(summary))
             }
             b'r' => {
                 let byte = r.u8()?;
@@ -295,6 +332,9 @@ impl Decoder {
                 let columns = layout.and_then(|t| t.columns.as_ref()).map(Vec::len);
                 let mut values = Vec::new();
                 loop {
+                    if values.len() > MAX_COLUMNS {
+                        return None;
+                    }
                     values.push(match r.u8()? {
                         b'.' => break,
                         b'n' => Owned::Null,
@@ -316,6 +356,7 @@ impl Decoder {
                 if values.len() > MAX_COLUMNS || columns.is_some_and(|n| n != values.len()) {
                     return None;
                 }
+                self.rows += 1;
                 Some(Event::Row {
                     origin,
                     table,

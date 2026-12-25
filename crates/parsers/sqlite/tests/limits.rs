@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{Fixture, parse};
+use common::{Fixture, parse, parse_with};
 use parser_sqlite::{Limits, Warn, analyze, wire::Encoder};
 use rusqlite::Connection;
 use std::path::PathBuf;
@@ -172,4 +172,81 @@ fn a_live_row_never_comes_out_as_replaced() {
     assert_eq!(out.rows.len(), 600_000);
     assert!(out.rows.iter().all(|r| r.origin != 'S'));
     assert!(out.warned(Warn::WalLabelLimit));
+}
+
+/// Acrescenta uma página livre com `page` lá dentro, e mais uma que a refere.
+fn with_free_page(mut db: Vec<u8>, page: &[u8]) -> Vec<u8> {
+    let pages = u32::try_from(db.len() / 4096).unwrap();
+    let mut trunk = vec![0; 4096];
+    trunk[4..8].copy_from_slice(&1_u32.to_be_bytes());
+    trunk[8..12].copy_from_slice(&(pages + 2).to_be_bytes());
+    db.extend_from_slice(&trunk);
+    db.extend_from_slice(page);
+    db[28..32].copy_from_slice(&(pages + 2).to_be_bytes());
+    db[32..36].copy_from_slice(&(pages + 1).to_be_bytes());
+    db[36..40].copy_from_slice(&2_u32.to_be_bytes());
+    db
+}
+
+/// Mil ponteiros para o mesmo registo não são mil linhas.
+#[test]
+fn many_pointers_to_one_free_record_do_not_multiply_the_output() {
+    let base = Base::new("create table t(a blob);");
+    // Uma célula com um texto de 2000 bytes: tamanho, rowid, cabeçalho de 3 bytes e o texto.
+    let mut cell = vec![0x8f, 0x53, 5, 3, 0x9f, 0x2d];
+    cell.extend_from_slice(&[b'A'; 2000]);
+    let mut page = vec![0; 4096];
+    let at = u16::try_from(4096 - cell.len()).unwrap().to_be_bytes();
+    page[0] = 13;
+    page[3..5].copy_from_slice(&1000_u16.to_be_bytes());
+    (0..1000).for_each(|i| page[8 + 2 * i..10 + 2 * i].copy_from_slice(&at));
+    page[4096 - cell.len()..].copy_from_slice(&cell);
+    let out = parse(&with_free_page(base.bytes(), &page), None);
+    assert!(!out.recovered.is_empty() && out.recovered.len() < 5);
+    assert!(out.warned(Warn::CellsOverlap));
+}
+
+/// O trabalho de recuperar acaba sem tocar no que está vivo, e diz-se.
+#[test]
+fn recovery_stops_without_losing_live_rows() {
+    let base = Base::new(
+        "pragma secure_delete=off; create table m(id integer primary key, t text);
+         with recursive n(i) as (select 1 union all select i+1 from n where i<3000)
+         insert into m select i, 'mensagem numero ' || i from n; delete from m where id > 1000;",
+    );
+    let bytes = base.bytes();
+    let limits = Limits {
+        max_recovery_steps: 1000,
+        ..Limits::for_input(0)
+    };
+    let out = parse_with(&bytes, None, limits);
+    assert_eq!(out.rows.len(), 1000);
+    assert!(out.warned(Warn::RecoveryBudgetExhausted) && !out.warned(Warn::BudgetExhausted));
+    assert!(parse(&bytes, None).recovered.len() > 1900);
+}
+
+/// Páginas que não pertencem a nada, e uma página usada por duas tabelas.
+#[test]
+fn lost_and_shared_pages_are_declared() {
+    let base = Base::new("create table t(a); create table u(a); insert into u values(1);");
+    base.db
+        .execute_batch(
+            "pragma writable_schema=on; update sqlite_schema set rootpage=3 where name='t';",
+        )
+        .unwrap();
+    let out = parse(&base.bytes(), None);
+    assert!(out.warned(Warn::PageRevisited) && out.warned(Warn::PagesUnaccounted));
+}
+
+/// Uma declaração a que tiraram uma coluna não pode esconder o valor em silêncio.
+#[test]
+fn values_beyond_the_declared_columns_are_declared() {
+    let base = Base::new("create table t(a, b, c); insert into t values(1, 2, 'ESCONDIDO');");
+    base.declare("create table t(a, b)");
+    base.db
+        .execute_batch("update sqlite_schema set type='TABLE'")
+        .unwrap();
+    let out = parse(&base.bytes(), None);
+    assert_eq!(out.rows.len(), 1);
+    assert!(out.warned(Warn::ExtraValues));
 }
