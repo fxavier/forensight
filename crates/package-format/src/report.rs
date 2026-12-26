@@ -281,6 +281,8 @@ pub struct ReportAnalysis {
     pub journal: String,
     /// SHA-256 do módulo que leu a base.
     pub module_hash: String,
+    /// O que se deve saber ao ler o que esta base tem.
+    pub notes: Vec<ReportNote>,
     pub object_id: String,
     pub parser_name: String,
     pub parser_version: String,
@@ -293,6 +295,17 @@ pub struct ReportAnalysis {
     pub stop_reason: Option<String>,
     /// O mesmo que `journal`, para o `-wal`.
     pub wal: String,
+}
+
+/// Um aviso de uma análise.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReportNote {
+    pub code: String,
+    pub count: u64,
+    /// O nome da tabela, ou vazio.
+    pub subject: String,
 }
 
 /// Uma mensagem, uma chamada, um contacto ou uma pessoa de um grupo que alguém marcou, como está na base. `null` é
@@ -308,6 +321,7 @@ pub struct ReportRecord {
     pub chat_name: Option<String>,
     /// `INCOMING` ou `OUTGOING`.
     pub direction: Option<String>,
+    /// `null` também se for impossível: 2^53 ou mais.
     pub duration_seconds: Option<i64>,
     pub files: Vec<ReportFile>,
     pub id: i64,
@@ -339,7 +353,7 @@ pub struct ReportRecord {
     /// `RECOVERED`, `PARTIAL` ou `UNKNOWN`.
     pub text_note: Option<String>,
     pub text_unreadable: bool,
-    /// Milissegundos desde 1970, em UTC.
+    /// Milissegundos desde 1970, em UTC. `null` também se for impossível: 2^53 ou mais, para qualquer dos lados.
     pub time_ms: Option<i64>,
     /// `SECOND` ou `MILLISECOND`: a unidade em que a base a conta.
     pub time_precision: Option<String>,
@@ -364,12 +378,16 @@ pub struct ReportMark {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportName {
+    /// Outra base da mesma importação dá-lhe o mesmo nome.
+    pub elsewhere: bool,
     /// O número tem mais nomes do que os que aqui estão.
     pub more: bool,
     pub name: String,
     pub number: String,
     /// É o que a pessoa deu a si própria, e não o que lhe deu o dono do telefone.
     pub own: bool,
+    /// A base de contactos de onde veio.
+    pub path: String,
     /// O contacto foi apagado, ou não se sabe ao certo se o nome é deste número.
     pub uncertain: bool,
 }
@@ -384,7 +402,7 @@ pub struct ReportPlace {
     pub row_number: Option<String>,
     /// `BASE_REPLACED`, `WAL_OLD`, `WAL_UNCOMMITTED` ou `JOURNAL`, se a página é uma versão antiga.
     pub version: Option<String>,
-    /// O byte desse ficheiro onde a página começa.
+    /// O byte desse ficheiro onde a página começa. `null` também se for impossível: 2^53 ou mais.
     pub version_offset: Option<u64>,
 }
 
@@ -405,8 +423,9 @@ pub struct ReportFile {
     pub path: Option<String>,
     /// O que aqui está veio de uma linha apagada, e pode não ser desta mensagem.
     pub recovered: bool,
+    /// O que a mensagem diz. `null` também se for impossível: 2^53 ou mais.
     pub size_bytes: Option<u64>,
-    /// `PRESENT`, `MISSING`, `AMBIGUOUS`, ou `EXCLUDED` se é de uma importação que ficou de fora.
+    /// `PRESENT`, `MISSING`, `AMBIGUOUS`, ou `EXCLUDED` se só está numa importação que ficou de fora.
     pub state: String,
 }
 
@@ -444,6 +463,11 @@ mod tests {
                 id: text("a"),
                 journal: text("NONE"),
                 module_hash: text("b"),
+                notes: vec![ReportNote {
+                    code: text("a"),
+                    count: 1,
+                    subject: text("b"),
+                }],
                 object_id: text("c"),
                 parser_name: text("sqlite"),
                 parser_version: text("d"),
@@ -578,10 +602,12 @@ mod tests {
                 },
                 name: None,
                 names: vec![ReportName {
+                    elsewhere: false,
                     more: false,
                     name: text("a"),
                     number: text("b"),
                     own: false,
+                    path: text("c"),
                     uncertain: false,
                 }],
                 number: None,

@@ -718,7 +718,7 @@ impl CaseDb {
     }
 
     /// Procura os ficheiros destas mensagens no que está selado no caso: pelo conteúdo, e se não, pelo nome. Conta
-    /// primeiro o que veio na mesma importação que a análise.
+    /// primeiro o que veio na mesma importação que a análise. Com `only`, só se procura nessas importações.
     ///
     /// # Errors
     /// Se a leitura falhar.
@@ -726,19 +726,21 @@ impl CaseDb {
         &self,
         job_id: &str,
         wanted: &[&ArtifactMedia],
+        only: Option<&[String]>,
     ) -> Result<Vec<MediaFile>, StorageError> {
+        let only = only.map(|only| serde_json::json!(only).to_string());
         let mut found = vec![MediaFile::Missing; wanted.len()];
         let mut by_content = self.connection.prepare(&format!(
             "SELECT e.id, COALESCE({ORIGINAL}, e.source_path)
              FROM evidence_object AS e
              JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL
-             WHERE e.hash_value = ?2 AND e.state = 'SEALED'
+             WHERE e.hash_value = ?2 AND e.state = 'SEALED' AND {CHOSEN}
              ORDER BY e.session_id = {OWN_IMPORT} DESC, e.id LIMIT 1"
         ))?;
         let mut names: HashMap<&str, Vec<(usize, &str)>> = HashMap::new();
         for (index, (media, found)) in wanted.iter().zip(&mut found).enumerate() {
             if let Some(sha256) = &media.sha256 {
-                let same = by_content.query_row([job_id, sha256], |row| {
+                let same = by_content.query_row(params![job_id, sha256, only], |row| {
                     Ok(MediaFile::Found {
                         object_id: row.get(0)?,
                         path: row.get(1)?,
@@ -763,7 +765,7 @@ impl CaseDb {
         // O SHA-256 do que se encontrou, e se veio na mesma importação.
         let mut best: HashMap<usize, (String, bool)> = HashMap::new();
         for (name, places) in &names {
-            let mut named = named.query([job_id, name])?;
+            let mut named = named.query(params![job_id, name, only])?;
             while let Some(row) = named.next()? {
                 let path: String = row.get(1)?;
                 let path = path.replace('\\', "/");
@@ -810,6 +812,9 @@ const OWN_IMPORT: &str = "(
      JOIN job_input AS i ON i.job_number = j.number AND i.role = 'DATABASE'
      JOIN evidence_object AS own ON own.id = i.object_id WHERE j.id = ?1)";
 
+/// O objeto é de uma das importações de `?3`, ou qualquer uma serve.
+const CHOSEN: &str = "(?3 IS NULL OR e.session_id IN (SELECT value FROM json_each(?3)))";
+
 /// Os nomes de `?2` nos contactos da importação da análise `?1`.
 fn names_query() -> String {
     format!(
@@ -838,14 +843,14 @@ fn media_query() -> String {
         "SELECT e.id, e.source_path, e.source_path, e.hash_value, 0, e.session_id = {OWN_IMPORT}
          FROM evidence_object AS e
          JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL
-         WHERE {sealed} = ?2 AND e.state = 'SEALED'
+         WHERE {sealed} = ?2 AND e.state = 'SEALED' AND {CHOSEN}
          UNION ALL
          SELECT e.id, f.path, f.domain || '/' || f.path, e.hash_value, b.keys IS NOT NULL,
                 e.session_id = {OWN_IMPORT}
          FROM backup_file AS f JOIN backup AS b ON b.job_number = f.job_number
          JOIN evidence_object AS e ON e.id = f.object_id AND e.state = 'SEALED'
          JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL
-         WHERE {listed} = ?2 AND f.lost = 0"
+         WHERE {listed} = ?2 AND f.lost = 0 AND {CHOSEN}"
     )
 }
 
@@ -1382,7 +1387,7 @@ mod tests {
         let (_folder, db) = with_evidence();
         let plan = format!("EXPLAIN QUERY PLAN {}", media_query());
         let mut plan = db.connection.prepare(&plan).unwrap();
-        let steps = plan.query_map(["j1", "a.jpg"], |row| row.get::<_, String>(3));
+        let steps = plan.query_map(["j1", "a.jpg", "[]"], |row| row.get::<_, String>(3));
         let steps: Vec<_> = steps.unwrap().map(Result::unwrap).collect();
         for step in [
             "e USING INDEX evidence_object_name (<expr>=?)",

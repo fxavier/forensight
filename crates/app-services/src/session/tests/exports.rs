@@ -465,15 +465,19 @@ fn what_changed_while_writing_is_not_recorded_as_exported() {
     let outside = tempfile::tempdir().unwrap();
     let seq = app.preview(&id, &[&session]).custody_seq;
     let user = app.id_of("rui");
-    let record = |user: &str, seq| {
+    let record = |user: &str, seq, marks| {
         let mut work = lock(&app.core.work);
-        let done = app.core.record_export(&mut work, user, &id, seq, json!({}));
+        let done = app
+            .core
+            .record_export(&mut work, user, &id, (seq, marks), json!({}));
         done.map_err(|error| error.code)
     };
     assert_eq!(
-        record("outra pessoa", seq),
+        record("outra pessoa", seq, 0),
         Err(CommandErrorCode::NotAuthenticated)
     );
+    // Uma marca mudou enquanto se escrevia.
+    assert_eq!(record(&user, seq, 1), Err(CommandErrorCode::CaseChanged));
 
     // Um ficheiro igual que já lá estava não se apaga se não se conseguir registar.
     let done = app.export(&id, &[&session], outside.path());
@@ -502,6 +506,6 @@ fn what_changed_while_writing_is_not_recorded_as_exported() {
     app.tamper(&id, "DROP TRIGGER fail;");
 
     assert_eq!(app.code(void(&id, &session, "Engano")), None);
-    assert_eq!(record(&user, next), Err(CommandErrorCode::CaseChanged));
+    assert_eq!(record(&user, next, 0), Err(CommandErrorCode::CaseChanged));
     assert_eq!(app.events(&id).last().unwrap().0, "IMPORT_VOIDED");
 }

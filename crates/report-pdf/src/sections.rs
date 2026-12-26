@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use package_format::{
-    Exclusion, Report, ReportAnalysis, ReportFile, ReportImport, ReportObject, ReportRecord,
+    ExcludedImport, Exclusion, Report, ReportAnalysis, ReportFile, ReportImport, ReportNote,
+    ReportObject, ReportRecord,
 };
 use time::{OffsetDateTime, macros::format_description};
 
@@ -50,7 +51,7 @@ pub fn write(page: &mut Layout, report: &Report, file: &str, sha256: &str) {
     page.text(
         Style::Small,
         Color::Grey,
-        "As datas estão em UTC. Um código como [U+202E] está no lugar de um carácter que não se vê, ou que este PDF não sabe desenhar: o texto original está no ficheiro de referência. Os nomes entre aspas são os dos campos desse ficheiro.",
+        "As datas estão em UTC. Um código como [U+202E] está no lugar de um carácter que não se vê, ou que este PDF não sabe desenhar: o texto original está no ficheiro de referência. Uma linha mais para dentro continua o texto da linha de cima. Os nomes entre aspas são os dos campos desse ficheiro.",
     );
 
     let objects = objects(report);
@@ -97,36 +98,16 @@ pub fn write(page: &mut Layout, report: &Report, file: &str, sha256: &str) {
     if report.imports.is_empty() {
         nothing(page, "Nenhuma.");
     }
-    for one in &report.imports {
-        import(page, one);
+    for (index, one) in report.imports.iter().enumerate() {
+        import(page, index + 1, one);
     }
 
     heading(page, "5. Importações que ficaram de fora");
     if report.excluded.is_empty() {
         nothing(page, "Nenhuma.");
     }
-    for one in &report.excluded {
-        let why = match (one.reason, &one.voided) {
-            (_, Some(void)) => format!(
-                "anulada por {}, em {}: {}",
-                void.by,
-                instant(&void.at),
-                void.reason
-            ),
-            (Exclusion::Voided, None) => "anulada".to_owned(),
-            (Exclusion::NotSelected, _) => "não foi escolhida por quem exportou".to_owned(),
-            (Exclusion::Running, _) => "ainda estava a decorrer".to_owned(),
-        };
-        page.text(
-            Style::Body,
-            Color::Black,
-            &format!(
-                "{}, de {}, com {}. Ficou de fora: {why}.",
-                one.source_description,
-                instant(&one.created_at),
-                files(one.total)
-            ),
-        );
+    for (index, one) in report.excluded.iter().enumerate() {
+        excluded(page, index + 1, one);
     }
 
     integrity(page, report);
@@ -137,6 +118,28 @@ pub fn write(page: &mut Layout, report: &Report, file: &str, sha256: &str) {
         page.text(Style::Body, Color::Black, &format!("•  {}", one.text));
         page.space(3.0);
     }
+}
+
+fn excluded(page: &mut Layout, number: usize, one: &ExcludedImport) {
+    page.keep(75.0);
+    let title = format!("5.{number}  Importação de {}", instant(&one.created_at));
+    page.text(Style::Strong, Color::Black, &title);
+    page.enter(None);
+    field(page, "Origem:", &one.source_description);
+    field(page, "Ficheiros:", &one.total.to_string());
+    let why = match one.reason {
+        Exclusion::Voided => "foi anulada.",
+        Exclusion::NotSelected => "não foi escolhida por quem exportou.",
+        Exclusion::Running => "ainda estava a decorrer.",
+    };
+    field(page, "Ficou de fora porque", why);
+    if let Some(void) = &one.voided {
+        let by = format!("{}, em {}", void.by, instant(&void.at));
+        field(page, "Anulada por:", &by);
+        page.written(Style::Body, Color::Black, "Motivo:", &void.reason);
+    }
+    page.leave();
+    page.space(6.0);
 }
 
 fn heading(page: &mut Layout, text: &str) {
@@ -182,15 +185,13 @@ fn record(
     let color = if one.live { Color::Grey } else { Color::Red };
     page.enter(Some(color));
     let when = match (one.time_ms.and_then(utc), &one.time_raw) {
-        (Some(when), _) => when,
-        (None, Some(raw)) => format!("data impossível: {raw}"),
-        (None, None) if has_time(one) => "sem data".to_owned(),
-        (None, None) => String::new(),
+        (Some(when), _) => format!(", {when}"),
+        (None, Some(_)) => ", data impossível".to_owned(),
+        (None, None) if !has_time(one) => String::new(),
+        (None, None) if one.truncated => ", não se sabe a data".to_owned(),
+        (None, None) => ", sem data".to_owned(),
     };
-    let mut title = format!("{number}  {}", what(one));
-    if !when.is_empty() {
-        title = format!("{title}, {when}");
-    }
+    let title = format!("{number}  {}{when}", what(one));
     page.text(Style::Strong, Color::Black, &title);
     if !one.live {
         page.text(Style::Strong, Color::Red, &recovered(one));
@@ -212,17 +213,41 @@ fn record(
             |all| format!("{:02}:{:02}:{:02}", all / 3600, all / 60 % 60, all % 60),
         );
         field(page, "Duração:", &duration);
-        if one.video == Some(true) {
-            field(page, "Com vídeo:", "sim");
+        match one.video {
+            Some(true) => field(page, "Com vídeo:", "sim"),
+            // Só o WhatsApp o diz: numa chamada normal, a pergunta não faz sentido.
+            None if one.service.as_deref() == Some("WhatsApp") => {
+                field(page, "Com vídeo:", "não se sabe");
+            }
+            _ => {}
+        }
+        let of_calls =
+            |note: &&ReportNote| matches!(&*note.code, "CALL_SETS" | "GROUP_CALL_PEOPLE");
+        if let Some((number, analysis)) = analyses.get(&*one.analysis_id)
+            && analysis.notes.iter().any(|note| of_calls(&note))
+        {
+            let what =
+                format!("Veja em 3.{number} o aviso sobre as pessoas das chamadas desta base.");
+            page.text(Style::Small, Color::Red, &what);
         }
     }
     if let Some(text) = &one.text {
         // O iPhone marca com este carácter o sítio de cada anexo.
-        field(page, "Texto:", &text.replace('\u{fffc}', "[anexo]"));
+        let text = text.replace('\u{fffc}', "[anexo]");
+        page.written(Style::Body, Color::Black, "Texto:", &text);
     } else if one.text_unreadable {
-        field(page, "Texto:", "tem um texto que não se conseguiu ler.");
-    } else if one.kind == "MESSAGE" && one.files.is_empty() && one.text_note.is_none() {
-        field(page, "Texto:", "(sem texto)");
+        let what = if one.truncated {
+            "Pode ter um texto, que estava na parte que falta ou que não se conseguiu ler."
+        } else {
+            "Tem um texto que não se conseguiu ler."
+        };
+        page.text(Style::Body, Color::Red, what);
+    } else if one.kind == "MESSAGE"
+        && one.files.is_empty()
+        && one.subject.is_none()
+        && one.text_note.is_none()
+    {
+        page.text(Style::Body, Color::Grey, "(sem texto)");
     }
     let note = match one.text_note.as_deref() {
         Some("RECOVERED") => "O texto veio de uma linha apagada, e pode não ser desta mensagem.",
@@ -242,7 +267,7 @@ fn record(
     let by = format!("{}, em {}", one.mark.by, instant(&one.mark.at));
     field(page, "Marcado por:", &by);
     if let Some(note) = &one.mark.note {
-        field(page, "Nota de quem marcou:", note);
+        page.written(Style::Body, Color::Black, "Nota de quem marcou:", note);
     }
     origin(page, one, analyses);
     page.leave();
@@ -332,8 +357,9 @@ fn people(page: &mut Layout, one: &ReportRecord) {
         page.text(Style::Body, Color::Red, what);
     }
     if let Some(all) = &one.recipients {
-        let all = format!("{}. Uma delas pode ser a deste telefone.", person(all));
-        field(page, "Enviada a várias pessoas:", &all);
+        field(page, "Enviada a várias pessoas:", &person(all));
+        let what = "Uma delas pode ser a deste telefone.";
+        page.text(Style::Small, Color::Grey, what);
     }
     if let Some(name) = &one.name {
         field(page, "Nome na própria base:", name);
@@ -345,85 +371,82 @@ fn people(page: &mut Layout, one: &ReportRecord) {
     } else if one.chat.is_some() && (one.chat != one.number || one.chat_name.is_some())
         || one.chat_name.is_some()
     {
-        let chat = one.chat.as_deref().map(person);
-        let chat = match (&one.chat_name, chat) {
-            (Some(name), Some(chat)) => format!("{name} ({chat})"),
-            (Some(name), None) => name.clone(),
-            (None, chat) => chat.unwrap_or_default(),
-        };
-        let name = if one.kind == "MEMBER" {
-            "Grupo:"
+        let (name, address) = if one.kind == "MEMBER" {
+            ("Nome do grupo:", "Grupo:")
         } else {
-            "Conversa:"
+            ("Nome da conversa:", "Conversa:")
         };
-        field(page, name, &chat);
+        if let Some(chat) = &one.chat_name {
+            field(page, name, chat);
+        }
+        if let Some(chat) = &one.chat {
+            field(page, address, &person(chat));
+        }
     }
     for name in &one.names {
         let from = if name.own {
-            "Nome que deu a si próprio no WhatsApp"
+            "Nome que deu a si próprio no WhatsApp:"
         } else {
-            "Nome nos contactos"
+            "Nome nos contactos:"
         };
-        let doubt = if name.uncertain {
-            ", num contacto apagado ou que pode não ser deste número"
-        } else {
-            ""
-        };
-        let more = if name.more {
-            ". Este número tem mais nomes"
-        } else {
-            ""
-        };
-        let value = format!("{}{doubt}{more}", name.name);
-        field(page, &format!("{from} ({}):", person(&name.number)), &value);
+        field(page, from, &name.name);
+        if name.uncertain {
+            let what = "Este nome é de um contacto apagado, ou pode não ser deste número.";
+            page.text(Style::Body, Color::Red, what);
+        }
+        small(page, "É o nome do número:", &person(&name.number));
+        small(page, "Está em:", &name.path);
+        if name.elsewhere {
+            let what = "O mesmo nome está noutro ficheiro da mesma importação.";
+            page.text(Style::Small, Color::Grey, what);
+        }
+        if name.more {
+            page.text(Style::Small, Color::Grey, "Este número tem mais nomes.");
+        }
     }
 }
 
 fn attached(page: &mut Layout, file: &ReportFile, objects: &Objects<'_>) {
     let title = file.name.as_deref();
     let title = title.or_else(|| file.path.as_deref()?.rsplit('/').next());
-    let size = file.size_bytes.map(|size| format!(" ({size} bytes)"));
-    let title = format!(
-        "{}{}",
-        title.unwrap_or("sem nome"),
-        size.unwrap_or_default()
-    );
-    field(
-        page,
-        &format!("{}:", label(labels::MEDIA, &file.kind)),
-        &title,
-    );
+    let kind = format!("{}:", label(labels::MEDIA, &file.kind));
+    field(page, &kind, title.unwrap_or("não se sabe o nome"));
+    if let Some(size) = file.size_bytes {
+        small(page, "Tamanho, segundo a base:", &format!("{size} bytes"));
+    }
     if let Some(caption) = &file.caption {
-        field(page, "Escrito com o ficheiro:", caption);
+        page.written(
+            Style::Body,
+            Color::Black,
+            "Escrito com o ficheiro:",
+            caption,
+        );
     }
     let sealed = file.object_id.as_deref().and_then(|id| objects.get(id));
-    let state = match (&*file.state, sealed) {
-        ("PRESENT", Some((path, object))) => format!(
-            "Está neste caso: {path}. SHA-256: {}. {}",
-            object.sha256.as_deref().unwrap_or("não se sabe"),
-            match file.confirmed {
-                None => "Encontrado pelo nome.",
-                Some(true) => "O conteúdo é o que a mensagem diz.",
-                Some(false) => "Atenção: tem este nome, mas o conteúdo não é o que a mensagem diz.",
+    let state = match &*file.state {
+        "PRESENT" => match file.confirmed {
+            None => "Está neste caso. Foi encontrado pelo nome.",
+            Some(true) => "Está neste caso. O conteúdo é o que a mensagem diz.",
+            Some(false) => {
+                "Atenção: há neste caso um ficheiro com este nome, mas o conteúdo não é o que a mensagem diz."
             }
-        ),
-        ("PRESENT", None) => "Está neste caso.".to_owned(),
-        ("EXCLUDED", _) => {
-            "Está neste caso, mas numa importação que ficou de fora deste relatório.".to_owned()
-        }
-        ("AMBIGUOUS", _) => {
-            "Há neste caso vários ficheiros diferentes com este nome, e não se sabe qual é."
-                .to_owned()
-        }
-        ("MISSING", _) => match &file.path {
-            Some(path) => {
-                format!("Em falta: não está neste caso. No telefone, estava em {path}")
-            }
-            None => "Em falta: não se sabe onde o telefone o guardou.".to_owned(),
         },
-        (other, _) => other.to_owned(),
+        "EXCLUDED" => "Está neste caso, mas numa importação que ficou de fora deste relatório.",
+        "AMBIGUOUS" => {
+            "Há neste relatório vários ficheiros diferentes com este nome, e não se sabe qual é."
+        }
+        "MISSING" if file.path.is_none() => "Em falta: não se sabe onde o telefone o guardou.",
+        "MISSING" => "Em falta: não está neste caso.",
+        other => other,
     };
-    small(page, "", &state);
+    page.text(Style::Small, Color::Grey, state);
+    if let Some((path, object)) = sealed {
+        small(page, "Ficheiro importado:", path);
+        let sha256 = object.sha256.as_deref().unwrap_or("não se sabe");
+        small(page, "SHA-256:", sha256);
+    } else if let Some(path) = &file.path {
+        small(page, "No telefone, estava em:", path);
+    }
     if file.recovered {
         page.text(
             Style::Small,
@@ -442,12 +465,11 @@ fn origin(
     if let Some(application) = &one.application {
         parts.push(label(labels::APPLICATIONS, application).to_owned());
     }
-    if let Some((number, analysis)) = analyses.get(&*one.analysis_id) {
-        parts.push(format!("base 3.{number} ({})", analysis.source_path));
+    if let Some((number, _)) = analyses.get(&*one.analysis_id) {
+        parts.push(format!("base 3.{number}"));
     }
-    parts.push(format!("tabela {}", one.table));
-    if let Some(row) = &one.place.row_number {
-        parts.push(format!("linha {row}"));
+    if one.live && one.origin != "LIVE" {
+        parts.push(label(labels::ORIGINS, &one.origin).to_owned());
     }
     parts.push(format!(
         "página {}, byte {}",
@@ -457,28 +479,32 @@ fn origin(
         let file = label(labels::VERSION_FILES, version);
         parts.push(format!("na versão que começa no byte {offset} {file}"));
     }
-    if let (Some(raw), Some(_)) = (&one.time_raw, one.time_ms) {
-        let unit = match one.time_precision.as_deref() {
-            Some("MILLISECOND") => " (a base conta frações do segundo)",
-            Some("SECOND") => " (a base conta segundos)",
-            _ => "",
-        };
-        parts.push(format!("data na base: {raw}{unit}"));
-    }
-    if let Some(service) = &one.service {
-        parts.push(format!("serviço: {service}"));
-    }
     if one.truncated {
         parts.push("falta uma parte da linha".to_owned());
     }
     small(page, "De onde veio:", &format!("{}.", parts.join("; ")));
+    if let Some(row) = &one.place.row_number {
+        small(page, "Número da linha:", row);
+    }
+    small(page, "Tabela:", &one.table);
+    if let Some(raw) = &one.time_raw {
+        let name = match one.time_precision.as_deref() {
+            Some("MILLISECOND") => "Data na base, que conta frações do segundo:",
+            Some("SECOND") => "Data na base, que conta segundos:",
+            _ => "Data na base:",
+        };
+        small(page, name, raw);
+    }
+    if let Some(service) = &one.service {
+        small(page, "Serviço:", service);
+    }
 }
 
 fn analysis(page: &mut Layout, number: usize, one: &ReportAnalysis, objects: &Objects<'_>) {
     page.keep(60.0);
-    let title = format!("3.{number}  {}", one.source_path);
-    page.text(Style::Strong, Color::Black, &title);
+    page.text(Style::Strong, Color::Black, &format!("3.{number}  Base"));
     page.enter(None);
+    field(page, "Ficheiro:", &one.source_path);
     if let Some((path, object)) = objects.get(&*one.object_id) {
         if *path != one.source_path {
             field(page, "Ficheiro importado:", path);
@@ -511,14 +537,27 @@ fn analysis(page: &mut Layout, number: usize, one: &ReportAnalysis, objects: &Ob
             "Não se leu toda, ou tem partes que o programa não conhece. Pode haver nela mais do que o que se encontrou.",
         );
     }
+    for note in &one.notes {
+        let Some((_, text)) = labels::NOTES.iter().find(|(code, _)| *code == note.code) else {
+            continue;
+        };
+        let start = match &*note.code {
+            "GROUP_CALL_PEOPLE" => format!("Em {} ", note.count),
+            "CALL_SETS" => format!("O iPhone juntou {} ", note.count),
+            _ => String::new(),
+        };
+        page.text(Style::Body, Color::Red, &format!("{start}{text}"));
+    }
     page.leave();
     page.space(6.0);
 }
 
-fn import(page: &mut Layout, one: &ReportImport) {
+fn import(page: &mut Layout, number: usize, one: &ReportImport) {
     page.keep(75.0);
-    page.text(Style::Strong, Color::Black, &one.source_description);
+    let title = format!("4.{number}  Importação de {}", instant(&one.created_at));
+    page.text(Style::Strong, Color::Black, &title);
     page.enter(None);
+    field(page, "Origem:", &one.source_description);
     field(page, "Resultado:", label(labels::IMPORTS, &one.status));
     let acquired = format!(
         "{} de {} selados",
@@ -547,7 +586,7 @@ fn import(page: &mut Layout, one: &ReportImport) {
             .reason_code
             .as_deref()
             .unwrap_or("sem motivo registado");
-        format!("{} ({}, {reason})", item.path, item.outcome)
+        format!("{}, {reason}: {}", item.outcome, item.path)
     });
     let failed = one.items.iter().filter(|item| {
         let object = item.object.as_ref();
@@ -558,11 +597,11 @@ fn import(page: &mut Layout, one: &ReportImport) {
         let incidents = item.object.iter().flat_map(|object| &object.incidents);
         let incidents = incidents.map(|one| {
             let when = instant(&one.detected_at);
-            format!("; {} em {when}", one.reason_code)
+            format!(", {} em {when}", one.reason_code)
         });
         let state = item.object.as_ref().map(|object| &*object.state);
         let incidents: String = incidents.collect();
-        format!("{} ({}{incidents})", item.path, state.unwrap_or_default())
+        format!("{}{incidents}: {}", state.unwrap_or_default(), item.path)
     });
     page.leave();
     page.space(6.0);
@@ -581,7 +620,7 @@ fn listed<T>(
     }
     page.text(Style::Strong, Color::Red, title);
     for one in &first {
-        page.text(Style::Small, Color::Black, one);
+        page.labelled(Style::Small, Color::Black, "•", one);
     }
     let more = all.count();
     if more > 0 {
@@ -615,20 +654,21 @@ fn integrity(page: &mut Layout, report: &Report) {
         || "ninguém declarou ter guardado um fora do computador.".to_owned(),
         |anchor| {
             format!(
-                "até ao evento {}. {} declarou, em {}, que o guardou em: {}.{}",
+                "até ao evento {}, declarado em {} por {}.",
                 anchor.seq,
-                anchor.declared_by,
                 instant(&anchor.declared_at),
-                anchor.location,
-                if anchor.matches_custody {
-                    ""
-                } else {
-                    " Atenção: a custódia já não tem esse evento, e ele não cobre nada."
-                }
+                anchor.declared_by
             )
         },
     );
     field(page, "Último ponto de controlo:", &anchor);
+    if let Some(anchor) = &anchoring.last_anchor {
+        field(page, "Onde se declarou que ficou:", &anchor.location);
+        if !anchor.matches_custody {
+            let what = "Atenção: a custódia já não tem esse evento, e o ponto não cobre nada.";
+            page.text(Style::Body, Color::Red, what);
+        }
+    }
     field(
         page,
         "Eventos por ancorar:",
@@ -648,25 +688,49 @@ fn integrity(page: &mut Layout, report: &Report) {
         };
         page.text(Style::Body, Color::Red, what);
     }
-    match report.verifications.last() {
-        Some(last) => {
-            let what = format!(
-                "{}, por {}, em {}. Verificados {} de {}, e {} não passaram. É uma de {} neste relatório.",
-                label(labels::VERIFICATIONS, &last.result),
-                last.verified_by,
-                instant(&last.finished_at),
-                last.checked,
-                files(last.total.into()),
-                last.failed,
-                report.verifications.len()
-            );
-            field(page, "Última verificação da evidência:", &what);
+    verifications(page, report);
+}
+
+fn verifications(page: &mut Layout, report: &Report) {
+    let objects = objects(report);
+    page.text(Style::Strong, Color::Black, "Verificações da evidência");
+    let unrecorded = &mut report.limitations.iter();
+    if unrecorded.any(|one| one.code == "VERIFICATION_NOT_RECORDED") {
+        let what = "Houve uma verificação que não se conseguiu registar, e não está aqui.";
+        page.text(Style::Body, Color::Red, what);
+    }
+    if report.verifications.is_empty() {
+        nothing(page, "Este relatório não tem nenhuma.");
+    }
+    for one in report.verifications.iter().rev().take(LISTED) {
+        let left = match one.quarantined {
+            0 => String::new(),
+            left => format!(" {left} em quarentena, que não se verificaram."),
+        };
+        let what = format!(
+            "{} por {}: {}. Verificados {} de {}; {} não passaram.{left}",
+            instant(&one.finished_at),
+            one.verified_by,
+            label(labels::VERIFICATIONS, &one.result),
+            one.checked,
+            files(one.total.into()),
+            one.failed,
+        );
+        page.labelled(Style::Body, Color::Black, "•", &what);
+        page.enter(None);
+        match &one.object_id {
+            None => page.text(Style::Small, Color::Grey, "Foi a todo o caso."),
+            Some(id) => {
+                let path = objects.get(&**id).map_or(&**id, |(path, _)| *path);
+                small(page, "Foi só a este ficheiro:", path);
+            }
         }
-        None => field(
-            page,
-            "Verificação da evidência:",
-            "nunca se fez depois de importar.",
-        ),
+        page.leave();
+    }
+    let more = report.verifications.len().saturating_sub(LISTED);
+    if more > 0 {
+        let more = format!("E mais {more} anteriores, que estão no ficheiro de referência.");
+        page.text(Style::Small, Color::Red, &more);
     }
 }
 

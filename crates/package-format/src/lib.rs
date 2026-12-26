@@ -26,8 +26,8 @@ pub use manifest::{Manifest, ManifestVersion, PackagedFile, object_name};
 pub use report::{
     BrokenAt, Counts, ExcludedImport, Exclusion, ImportMethod, Incident, Limitation, Report,
     ReportAnalysis, ReportAnchor, ReportAnchoring, ReportCase, ReportCustody, ReportEvent,
-    ReportFile, ReportImport, ReportItem, ReportMark, ReportName, ReportObject, ReportPlace,
-    ReportRecord, ReportVerification, ReportVersion, ReportVoid, Software,
+    ReportFile, ReportImport, ReportItem, ReportMark, ReportName, ReportNote, ReportObject,
+    ReportPlace, ReportRecord, ReportVerification, ReportVersion, ReportVoid, Software,
 };
 pub use sealed::{Opener, is_sealed};
 pub use writer::PackageWriter;

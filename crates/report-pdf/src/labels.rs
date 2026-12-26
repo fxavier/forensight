@@ -81,6 +81,36 @@ pub const VERSION_FILES: Labels = &[
     ("JOURNAL", "do ficheiro «-journal»"),
 ];
 
+/// Num registo que está na base.
+pub const ORIGINS: Labels = &[
+    ("WAL_ONLY", "Na base, só nas alterações mais recentes"),
+    ("WAL_MODIFIED", "Na base, alterada há pouco"),
+];
+
+/// Os avisos de uma análise que mudam o que se conclui de um registo. O número, se o há, fica à frente.
+pub const NOTES: Labels = &[
+    (
+        "GROUP_CALL_PEOPLE",
+        "chamadas de grupo só se sabe de uma pessoa, ou de nenhuma. Podem ter estado mais.",
+    ),
+    (
+        "CALL_SETS",
+        "chamadas com outras. As pessoas que se mostram em cada uma são as de todo o conjunto.",
+    ),
+    (
+        "TWO_VERSIONS",
+        "Esta base tem dados nas tabelas antigas e nas novas do WhatsApp. A mesma mensagem, ou a mesma pessoa, pode aparecer duas vezes.",
+    ),
+    (
+        "NUMBERS_MISSING",
+        "Não se conseguiram ler todos os contactos ou conversas, e algumas mensagens podem aparecer sem número, ou alguns contactos faltar ou aparecer sem nome ou sem número.",
+    ),
+    (
+        "MEDIA_MISSING",
+        "Não se conseguiu ler tudo o que a base diz dos ficheiros. Alguns podem aparecer como em falta, ou não aparecer, mesmo que estejam neste caso. Nas MMS, também pode faltar texto.",
+    ),
+];
+
 /// Estes não estão no ecrã com estas palavras.
 pub const APPLICATIONS: Labels = &[
     ("ANDROID", "Telefone Android"),
@@ -128,9 +158,13 @@ mod tests {
             let line = format!("[\"{code}\", \"{label}\"]");
             assert!(screen.contains(&line), "{line}");
         }
-        for (code, label) in [APPLICATIONS, CASE].concat() {
+        for (code, label) in [APPLICATIONS, CASE, ORIGINS].concat() {
             let line = format!("{code}: \"{label}\"");
             assert!(screen.contains(&line), "{line}");
+        }
+        for (code, label) in NOTES {
+            let note = screen.split(&format!("case \"{code}\":")).nth(1).unwrap();
+            assert!(note.split("case").next().unwrap().contains(label), "{code}");
         }
         // Um estado novo no ecrã tem de chegar aqui.
         let states = screen.split("const artifactStates = new Map([").nth(1);

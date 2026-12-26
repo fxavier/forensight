@@ -263,6 +263,13 @@
           "description": "SHA-256 do módulo que leu a base.",
           "type": "string"
         },
+        "notes": {
+          "description": "O que se deve saber ao ler o que esta base tem.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReportNote"
+          }
+        },
         "objectId": {
           "type": "string"
         },
@@ -305,6 +312,7 @@
         "id",
         "journal",
         "moduleHash",
+        "notes",
         "objectId",
         "parserName",
         "parserVersion",
@@ -546,6 +554,7 @@
           "type": "boolean"
         },
         "sizeBytes": {
+          "description": "O que a mensagem diz. `null` também se for impossível: 2^53 ou mais.",
           "type": [
             "integer",
             "null"
@@ -554,7 +563,7 @@
           "minimum": 0
         },
         "state": {
-          "description": "`PRESENT`, `MISSING`, `AMBIGUOUS`, ou `EXCLUDED` se é de uma importação que ficou de fora.",
+          "description": "`PRESENT`, `MISSING`, `AMBIGUOUS`, ou `EXCLUDED` se só está numa importação que ficou de fora.",
           "type": "string"
         }
       },
@@ -723,6 +732,10 @@
     "ReportName": {
       "type": "object",
       "properties": {
+        "elsewhere": {
+          "description": "Outra base da mesma importação dá-lhe o mesmo nome.",
+          "type": "boolean"
+        },
         "more": {
           "description": "O número tem mais nomes do que os que aqui estão.",
           "type": "boolean"
@@ -737,6 +750,10 @@
           "description": "É o que a pessoa deu a si própria, e não o que lhe deu o dono do telefone.",
           "type": "boolean"
         },
+        "path": {
+          "description": "A base de contactos de onde veio.",
+          "type": "string"
+        },
         "uncertain": {
           "description": "O contacto foi apagado, ou não se sabe ao certo se o nome é deste número.",
           "type": "boolean"
@@ -744,11 +761,37 @@
       },
       "additionalProperties": false,
       "required": [
+        "elsewhere",
         "more",
         "name",
         "number",
         "own",
+        "path",
         "uncertain"
+      ]
+    },
+    "ReportNote": {
+      "description": "Um aviso de uma análise.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "subject": {
+          "description": "O nome da tabela, ou vazio.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "count",
+        "subject"
       ]
     },
     "ReportObject": {
@@ -829,7 +872,7 @@
           ]
         },
         "versionOffset": {
-          "description": "O byte desse ficheiro onde a página começa.",
+          "description": "O byte desse ficheiro onde a página começa. `null` também se for impossível: 2^53 ou mais.",
           "type": [
             "integer",
             "null"
@@ -878,6 +921,7 @@
           ]
         },
         "durationSeconds": {
+          "description": "`null` também se for impossível: 2^53 ou mais.",
           "type": [
             "integer",
             "null"
@@ -991,7 +1035,7 @@
           "type": "boolean"
         },
         "timeMs": {
-          "description": "Milissegundos desde 1970, em UTC.",
+          "description": "Milissegundos desde 1970, em UTC. `null` também se for impossível: 2^53 ou mais, para qualquer dos lados.",
           "type": [
             "integer",
             "null"

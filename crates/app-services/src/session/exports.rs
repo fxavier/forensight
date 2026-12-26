@@ -190,9 +190,9 @@ impl Core {
     ) -> Result<Exported, CommandError> {
         let user_id = self.session()?.user_id;
         let found = self.select_export(&mut work, &input.case_id, &input.session_ids)?;
-        let seq = found.seq();
+        let (seq, marks) = (found.seq(), found.marks);
         // O que se confirmou foi a pré-visualização: com mais um evento já não é a mesma coisa.
-        if seq != input.custody_seq || found.marks != input.marks {
+        if seq != input.custody_seq || marks != input.marks {
             return Err(CommandErrorCode::CaseChanged.into());
         }
         let name = format!("relatorio-{}-{seq}", found.case.info.number);
@@ -239,7 +239,8 @@ impl Core {
             return Err(error);
         }
         let mut work = lock(&self.work);
-        let recorded = self.record_export(&mut work, &user_id, &input.case_id, seq, detail);
+        let recorded =
+            self.record_export(&mut work, &user_id, &input.case_id, (seq, marks), detail);
         // Nada sai sem ficar registado. O que já lá estava não se apaga.
         if recorded.is_err() {
             created.discard()?;
@@ -259,13 +260,13 @@ impl Core {
     /// Regista o que saiu e assina um checkpoint que o cobre. Devolve se assinou.
     ///
     /// Se a custódia passou de `seq`, recusa: podia ter sido anulada uma importação que o ficheiro
-    /// tem.
+    /// tem. Se uma marca mudou depois de `marks`, também.
     pub(super) fn record_export(
         &self,
         work: &mut Work,
         user_id: &str,
         case_id: &str,
-        seq: i64,
+        (seq, marks): (i64, i64),
         detail: Value,
     ) -> Result<bool, CommandError> {
         // Enquanto se escrevia, podia ter entrado outra pessoa.
@@ -277,6 +278,9 @@ impl Core {
         let users = db.users()?;
         let user = users.iter().find(|user| user.id == user_id);
         let user = user.ok_or(CommandErrorCode::AccountChanged)?;
+        if case.file.marked().map_err(change_error)?.1 != marks {
+            return Err(CommandErrorCode::CaseChanged.into());
+        }
         let event = self.event(None, action::REPORT_EXPORTED, None, Value::Null)?;
         let event = custody_event(user, &event, detail);
         let recorded = case
@@ -397,8 +401,9 @@ impl Core {
         };
         let mut marked = found.marked;
         marked.retain(|one| shown.sessions.contains(&*one.session_id));
-        let is_shown = |id: &str| shown.object(id);
-        let (analyses, records) = records::records(file, &marked, is_shown)?;
+        let sessions = included.iter().map(|import| import.session_id.clone());
+        let sessions: Vec<_> = sessions.collect();
+        let (analyses, records) = records::records(file, &marked, &sessions)?;
         for (applies, limitation) in [
             (!records.is_empty(), AS_STORED),
             (records.iter().any(|record| !record.live), RECOVERED),

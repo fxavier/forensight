@@ -23,9 +23,9 @@ use app_services::{
     BootstrapInput, Broker, CaseInput, CheckpointInput, Command, CommandErrorCode,
     ComparisonResult, CreateCaseInput, CreateUserInput, CustodyInput, CustodyView, Dispatcher,
     ExportKind, ExportPackageInput, ImportPlanView, ImportStatus, ImportView, LoginInput,
-    PrepareImportInput, RecoverCaseInput, Reply, Role, SetPasswordInput, SignedStanding,
-    StartImportInput, StorageState, TestRecoveryKeyInput, Timeouts, VerificationResult,
-    VerificationView, VerifyEvidenceInput, VerifyUserKeyInput,
+    PrepareImportInput, PreviewExportInput, RecoverCaseInput, Reply, Role, SetPasswordInput,
+    SignedStanding, StartImportInput, StorageState, TestRecoveryKeyInput, Timeouts,
+    VerificationResult, VerificationView, VerifyEvidenceInput, VerifyUserKeyInput,
 };
 use forensight_verify::{Options, Refusal, verify};
 use sha2::{Digest, Sha256};
@@ -1151,12 +1151,22 @@ impl Lab {
         let pen = self.folder.join("pen");
         fs::create_dir_all(&pen).unwrap();
         let sessions = self.evidence().into_iter();
+        let session_ids: Vec<_> = sessions.map(|import| import.session_id).collect();
+        let preview = Command::PreviewExport(PreviewExportInput {
+            case_id: self.case_id.clone(),
+            kind: ExportKind::EvidencePackage,
+            session_ids: session_ids.clone(),
+        });
+        let seen = match self.app.dispatch(preview) {
+            Ok(Reply::ExportPreview(seen)) => seen,
+            other => panic!("unexpected {other:?}"),
+        };
         let input = ExportPackageInput {
             case_id: self.case_id.clone(),
             kind: ExportKind::EvidencePackage,
-            session_ids: sessions.map(|import| import.session_id).collect(),
-            custody_seq: self.custody().total.into(),
-            marks: 0,
+            session_ids,
+            custody_seq: seen.custody_seq,
+            marks: seen.marks,
             clear,
         };
         match self

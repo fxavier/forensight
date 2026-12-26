@@ -625,9 +625,27 @@ fn a_report_has_what_was_marked_and_a_pdf() {
              INSERT INTO sms VALUES (1, 1, '+258841234567', 1700000000123, 1, '{first}'),
                (2, 1, '+258841234567', 1700000100000, 1, 'apagada à pressa'),
                (3, 1, '+258841234567', 1700000200000, 2, 'ninguém a marcou');
-             DELETE FROM sms WHERE _id = 2;",
+             DELETE FROM sms WHERE _id = 2;
+             CREATE TABLE pdu (_id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id INTEGER,
+               date INTEGER, date_sent INTEGER DEFAULT 0, msg_box INTEGER, sub TEXT,
+               sub_cs INTEGER, m_type INTEGER);
+             CREATE TABLE addr (_id INTEGER PRIMARY KEY, msg_id INTEGER, contact_id INTEGER,
+               address TEXT, type INTEGER, charset INTEGER, sub_id INTEGER DEFAULT -1);
+             CREATE TABLE part (_id INTEGER PRIMARY KEY AUTOINCREMENT, mid INTEGER,
+               seq INTEGER DEFAULT 0, ct TEXT, name TEXT, chset INTEGER, cd TEXT, fn TEXT,
+               cid TEXT, cl TEXT, ctt_s INTEGER, ctt_t TEXT, _data TEXT, text TEXT,
+               sub_id INTEGER DEFAULT -1);
+             INSERT INTO pdu VALUES (1, 1, 1700000300, 0, 1, 'Fotografias', 106, 132);
+             INSERT INTO part (mid, ct, _data) VALUES (1, 'image/jpeg', '/data/app_parts/PART_1'),
+               (1, 'image/jpeg', '/data/app_parts/PART_2'),
+               (1, 'image/jpeg', '/data/app_parts/PART_3');",
         ))
         .unwrap();
+    };
+    let photo = |folder: &str, name: &str| {
+        let folder = origin.join(folder).join("data/app_parts");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(name), folder.to_str().unwrap()).unwrap();
     };
     let mark = |id: i64, marked: bool, note: &str| {
         let input = BookmarkInput {
@@ -639,6 +657,7 @@ fn a_report_has_what_was_marked_and_a_pdf() {
         lab.app.dispatch(Command::Bookmark(input)).unwrap();
     };
     create("mmssms.db", &long);
+    photo("a", "PART_1");
     lab.import_all();
     let job = lab.analysed("mmssms.db").job;
     let live = lab.artifacts(&job, ArtifactKind::Message, false);
@@ -646,11 +665,16 @@ fn a_report_has_what_was_marked_and_a_pdf() {
     let lost = lab.artifacts(&job, ArtifactKind::Message, true)[0].id;
     mark(lost, true, "");
     mark(first, true, "ver com calma");
+    let mms = live.iter().find(|one| one.media.is_some()).unwrap().id;
+    mark(mms, true, "");
     let chosen = lab.evidence()[0].session_id.clone();
 
     // Outro telefone, que não se escolhe.
     fs::remove_file(origin.join("mmssms.db")).unwrap();
     create("outro.db", "segredo de outro caso");
+    fs::remove_dir_all(origin.join("a")).unwrap();
+    photo("b", "PART_2");
+    photo("c", "PART_2");
     lab.import_all();
     let job = lab.analysed("outro.db").job;
     for one in lab.artifacts(&job, ArtifactKind::Message, false) {
@@ -689,8 +713,8 @@ fn a_report_has_what_was_marked_and_a_pdf() {
     };
     let seen = preview();
     let marked = |import: &app_services::ExportImport| (import.marked, import.marked_lost);
-    assert_eq!(marked(&seen.included[0]), (2, 1));
-    assert_eq!(marked(&seen.excluded[0]), (2, 0));
+    assert_eq!(marked(&seen.included[0]), (3, 1));
+    assert_eq!(marked(&seen.excluded[0]), (3, 0));
     // Uma marca que muda depois de se ver o que sai obriga a ver outra vez.
     mark(first, true, "é o mesmo número");
     let refused = export(&seen).map(|_| ()).unwrap_err();
@@ -700,13 +724,17 @@ fn a_report_has_what_was_marked_and_a_pdf() {
     let text = fs::read_to_string(folder.join(&done.file)).unwrap();
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
     let records = report["records"].as_array().unwrap();
-    assert_eq!(records.len(), 2);
-    let [one, other] = [&records[0], &records[1]];
+    assert_eq!(records.len(), 3);
+    let [one, mms, other] = [&records[0], &records[1], &records[2]];
     assert_eq!(
         (&one["live"], &other["live"]),
         (&true.into(), &false.into())
     );
     assert_eq!(one["text"], long);
+    // O que só está numa importação que ficou de fora não se diz que falta, nem quantos há.
+    let files = mms["files"].as_array().unwrap().iter();
+    let states: Vec<_> = files.map(|file| file["state"].as_str().unwrap()).collect();
+    assert_eq!(states, ["PRESENT", "EXCLUDED", "MISSING"]);
     assert_eq!(one["mark"]["note"], "é o mesmo número");
     assert_eq!(one["application"], "ANDROID");
     assert_eq!(one["timePrecision"], "MILLISECOND");
@@ -726,6 +754,21 @@ fn a_report_has_what_was_marked_and_a_pdf() {
     let bytes = fs::read(folder.join(&pdf.file)).unwrap();
     assert!(bytes.starts_with(b"%PDF-"));
     assert_eq!(sha256(&bytes), pdf.sha256);
+
+    // Um pacote leva o mesmo relatório, e o verificador sabe lê-lo.
+    let (_, path) = lab.export(true);
+    lab.wait();
+    let extracted = lab.folder.join("extraido");
+    fs::create_dir(&extracted).unwrap();
+    let options = forensight_verify::Options {
+        code: None,
+        checkpoint: None,
+        extract_to: Some(&extracted),
+    };
+    forensight_verify::verify(&*fs::read(&path).unwrap(), &options).unwrap();
+    let text = fs::read_to_string(extracted.join("report.json")).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["records"].as_array().unwrap().len(), 6);
 }
 
 /// O Android escreve o nome de uma chamada depois dela. A linha de antes, que fica no `-wal`, não a faz passar por

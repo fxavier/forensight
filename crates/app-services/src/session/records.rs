@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use package_format::{
-    ReportAnalysis, ReportFile, ReportMark, ReportName, ReportPlace, ReportRecord,
+    ReportAnalysis, ReportFile, ReportMark, ReportName, ReportNote, ReportPlace, ReportRecord,
 };
 use storage_sqlite::{AnalysisRecord, CaseDb, MarkedArtifact};
 
@@ -14,11 +14,11 @@ use crate::command::{
 
 /// Os registos pela ordem de `marked`, e as análises de onde vêm.
 ///
-/// `is_shown` diz se um objeto é de uma importação que está no relatório: das outras não se diz o que têm.
+/// `included` são as importações que estão no relatório: das outras não se diz o que têm.
 pub(super) fn records(
     file: &CaseDb,
     marked: &[MarkedArtifact],
-    is_shown: impl Fn(&str) -> bool,
+    included: &[String],
 ) -> Result<(Vec<ReportAnalysis>, Vec<ReportRecord>), CommandError> {
     let mut by_analysis: HashMap<&str, Vec<i64>> = HashMap::new();
     for one in marked {
@@ -37,8 +37,11 @@ pub(super) fn records(
         };
         let (application, _) = search::application(file, id)?;
         let records = file.artifacts_by_id(ids).map_err(change_error)?;
-        for view in artifacts::whole_views(file, id, records)? {
-            found.insert(view.id, record(view, id, application, &is_shown));
+        let views = artifacts::whole_views(file, id, records.clone(), Some(included))?;
+        // Só se diz que um ficheiro não está no caso depois de o procurar em todo ele.
+        let all = artifacts::whole_views(file, id, records, None)?;
+        for (view, all) in views.into_iter().zip(all) {
+            found.insert(view.id, record(view, all, id, application));
         }
         used.push(report_analysis(file, analysis)?);
     }
@@ -60,8 +63,15 @@ fn report_analysis(file: &CaseDb, record: AnalysisRecord) -> Result<ReportAnalys
         && record.journal != "UNAVAILABLE"
         && artifacts::whole(file, &record.id, None)?
         && !analyses::has_gaps(file, &record.id)?;
+    let (_, notes) = artifacts::summary(file, &record.id)?;
+    let notes = notes.into_iter().map(|note| ReportNote {
+        code: note.code,
+        count: note.count,
+        subject: note.subject,
+    });
     Ok(ReportAnalysis {
         complete,
+        notes: notes.collect(),
         source_path: search::shown_path(&record),
         finished_at: record.finished_at,
         id: record.id,
@@ -79,12 +89,12 @@ fn report_analysis(file: &CaseDb, record: AnalysisRecord) -> Result<ReportAnalys
     })
 }
 
-/// `None` se já não tem uma marca.
+/// `all` é o mesmo registo, com os ficheiros procurados em todo o caso. `None` se já não tem uma marca.
 fn record(
     view: ArtifactView,
+    all: ArtifactView,
     analysis_id: &str,
     application: Option<&str>,
-    is_shown: &impl Fn(&str) -> bool,
 ) -> Option<ReportRecord> {
     let precision = search::precision(&view);
     let mark = view.bookmark?;
@@ -93,6 +103,7 @@ fn record(
         .map(|version| (version.place, version.offset))
         .unzip();
     let files = view.media.into_iter().chain(view.more);
+    let files = files.zip(all.media.into_iter().chain(all.more));
     Some(ReportRecord {
         analysis_id: analysis_id.to_owned(),
         application: application.map(str::to_owned),
@@ -100,7 +111,9 @@ fn record(
         chat_name: view.chat_name,
         direction: view.direction,
         duration_seconds: view.duration.filter(|value| is_exact(*value)),
-        files: files.map(|media| report_file(media, is_shown)).collect(),
+        files: files
+            .map(|(media, all)| report_file(media, all.state))
+            .collect(),
         id: view.id,
         kind: artifacts::kind(view.kind).to_owned(),
         live: false,
@@ -114,10 +127,12 @@ fn record(
             .names
             .into_iter()
             .map(|name| ReportName {
+                elsewhere: name.elsewhere,
                 more: name.more,
                 name: name.name,
                 number: name.number,
                 own: name.own,
+                path: name.path,
                 uncertain: name.uncertain,
             })
             .collect(),
@@ -161,21 +176,20 @@ fn is_exact(value: i64) -> bool {
     value.unsigned_abs() < 1 << 53
 }
 
-fn report_file(media: MediaView, is_shown: &impl Fn(&str) -> bool) -> ReportFile {
-    let hidden = media.object_id.as_deref().is_some_and(|id| !is_shown(id));
+fn report_file(media: MediaView, in_the_case: MediaState) -> ReportFile {
     let state = match media.state {
-        MediaState::Present if hidden => "EXCLUDED",
         MediaState::Present => "PRESENT",
-        MediaState::Missing => "MISSING",
+        MediaState::Missing if in_the_case == MediaState::Missing => "MISSING",
+        MediaState::Missing => "EXCLUDED",
         MediaState::Ambiguous => "AMBIGUOUS",
     };
     ReportFile {
         caption: media.caption,
-        confirmed: media.confirmed.filter(|_| !hidden),
+        confirmed: media.confirmed,
         kind: media.kind,
         mime: media.mime,
         name: media.name,
-        object_id: media.object_id.filter(|_| !hidden),
+        object_id: media.object_id,
         path: media.path,
         recovered: media.recovered,
         size_bytes: media

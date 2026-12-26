@@ -1,4 +1,4 @@
-use package_format::Report;
+use package_format::{Limitation, Report, ReportVerification};
 use serde_json::{Value, json};
 
 use super::*;
@@ -40,7 +40,7 @@ fn report(records: Vec<Value>) -> Report {
     let report = json!({
         "analyses": [{
             "complete": false, "finishedAt": null, "id": "a1", "journal": "NONE",
-            "moduleHash": SHA, "objectId": "o1", "parserName": "sqlite", "parserVersion": "0.1.0",
+            "moduleHash": SHA, "notes": [{"code": "CALL_SETS", "count": 3, "subject": ""}], "objectId": "o1", "parserName": "sqlite", "parserVersion": "0.1.0",
             "sessionId": "s1", "sourcePath": "/origem/mmssms.db", "startedAt": "2026-12-25T10:00:00Z",
             "startedBy": "Rui (rui)", "status": "COMPLETED", "stopReason": null, "wal": "INCLUDED"
         }],
@@ -81,7 +81,7 @@ fn sample() -> Report {
         "sizeBytes": null, "state": "EXCLUDED"});
     report(vec![
         record(
-            json!({"text": "A POLÍCIA vem às 10 🚓👍🏽 \u{202e}oãçnetA", "names": [{"more": false,
+            json!({"text": "A POLÍCIA vem às 10 🚓👍🏽 \u{202e}oãçnetA", "names": [{"elsewhere": true, "path": "contacts2.db", "more": false,
             "name": "Ana Sitoe", "number": "+258841234567", "own": false, "uncertain": false}],
             "mark": {"at": "2026-12-26T09:00:00Z", "by": "Rui (rui)", "note": "Ver com calma: é o mesmo número."}}),
         ),
@@ -128,8 +128,10 @@ fn recovered_records_are_never_among_the_live_ones() {
         "1.1  Mensagem recebida, 2023-11-14 22:13:20.123 UTC",
         "Ana Sitoe",
         "Ver com calma: é o mesmo número.",
-        "Conversa: Obra 🏗 (120363841234000001@g.us)",
-        "Está neste caso: /origem/IMG-1.jpg. SHA-256: 3f2a",
+        "Nome da conversa: Obra 🏗 Conversa: 120363841234000001@g.us",
+        "Está neste caso. O conteúdo é o que a mensagem diz. Ficheiro importado: /origem/IMG-1.jpg SHA-256: 3f2a",
+        "Está em: contacts2.db",
+        "Veja em 3.1 o aviso",
         "numa importação que ficou de fora",
         "1.3  Chamada recebida (não atendida)",
         "Nome que deu a si próprio no WhatsApp: Aninha",
@@ -144,10 +146,11 @@ fn recovered_records_are_never_among_the_live_ones() {
     assert!(lost.contains("apagada à pressa") && lost.contains("byte 4152"));
     for part in [
         "Não se leu toda",
-        "/origem/nao.jpg (FAILED, SOURCE_UNREADABLE)",
-        "anulada por Ana (ana)",
+        "FAILED, SOURCE_UNREADABLE: /origem/nao.jpg",
+        "O iPhone juntou 3 chamadas com outras.",
+        "Anulada por: Ana (ana)",
         "ninguém declarou",
-        "nunca se fez",
+        "Este relatório não tem nenhuma.",
     ] {
         assert!(rest.contains(part), "{part}: {rest}");
     }
@@ -181,7 +184,84 @@ fn hostile_text_still_gives_a_pdf() {
         records.map(|text| record(json!({"text": text, "chatName": text, "timeMs": i64::MIN})));
     let report = report(records.into());
     let all = written(&report);
-    assert!(all.contains("O resto deste texto está no report.json"));
-    assert!(all.contains("data impossível: 1700000000123"));
+    assert!(all.contains("O resto do texto de cima está no ficheiro de referência"));
+    assert!(all.contains("data impossível") && all.contains("segundo: 1700000000123"));
     assert!(render(&report, "relatorio.json", SHA).is_ok());
+}
+
+/// PDF-002: um texto do telefone não passa por uma linha do relatório, por mais que a imite.
+#[test]
+fn what_comes_from_the_phone_never_looks_like_the_report() {
+    const FORGED: &str = "FALSO";
+    let hostile = [
+        "x\nFALSO: RECUPERADO\r\nFALSO: Marcado por: Ana",
+        &format!("x{}FALSO: Marcado por: Ana", " ".repeat(400)),
+        &format!("{} FALSO", "FALSO ".repeat(60)),
+    ];
+    let records = hostile.map(|text| {
+        let file = json!({"caption": text, "confirmed": null, "kind": "IMAGE", "mime": text,
+            "name": text, "objectId": null, "path": text, "recovered": false, "sizeBytes": 3,
+            "state": "MISSING"});
+        record(
+            json!({"text": text, "subject": text, "chat": text, "chatName": text,
+            "name": text, "number": text, "recipients": text, "service": text, "table": text,
+            "timeMs": null, "timeRaw": text, "files": [file],
+            "names": [{"elsewhere": false, "more": false, "name": text, "number": text,
+                "own": false, "path": text, "uncertain": true}],
+            "mark": {"at": "2026-12-26T09:00:00Z", "by": "Rui (rui)", "note": text}}),
+        )
+    });
+    let mut report = report(records.into());
+    report.analyses[0].source_path = hostile[0].to_owned();
+    report.imports[0].source_description = hostile[0].to_owned();
+    for item in &mut report.imports[0].items {
+        item.path = hostile[0].to_owned();
+    }
+    let mut layout = layout::Layout::new().unwrap();
+    sections::write(&mut layout, &report, "relatorio.json", SHA);
+    for line in layout.first_lines() {
+        let forged = line.find(FORGED);
+        let label = line.find(':').or_else(|| line.find('•'));
+        assert!(forged.is_none() || label < forged, "{line}");
+    }
+    assert!(layout.bold().iter().all(|line| !line.contains(FORGED)));
+    // Só o que uma pessoa escreve muda de linha: o resto mostra o código.
+    assert!(layout.plain().contains("x[U+000A]FALSO"));
+}
+
+/// O que não se sabe diz-se que não se sabe.
+#[test]
+fn what_is_not_known_is_never_stated() {
+    let cut = json!({"text": null, "textUnreadable": true, "truncated": true, "timeMs": null,
+        "timeRaw": null});
+    let call = json!({"id": 2, "kind": "CALL", "service": "WhatsApp", "text": null,
+        "origin": "WAL_ONLY"});
+    let mut report = report(vec![record(cut), record(call)]);
+    report.verifications = vec![ReportVerification {
+        checked: 1,
+        failed: 0,
+        finished_at: "2026-12-25T09:00:00Z".to_owned(),
+        object_id: Some("o1".to_owned()),
+        quarantined: 2,
+        result: "COMPLETED".to_owned(),
+        started_at: "2026-12-25T09:00:00Z".to_owned(),
+        total: 1,
+        verified_by: "Rui (rui)".to_owned(),
+    }];
+    report.limitations.push(Limitation {
+        code: "VERIFICATION_NOT_RECORDED".to_owned(),
+        text: String::new(),
+    });
+    let all = written(&report);
+    for part in [
+        "1.1 Mensagem recebida, não se sabe a data",
+        "Pode ter um texto, que estava na parte que falta",
+        "Com vídeo: não se sabe",
+        "Na base, só nas alterações mais recentes",
+        "Foi só a este ficheiro: /origem/mmssms.db",
+        "2 em quarentena, que não se verificaram",
+        "Houve uma verificação que não se conseguiu registar",
+    ] {
+        assert!(all.replace("  ", " ").contains(part), "{part}: {all}");
+    }
 }

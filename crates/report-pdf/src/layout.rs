@@ -36,8 +36,12 @@ const EMOJI: usize = 2;
 const PAGE: (f32, f32) = (595.0, 842.0);
 const MARGIN: f32 = 50.0;
 const BOTTOM: f32 = PAGE.1 - 62.0;
-/// Caracteres de um texto. Do que não cabe, diz-se que está no `report.json`.
+/// Caracteres de um texto. Do que não cabe, diz-se que está no ficheiro de referência.
 const LONGEST: usize = 20_000;
+const INDENT: f32 = 12.0;
+/// Quanto a continuação de um valor fica mais para dentro do que o nome dele. É o que separa o que o programa diz de
+/// um texto do telefone que o imite.
+const HANG: f32 = 16.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Style {
@@ -167,7 +171,7 @@ impl Layout {
 
     /// O que se escrever a seguir fica mais para dentro, com uma barra ao lado.
     pub fn enter(&mut self, bar: Option<Color>) {
-        self.indent = 12.0;
+        self.indent = INDENT;
         self.bar = bar;
     }
 
@@ -176,28 +180,53 @@ impl Layout {
         self.bar = None;
     }
 
+    /// O que o próprio programa diz. O que vem de fora vai em [`Self::labelled`] ou [`Self::written`].
     pub fn text(&mut self, style: Style, color: Color, text: &str) {
-        self.labelled(style, color, "", text);
+        let letters = self.letters(style.face(), text);
+        self.put(style, color, &letters, 0.0);
     }
 
-    /// Um nome a negro e o que ele tem, seguidos.
+    /// Um nome a negro, que é do programa, e o que ele tem, que pode vir de fora: nunca a negro, e sempre mais para
+    /// dentro. Uma mudança de linha mostra o seu código.
     pub fn labelled(&mut self, style: Style, color: Color, label: &str, text: &str) {
+        self.value(style, color, label, text, false);
+    }
+
+    /// O mesmo para um texto que uma pessoa escreveu, com as suas mudanças de linha.
+    pub fn written(&mut self, style: Style, color: Color, label: &str, text: &str) {
+        self.value(style, color, label, text, true);
+    }
+
+    fn value(&mut self, style: Style, color: Color, label: &str, text: &str, breaks: bool) {
+        let (text, rest) = match text.char_indices().nth(LONGEST) {
+            Some((end, _)) => (text.get(..end).unwrap_or_default(), true),
+            None => (text, false),
+        };
         let mut letters = self.letters(BOLD, label);
-        if !label.is_empty() {
-            letters.extend(self.letters(BOLD, " "));
-        }
-        match text.char_indices().nth(LONGEST) {
-            Some((end, _)) => {
-                letters.extend(self.letters(style.face(), text.get(..end).unwrap_or_default()));
-                let rest = " (…) O resto deste texto está no report.json.";
-                letters.extend(self.letters(BOLD, rest));
+        letters.extend(self.letters(BOLD, " "));
+        let value = self.letters(REGULAR, text);
+        for letter in value {
+            if letter.char == '\n' && !breaks {
+                letters.extend(self.code(REGULAR, letter.char));
+            } else {
+                letters.push(letter);
             }
-            None => letters.extend(self.letters(style.face(), text)),
         }
+        self.put(style, color, &letters, HANG);
+        if rest {
+            let rest = "O resto do texto de cima está no ficheiro de referência.";
+            self.text(Style::Small, Color::Red, rest);
+        }
+    }
+
+    fn put(&mut self, style: Style, color: Color, letters: &[Letter], hang: f32) {
         let size = style.size();
         let height = size * 1.4;
-        let x = MARGIN + self.indent;
-        for line in lines(&letters, (PAGE.0 - MARGIN - x) / size) {
+        let start = MARGIN + self.indent;
+        let width = (PAGE.0 - MARGIN - start) / size;
+        let lines = lines(letters, width, width - hang / size);
+        for (index, line) in lines.into_iter().enumerate() {
+            let x = if index == 0 { start } else { start + hang };
             self.keep(height);
             let top = self.y;
             self.y += height;
@@ -238,12 +267,13 @@ impl Layout {
     /// para enganar quem lê.
     fn letters(&self, face: usize, text: &str) -> Vec<Letter> {
         let mut letters: Vec<Letter> = Vec::new();
-        for char in text.chars() {
+        let mut chars = text.chars().peekable();
+        while let Some(char) = chars.next() {
             let after_emoji = letters.last().is_some_and(|last| last.face == EMOJI);
             let char = match char {
                 // Só dizem a cor de um emoji, ou juntam vários num.
                 '\u{fe0e}' | '\u{fe0f}' | '\u{200d}' if after_emoji => continue,
-                '\r' => continue,
+                '\r' if chars.peek() == Some(&'\n') => continue,
                 '\n' => {
                     letters.push(Letter {
                         char,
@@ -258,13 +288,43 @@ impl Layout {
             };
             match self.letter(face, char).filter(|_| !is_hidden(char)) {
                 Some(letter) => letters.push(letter),
-                None => {
-                    let code = format!("[U+{:04X}]", u32::from(char));
-                    letters.extend(code.chars().filter_map(|char| self.letter(face, char)));
-                }
+                None => letters.extend(self.code(face, char)),
             }
         }
         letters
+    }
+
+    fn code(&self, face: usize, char: char) -> Vec<Letter> {
+        let code = format!("[U+{:04X}]", u32::from(char));
+        let code = code.chars().filter_map(|char| self.letter(face, char));
+        code.collect()
+    }
+
+    /// As linhas que começam no sítio das do programa. Só estas podem parecer dele.
+    #[cfg(test)]
+    pub fn first_lines(&self) -> Vec<String> {
+        let items = self.pages.iter().flatten();
+        let lines = items.filter_map(|item| match item {
+            Item::Text { x, letters, .. } if *x <= MARGIN + INDENT => {
+                Some(letters.iter().map(|letter| letter.char).collect())
+            }
+            _ => None,
+        });
+        lines.collect()
+    }
+
+    /// O que está a negro, linha a linha.
+    #[cfg(test)]
+    pub fn bold(&self) -> Vec<String> {
+        let items = self.pages.iter().flatten();
+        let lines = items.filter_map(|item| match item {
+            Item::Text { letters, .. } => {
+                let bold = letters.iter().filter(|letter| letter.face == BOLD);
+                Some(bold.map(|letter| letter.char).collect())
+            }
+            Item::Bar { .. } => None,
+        });
+        lines.collect()
     }
 
     /// O que está escrito, com um espaço entre linhas.
@@ -304,7 +364,7 @@ impl Layout {
             for (y, text) in [(PAGE.1 - 42.0, &self.footer), (PAGE.1 - 30.0, &number)] {
                 let letters = self.letters(REGULAR, text);
                 // O nome do ficheiro e o hash cabem numa linha.
-                let line = lines(&letters, (PAGE.0 - 2.0 * MARGIN) / size);
+                let line = lines(&letters, (PAGE.0 - 2.0 * MARGIN) / size, 1.0);
                 let item = Item::Text {
                     x: MARGIN,
                     y,
@@ -387,12 +447,13 @@ fn is_hidden(char: char) -> bool {
             | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
 }
 
-/// Parte em linhas até `width`, de preferência num espaço. Um texto vazio é uma linha vazia.
-fn lines(letters: &[Letter], width: f32) -> Vec<&[Letter]> {
+/// Parte em linhas, a primeira até `width` e as outras até `later_width`, de preferência num espaço. Um texto vazio é uma linha vazia.
+fn lines(letters: &[Letter], width: f32, later_width: f32) -> Vec<&[Letter]> {
     let mut found = Vec::new();
     for paragraph in letters.split(|letter| letter.char == '\n') {
         let mut rest = paragraph;
         loop {
+            let width = if found.is_empty() { width } else { later_width };
             let mut used = 0.0;
             let mut space = None;
             let mut end = rest.len();
@@ -436,6 +497,7 @@ mod tests {
         assert_eq!(shown("a\u{202e}b"), "a[U+202E]b");
         assert_eq!(shown("a\u{200b}b\u{0}"), "a[U+200B]b[U+0000]");
         assert_eq!(shown("a\u{200d}b"), "a[U+200D]b");
+        assert_eq!(shown("a\r\nb\rc"), "a\nb[U+000D]c");
         assert_eq!(shown("中"), "[U+4E2D]");
         assert_eq!(shown("سلام").matches("[U+").count(), 4);
     }
@@ -450,7 +512,7 @@ mod tests {
             "",
         ] {
             let letters = layout.letters(REGULAR, text);
-            let lines = lines(&letters, 10.0);
+            let lines = lines(&letters, 10.0, 10.0);
             for line in &lines {
                 let ink: f32 = line
                     .iter()

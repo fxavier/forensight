@@ -554,7 +554,7 @@ pub(super) fn views(
     job_id: &str,
     found: Vec<ArtifactRecord>,
 ) -> Result<Vec<ArtifactView>, CommandError> {
-    let mut views = whole_views(file, job_id, found)?;
+    let mut views = whole_views(file, job_id, found, None)?;
     for view in &mut views {
         let (text, cut) = view.text.take().map(shorten).unzip();
         (view.text, view.cut) = (text, cut.unwrap_or_default());
@@ -568,18 +568,19 @@ pub(super) fn views(
     Ok(views)
 }
 
-/// O mesmo, com os textos inteiros.
+/// O mesmo, com os textos inteiros. Com `only`, os ficheiros só se procuram nessas importações.
 pub(super) fn whole_views(
     file: &CaseDb,
     job_id: &str,
     found: Vec<ArtifactRecord>,
+    only: Option<&[String]>,
 ) -> Result<Vec<ArtifactView>, CommandError> {
     let read_all = analyses::read_all(file, job_id)?;
     let media: Vec<_> = found
         .iter()
         .flat_map(|record| record.media.iter().chain(&record.more))
         .collect();
-    let files = file.media_files(job_id, &media);
+    let files = file.media_files(job_id, &media, only);
     let mut files = files.map_err(change_error)?.into_iter();
     let numbers = found.iter().map(|record| {
         // Um contacto já é o nome.
