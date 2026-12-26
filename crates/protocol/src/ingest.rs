@@ -278,7 +278,7 @@ pub enum ReasonCode {
     InvalidPath,
     /// O operador cancelou a meio deste ficheiro.
     Cancelled,
-    /// A aplicação, o broker ou a máquina pararam a meio deste ficheiro.
+    /// A aplicação, o broker ou a máquina pararam antes de este ficheiro, ou o lote dele, estar completo.
     Interrupted,
     StorageFull,
     StorageUnavailable,

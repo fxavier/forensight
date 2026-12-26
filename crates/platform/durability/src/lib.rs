@@ -46,39 +46,64 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
 ///
 /// # Errors
 /// Se a escrita falhar.
+#[cfg(target_os = "macos")]
 pub fn hand_over(file: &fs::File) -> io::Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        use std::os::fd::AsRawFd as _;
-        // SAFETY: o descritor é de um ficheiro aberto, emprestado durante a chamada.
-        if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
-            return Ok(());
-        }
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: o descritor é de um ficheiro aberto, emprestado durante a chamada.
+    if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::io::AsRawHandle as _;
-        use windows_sys::{
-            Wdk::Storage::FileSystem::NtFlushBuffersFileEx, Win32::System::IO::IO_STATUS_BLOCK,
-        };
-        /// De `ntifs.h`: conteúdo e metadados, sem mandar o disco esvaziar a memória dele.
-        const FLUSH_FLAGS_NO_SYNC: u32 = 2;
-        let mut status = IO_STATUS_BLOCK::default();
-        // SAFETY: o ficheiro está aberto durante a chamada, não há parâmetros, e `status` é desta função.
-        let done = unsafe {
-            NtFlushBuffersFileEx(
-                file.as_raw_handle(),
-                FLUSH_FLAGS_NO_SYNC,
-                std::ptr::null(),
-                0,
-                &raw mut status,
-            )
-        };
-        if done == 0 {
-            return Ok(());
-        }
+}
+
+/// # Errors
+/// Se a escrita falhar.
+#[cfg(windows)]
+pub fn hand_over(file: &fs::File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::{
+        Wdk::Storage::FileSystem::NtFlushBuffersFileEx,
+        Win32::{
+            Foundation::{
+                RtlNtStatusToDosError, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_PARAMETER,
+                STATUS_NOT_IMPLEMENTED, STATUS_NOT_SUPPORTED, STATUS_SUCCESS,
+            },
+            System::IO::IO_STATUS_BLOCK,
+        },
+    };
+    /// De `ntifs.h`: conteúdo e metadados, sem mandar o disco esvaziar a memória dele.
+    const FLUSH_FLAGS_NO_SYNC: u32 = 2;
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: o ficheiro está aberto durante a chamada e é síncrono, por isso nada escreve em `status`, que é desta
+    // função, depois de ela devolver. Não há parâmetros.
+    let done = unsafe {
+        NtFlushBuffersFileEx(
+            file.as_raw_handle(),
+            FLUSH_FLAGS_NO_SYNC,
+            std::ptr::null(),
+            0,
+            &raw mut status,
+        )
+    };
+    match done {
+        STATUS_SUCCESS => Ok(()),
+        // Este volume não o sabe fazer. Outro erro não se repete: à segunda, podia parecer que correu bem.
+        STATUS_INVALID_DEVICE_REQUEST
+        | STATUS_INVALID_PARAMETER
+        | STATUS_NOT_IMPLEMENTED
+        | STATUS_NOT_SUPPORTED => file.sync_all(),
+        // SAFETY: só traduz um número.
+        error => Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(error) }.cast_signed(),
+        )),
     }
-    // Um volume pode não o aceitar.
+}
+
+/// # Errors
+/// Se a escrita falhar.
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn hand_over(file: &fs::File) -> io::Result<()> {
     file.sync_all()
 }
 

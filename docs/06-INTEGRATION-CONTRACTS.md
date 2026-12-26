@@ -190,11 +190,11 @@ A worker ends when its stdin closes, even in the middle of a read. On Windows a 
 
 Files are sealed in batches of up to 64 files or 16 MiB; a larger file goes alone. Most of the time of a small file is waiting for the disk, so each step is done for the whole batch and waited for once, and no step begins before the previous one is durable.
 
-The journal is one append-only file per batch, `cases/<caseId>/journal/<objectId of the first>`, not encrypted: it holds identifiers and states, never a name, path or hash. It starts with one line per object and `STAGING`; each later line is a state and an object. A journal from before batches, with one object and states alone, is still read.
+The journal is one append-only file per batch, `cases/<caseId>/journal/<objectId of the first>`, not encrypted: it holds identifiers and states, never a name, path or hash. It starts with one line per object and `STAGING`; each later line is a state and an object, and a line cut before the object counts for none. A journal from before batches, with one object and states alone, is still read.
 
 1. Broker writes the journal, and only then ciphertext to staging: `STAGING`.
 2. Hash and size computed while writing; compared with the device hash when available. One wait makes all the contents durable, and another records `HASHED`. An item that fails leaves the batch without affecting the others.
-3. Atomic move of each object into the case namespace, and one wait that makes the moves durable: `MOVED`.
+3. Atomic move of each object into the case namespace, and one wait that makes the moves durable, before `MOVED` is written. On Windows each move waits on its own.
 4. Broker opens each object again, rereads it from disk, decrypts, rehashes and emits `ingest.objects_ready`. If the check fails the object is `QUARANTINED` and never offered as evidence.
 5. App writes the evidence rows as `SEALED` and one custody event per object, all in one transaction.
 6. App sends `object.commit`; the broker marks the objects `CLOSED`, and removes the journal when none is left.

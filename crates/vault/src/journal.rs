@@ -198,7 +198,11 @@ impl Vault {
         for file in files {
             let file = file?;
             let path = file.path();
-            let text = fs::read(&path)?;
+            let text = match fs::read(&path) {
+                // Um lote que acabou entretanto sem deixar nada.
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                text => text?,
+            };
             // O nome e o conteúdo têm de concordar, ou os caminhos seriam de outro objeto.
             let found = read_journal(&text).filter(|found| {
                 let mut found = found.iter().map(|(entry, _)| entry);
@@ -242,16 +246,17 @@ impl Vault {
         match state {
             State::Staging | State::Closed => return Ok(Pending::Interrupted),
             State::Quarantined => return Ok(Pending::Quarantined),
-            State::Hashed => {
-                // A mudança pode ter acontecido sem chegar ao journal.
+            State::Hashed | State::Moved => {
+                // O journal e a mudança podem não ter chegado os dois ao disco.
                 if !paths.object.try_exists()? && paths.staging.try_exists()? {
                     paths.move_to_objects()?;
                 }
-                (self.step)("PLACED");
-                record(State::Moved)?;
-                (self.step)("MOVED");
+                if state == State::Hashed {
+                    (self.step)("PLACED");
+                    record(State::Moved)?;
+                    (self.step)("MOVED");
+                }
             }
-            State::Moved => {}
         }
         match verify(&paths.object, entry.object_id, vault_key, &mut |bytes| {
             read(bytes);
@@ -596,9 +601,10 @@ impl Batch {
             // completo um objeto já apagado. Se não sair, fica tudo, e os objetos aproveitam-se.
             close(&self.path)?;
             sync_parent(&self.path)?;
-            self.forget(&[]);
+            self.forget_all();
             for object in objects {
-                remove(&staging_path(&self.case, object))?;
+                // Tenta-se cada um: já não há journal que diga o que ficou.
+                let _ = remove(&staging_path(&self.case, object));
             }
             return Err(error);
         }
@@ -626,6 +632,8 @@ impl Batch {
         for folder in &folders {
             hand_over_folder(folder)?;
         }
+        // Espera por elas antes de o dizer: as duas coisas juntas podiam chegar ao disco pela ordem errada.
+        self.journal.sync_all()?;
         // A aplicação só pode dar por selado o que já não volta para trás.
         let objects: Vec<_> = moved.iter().map(|(entry, ..)| entry.object_id).collect();
         self.record(&lines(&objects, State::Moved))?;
@@ -671,10 +679,10 @@ impl Batch {
 
     /// Um lote de que não ficou nenhum objeto completo.
     fn settle(&mut self) -> Result<(), VaultError> {
+        sync_parent(&staging_path(&self.case, Id::random()))?;
         if self.left.is_empty() {
-            sync_parent(&staging_path(&self.case, Id::random()))?;
             close(&self.path)?;
-            self.forget(&[]);
+            self.forget_all();
             return Ok(());
         }
         let abandoned = self.abandoned();
@@ -689,15 +697,18 @@ impl Batch {
         Ok(self.journal.sync_all()?)
     }
 
-    /// Tira estes objetos dos que faltam fechar, ou o lote todo se não disser nenhum.
+    /// Tira estes objetos dos que faltam fechar.
     fn forget(&self, objects: &[Id]) {
-        self.vault.journals().retain_mut(|(path, left)| {
-            if *path != self.path {
-                return true;
+        for (path, left) in self.vault.journals().iter_mut() {
+            if *path == self.path {
+                left.retain(|object| !objects.contains(object));
             }
-            left.retain(|object| !objects.contains(object));
-            !objects.is_empty()
-        });
+        }
+    }
+
+    /// O journal deste lote já não existe.
+    fn forget_all(&self) {
+        self.vault.journals().retain(|(path, _)| *path != self.path);
     }
 }
 
@@ -757,15 +768,17 @@ fn read_journal(text: &[u8]) -> Option<Vec<(Entry, State)>> {
     if found.is_empty() || lines.next()?.trim_end() != State::Staging.line() {
         return None;
     }
+    let is_alone = found.len() == 1;
     for line in lines {
         let line = line.trim_end();
-        // Os journals de antes dos lotes não diziam o objeto, porque só tinham um.
+        // Os journals de antes dos lotes não diziam o objeto, porque só tinham um. Com mais do que um, é uma linha
+        // cortada: não se sabe de qual era, e não conta para nenhum.
         let (state, object) = line.split_once(' ').unzip();
         let Some(state) = State::parse(state.unwrap_or(line)) else {
             continue;
         };
         for (entry, last) in &mut found {
-            if object.is_none_or(|object| *object == String::from(entry.object_id)) {
+            if object.map_or(is_alone, |object| *object == String::from(entry.object_id)) {
                 *last = state;
             }
         }
@@ -827,6 +840,15 @@ mod tests {
         let mut staged = batch.stage(entry, &KEY).unwrap();
         staged.write(CONTENT).unwrap();
         staged
+    }
+
+    fn sealed_batch(case: &Fixture, entries: &[Entry]) -> Sealed {
+        let mut batch = case.vault.begin(entries.to_vec()).unwrap();
+        for entry in entries {
+            let staged = write(&mut batch, *entry);
+            batch.keep(staged).unwrap();
+        }
+        batch.seal(&KEY, &mut |_| {}).unwrap()
     }
 
     /// O resultado do único objeto que se guardou.
@@ -1131,12 +1153,7 @@ mod tests {
     fn a_batch_is_sealed_together_and_closed_as_the_app_records_it() {
         let case = fixture();
         let entries = case.three();
-        let mut batch = case.vault.begin(entries.to_vec()).unwrap();
-        for entry in entries {
-            let staged = write(&mut batch, entry);
-            batch.keep(staged).unwrap();
-        }
-        let sealed = batch.seal(&KEY, &mut |_| {}).unwrap();
+        let sealed = sealed_batch(&case, &entries);
         let order: Vec<_> = sealed.iter().map(|(entry, _)| *entry).collect();
         assert_eq!(order, entries);
         assert!(sealed.iter().all(|(_, digest)| digest.is_ok()));
@@ -1206,12 +1223,7 @@ mod tests {
     fn an_interrupted_batch_is_reconciled_object_by_object() {
         let case = fixture();
         let entries = case.three();
-        let mut batch = case.vault.begin(entries.to_vec()).unwrap();
-        for entry in entries {
-            let staged = write(&mut batch, entry);
-            batch.keep(staged).unwrap();
-        }
-        batch.seal(&KEY, &mut |_| {}).unwrap();
+        sealed_batch(&case, &entries);
         let text = fs::read_to_string(&case.journal).unwrap();
         // A energia faltou com um mudado e os outros não, e o fim do journal a meio.
         let end = text.find("MOVED").unwrap();
@@ -1259,6 +1271,59 @@ mod tests {
         let (open, unreadable) = case.vault.open_entries(case.entry.case_id).unwrap();
         assert_eq!((open.len(), unreadable), (0, 1));
         assert!(case.journal.exists() && staging.exists());
+    }
+
+    /// Uma linha cortada logo a seguir à palavra não diz de quem era, e não pode valer para o lote.
+    #[test]
+    fn a_line_cut_after_its_state_counts_for_no_object_of_a_batch() {
+        let case = fixture();
+        let entries = case.three();
+        sealed_batch(&case, &entries);
+        let text = fs::read_to_string(&case.journal).unwrap();
+        for cut in [
+            "CLOSED",
+            "QUARANTINED",
+            "HASHED",
+            "CLOSED ",
+            "CLOSED\nCLOSED",
+        ] {
+            fs::write(&case.journal, format!("{text}{cut}")).unwrap();
+            for entry in entries {
+                assert_eq!(case.state_of(entry), Some(State::Moved), "{cut}");
+            }
+        }
+    }
+
+    /// O journal pode ter chegado ao disco sem a mudança de pasta.
+    #[test]
+    fn an_object_said_to_be_moved_but_still_in_staging_is_moved_and_not_quarantined() {
+        let case = fixture();
+        let digest = case.sealed();
+        fs::rename(&case.paths.object, &case.paths.staging).unwrap();
+        assert_eq!(case.state(), Some(State::Moved));
+        assert_eq!(case.resume(), Pending::Ready(digest));
+        assert!(case.paths.object.exists() && !case.paths.staging.exists());
+    }
+
+    /// Sem isto, cada lote obrigaria a reler todos os journals do caso.
+    #[test]
+    fn the_open_journals_are_known_without_reading_the_disk() {
+        let case = fixture();
+        let entries = case.three();
+        let open = || case.vault.journals().clone();
+        sealed_batch(&case, &entries);
+        let ids = |entries: &[Entry]| entries.iter().map(|entry| entry.object_id).collect();
+        assert_eq!(open(), [(case.journal.clone(), ids(&entries))]);
+        case.commit(&entries[..1]);
+        assert_eq!(open(), [(case.journal.clone(), ids(&entries[1..]))]);
+        case.commit(&entries[1..]);
+        assert_eq!(open(), []);
+        // Um lote sem nenhum objeto também não fica.
+        let case = fixture();
+        let (mut batch, staged) = case.staged();
+        batch.discard(staged).unwrap();
+        batch.seal(&KEY, &mut |_| {}).unwrap();
+        assert!(case.vault.journals().is_empty());
     }
 
     /// As linhas de antes dos lotes não diziam o objeto.

@@ -1364,7 +1364,7 @@ it("says what an interruption left, and what could not be settled", async () => 
   await openCase("REVIEWER");
   const seen = () => document.body.textContent;
   expect(seen()).toContain("foi interrompida, mas todos os ficheiros ficaram selados");
-  expect(seen()).toContain("pararam a meio deste ficheiro");
+  expect(seen()).toContain("pararam antes de este ficheiro ficar selado");
   expect(seen()).toContain("2 objetos do cofre estão por apurar");
   unresolved = null;
   await press("Abrir");
