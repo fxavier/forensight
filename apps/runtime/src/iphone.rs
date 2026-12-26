@@ -7,6 +7,8 @@
 use std::{
     io::Write,
     sync::atomic::{AtomicBool, Ordering},
+    thread,
+    time::{Duration, Instant},
 };
 
 use protocol::{
@@ -27,6 +29,9 @@ pub(crate) const WHOLE: u64 = 10_000;
 const RESERVED: u64 = 1024 * 1024 * 1024;
 /// Um iPhone cheio tem à volta de cem mil.
 const MAX_FILES: u32 = 500_000;
+/// Quanto se insiste em tirar a palavra-passe temporária, e de quanto em quanto.
+const INSIST: Duration = Duration::from_secs(120);
+const PAUSE: Duration = Duration::from_secs(1);
 /// Um nome dentro da pasta de um backup.
 const MAX_NAME: usize = 255;
 
@@ -62,13 +67,19 @@ pub(crate) fn import<W: Write>(
     let parent = new_entry(plan, item);
     let events = meter.events;
     let failed = |reason| events.item_failed(&parent, reason);
+    // Antes de se ter pedido alguma coisa ao telefone.
+    let untouched = |reason| {
+        failed(reason)?;
+        let told = password.map(|_| events.password(plan.session_id, BackupPassword::NotSet));
+        told.unwrap_or(Some(()))
+    };
     let mut worker = match source.connect(cancelled) {
         Ok(worker) => worker,
-        Err(reason) => return failed(reason),
+        Err(reason) => return untouched(reason),
     };
     let free_bytes = match vault.free_space(plan.case_id) {
         Ok(free) => free.saturating_sub(RESERVED),
-        Err(error) => return failed(storage(error)),
+        Err(error) => return untouched(storage(error)),
     };
     let request = to_payload(&BackupRequest { free_bytes }).ok()?;
     if let Some(password) = password {
@@ -126,7 +137,8 @@ pub(crate) fn import<W: Write>(
     let Some(password) = password else {
         return sealed;
     };
-    // Aconteça o que acontecer ao backup, também se foi cancelado ou se a aplicação já não ouve.
+    // Aconteça o que acontecer ao backup, também se foi cancelado. Se a aplicação se fechar, este processo acaba com ela,
+    // e o caso diz que pode ter ficado.
     drop(worker);
     let state = take_off(source, password);
     sealed?;
@@ -141,14 +153,19 @@ fn not_set(stopped: &dyn Fn() -> bool) -> ReasonCode {
     }
 }
 
-/// Tira a palavra-passe temporária, com uma ligação nova: a outra pode ter ficado a meio. Um cancelamento já não pára
-/// isto.
+/// Tira a palavra-passe temporária, com uma ligação nova: a outra pode ter ficado a meio. O iPhone pode estar bloqueado, ou
+/// sem cabo: insiste, para que alguém o desbloqueie ou volte a ligar. Um cancelamento já não pára isto.
 fn take_off(source: &Source, password: &Secret) -> BackupPassword {
-    let worker = source.connect(&AtomicBool::new(false)).ok();
-    let change = worker.map(|mut it| it.change_password(password, false, &mut || Some(())));
-    match change {
-        Some(PasswordChange::Done) => BackupPassword::Removed,
-        _ => BackupPassword::Left,
+    let started = Instant::now();
+    loop {
+        let worker = source.connect(&AtomicBool::new(false)).ok();
+        let change = worker.map(|mut it| it.change_password(password, false, &mut || Some(())));
+        match change {
+            Some(PasswordChange::Done) => return BackupPassword::Removed,
+            Some(PasswordChange::Refused) => return BackupPassword::Left,
+            _ if started.elapsed() >= INSIST => return BackupPassword::Left,
+            _ => thread::sleep(PAUSE),
+        }
     }
 }
 

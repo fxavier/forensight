@@ -1155,17 +1155,21 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
             at: mark.voided_at,
             reason: mark.reason,
         }),
-        backup_password: import.backup_password.map(|(password, state)| {
-            let state = match state.as_str() {
-                "REMOVED" | "NOT_SET" => BackupPasswordState::Off,
-                _ if is_current => BackupPasswordState::On,
-                _ => BackupPasswordState::MaybeOn,
-            };
-            BackupPasswordView {
-                password: Secret::from(password),
-                state,
-            }
-        }),
+        // Uma que nunca chegou a ser posta não abre nada.
+        backup_password: import
+            .backup_password
+            .filter(|(_, state)| state != "NOT_SET")
+            .map(|(password, state)| {
+                let state = match state.as_str() {
+                    "REMOVED" => BackupPasswordState::Off,
+                    _ if is_current => BackupPasswordState::On,
+                    _ => BackupPasswordState::MaybeOn,
+                };
+                BackupPasswordView {
+                    password: Secret::from(password),
+                    state,
+                }
+            }),
     })
 }
 

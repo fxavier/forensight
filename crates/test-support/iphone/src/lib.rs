@@ -7,6 +7,7 @@
 //! - `deny`, `encrypted`, `serial`: recusa o computador; já tem palavra-passe; outro número de série;
 //! - `encrypted` tem a palavra-passe, e só com ela se tira. `keep`: não a deixa tirar; `never`: não a deixa pôr; `mute`:
 //!   põe-na, mas desliga-se sem responder, ou, com `wait`, fica calado;
+//! - `locks`: quantas vezes, depois do backup, diz que está bloqueado antes de alguém o desbloquear;
 //! - `history`: o que lhe pediram, uma coisa por linha: `set`, `backup` ou `off`;
 //! - `unplug`: bytes que ainda saem até alguém tirar o cabo;
 //! - `cut`: o caminho de um ficheiro que não consegue enviar inteiro; `unchecked`: não confirma o que chegou;
@@ -124,6 +125,9 @@ impl FakeIphone {
                     reply.insert("Error".into(), "InvalidHostID".into());
                 }
                 "StopSession" => {}
+                "StartService" if self.is_locked()? => {
+                    reply.insert("Error".into(), "PasswordProtected".into());
+                }
                 "StartService" if trusted => {
                     if text("Service") != Some("com.apple.mobilebackup2") {
                         return Err("another service".into());
@@ -255,6 +259,23 @@ impl FakeIphone {
             socket,
             left: Arc::clone(&self.left),
         }
+    }
+
+    fn is_locked(&self) -> Done<bool> {
+        let done = self
+            .text("history")
+            .is_some_and(|text| text.ends_with("backup"));
+        let times = self
+            .text("locks")
+            .and_then(|times| times.parse::<u32>().ok());
+        let Some(left) = times
+            .filter(|_| done)
+            .and_then(|times| times.checked_sub(1))
+        else {
+            return Ok(false);
+        };
+        fs::write(self.folder.join("locks"), left.to_string())?;
+        Ok(true)
     }
 
     fn note(&self, what: &str) -> Done<()> {

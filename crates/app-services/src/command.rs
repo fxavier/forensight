@@ -1241,7 +1241,7 @@ pub struct BackupPasswordView {
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub enum BackupPasswordState {
-    /// Tirou-se, ou nunca chegou a ser posta.
+    /// Tirou-se.
     Off,
     /// Está posta: a extração ainda corre.
     On,

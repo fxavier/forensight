@@ -173,6 +173,9 @@ export function ImportSourceForm(props: {
           props.activity.kind !== "ANALYSIS" && (
             <Progress activity={props.activity} />
           )}
+        {props.current?.backupPassword?.state === "ON" && (
+          <p role="status">{text.temporaryOn}</p>
+        )}
         {props.current?.status === "CANCELLING" && (
           <p role="status">{text.cancelling}</p>
         )}

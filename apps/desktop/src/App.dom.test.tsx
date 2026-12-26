@@ -1347,10 +1347,15 @@ it("shows the progress and cancels only the import of the open case", async () =
   expect(document.body.textContent).toContain("41%");
   expect(document.body.textContent).not.toContain("Cancelar a importação");
 
+  const warning = "Não feche a aplicação antes disso";
   imports = [imported("RUNNING")];
   await press("Abrir");
-  imports = [imported("CANCELLING")];
+  expect(document.body.textContent).not.toContain(warning);
+  const backupPassword = { password: "abcd-ef01-2345-6789", state: "ON" } as const;
+  imports = [{ ...imported("CANCELLING"), backupPassword }];
   await press("Cancelar a importação");
+  // Cancelada, ainda falta tirá-la do telefone.
+  expect(document.body.textContent).toContain(warning);
   expect(invoke).toHaveBeenCalledWith("cancel_import", {
     input: { caseId: "c1" },
   });

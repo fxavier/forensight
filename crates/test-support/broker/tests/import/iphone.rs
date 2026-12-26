@@ -268,7 +268,7 @@ fn a_temporary_password_does_not_stay_in_the_phone() {
             ImportStatus::Completed,
             "set backup off",
             "REMOVED",
-            Off,
+            Some(Off),
         ),
         (
             "end",
@@ -276,17 +276,35 @@ fn a_temporary_password_does_not_stay_in_the_phone() {
             ImportStatus::Partial,
             "set backup off",
             "REMOVED",
-            Off,
+            Some(Off),
         ),
-        ("never", "", ImportStatus::Failed, "", "NOT_SET", Off),
-        ("mute", "", ImportStatus::Failed, "set off", "REMOVED", Off),
+        ("never", "", ImportStatus::Failed, "", "NOT_SET", None),
+        // Outro telefone: a este não se pediu nada.
+        ("serial", "OUTRO", ImportStatus::Failed, "", "NOT_SET", None),
+        (
+            "mute",
+            "",
+            ImportStatus::Failed,
+            "set off",
+            "REMOVED",
+            Some(Off),
+        ),
+        // Bloqueou-se durante o backup: insiste-se até alguém o desbloquear.
+        (
+            "locks",
+            "2",
+            ImportStatus::Completed,
+            "set backup off",
+            "REMOVED",
+            Some(Off),
+        ),
         (
             "keep",
             "",
             ImportStatus::Completed,
             "set backup",
             "LEFT",
-            MaybeOn,
+            Some(MaybeOn),
         ),
     ] {
         let plan = lab.plan_iphone_with(true).unwrap();
@@ -299,12 +317,12 @@ fn a_temporary_password_does_not_stay_in_the_phone() {
         assert_eq!(done.status, status, "{file}");
         let asked = fs::read_to_string(phone.join("history")).unwrap_or_default();
         assert_eq!(asked.replace('\n', " "), history, "{file}");
-        let shown = done.backup_password.unwrap();
-        assert_eq!(shown.state, state, "{file}");
-        assert_eq!(encrypted.exists(), state == MaybeOn, "{file}");
+        let shown = done.backup_password;
+        assert_eq!(shown.as_ref().map(|it| it.state), state, "{file}");
+        assert_eq!(encrypted.exists(), state == Some(MaybeOn), "{file}");
         if encrypted.exists() {
             let left = fs::read_to_string(&encrypted).unwrap();
-            assert_eq!(shown.password.expose(), left);
+            assert_eq!(shown.unwrap().password.expose(), left);
         }
         let last = format!("BACKUP_PASSWORD_{action}");
         let actions = lab.actions();
