@@ -12,7 +12,7 @@ use storage_sqlite::{
     NewArtifact, RawRow,
 };
 
-use super::{Core, Work, analyses, cases::change_error, imports::count};
+use super::{Core, Work, analyses, bookmarks, cases::change_error, imports::count};
 use crate::command::{
     ArtifactCounts, ArtifactKind, ArtifactNoteView, ArtifactView, ArtifactsInput, CommandError,
     CommandErrorCode, CompareInput, ComparisonView, ConversationInput, ConversationView,
@@ -568,12 +568,17 @@ pub(super) fn views(
         all.flat_map(|all| split(all)).take(NUMBERS).collect()
     });
     let names = names(file, job_id, numbers)?;
+    let mut bookmarks = file.bookmarks().map_err(change_error)?;
     let views = found.into_iter().zip(names).map(|(mut record, names)| {
         let mut shown = |media| media_view(media, files.next().unwrap_or(MediaFile::Missing));
         let media = record.media.take().map(&mut shown);
         let more = std::mem::take(&mut record.more);
         let more = more.into_iter().map(shown).collect();
-        view(record, media, more, names, read_all)
+        let bookmark = bookmarks.remove(&record.id).map(bookmarks::view);
+        ArtifactView {
+            bookmark,
+            ..view(record, media, more, names, read_all)
+        }
     });
     Ok(views.collect())
 }
@@ -667,5 +672,6 @@ fn view(
         truncated: record.truncated,
         version: record.version.map(analyses::version_view),
         still_live: record.still_live.filter(|live| *live || read_all),
+        bookmark: None,
     }
 }

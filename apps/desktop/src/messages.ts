@@ -106,6 +106,8 @@ const errors: Record<
     "O caso mudou entretanto. Atualize os casos, volte a abri-lo e tente de novo.",
   INVALID_REASON:
     "Escreva o motivo, com 500 caracteres no máximo. Se colou o texto de outro programa, pode ter caracteres invisíveis: escreva-o à mão.",
+  INVALID_NOTE:
+    "A nota pode ter 2000 caracteres no máximo. Se colou o texto de outro programa, pode ter caracteres invisíveis: escreva-o à mão.",
   LAST_MANAGER:
     "Nenhum outro responsável de laboratório consegue abrir pelo menos um dos casos desta pessoa. Mude primeiro para esse perfil outro membro que consiga abrir o caso. Se esta pessoa ainda abrir o caso, também pode incluir outro responsável.",
   MEMBER_OF_CASES:
@@ -1106,6 +1108,8 @@ export const messages = {
     },
     talk: (conversation: ConversationView, lost: boolean): string =>
       `${messages.analysis.conversationTitle(conversation)}: ${lost ? "apagadas ou antigas" : "na base"}`,
+    oneContact: "Contacto",
+    oneMember: "Pessoa de um grupo",
     talkKind: (item: ArtifactView): string =>
       `${item.kind === "CALL" ? "Chamada" : "Mensagem"}: ${messages.analysis.directionOf(item, item.kind).toLowerCase()}`,
     /** Numa chamada estão todas as pessoas, e não se sabe qual delas ligou. */
@@ -1382,7 +1386,24 @@ export const messages = {
       return application === undefined ? found.path : `${application}: ${found.path}`;
     },
   },
+  bookmarks: {
+    marked: "Marcado.",
+    mark: "Marcar",
+    change: "Mudar a nota",
+    unmark: "Tirar a marca",
+    save: "Guardar",
+    cancel: "Cancelar",
+    note: "Nota",
+    noteHint: "Opcional. É sua, e não faz parte da evidência. As versões anteriores ficam no caso.",
+    by: (name: string, at: string) => `Por ${name}, em ${when(at)}`,
+  },
   search: {
+    marks: "Registos",
+    allMarks: "Todos",
+    onlyMarks: "Só os marcados",
+    marksHint:
+      "Os marcados aparecem de todos os tipos. Uma marca fica na análise em que foi posta: se analisar a base outra vez, ela continua aqui, mas não passa para a análise nova. Se marcar a mesma mensagem nas duas, aparece duas vezes.",
+    marksChanged: "As marcas mudaram entretanto: a lista voltou ao princípio.",
     heading: "Pesquisa e timeline",
     title: "Procurar em todo o caso",
     submit: "Procurar",
@@ -1434,7 +1455,8 @@ export const messages = {
       const day = (ms: number) => new Date(ms).toLocaleDateString("pt-PT");
       const own = messages.search;
       const parts = [
-        asked.kind === null ? own.talks : messages.analysis.kinds[asked.kind],
+        asked.marked && own.onlyMarks,
+        asked.kind !== null ? messages.analysis.kinds[asked.kind] : !asked.marked && own.talks,
         asked.text.trim() !== "" && `com «${asked.text.trim()}»`,
         asked.person.trim() !== "" && `de ou com «${asked.person.trim()}»`,
         asked.fromMs !== null && `desde ${day(asked.fromMs)}`,

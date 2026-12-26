@@ -158,12 +158,18 @@ impl Core {
         let case = self.open_case(db, &input.case_id)?;
         let file = &case.file;
         let mut view = SearchView::default();
-        let places = places(file, input, &mut view)?;
+        let places = places(file, input, input.marked, &mut view)?;
 
         let text = (!input.text.trim().is_empty()).then(|| words(&input.text));
         let mut person =
             (!input.person.trim().is_empty()).then(|| Person::new(input.person.trim()));
         let kinds: &[&str] = match input.kind {
+            None if input.marked => &[
+                Kind::Message.as_str(),
+                Kind::Call.as_str(),
+                Kind::Member.as_str(),
+                Kind::Contact.as_str(),
+            ],
             None => &[Kind::Message.as_str(), Kind::Call.as_str()],
             Some(ref kind) => &[artifacts::kind(*kind)],
         };
@@ -177,11 +183,22 @@ impl Core {
             _ => HashMap::new(),
         };
 
+        let marked = if input.marked {
+            Some(file.bookmarks().map_err(change_error)?)
+        } else {
+            None
+        };
+        if !input.marked {
+            tell_what_is_missing(file, &places, input, &person, &mut view)?;
+        } else if person.is_some() {
+            // O que se marcou sabe-se todo, mas não de quem é.
+            let best = self::places(file, input, false, &mut SearchView::default())?;
+            tell_what_is_missing(file, &best, input, &person, &mut view)?;
+        }
         // A data, o `id` e a análise de cada um.
         let mut matched = Vec::new();
         for (index, place) in places.iter().enumerate() {
             let record = &place.record;
-            tell_what_is_missing(file, place, input, &person, &mut view)?;
             if !place.wanted {
                 continue;
             }
@@ -194,7 +211,10 @@ impl Core {
                     input.from_ms.is_none_or(|from| time >= from)
                         && input.until_ms.is_none_or(|until| time < until)
                 });
-                if !inside {
+                let marked = marked
+                    .as_ref()
+                    .is_none_or(|marked| marked.contains_key(&found.id));
+                if !inside || !marked {
                     return;
                 }
                 let is_theirs = person.as_ref().is_none_or(|person| person.matches(&found));
@@ -257,34 +277,39 @@ fn named(
     Ok(all)
 }
 
-/// Se nesta análise pode haver mais do que o que se encontra.
+/// Em que análises pode haver mais do que o que se encontra.
 fn tell_what_is_missing(
     file: &CaseDb,
-    place: &Place,
+    places: &[Place],
     input: &SearchInput,
     person: &Option<Person>,
     view: &mut SearchView,
 ) -> Result<(), CommandError> {
-    let id = &place.record.id;
     let by_name = person
         .as_ref()
         .is_some_and(|person| !person.words.is_empty());
-    let without_names =
-        by_name && place.contacts && !artifacts::whole(file, id, Some(ArtifactKind::Contact))?;
-    let has = |code: &str| {
-        let notes = file.artifact_notes(id).map_err(change_error);
-        notes.map(|notes| notes.iter().any(|note| note.code == code))
-    };
-    let partial = place.wanted
-        && (!artifacts::whole(file, id, input.kind)?
+    for place in places {
+        let id = &place.record.id;
+        let without_names =
+            by_name && place.contacts && !artifacts::whole(file, id, Some(ArtifactKind::Contact))?;
+        let has = |code: &str| {
+            let notes = file.artifact_notes(id).map_err(change_error);
+            notes.map(|notes| notes.iter().any(|note| note.code == code))
+        };
+        let partial = place.wanted
+            && (!artifacts::whole(file, id, input.kind)?
             // Chamadas em que pode ter estado a pessoa que se procura.
             // De uma versão do programa que não conhecia tudo o que esta conhece, nem o dizia.
             || !has(artifacts::CONTACTS)?
             || person.is_some() && has("GROUP_CALL_PEOPLE")?);
-    if partial || without_names {
-        view.partial.push(shown_path(&place.record));
-    } else if place.wanted && (analyses::has_gaps(file, id)? || has("ROWS_WITHOUT_TABLE")?) {
-        view.gaps.push(shown_path(&place.record));
+        let paths = if partial || without_names {
+            &mut view.partial
+        } else if place.wanted && (analyses::has_gaps(file, id)? || has("ROWS_WITHOUT_TABLE")?) {
+            &mut view.gaps
+        } else {
+            continue;
+        };
+        paths.push(shown_path(&place.record));
     }
     Ok(())
 }
@@ -294,10 +319,11 @@ fn shown_path(record: &AnalysisRecord) -> String {
 }
 
 /// A análise mais completa de cada base, também das que só servem para os nomes. As outras contam-se em `view`: sem
-/// isto, cada mensagem aparecia tantas vezes quantas a base foi analisada.
+/// isto, cada mensagem aparecia tantas vezes quantas a base foi analisada. Com `all`, vêm todas.
 fn places(
     file: &CaseDb,
     input: &SearchInput,
+    all: bool,
     view: &mut SearchView,
 ) -> Result<Vec<Place>, CommandError> {
     let mut places: Vec<Place> = Vec::new();
@@ -319,7 +345,10 @@ fn places(
             }
             continue;
         }
-        same.insert(record.object_id.clone(), places.len());
+        // O que se marcou numa análise continua lá, mesmo que haja outra mais completa.
+        if !all {
+            same.insert(record.object_id.clone(), places.len());
+        }
         places.push(place(file, record, input)?);
     }
     Ok(places)

@@ -7,6 +7,7 @@ import {
 
 import { EvidenceList, ImportSourceForm, VerificationPanel } from "./evidence";
 import { AnalysisPanel } from "./analysis";
+import { Bookmarking } from "./bookmark";
 import { SearchPanel } from "./search";
 import { CheckpointPanel } from "./checkpoints";
 import { ExportPanel } from "./export";
@@ -803,6 +804,11 @@ export function CasesPanel({
                   void execute(() => showItems(opened, item));
                 }}
               />
+              <Bookmarking
+                caseId={opened.view.id}
+                allowed={ANALYSTS.includes(session.role) && opened.view.status === "OPEN"}
+                run={run}
+              >
               <AnalysisPanel
                 caseId={opened.view.id}
                 jobs={opened.jobs}
@@ -822,6 +828,7 @@ export function CasesPanel({
               {opened.jobs.some((job) => job.parser === "sqlite" && job.status !== "RUNNING") && (
                 <SearchPanel caseId={opened.view.id} imports={opened.imports} run={run} />
               )}
+              </Bookmarking>
               {CREATORS.includes(session.role) &&
                 opened.view.status === "OPEN" && (
                   <ImportSourceForm

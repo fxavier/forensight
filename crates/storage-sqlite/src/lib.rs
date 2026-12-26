@@ -15,7 +15,7 @@ pub use app_db::{
 pub use case_db::{
     AnalysisChange, AnalysisEnd, AnalysisRecord, AnalysisSource, AnchorRecord, ArtifactCount,
     ArtifactMedia, ArtifactNote, ArtifactRecord, BackupFileRecord, BackupRecord, Batch,
-    BesideRecord, CaseDb, CaseFileChange, CaseInfo, CheckpointRecord, ContactName,
+    BesideRecord, Bookmark, CaseDb, CaseFileChange, CaseInfo, CheckpointRecord, ContactName,
     ConversationRecord, CustodyEvent, EvidenceRecord, FullItemRecord, ImageCounts, ImageData,
     ImageRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord, IncidentRecord,
     MediaFile, MissingArtifacts, NAMES, NewAnalysis, NewArtifact, NewBackupFile, NewCaseFile,

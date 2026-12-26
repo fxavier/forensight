@@ -1000,7 +1000,7 @@ fn records_query(shown: &str, tie: &str) -> String {
 mod tests {
     use super::{
         super::analyses::tests::{COMPLETED, batch, end, started},
-        super::{Batch, imports::tests::with_evidence, tests::event},
+        super::{Batch, Bookmark, imports::tests::with_evidence, tests::event},
         *,
     };
 
@@ -1031,6 +1031,46 @@ mod tests {
             recipients: None,
             text_note: None,
         }
+    }
+
+    #[test]
+    fn a_bookmark_keeps_its_history_and_needs_an_open_case() {
+        let (_folder, mut db) = with_evidence();
+        started(&mut db, "j1", "6").unwrap();
+        db.add_parsed("j1", &batch()).unwrap();
+        let row = db.raw_rows("j1", 0, false, 0, 1).unwrap()[0].id;
+        db.add_artifacts("j1", &[message(row, false, None)], &[])
+            .unwrap();
+        let id = db.artifacts("j1", "MESSAGE", false, 0, 1).unwrap()[0].id;
+        let new = |note: &str| Bookmark {
+            note: Some(note.to_owned()),
+            by_id: "1".to_owned(),
+            by_name: "Rui (rui)".to_owned(),
+            at: "2026-12-26T10:00:00Z".to_owned(),
+        };
+        db.bookmark(id, true, &new("a")).unwrap();
+        db.bookmark(id, true, &new("b")).unwrap();
+        assert_eq!(db.bookmarks().unwrap()[&id], new("b"));
+        db.bookmark(id, false, &new("c")).unwrap();
+        assert!(db.bookmarks().unwrap().is_empty());
+        let count = "SELECT COUNT(*) FROM bookmark";
+        let kept: u32 = db
+            .connection
+            .query_row(count, [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(kept, 3);
+        for change in [
+            "UPDATE bookmark SET note = 'x'",
+            "DELETE FROM bookmark",
+            "INSERT OR REPLACE INTO bookmark SELECT * FROM bookmark",
+        ] {
+            assert!(db.connection.execute(change, []).is_err(), "{change}");
+        }
+        db.connection
+            .execute("UPDATE case_info SET status = 'CLOSED'", [])
+            .unwrap();
+        let refused = db.bookmark(id, true, &new("d"));
+        assert_eq!(refused, Err(StorageError::Conflict));
     }
 
     #[test]

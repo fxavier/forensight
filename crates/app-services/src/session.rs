@@ -116,6 +116,7 @@ mod action {
 mod analyses;
 mod artifacts;
 mod backups;
+mod bookmarks;
 mod cases;
 mod checkpoints;
 mod exports;
@@ -377,6 +378,9 @@ impl Core {
             }
             Command::StartProcessing(input) => self.start_processing(&mut work, &input)?,
             Command::ReadImages(input) => self.read_images(&mut work, &input)?,
+            Command::Bookmark(input) => {
+                return Ok(Reply::Bookmark(self.bookmark(&mut work, &input)?));
+            }
             Command::CancelJob(input) => self.cancel_job(&mut work, &input.case_id)?,
             Command::ListJobs(input) => {
                 return Ok(Reply::Jobs(self.jobs(&mut work, &input.case_id)?));

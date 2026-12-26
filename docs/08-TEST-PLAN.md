@@ -92,6 +92,7 @@ Wine results do not count as Windows certification. Windows 10 is not supported 
 - `LIC-001`: after the trial or the licence ends, nothing new is created, and existing cases still open, verify and export.
 - `LIC-002`: an altered, foreign or expired licence is refused, and setting the clock back does not extend it.
 - `SEARCH-001`: search and filters over content return source and origin label, and say what could not be searched. Tested in `session/search.rs`, with the real processes in `import/analysis.rs`, and in the interface.
+- `BOOK-001`: a bookmark and its note add nothing to the custody chain, keep their history, which cannot be changed or deleted, and are found again after the database is analysed anew.
 - `TL-001`: timeline shows timezone source, precision and offset. Tested with `SEARCH-001`: the timeline is a search for nothing. The offset is always unknown until a device is connected (ADR-018).
 
 ### Operation

@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 
+import { Bookmark } from "./bookmark";
 import { ChoiceField, CredentialsForm, TextField } from "./form";
 import { COMPANION, Progress } from "./evidence";
 import type {
@@ -208,7 +209,7 @@ function Body({ item, kind }: { item: ArtifactView; kind: ArtifactKind }) {
 }
 
 export function Artifacts(props: {
-  /** `null` se há mensagens e chamadas juntas. */
+  /** `null` se há vários tipos juntos: cada linha diz o seu. */
   kind: ArtifactKind | null;
   label: string;
   hint: string | null;
@@ -221,9 +222,10 @@ export function Artifacts(props: {
   onMore: () => void;
 }) {
   const { kind, label, hint, found, readdressed, origins, left } = props;
-  const contact = kind === "CONTACT";
   // Nem um nem outro têm data nem texto.
-  const member = kind === "MEMBER" || contact;
+  const isMember = (of: ArtifactKind | null) => of === "MEMBER" || of === "CONTACT";
+  const contacts = kind === "CONTACT";
+  const members = isMember(kind);
   return (
     <>
       <h6>{label}</h6>
@@ -232,17 +234,22 @@ export function Artifacts(props: {
         <table>
           <thead>
             <tr>
-              <th scope="col">{contact ? text.contactOf : member ? text.group : text.time}</th>
-              <th scope="col">{contact ? text.situation : member ? text.role : text.direction}</th>
+              <th scope="col">{contacts ? text.contactOf : members ? text.group : text.time}</th>
+              <th scope="col">{contacts ? text.situation : members ? text.role : text.direction}</th>
               <th scope="col">{text.number}</th>
-              {!member && <th scope="col">{kind === "CALL" ? text.duration : text.text}</th>}
+              {!members && <th scope="col">{kind === "CALL" ? text.duration : text.text}</th>}
               <th scope="col">{text.origin}</th>
             </tr>
           </thead>
           <tbody>
-            {found.map((item) => (
+            {found.map((item) => {
+              const own = kind ?? item.kind;
+              const contact = own === "CONTACT";
+              const member = isMember(own);
+              return (
               <tr key={item.id}>
                 <th scope="row" className={member ? "free" : undefined}>
+                  {member && !members && `${contact ? text.contactOf : text.group}: `}
                   {contact ? (
                     text.contactTitle(item)
                   ) : member ? (
@@ -260,6 +267,7 @@ export function Artifacts(props: {
                   )}
                 </th>
                 <td>
+                  {member && !members && `${contact ? text.oneContact : text.oneMember}: `}
                   {contact
                     ? text.contactState(item.state)
                     : member
@@ -279,7 +287,7 @@ export function Artifacts(props: {
                       <small className="free">{item.service}</small>
                     </>
                   )}
-                  {(kind ?? item.kind) === "CALL" && text.videoOf(item) !== null && (
+                  {own === "CALL" && text.videoOf(item) !== null && (
                     <>
                       <br />
                       <small>{text.videoOf(item)}</small>
@@ -298,10 +306,8 @@ export function Artifacts(props: {
                     <small> {contact ? text.contactRecovered : text.numberRecovered}</small>
                   )}
                 </td>
-                {!member && (
-                  <td className="free">
-                    <Body item={item} kind={kind ?? item.kind} />
-                  </td>
+                {!members && (
+                  <td className="free">{!member && <Body item={item} kind={own} />}</td>
                 )}
                 <td>
                   {readdressed?.includes(item.id) && (
@@ -319,9 +325,11 @@ export function Artifacts(props: {
                       <small className="free">{text.fromBase(origins.get(item.id))}</small>
                     </>
                   )}
+                  <Bookmark item={item} />
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -402,6 +410,7 @@ function Talk(props: {
                 </p>
               </details>
             )}
+            <Bookmark item={item} />
           </li>
         ))}
       </ol>

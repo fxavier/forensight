@@ -431,7 +431,7 @@ erDiagram
 
 `BACKUP` is an iPhone backup opened by an analysis of its `Manifest.db`, and `BACKUP_FILE` each file of its list, read from one `PARSED_ROW`. `domain` and `path` are the application and the place it had on the phone, `object_id` is `NULL` when the file is not sealed in the same import, and `lost` follows the row. Folders and links are only in the rows. `folded` is the domain and the path in lower case and without accents, for searching. `keys` and `file_key` are encrypted: the first with a key that only the broker derives, the second with one of the first, as the iPhone wrote it. `keys` is `NULL` if the backup is not encrypted. When a backup was opened more than once, the last list that was read whole gives the names. Neither table changes after the job ends.
 
-`BOOKMARK` and `NOTE` (FR-028) are added in 0.2, in tables that never reference back into evidence.
+`BOOKMARK(id, artifact_id, marked, note, by_id, by_name, at)` holds what the examiner marks and writes (FR-028), apart from the evidence: no table of evidence or analysis refers to it. Rows are only added; the last one of an artifact counts, and the others are its history.
 
 ## Ingest session states
 

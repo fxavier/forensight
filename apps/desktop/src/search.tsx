@@ -1,6 +1,7 @@
 import { useState } from "react";
 
 import { Artifacts } from "./analysis";
+import { useMarks } from "./bookmark";
 import { ChoiceField, CredentialsForm, focus, TextField } from "./form";
 import type { ArtifactKind, ImportView, SearchInput, SearchView } from "./generated";
 import { messages } from "./messages";
@@ -24,7 +25,12 @@ export function SearchPanel({ caseId, imports, run }: {
   imports: ImportView[];
   run: Run;
 }) {
-  const [shown, setShown] = useState<{ asked: SearchInput; view: SearchView } | null>(null);
+  const marks = useMarks();
+  const [shown, setShown] = useState<{
+    asked: SearchInput;
+    view: SearchView;
+    marks: number;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -38,7 +44,11 @@ export function SearchPanel({ caseId, imports, run }: {
         changed =
           before !== null && (view.total !== before.total || view.lostTotal !== before.lostTotal);
         if (!changed) {
-          setShown({ asked, view: { ...view, found: [...(before?.found ?? []), ...view.found] } });
+          setShown({
+            asked,
+            marks,
+            view: { ...view, found: [...(before?.found ?? []), ...view.found] },
+          });
         }
       },
     );
@@ -71,6 +81,7 @@ export function SearchPanel({ caseId, imports, run }: {
         sessionId: value("import") || null,
         kind: (value("what") || null) as ArtifactKind | null,
         lost: false,
+        marked: value("marks") === "MARKED",
         skip: 0,
       },
       null,
@@ -114,6 +125,13 @@ export function SearchPanel({ caseId, imports, run }: {
           choose={text.talks}
           hint={text.kindHint}
           options={Object.entries(messages.analysis.kinds).map(([id, label]) => ({ id, label }))}
+        />
+        <ChoiceField
+          name="marks"
+          label={text.marks}
+          choose={text.allMarks}
+          hint={text.marksHint}
+          options={[{ id: "MARKED", label: text.onlyMarks }]}
         />
         <ChoiceField
           name="import"
@@ -174,7 +192,12 @@ export function SearchPanel({ caseId, imports, run }: {
                 origins={origins}
                 left={counted(shown.view, shown.asked.lost) - shown.view.found.length}
                 onMore={() => {
-                  void execute(() => ask(shown.asked, shown.view));
+                  void execute(async () => {
+                    // A página seguinte já não começa onde esta acaba.
+                    if (shown.asked.marked && shown.marks !== marks)
+                      return (await ask(shown.asked, null)) ?? text.marksChanged;
+                    return ask(shown.asked, shown.view);
+                  });
                 }}
               />
             </>
