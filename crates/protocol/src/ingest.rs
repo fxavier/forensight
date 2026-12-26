@@ -21,7 +21,7 @@ pub const INGEST_START: &str = "ingest.start";
 pub const INGEST_PLAN_PART: &str = "ingest.plan_part";
 /// Pára depois do que já está selado. Responde logo; a sessão acaba com `ingest.finished`.
 pub const INGEST_CANCEL: &str = "ingest.cancel";
-/// A aplicação já registou o resultado de um objeto na `case.db`.
+/// A aplicação já registou o resultado destes objetos na `case.db`.
 pub const OBJECT_COMMIT: &str = "object.commit";
 
 /// Relê objetos selados e compara-os com o que o caso diz deles. A lista já foi enviada com
@@ -35,8 +35,8 @@ pub const JOURNAL_PENDING: &str = "journal.pending";
 /// como numa importação, e `ingest.finished` leva o identificador deste pedido.
 pub const JOURNAL_RESUME: &str = "journal.resume";
 
-/// Evento: um objeto está no cofre, relido e com o hash confirmado.
-pub const INGEST_OBJECT_READY: &str = "ingest.object_ready";
+/// Evento: estes objetos estão no cofre, relidos e com o hash confirmado. Selam-se em lotes.
+pub const INGEST_OBJECTS_READY: &str = "ingest.objects_ready";
 /// Evento: um item acabou sem dar um objeto selado.
 pub const INGEST_ITEM_FINISHED: &str = "ingest.item_finished";
 /// Evento: um objeto foi relido, e como estava. Um por cada objeto a que se chegou.
@@ -127,7 +127,7 @@ pub struct CancelIngestRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CommitObjectRequest {
     pub case_id: Id,
-    pub object_id: Id,
+    pub object_ids: Vec<Id>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -223,6 +223,12 @@ pub struct ResumeRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ObjectsReady {
+    pub objects: Vec<ObjectReady>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ObjectReady {
     pub session_id: Id,
     pub plan_item_id: Id,
@@ -272,7 +278,7 @@ pub enum ReasonCode {
     InvalidPath,
     /// O operador cancelou a meio deste ficheiro.
     Cancelled,
-    /// A aplicação, o broker ou a máquina pararam a meio deste ficheiro.
+    /// A aplicação, o broker ou a máquina pararam antes de este ficheiro, ou o lote dele, estar completo.
     Interrupted,
     StorageFull,
     StorageUnavailable,

@@ -262,7 +262,7 @@ const reasons = new Map([
     "o nome tem caracteres que não se conseguem guardar tal como estão",
   ],
   ["CANCELLED", "a importação foi cancelada a meio deste ficheiro"],
-  ["INTERRUPTED", "a aplicação ou o computador pararam a meio deste ficheiro"],
+  ["INTERRUPTED", "a aplicação ou o computador pararam antes de este ficheiro ficar selado"],
   ["STORAGE_FULL", "o disco está cheio"],
   ["STORAGE_UNAVAILABLE", "não foi possível escrever no disco"],
   [

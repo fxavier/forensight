@@ -39,6 +39,90 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Entrega ao disco o que se escreveu num ficheiro, sem esperar que ele esvazie a sua própria memória.
+///
+/// Só fica durável depois de um [`fs::File::sync_all`] a seguir, de qualquer ficheiro do mesmo volume: assim, muitos
+/// ficheiros esperam uma vez só. Onde não há esta diferença, espera já.
+///
+/// # Errors
+/// Se a escrita falhar.
+#[cfg(target_os = "macos")]
+pub fn hand_over(file: &fs::File) -> io::Result<()> {
+    use std::os::fd::AsRawFd as _;
+    loop {
+        // SAFETY: o descritor é de um ficheiro aberto, emprestado durante a chamada.
+        if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+}
+
+/// # Errors
+/// Se a escrita falhar.
+#[cfg(windows)]
+pub fn hand_over(file: &fs::File) -> io::Result<()> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows_sys::{
+        Wdk::Storage::FileSystem::NtFlushBuffersFileEx,
+        Win32::{
+            Foundation::{
+                RtlNtStatusToDosError, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_PARAMETER,
+                STATUS_NOT_IMPLEMENTED, STATUS_NOT_SUPPORTED, STATUS_SUCCESS,
+            },
+            System::IO::IO_STATUS_BLOCK,
+        },
+    };
+    /// De `ntifs.h`: conteúdo e metadados, sem mandar o disco esvaziar a memória dele.
+    const FLUSH_FLAGS_NO_SYNC: u32 = 2;
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: o ficheiro está aberto durante a chamada e é síncrono, por isso nada escreve em `status`, que é desta
+    // função, depois de ela devolver. Não há parâmetros.
+    let done = unsafe {
+        NtFlushBuffersFileEx(
+            file.as_raw_handle(),
+            FLUSH_FLAGS_NO_SYNC,
+            std::ptr::null(),
+            0,
+            &raw mut status,
+        )
+    };
+    match done {
+        STATUS_SUCCESS => Ok(()),
+        // Este volume não o sabe fazer. Outro erro não se repete: à segunda, podia parecer que correu bem.
+        STATUS_INVALID_DEVICE_REQUEST
+        | STATUS_INVALID_PARAMETER
+        | STATUS_NOT_IMPLEMENTED
+        | STATUS_NOT_SUPPORTED => file.sync_all(),
+        // SAFETY: só traduz um número.
+        error => Err(io::Error::from_raw_os_error(
+            unsafe { RtlNtStatusToDosError(error) }.cast_signed(),
+        )),
+    }
+}
+
+/// # Errors
+/// Se a escrita falhar.
+#[cfg(not(any(target_os = "macos", windows)))]
+pub fn hand_over(file: &fs::File) -> io::Result<()> {
+    file.sync_all()
+}
+
+/// O mesmo que [`hand_over`], para os nomes que há numa pasta. No Windows não faz nada, como [`sync_parent`].
+///
+/// # Errors
+/// Se a pasta não puder ser aberta ou esvaziada.
+pub fn hand_over_folder(folder: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    hand_over(&fs::File::open(folder)?)?;
+    #[cfg(not(unix))]
+    let _ = folder;
+    Ok(())
+}
+
 /// Apaga um ficheiro que pode já não existir.
 ///
 /// # Errors
@@ -61,14 +145,33 @@ pub fn remove(path: &Path) -> io::Result<()> {
 /// [`io::ErrorKind::AlreadyExists`] se o destino existir; outros se a mudança falhar.
 #[cfg(unix)]
 pub fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+    rename_new(from, to)?;
+    sync_parent(to)?;
+    sync_parent(from)
+}
+
+/// Como [`move_new`], mas em Unix só fica durável com [`hand_over_folder`] das duas pastas e um
+/// [`fs::File::sync_all`] a seguir.
+///
+/// # Errors
+/// Os mesmos.
+#[cfg(unix)]
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     // `rename` substituiria o destino; `hard_link` recusa-o, mas nem todos os volumes o têm.
     // ponytail: verificação seguida de `rename`; chega porque só o broker escreve no cofre.
     if to.try_exists()? {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
-    fs::rename(from, to)?;
-    sync_parent(to)?;
-    sync_parent(from)
+    fs::rename(from, to)
+}
+
+/// No Windows, a própria mudança já espera.
+///
+/// # Errors
+/// Os de [`move_new`].
+#[cfg(windows)]
+pub fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    move_new(from, to)
 }
 
 /// Move um ficheiro dentro do mesmo volume, de forma atómica e durável. Nunca substitui o destino.

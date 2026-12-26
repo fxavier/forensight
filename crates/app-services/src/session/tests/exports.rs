@@ -1,8 +1,8 @@
 use domain_custody::canonical;
 use package_format::{Exclusion, Report};
 use protocol::{
-    INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, IngestFinished, ObjectReady,
-    ReasonCode, Sha256, Sha256Hex, VerifyFailure,
+    INGEST_FINISHED, INGEST_ITEM_FINISHED, IngestFinished, ObjectReady, ReasonCode, Sha256,
+    Sha256Hex, VerifyFailure,
 };
 
 use super::{
@@ -56,16 +56,13 @@ impl App {
     pub(super) fn imported(&self, case_id: &str, byte: u8) -> String {
         assert_eq!(self.import(case_id), None);
         let plan = self.received().1;
-        self.event(
-            INGEST_OBJECT_READY,
-            &ObjectReady {
-                session_id: plan.session_id,
-                plan_item_id: plan.items[0].plan_item_id,
-                object_id: Id::random(),
-                sha256: Sha256Hex::from_digest(&[byte; 32]),
-                size_bytes: plan.items[0].size_bytes,
-            },
-        );
+        self.sealed(&ObjectReady {
+            session_id: plan.session_id,
+            plan_item_id: plan.items[0].plan_item_id,
+            object_id: Id::random(),
+            sha256: Sha256Hex::from_digest(&[byte; 32]),
+            size_bytes: plan.items[0].size_bytes,
+        });
         let session_id = plan.session_id;
         self.event(INGEST_FINISHED, &IngestFinished { session_id });
         String::from(session_id)
@@ -430,7 +427,7 @@ fn a_report_says_why_each_file_is_missing() {
     let plan = app.prepare(&id, &source, "Pasta");
     assert_eq!(app.code(start(&id, &plan.plan_hash)), None);
     let sent = app.received().1;
-    app.event(INGEST_OBJECT_READY, &item_ready(&sent, 0));
+    app.sealed(&item_ready(&sent, 0));
     let failed = item_failed(&sent, 1, ReasonCode::SourceChanged);
     app.event(INGEST_ITEM_FINISHED, &failed);
     app.core.broker_lost("morto");

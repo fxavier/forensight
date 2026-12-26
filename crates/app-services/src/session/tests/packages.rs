@@ -1,7 +1,7 @@
 use package_format::{Manifest, README_TEXT, Report, ReportEvent};
 use protocol::{
-    ExpectedObject, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PROGRESS, IngestProgress,
-    ItemFinished, PACKAGE_FINISHED, PackageFailure, PackageFinished, ReasonCode, Sha256,
+    ExpectedObject, INGEST_ITEM_FINISHED, INGEST_PROGRESS, IngestProgress, ItemFinished,
+    PACKAGE_FINISHED, PackageFailure, PackageFinished, ReasonCode, Sha256,
 };
 
 use super::imports::{item_failed, item_ready};
@@ -304,7 +304,7 @@ fn a_quarantined_object_stays_out_of_the_package() {
     let app = &ready.app;
     let plan = app.import_folder(&ready.id, 2);
     let sealed = item_ready(&plan, 0);
-    app.event(INGEST_OBJECT_READY, &sealed);
+    app.sealed(&sealed);
     let bad = Id::random();
     let failed = ItemFinished {
         quarantined_object_id: Some(bad),

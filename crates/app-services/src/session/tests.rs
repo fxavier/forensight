@@ -322,9 +322,9 @@ impl Channel for Mutex<FakeBroker> {
             }
             OBJECT_COMMIT => {
                 let request: CommitObjectRequest = from_payload(payload).unwrap();
-                fake.committed.push(request.object_id);
                 fake.pending
-                    .retain(|object| object.object_id != request.object_id);
+                    .retain(|object| !request.object_ids.contains(&object.object_id));
+                fake.committed.extend(request.object_ids);
                 Ok(Payload::new())
             }
             CHECKPOINT_LAST => {

@@ -1,9 +1,9 @@
 use std::{num::NonZeroU64, path::Path};
 
 use protocol::{
-    Event, EventKind, ExecutionGrant, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY,
+    Event, EventKind, ExecutionGrant, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECTS_READY,
     INGEST_PROGRESS, ImportPlan, IngestFinished, IngestProgress, ItemFinished, MessageType,
-    ObjectReady, ProtocolVersion, ReasonCode, Sha256, Sha256Hex, Timestamp,
+    ObjectReady, ObjectsReady, ProtocolVersion, ReasonCode, Sha256, Sha256Hex, Timestamp,
 };
 use serde::Serialize;
 
@@ -106,6 +106,12 @@ impl App {
         self.evidence(case_id)[0].status
     }
 
+    /// O broker diz que selou este objeto.
+    pub(super) fn sealed(&self, object: &ObjectReady) {
+        let objects = vec![object.clone()];
+        self.event(INGEST_OBJECTS_READY, &ObjectsReady { objects });
+    }
+
     fn importing(&self) -> bool {
         self.core.status().activity.is_some()
     }
@@ -159,7 +165,7 @@ fn a_confirmed_plan_becomes_a_grant_and_then_evidence() {
     assert_eq!(grant["expiresAt"], "2027-01-15T08:05:00Z");
 
     let object = ready(&sent);
-    app.event(INGEST_OBJECT_READY, &object);
+    app.sealed(&object);
     assert_eq!(lock(&app.broker).committed, [object.object_id]);
     app.event(INGEST_FINISHED, &finished(&sent));
     assert!(!app.importing());
@@ -187,7 +193,7 @@ fn a_mistaken_import_is_voided_and_restored() {
     let session = String::from(plan.session_id);
     let running = Some(CommandErrorCode::CaseChanged);
     assert_eq!(app.code(void(&id, &session, "Engano")), running);
-    app.event(INGEST_OBJECT_READY, &ready(&plan));
+    app.sealed(&ready(&plan));
     app.event(INGEST_FINISHED, &finished(&plan));
     let before = app.evidence(&id);
     let events = app.events(&id).len();
@@ -343,7 +349,7 @@ fn a_case_is_not_closed_while_it_receives_evidence() {
     assert_eq!(app.close(&id), Some(CommandErrorCode::ImportRunning));
     assert_eq!(app.close(&other), None);
     let (_, plan, _) = app.received();
-    app.event(INGEST_OBJECT_READY, &ready(&plan));
+    app.sealed(&ready(&plan));
     app.event(INGEST_FINISHED, &finished(&plan));
     assert_eq!(app.close(&id), None);
     assert_eq!(app.events(&id).last().unwrap().0, "CASE_CLOSED");
@@ -428,14 +434,14 @@ fn an_import_that_stops_halfway_is_interrupted_and_stays_so() {
         session_id: Id::random(),
         ..plan.clone()
     };
-    app.event(INGEST_OBJECT_READY, &ready(&stranger));
+    app.sealed(&ready(&stranger));
     app.event(INGEST_FINISHED, &finished(&stranger));
     assert!(app.importing());
 
     app.core.broker_lost("morto");
     assert!(!app.importing());
     // Já não há quem os confirme: o resultado tardio fica para o journal.
-    app.event(INGEST_OBJECT_READY, &ready(&plan));
+    app.sealed(&ready(&plan));
     app.event(INGEST_FINISHED, &finished(&plan));
     app.enter("rui", PASSWORD);
     assert_eq!(app.import_status(&id), ImportStatus::Interrupted);
@@ -466,7 +472,7 @@ fn a_result_that_cannot_be_recorded_is_not_a_success() {
         plan_item_id: Id::random(),
         ..ready(&plan)
     };
-    app.event(INGEST_OBJECT_READY, &unknown);
+    app.sealed(&unknown);
     app.event(INGEST_FINISHED, &finished(&plan));
     assert!(lock(&app.broker).committed.is_empty());
     assert_eq!(app.import_status(&id), ImportStatus::Failed);
@@ -542,7 +548,7 @@ fn what_a_folder_cannot_give_is_in_the_plan_and_makes_it_partial() {
     assert_eq!(sent.source_path, plan.path);
     assert_eq!(sent.items[3].rejected, Some(ReasonCode::SourceNotAFile));
     for item in 0..3 {
-        app.event(INGEST_OBJECT_READY, &item_ready(&sent, item));
+        app.sealed(&item_ready(&sent, item));
     }
     let link = item_failed(&sent, 3, ReasonCode::SourceNotAFile);
     app.event(INGEST_ITEM_FINISHED, &link);
@@ -552,6 +558,42 @@ fn what_a_folder_cannot_give_is_in_the_plan_and_makes_it_partial() {
     assert_eq!((import.total, import.acquired, import.failed), (4, 3, 1));
     // O problema vem primeiro.
     assert!(import.items[0].path.ends_with("link"));
+}
+
+/// Um lote fica todo no caso, com um evento por objeto, ou não fica nenhum, e só o que ficou se confirma ao cofre.
+#[test]
+fn a_batch_is_recorded_whole_or_not_at_all() {
+    let (app, id) = App::with_case();
+    let plan = app.import_folder(&id, 5);
+    let mut objects: Vec<_> = (0..3).map(|item| item_ready(&plan, item)).collect();
+    let before = app.events(&id).len();
+    // Um deles já não se pode registar: nem os outros.
+    objects[1].plan_item_id = Id::random();
+    let batch = |objects: &[ObjectReady]| ObjectsReady {
+        objects: objects.to_vec(),
+    };
+    app.event(INGEST_OBJECTS_READY, &batch(&objects));
+    assert_eq!(app.evidence(&id)[0].acquired, 0);
+    assert_eq!(app.events(&id).len(), before);
+    assert!(lock(&app.broker).committed.is_empty());
+
+    objects[1].plan_item_id = plan.items[1].plan_item_id;
+    // O que é de outra sessão fica de fora.
+    let mut sent = objects.clone();
+    sent.push(ObjectReady {
+        session_id: Id::random(),
+        ..item_ready(&plan, 3)
+    });
+    app.event(INGEST_OBJECTS_READY, &batch(&sent));
+    let ids: Vec<_> = objects.iter().map(|object| object.object_id).collect();
+    assert_eq!(lock(&app.broker).committed, ids);
+    assert_eq!(app.evidence(&id)[0].acquired, 3);
+    let events = app.events(&id);
+    assert_eq!(events.len(), before + 3);
+    let sealed = events
+        .iter()
+        .filter(|(action, _)| action == "EVIDENCE_SEALED");
+    assert_eq!(sealed.count(), 3);
 }
 
 /// Um plano maior do que uma mensagem, e uma lista maior do que uma página.
@@ -587,7 +629,7 @@ fn a_large_folder_goes_in_parts_and_is_read_in_pages() {
     assert_eq!(paths.len(), 1500, "each item once");
 
     for item in 0..120 {
-        app.event(INGEST_OBJECT_READY, &item_ready(&plan, item));
+        app.sealed(&item_ready(&plan, item));
     }
     // Criação, confirmação, início, uma falha e 120 selagens.
     let last = app.custody_page(&id, None);
@@ -606,7 +648,7 @@ fn cancelling_keeps_what_is_sealed_and_says_who_asked() {
     let (app, id) = App::with_case();
     let other = app.create_case("ivo").id;
     let plan = app.import_folder(&id, 3);
-    app.event(INGEST_OBJECT_READY, &ready(&plan));
+    app.sealed(&ready(&plan));
     // De outro caso, não pára nada.
     let cancel = |id: &str| app.code(Command::CancelImport(super::case(id)));
     assert_eq!(cancel(&other), None);
@@ -652,7 +694,7 @@ fn a_cancellation_never_hides_what_happened() {
     let cancel = Command::CancelImport(super::case(&id));
     assert_eq!(app.code(cancel), None);
     let (_, plan, _) = app.received();
-    app.event(INGEST_OBJECT_READY, &ready(&plan));
+    app.sealed(&ready(&plan));
     app.event(INGEST_FINISHED, &finished(&plan));
     assert_eq!(app.import_status(&id), ImportStatus::Completed);
 
@@ -660,7 +702,7 @@ fn a_cancellation_never_hides_what_happened() {
     let plan = app.import_folder(&id, 2);
     let cancel = Command::CancelImport(super::case(&id));
     assert_eq!(app.code(cancel), None);
-    app.event(INGEST_OBJECT_READY, &ready(&plan));
+    app.sealed(&ready(&plan));
     let failed = item_failed(&plan, 1, ReasonCode::PermissionDenied);
     app.event(INGEST_ITEM_FINISHED, &failed);
     app.event(INGEST_FINISHED, &finished(&plan));
@@ -732,7 +774,7 @@ fn opening_a_case_settles_what_an_interruption_left() {
     // Registado, sem que o cofre o tenha sabido.
     let sealed = ready(&plan);
     lock(&app.broker).failure = Some((OBJECT_COMMIT, RequestError::Unavailable));
-    app.event(INGEST_OBJECT_READY, &sealed);
+    app.sealed(&sealed);
     lock(&app.broker).failure = None;
     lock(&app.broker).pending.push(PendingObject {
         session_id: plan.session_id,
@@ -761,7 +803,7 @@ fn opening_a_case_settles_what_an_interruption_left() {
         object_id: whole,
         ..item_ready(&plan, 2)
     };
-    app.event(INGEST_OBJECT_READY, &result);
+    app.sealed(&result);
     let quarantined = ItemFinished {
         quarantined_object_id: Some(changed),
         ..item_failed(&plan, 3, ReasonCode::IntegrityCheckFailed)
@@ -832,7 +874,7 @@ fn an_object_that_the_disk_kept_after_all_is_not_lost() {
         object_id,
         ..ready(&plan)
     };
-    app.event(INGEST_OBJECT_READY, &result);
+    app.sealed(&result);
     app.event(
         INGEST_FINISHED,
         &IngestFinished {
@@ -991,7 +1033,7 @@ fn an_import_goes_on_with_the_session_locked() {
     assert_eq!(app.import(&id), None);
     let (_, plan, _) = app.received();
     app.core.dispatch(Command::Lock).unwrap();
-    app.event(INGEST_OBJECT_READY, &ready(&plan));
+    app.sealed(&ready(&plan));
     app.event(INGEST_FINISHED, &finished(&plan));
     app.enter("ivo", PASSWORD);
     let import = app.evidence(&id).remove(0);

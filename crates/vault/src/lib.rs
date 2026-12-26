@@ -17,7 +17,7 @@ mod object;
 
 use std::{fmt, io};
 
-pub use journal::{Entry, Pending, Staged, State, Vault};
+pub use journal::{Batch, Entry, Pending, Sealed, Staged, State, Vault};
 pub use object::{Digest, ObjectReader, ObjectWriter, read_object};
 
 /// Porque uma operação do cofre falhou. Nunca inclui conteúdo nem chaves.

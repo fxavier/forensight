@@ -1,7 +1,6 @@
 use protocol::{
-    ExpectedObject, INGEST_FINISHED, INGEST_OBJECT_READY, INGEST_PROGRESS, ImportPlan,
-    IngestFinished, IngestProgress, OBJECT_VERIFIED, ObjectReady, ObjectVerified, Sha256Hex,
-    VerifyFailure,
+    ExpectedObject, INGEST_FINISHED, INGEST_PROGRESS, ImportPlan, IngestFinished, IngestProgress,
+    OBJECT_VERIFIED, ObjectReady, ObjectVerified, Sha256Hex, VerifyFailure,
 };
 
 use super::*;
@@ -37,7 +36,7 @@ impl App {
                 sha256: Sha256Hex::from_digest(&[7; 32]),
                 size_bytes: item.size_bytes,
             };
-            app.event(INGEST_OBJECT_READY, &ready);
+            app.sealed(&ready);
             object_id
         };
         let ImportPlan { items, .. } = &plan;

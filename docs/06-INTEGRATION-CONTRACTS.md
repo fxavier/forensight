@@ -89,7 +89,7 @@ Lifecycle:
 | `ingest.plan_part` | `{sessionId, offset, text}`: a piece of the canonical plan, which may not fit in one message. Offset 0 starts again; a piece out of place discards the others. At most 256 MiB in total |
 | `ingest.cancel` | Stops the session. The item being read is discarded and ends as `CANCELLED`; one already being confirmed is finished; the rest stays `NOT_ATTEMPTED`. Items the plan already rejects are reported first, so they keep their reason. It takes effect when the next block arrives: a source disk that stops answering delays it |
 | `ingest.start` | Import or acquisition, with a grant, for the plan already sent, and the session user's copy of the case key. Answers at once; the rest arrives as events with the same `correlationId`. One at a time |
-| `object.commit` | Confirms that `case.db` recorded the seal |
+| `object.commit` | Confirms that `case.db` recorded the result of these objects: `{caseId, objectIds}` |
 | `object.verify` | `{verifyId, caseId, caseKeyVersion, wrappedKey}`. Rereads sealed objects and compares each with the hash and size in `case.db`. The list, `[{objectId, sha256, sizeBytes}]`, goes before it with `ingest.plan_part`, with `verifyId` as the session. Answers at once; `ingest.cancel` stops it, even in the middle of an object, and `ingest.finished` carries the `verifyId`. Not while anything else runs |
 | `parse.start` | `{jobId, caseId, caseKeyVersion, wrappedKey, parser, sources}`. Analyses sealed objects, `sources` being `[{objectId, sizeBytes}, ...]` in the order the parser expects, `null` for one that does not exist. For `exif` they are all images: one that is missing or altered is told to the parser as unreadable, and does not end the job. A source of an encrypted iPhone backup also has `cipher`, `{keys, fileKey}`, and the parser gets it decrypted; `keys` is `null` when they are those of the encrypted source before it. `backup`, `{manifest, password}`, asks to open one first: its `Manifest.db` is the only source, and `manifest` is the `Manifest.plist`, read by the plist parser in a process of its own. Answers at once with `{parserVersion, moduleSha256}`, which identify every result; `ingest.cancel` stops it, even in the middle of a loop, by killing the process, and `ingest.finished` carries the `jobId`; only the key derivation of an encrypted backup, which takes seconds, ends before it stops. Not while anything else runs |
 | `checkpoint.sign` | Signs `{caseId, seq, eventHash}` and returns `{publicKey, signature}`. Needs no open session, because an import may end with it locked. `CHECKPOINT_REGRESSION` for a `seq` lower than the last one signed, or the same with another hash; the same position again returns the same signature |
@@ -102,7 +102,7 @@ Lifecycle:
 
 | Event | Meaning |
 |---|---|
-| `ingest.object_ready` | An object is in the vault, reread, with its hash confirmed: `{sessionId, planItemId, objectId, sha256, sizeBytes}` |
+| `ingest.objects_ready` | These objects are in the vault, reread, with their hash confirmed: `{objects: [{sessionId, planItemId, objectId, sha256, sizeBytes}]}` |
 | `ingest.item_finished` | An item ended without a sealed object: `{sessionId, planItemId, reasonCode, quarantinedObjectId}` |
 | `object.verified` | One object was reread: `{verifyId, objectId, failure}`. `failure` is `null`, `ALTERED`, `MISSING` or `UNREADABLE` (the disk failed, so it is not known whether it changed). An object left halfway has no event |
 | `parse.output` | `{jobId, more, data}`: the next piece of what the parser said, in base64, at most 512 KiB. `more` says that the block continues in the next event |
@@ -188,16 +188,18 @@ A worker ends when its stdin closes, even in the middle of a read. On Windows a 
 
 ## 7. Seal sequence
 
-The journal is one append-only file per object, `cases/<caseId>/journal/<objectId>`, not encrypted: it holds identifiers and states, never a name, path or hash.
+Files are sealed in batches of up to 64 files or 16 MiB; a larger file goes alone. Most of the time of a small file is waiting for the disk, so each step is done for the whole batch and waited for once, and no step begins before the previous one is durable.
 
-1. Broker opens a journal entry and writes ciphertext to staging: `STAGING`.
-2. Hash and size computed while writing; compared with the device hash when available: `HASHED`.
-3. Durable flush, atomic move into the case namespace: `MOVED`.
-4. Broker rereads from disk, decrypts, rehashes and emits `ingest.object_ready`. If the check fails the object is `QUARANTINED` and never offered as evidence.
-5. App writes the evidence row as `SEALED` and the custody event in one transaction.
-6. App sends `object.commit`; the broker closes the journal entry.
+The journal is one append-only file per batch, `cases/<caseId>/journal/<objectId of the first>`, not encrypted: it holds identifiers and states, never a name, path or hash. It starts with one line per object and `STAGING`; each later line is a state and an object, and a line cut before the object counts for none. A journal from before batches, with one object and states alone, is still read.
 
-Every step waits for the disk, except the `MOVED` line and the removal of the journal: if a power cut loses either, reconciliation finds the object in its place and repeats the step. A sealed object still costs several flushes, so with small files the time is per file and not per byte.
+1. Broker writes the journal, and only then ciphertext to staging: `STAGING`.
+2. Hash and size computed while writing; compared with the device hash when available. One wait makes all the contents durable, and another records `HASHED`. An item that fails leaves the batch without affecting the others.
+3. Atomic move of each object into the case namespace, and one wait that makes the moves durable, before `MOVED` is written. On Windows each move waits on its own.
+4. Broker opens each object again, rereads it from disk, decrypts, rehashes and emits `ingest.objects_ready`. If the check fails the object is `QUARANTINED` and never offered as evidence.
+5. App writes the evidence rows as `SEALED` and one custody event per object, all in one transaction.
+6. App sends `object.commit`; the broker marks the objects `CLOSED`, and removes the journal when none is left.
+
+Only `CLOSED` and the removal of the journal do not wait for the disk: if a power cut loses either, reconciliation repeats the step. Waiting once for many files depends on the system handing them to the disk first without emptying its cache: `fsync` on macOS, `NtFlushBuffersFileEx` with `FLUSH_FLAGS_NO_SYNC` on Windows. On Linux, or on a Windows volume that does not support it, every file waits.
 
 **Reconciliation** needs the case key, so it happens when a member opens the case (`get_case`) and no import is running, not at startup. Until then the import shows as `INTERRUPTED`. The app asks for `journal.pending` and compares it with `case.db`:
 
@@ -211,6 +213,8 @@ Every step waits for the disk, except the `MOVED` line and the removal of the jo
 | any | item unknown, or unreadable journal | kept, and shown to the user as unresolved |
 
 An interrupted session with nothing left to settle becomes `PARTIAL` if it has sealed objects, otherwise `FAILED`; never `COMPLETED`, even with every item sealed. A `FAILED` session that turns out to have a sealed object becomes `PARTIAL`. Custody records the person who opened the case, and `recovered: true` on each result. An object that cannot be read now is tried again only after the broker restarts; meanwhile its session stays `INTERRUPTED` and the screen says so.
+
+A batch cut before `HASHED` leaves every item of it that had no outcome yet as `INTERRUPTED`, including one the broker had not begun to read; custody then has the ID reserved for its object, of which there may be no bytes. After it, each object is settled on its own, one per event, so that one the app cannot record does not hold back the others.
 
 The app never deletes a sealed or incomplete object by itself. Only the broker removes what it was writing, when the read fails, is cancelled or does not fit on the disk, before any result is reported.
 

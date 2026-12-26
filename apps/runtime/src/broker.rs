@@ -156,8 +156,8 @@ fn answer(
             Payload::new()
         }),
         OBJECT_COMMIT => parse(payload)
-            .and_then(|CommitObjectRequest { case_id, object_id }| {
-                ingests.commit(case_id, object_id)
+            .and_then(|commit: CommitObjectRequest| {
+                ingests.commit(commit.case_id, &commit.object_ids)
             })
             .map(|()| Payload::new()),
         OBJECT_VERIFY => parse(payload)
