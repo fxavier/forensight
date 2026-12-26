@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useState } from "react";
 
 import type { AppStatus } from "./generated";
+import { LicencePanel } from "./licence";
 import { messages } from "./messages";
 import { type Run, run as runCommand } from "./run";
 import { BootstrapForm, LoginForm, SessionView } from "./session";
@@ -36,6 +37,13 @@ function Screen({ status, run }: { status: AppStatus; run: Run }) {
   }
 }
 
+/** Quem pode instalar uma licença, com a sessão aberta. */
+const canInstall = ({ session }: AppStatus) =>
+  session !== null &&
+  !session.locked &&
+  !session.passwordRequired &&
+  (session.role === "ADMIN" || session.role === "LAB_MANAGER");
+
 export function StatusView({ state, run }: { state: StatusState; run: Run }) {
   return (
     <main>
@@ -45,6 +53,13 @@ export function StatusView({ state, run }: { state: StatusState; run: Run }) {
         <>
           {state.stale && <p role="alert">{messages.statusError}</p>}
           <Screen status={state.status} run={run} />
+          {state.status.licence && (
+            <LicencePanel
+              licence={state.status.licence}
+              canInstall={canInstall(state.status)}
+              run={run}
+            />
+          )}
           <footer>
             <p>{messages.version(state.status.version)}</p>
             <p role="status">{messages.broker[state.status.broker]}</p>

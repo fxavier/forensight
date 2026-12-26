@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 
 import { StatusView } from "./App";
-import type { AppStatus, SessionStatus } from "./generated";
+import type { AppStatus, LicenceStatus, SessionStatus } from "./generated";
 import type { Run } from "./run";
 
 const run: Run = () => Promise.resolve(null);
@@ -14,6 +14,7 @@ function view(status: Partial<AppStatus>) {
     storage: "ready",
     session: null,
     activity: null,
+    licence: null,
     ...status,
   };
   return renderToStaticMarkup(
@@ -155,5 +156,45 @@ describe("StatusView", () => {
 
     expect(html).toMatch(new RegExp(`role="alert"[^>]*>[^<]*${text}`));
     expect(labels(html)).toEqual([]);
+  });
+});
+
+/** LIC-001: o que o ecrã diz do período experimental e da licença. */
+describe("the licence", () => {
+  const show = (changes: Partial<LicenceStatus>, own: Partial<SessionStatus> | null = null) =>
+    view({
+      session: own && session(own),
+      licence: {
+        installation: "1A2B-3C4D-5E6F-7A8B-9C0D",
+        client: null,
+        endsMs: Date.UTC(2027, 0, 25),
+        daysLeft: 12,
+        clockBehindMs: null,
+        ...changes,
+      },
+    });
+
+  it.each([
+    [{}, "status", "Período experimental: faltam 12 dias."],
+    [{ daysLeft: 1 }, "status", "Período experimental: falta 1 dia."],
+    [{ daysLeft: 0 }, "alert", "O período experimental terminou em"],
+    [{ client: "Polícia", daysLeft: 31 }, "status", "Licença de Polícia, até"],
+    [{ client: "Polícia", daysLeft: 30 }, "status", "acaba dentro de 30 dias"],
+    [{ client: "Polícia", daysLeft: 0 }, "alert", "A licença de Polícia terminou em"],
+    [{ clockBehindMs: Date.UTC(2027, 0, 1) }, "alert", "Este computador já marcou"],
+  ])("says %o", (changes, role, text) => {
+    expect(show(changes)).toMatch(new RegExp(`role="${role}">[^<]*${text}`));
+  });
+
+  it("offers to install one only to who may, with the session open", () => {
+    const offered = (own: Partial<SessionStatus> | null) =>
+      show({}, own).includes("Instalar licença");
+    expect(offered({ role: "ADMIN" })).toBe(true);
+    expect(offered({ role: "LAB_MANAGER" })).toBe(true);
+    expect(offered(null)).toBe(false);
+    expect(offered({ role: "OPERATOR" })).toBe(false);
+    expect(offered({ role: "ADMIN", locked: true })).toBe(false);
+    expect(offered({ role: "ADMIN", passwordRequired: true, key: null })).toBe(false);
+    expect(show({}, { role: "ADMIN" })).toContain("1A2B-3C4D-5E6F-7A8B-9C0D");
   });
 });

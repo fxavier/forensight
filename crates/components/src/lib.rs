@@ -2,8 +2,12 @@
 //!
 //! Apanha um ficheiro trocado, estragado ou de outra versão. Não protege de quem possa trocar também
 //! a aplicação, que é quem tem a chave pública: disso só protege a assinatura do sistema operativo.
+//!
+//! A licença ([`licence`]) assina-se da mesma maneira, com outra chave.
 
 #![forbid(unsafe_code)]
+
+pub mod licence;
 
 use std::{
     fmt,

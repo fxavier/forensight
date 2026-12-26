@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { KeyPanel, UsersPanel } from "./accounts";
 import { CasesPanel } from "./cases";
@@ -18,6 +18,20 @@ export function bootstrapWith(run: Run, values: Map<string, string>) {
   );
 }
 
+/** A hora do computador, que se pode acertar com este ecrã aberto. */
+function ClockNotice() {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNow(Date.now());
+    }, 1000);
+    return () => {
+      clearInterval(timer);
+    };
+  }, []);
+  return <p>{messages.bootstrap.clock(now)}</p>;
+}
+
 export function BootstrapForm({ run }: { run: Run }) {
   return (
     <CredentialsForm
@@ -26,6 +40,7 @@ export function BootstrapForm({ run }: { run: Run }) {
       onValues={(values) => bootstrapWith(run, values)}
     >
       <p>{messages.bootstrap.intro}</p>
+      <ClockNotice />
       <TextField name="displayName" label={messages.displayName} autoFocus />
       <TextField
         name="username"

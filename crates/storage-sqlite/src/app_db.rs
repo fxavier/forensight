@@ -18,6 +18,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/app/003.sql"),
     include_str!("../migrations/app/004.sql"),
     include_str!("../migrations/app/005.sql"),
+    include_str!("../migrations/app/006.sql"),
 ];
 
 const FILE: &str = "app.db";
@@ -183,6 +184,18 @@ pub struct AuditEvent {
     pub occurred_at: String,
 }
 
+/// O que diz se há licença (ADR-024). Os tempos são milissegundos desde 1970.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Installation {
+    pub id: String,
+    /// Quando se criou a primeira conta, pela auditoria: a data de outra, criada depois com o relógio
+    /// atrasado, não conta. `None` se ainda não houver nenhuma.
+    pub started_at: Option<i64>,
+    pub latest_seen: i64,
+    /// O ficheiro da licença, tal como veio.
+    pub licence: Option<String>,
+}
+
 pub struct AppDb {
     connection: Connection,
 }
@@ -217,6 +230,53 @@ impl AppDb {
     /// Se a leitura falhar.
     pub fn has_accounts(&self) -> Result<bool, StorageError> {
         Ok(has_accounts(&self.connection)?)
+    }
+
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn installation(&self) -> Result<Installation, StorageError> {
+        let installation = self.connection.query_row(
+            "SELECT id,
+                    (SELECT unixepoch(occurred_at) * 1000 FROM audit_event
+                     WHERE action = 'BOOTSTRAP' ORDER BY seq LIMIT 1),
+                    latest_seen, licence
+             FROM installation",
+            [],
+            |row| {
+                Ok(Installation {
+                    id: row.get(0)?,
+                    started_at: row.get(1)?,
+                    latest_seen: row.get(2)?,
+                    licence: row.get(3)?,
+                })
+            },
+        )?;
+        Ok(installation)
+    }
+
+    /// Guarda a hora mais tardia que se viu. Uma anterior à que lá está não muda nada.
+    ///
+    /// # Errors
+    /// Se a escrita falhar.
+    pub fn saw(&mut self, now: i64) -> Result<(), StorageError> {
+        self.write(|transaction| {
+            transaction.execute(
+                "UPDATE installation SET latest_seen = ?1 WHERE latest_seen < ?1",
+                [now],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Guarda uma licença, já confirmada, em vez da anterior.
+    ///
+    /// # Errors
+    /// Se a escrita falhar.
+    pub fn set_licence(&mut self, text: &str, event: &AuditEvent) -> Result<(), StorageError> {
+        self.write(|transaction| {
+            one(transaction.execute("UPDATE installation SET licence = ?1", [text])?)?;
+            append(transaction, event)
+        })
     }
 
     /// Cria a primeira conta e o evento, numa só transação.

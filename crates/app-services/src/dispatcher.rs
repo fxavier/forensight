@@ -30,11 +30,12 @@ pub struct Dispatcher {
 }
 
 impl Dispatcher {
-    /// `folder` é a pasta de dados da aplicação, escolhida pelo host.
+    /// `folder` é a pasta de dados da aplicação, escolhida pelo host, e `licence_key` a chave pública
+    /// de quem passa licenças. Sem ela, nenhuma licença serve, e só há o período experimental.
     ///
     /// # Errors
     /// Se `folder` não for um caminho absoluto ou se não for possível criar a thread.
-    pub fn new(broker: Broker, folder: PathBuf) -> io::Result<Self> {
+    pub fn new(broker: Broker, folder: PathBuf, licence_key: Option<String>) -> io::Result<Self> {
         if !folder.is_absolute() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -46,6 +47,7 @@ impl Dispatcher {
             Arc::clone(&broker) as _,
             Box::new(SystemClock::start()),
             folder,
+            licence_key,
         ));
         // `Weak`: o broker não pode manter vivo quem o mantém vivo.
         let recorder = Arc::downgrade(&core);
@@ -162,17 +164,17 @@ mod tests {
             ExportedPdf, FoundView, ImageCountsView, ImageView, ImagesInput, ImportInput,
             ImportItemView, ImportItemsInput, ImportPlanView, ImportSource, ImportStatus,
             ImportView, IncidentView, JobInput, JobStatus, JobView, KeyStatus, KeyVerification,
-            KnownName, LoginInput, MediaInput, MediaState, MediaView, MemberAccess, OpenedMedia,
-            ParsedView, PasswordIssued, PlaceView, PrepareImportInput, PreviewExportInput,
-            PreviewPicture, PreviewView, ReadImagesInput, ReauthenticateInput, RecoverCaseInput,
-            RecoverableCase, RecoverableCases, RecoveryKeyCreated, RecoveryKeyStatus, RejectedItem,
-            ReopenCaseInput, RestoreCaseMemberInput, RowView, RowsInput, SavedCheckpoint,
-            SearchInput, SearchView, SelectSourceInput, SessionStatus, SetCaseMemberInput,
-            SetPasswordInput, SetUserRoleInput, SignedStanding, StartImportInput,
-            StartProcessingInput, StorageState, TableView, TestRecoveryKeyInput, TimePrecision,
-            UserDisabled, UserInput, UserSummary, VerificationResult, VerificationView,
-            VerifyEvidenceInput, VerifyUserKeyInput, VersionView, VoidImportInput, VoidView,
-            WarningView,
+            KnownName, LicenceStatus, LoginInput, MediaInput, MediaState, MediaView, MemberAccess,
+            OpenedMedia, ParsedView, PasswordIssued, PlaceView, PrepareImportInput,
+            PreviewExportInput, PreviewPicture, PreviewView, ReadImagesInput, ReauthenticateInput,
+            RecoverCaseInput, RecoverableCase, RecoverableCases, RecoveryKeyCreated,
+            RecoveryKeyStatus, RejectedItem, ReopenCaseInput, RestoreCaseMemberInput, RowView,
+            RowsInput, SavedCheckpoint, SearchInput, SearchView, SelectSourceInput, SessionStatus,
+            SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, SignedStanding,
+            StartImportInput, StartProcessingInput, StorageState, TableView, TestRecoveryKeyInput,
+            TimePrecision, UserDisabled, UserInput, UserSummary, VerificationResult,
+            VerificationView, VerifyEvidenceInput, VerifyUserKeyInput, VersionView,
+            VoidImportInput, VoidView, WarningView,
         },
     };
 
@@ -209,6 +211,7 @@ mod tests {
             KeyVerification::decl(&config),
             SessionStatus::decl(&config),
             ActivityKind::decl(&config),
+            LicenceStatus::decl(&config),
             Activity::decl(&config),
             AppStatus::decl(&config),
             CommandErrorCode::decl(&config),

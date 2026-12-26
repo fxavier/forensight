@@ -283,21 +283,28 @@ fn checkpoint_error(error: RequestError) -> CommandError {
 /// Lê um checkpoint do ficheiro que se escolheu no diálogo.
 pub(super) fn read(path: &Path) -> Result<Checkpoint, CommandError> {
     let invalid = CommandErrorCode::InvalidCheckpoint;
-    let mut content = Vec::new();
-    // Um dispositivo ou um canal podiam nunca acabar, e um canal nem sequer abrir.
-    if !std::fs::metadata(path).is_ok_and(|metadata| metadata.is_file()) {
-        return Err(invalid.into());
-    }
-    let file = File::open(path).map_err(|_| invalid)?;
-    file.take(MAX_FILE)
-        .read_to_end(&mut content)
-        .map_err(|_| invalid)?;
+    let content = read_small(path, MAX_FILE).ok_or(invalid)?;
     let checkpoint: Checkpoint = serde_json::from_slice(&content).map_err(|_| invalid)?;
     if checkpoint.is_authentic() {
         Ok(checkpoint)
     } else {
         Err(invalid.into())
     }
+}
+
+/// Lê até `max` bytes de um ficheiro escolhido no diálogo.
+pub(super) fn read_small(path: &Path, max: u64) -> Option<Vec<u8>> {
+    // Um dispositivo ou um canal podiam nunca acabar, e um canal nem sequer abrir.
+    if !std::fs::metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut content = Vec::new();
+    File::open(path)
+        .ok()?
+        .take(max)
+        .read_to_end(&mut content)
+        .ok()?;
+    Some(content)
 }
 
 /// Escreve na pasta que se escolheu no diálogo. Nunca por cima de outro ficheiro; se já lá estiver o

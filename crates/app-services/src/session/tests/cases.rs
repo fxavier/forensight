@@ -542,7 +542,7 @@ fn an_existing_installation_gets_the_case_tables() {
     connection
         .execute_batch(&format!(
             "PRAGMA key = \"x'{DATABASE_KEY}'\";
-             DROP VIEW account_issuer; DROP TABLE account_reset;
+             DROP TABLE installation; DROP VIEW account_issuer; DROP TABLE account_reset;
              DROP TABLE wrapped_case_key; DROP TABLE case_directory; PRAGMA user_version = 3;"
         ))
         .unwrap();
@@ -550,6 +550,9 @@ fn an_existing_installation_gets_the_case_tables() {
     let db = AppDb::open(&folder, DATABASE_KEY, false).unwrap();
     assert_eq!(db.cases(), Ok(vec![]));
     assert_eq!(db.users().unwrap().len(), 1);
+    // O período experimental conta-se da conta que já lá estava.
+    let started = db.installation().unwrap().started_at;
+    assert_eq!(started, Some(1_800_000_000_000));
 }
 
 impl App {

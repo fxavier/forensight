@@ -1,4 +1,4 @@
-//! Ferramenta de quem publica uma versão. Não vai no instalador.
+//! Ferramenta de quem publica uma versão e passa licenças. Não vai no instalador.
 
 #![forbid(unsafe_code)]
 
@@ -9,17 +9,20 @@ use std::{
     io::Write as _,
     path::Path,
     process::ExitCode,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
-use components::{COMPONENTS, Components, hex, public_key, unhex};
+use components::{COMPONENTS, Components, hex, licence::Licence, public_key, unhex};
 
 const USAGE: &str = "\
 Uso: forensight-components nova-chave <ficheiro>
      forensight-components chave-publica <ficheiro>
      forensight-components assinar <ficheiro da chave> <pasta> <nome>...
+     forensight-components licenca <ficheiro da chave> <instalação> <AAAA-MM-DD> <ficheiro> <cliente>
 
-A chave assina as versões publicadas. Guarde-a cifrada e fora deste computador:
-quem a tiver pode fazer passar um serviço de evidência por verdadeiro.";
+Use uma chave para as versões publicadas e outra para as licenças. Guarde-as cifradas e fora deste
+computador: quem tiver a primeira pode fazer passar um serviço de evidência por verdadeiro, e quem
+tiver a segunda pode passar licenças.";
 
 fn seed(path: &str) -> Result<[u8; 32], Box<dyn Error>> {
     let text = fs::read_to_string(path)?;
@@ -50,6 +53,23 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
             let components = Components::sign(&seed(key)?, version, folder, names)?;
             let text = serde_json::to_string_pretty(&components)? + "\n";
             fs::write(folder.join(COMPONENTS), text)?;
+        }
+        [command, key, installation, day, path, client] if command == "licenca" => {
+            let licence = Licence::issue(&seed(key)?, client, installation, day)
+                .ok_or("o cliente, a instalação ou o dia não servem")?;
+            let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis();
+            if licence.ends_ms().and_then(|ends| u128::try_from(ends).ok()) <= Some(now) {
+                return Err("esse dia já passou".into());
+            }
+            let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+            writeln!(file, "{}", serde_json::to_string_pretty(&licence)?)?;
+            file.sync_all()?;
+            println!(
+                "{}, instalação {}, até {} inclusive",
+                licence.client(),
+                licence.installation(),
+                licence.valid_until()
+            );
         }
         _ => return Err(USAGE.into()),
     }

@@ -398,6 +398,15 @@ fn cancel_export(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer 
     dispatcher.dispatch(Command::CancelExport(input))
 }
 
+/// Guarda a licença do ficheiro que a pessoa escolher. `None` se fechar o diálogo sem escolher.
+#[tauri::command]
+async fn install_licence(
+    window: WebviewWindow,
+    dispatcher: State<'_, Dispatcher>,
+) -> Result<Option<Reply>, CommandError> {
+    with_path(&window, &dispatcher, false, Command::InstallLicence).await
+}
+
 #[tauri::command(async)]
 fn cancel_verification(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
     dispatcher.dispatch(Command::CancelVerification(input))
@@ -406,6 +415,9 @@ fn cancel_verification(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> A
 /// Chave pública de quem publica as versões, dada ao compilar. Uma versão final sem ela nunca
 /// arranca o broker; em desenvolvimento não há manifesto, e não se confirma nada.
 const COMPONENT_KEY: Option<&str> = option_env!("FORENSIGHT_COMPONENT_KEY");
+
+/// Chave pública de quem passa licenças, dada ao compilar. Sem ela, só há o período experimental.
+const LICENCE_KEY: Option<&str> = option_env!("FORENSIGHT_LICENCE_KEY");
 
 /// O broker está na pasta da aplicação, e só arranca se for o que o manifesto de componentes diz.
 fn start_broker(folder: &Path) -> io::Result<Broker> {
@@ -507,7 +519,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             recover_case_access,
             preview_export,
             export_package,
-            cancel_export
+            cancel_export,
+            install_licence
         ])
         .setup(|app| {
             // Feita aqui, e não pela configuração, que não sabe recusar descargas.
@@ -520,7 +533,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
     let folder = app.path().app_local_data_dir()?;
     let broker = start_broker(&folder)?;
-    app.manage(Dispatcher::new(broker, folder)?);
+    app.manage(Dispatcher::new(
+        broker,
+        folder,
+        LICENCE_KEY.map(str::to_owned),
+    )?);
     app.run(|app, event| {
         // O Tauri termina o processo sem largar o estado: um broker preso ficaria órfão.
         if matches!(event, RunEvent::Exit) {
@@ -619,7 +636,8 @@ mod tests {
                 "allow-recover-case-access",
                 "allow-preview-export",
                 "allow-export-package",
-                "allow-cancel-export"
+                "allow-cancel-export",
+                "allow-install-licence"
             ]
         );
         assert_eq!(capability.windows, ["main"]);

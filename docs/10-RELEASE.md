@@ -14,8 +14,17 @@ O instalador faz-se numa máquina Windows de quem publica. A CI faz outro, com u
    - Quem a tiver consegue fazer um serviço de evidência que a aplicação aceita.
    - Se a perderes, cria outra: a versão seguinte leva a chave pública nova. As versões instaladas continuam a funcionar.
    - Se for roubada, cria outra, publica uma versão nova e avisa quem usa as anteriores: não há forma de a revogar à distância.
-2. **Certificado de assinatura de código**, de uma entidade reconhecida pelo Windows, instalado em `Cert:\CurrentUser\My`.
-3. **Ferramentas:** as do `.claude/CLAUDE.md`, mais `cargo install cargo-cyclonedx --version 0.5.10 --locked`.
+2. **Chave das licenças**, diferente da anterior (o instalador não se faz se forem a mesma):
+
+   ```bash
+   cargo run --release -p components -- nova-chave <ficheiro>
+   ```
+
+   - Mostra a chave pública: guarda-a, porque vai em cada versão. A privada não é precisa para fazer o instalador. `chave-publica <ficheiro>` volta a mostrá-la.
+   - Guarda a privada cifrada, fora do computador, com uma segunda cópia noutro local. Quem a tiver passa licenças.
+   - Se a perderes, cria outra. A versão seguinte leva a chave pública nova e **deixa de aceitar as licenças antigas**: passa outra a cada cliente antes de o atualizares.
+3. **Certificado de assinatura de código**, de uma entidade reconhecida pelo Windows, instalado em `Cert:\CurrentUser\My`.
+4. **Ferramentas:** as do `.claude/CLAUDE.md`, mais `cargo install cargo-cyclonedx --version 0.5.10 --locked`.
 
 ## Em cada versão
 
@@ -25,6 +34,7 @@ O instalador faz-se numa máquina Windows de quem publica. A CI faz outro, com u
    ```powershell
    npm ci
    $env:FORENSIGHT_COMPONENT_KEY_FILE = '<ficheiro da chave>'
+   $env:FORENSIGHT_LICENCE_KEY = '<chave PÚBLICA das licenças>'
    $env:FORENSIGHT_CERT_THUMBPRINT = '<impressão digital do certificado>'
    $env:FORENSIGHT_TIMESTAMP_URL = '<servidor de carimbo temporal da entidade>'
    node scripts/build-installer.mjs
@@ -59,6 +69,25 @@ O instalador faz-se numa máquina Windows de quem publica. A CI faz outro, com u
 
    No fim, o teste diz se o corte apanhou a importação a meio. Se não apanhou, repete e tira a energia mais cedo.
 7. Repete o passo 5 num Windows 11 x64 limpo e sem placa de rede. Se falhar logo no primeiro ecrã, com «Estava:» vazio e a aplicação à vista, foi o WebView2 que não entregou o texto à acessibilidade (visto uma vez em 13 arranques): repete a partir de um Windows limpo.
+
+8. Instala uma licença de teste, passada para essa instalação, como se explica abaixo. Uma chave pública mal copiada só se nota aqui.
+
+## Passar uma licença
+
+1. O cliente abre a aplicação como administrador ou responsável de laboratório, abre «Licença», no fundo do ecrã, e envia o identificador da instalação, por exemplo `1A2B-3C4D-5E6F-7A8B-9C0D`.
+2. Na tua máquina, com a chave privada das licenças:
+
+   ```bash
+   cargo run --release -p components -- licenca <chave> <identificador> <AAAA-MM-DD> <ficheiro> "<nome do cliente>"
+   ```
+
+   O dia é o último em que serve, até à meia-noite UTC (duas da manhã em Moçambique).
+3. Envia o ficheiro. O cliente escolhe «Instalar licença…». Não é preciso Internet.
+
+- Cada licença serve numa instalação. Um computador novo, ou uma instalação refeita, tem outro identificador e precisa de outra.
+- Para renovar, passa outra com o novo dia. Pode instalar-se antes de a anterior acabar, e substitui-a.
+- Uma licença passada não se anula à distância: vale até ao último dia.
+- Se o relógio do cliente esteve adiantado, a aplicação conta a partir dessa hora e mostra-a no ecrã. Para voltar a funcionar, a licença tem de acabar depois dela. Fica assim válida até esse dia, mesmo com o relógio já certo.
 
 ## O que o instalador faz
 

@@ -20,6 +20,7 @@ import type {
   IncidentView,
   JobView,
   KnownName,
+  LicenceStatus,
   Role,
   RowView,
   StorageState,
@@ -151,6 +152,15 @@ const errors: Record<
   NOTHING_TO_EXPORT:
     "O que escolheu não tem nenhum ficheiro selado. Escolha outras importações, ou exporte só o relatório.",
   EXPORT_CANCELLED: "A exportação foi cancelada, e não ficou nenhum ficheiro.",
+  LICENCE_REQUIRED:
+    "O período experimental ou a licença terminou. Para criar casos e importar é preciso uma licença nova. Os casos que já existem continuam a abrir, a verificar-se, a analisar-se e a exportar-se.",
+  INVALID_LICENCE:
+    "Este ficheiro não é uma licença do ForenSight, ou foi alterado. Peça outra vez o ficheiro a quem passou a licença.",
+  LICENCE_OF_ANOTHER_INSTALLATION:
+    "Esta licença é de outra instalação. Peça uma para o identificador que aparece aqui.",
+  LICENCE_EXPIRED: "Esta licença já expirou. Peça uma nova.",
+  LICENCE_SHORTER:
+    "Já está instalada uma licença que acaba depois desta. Ficou a que já estava. Confirme se escolheu o ficheiro mais recente.",
   BROKER_UNAVAILABLE:
     "O serviço de evidência não respondeu. Aguarde uns segundos e tente de novo.",
   KEY_UNAVAILABLE: keyUnavailable,
@@ -196,6 +206,28 @@ const exactTime = new Intl.DateTimeFormat("pt-PT", {
 /** Um texto que não seja uma data mostra-se como está. */
 const when = (at: string) =>
   Number.isNaN(Date.parse(at)) ? at : dateTime.format(new Date(at));
+
+/** `ms` em milissegundos desde 1970, que não vem da evidência. */
+const instant = (ms: number) => dateTime.format(new Date(ms));
+
+const days = (count: number) => (count === 1 ? "1 dia" : `${String(count)} dias`);
+
+/** Avisa nos últimos 30 dias, para dar tempo a pedir outra. */
+const WARN_DAYS = 30;
+
+const licenceState = ({ client, daysLeft, endsMs }: LicenceStatus) => {
+  const ended =
+    "Não se criam casos nem importações. Os casos que já existem continuam a abrir, a verificar-se, a analisar-se e a exportar-se.";
+  if (client === null) {
+    return daysLeft === 0
+      ? `O período experimental terminou em ${instant(endsMs)}. ${ended}`
+      : `Período experimental: ${daysLeft === 1 ? "falta" : "faltam"} ${days(daysLeft)}. Acaba em ${instant(endsMs)}.`;
+  }
+  if (daysLeft === 0) return `A licença de ${client} terminou em ${instant(endsMs)}. ${ended}`;
+  return daysLeft <= WARN_DAYS
+    ? `A licença de ${client} acaba dentro de ${days(daysLeft)}, em ${instant(endsMs)}. Peça já a renovação.`
+    : `Licença de ${client}, até ${instant(endsMs)}.`;
+};
 
 const caseStatuses: Record<CaseStatus, string> = {
   OPEN: "Aberto",
@@ -483,6 +515,16 @@ export const messages = {
     code === "THROTTLED"
       ? `Demasiadas tentativas falhadas. ${retry(retryAfterSeconds)}`
       : errors[code],
+  licence: {
+    heading: "Licença",
+    state: licenceState,
+    clockBehind: (ms: number) =>
+      `Este computador já marcou ${instant(ms)}, depois da hora que tem agora, e é essa que conta para a licença. Se a hora de agora está errada, acerte-a. Se está certa, peça uma licença a quem lhe fornece o ForenSight.`,
+    installation: "Identificador desta instalação:",
+    instructions:
+      "Envie-o a quem lhe fornece o ForenSight, que devolve um ficheiro de licença. A licença só serve nesta instalação.",
+    install: "Instalar licença…",
+  },
   working: "Aguarde…",
   /** Num evento alterado, a data pode não ser uma data: mostra-se o que lá está. */
   dateTime: when,
@@ -500,6 +542,8 @@ export const messages = {
     title: "Criar a conta de administrador",
     intro:
       "É a primeira conta deste computador. A palavra-passe não fica guardada: se a esquecer, ninguém a pode ler.",
+    clock: (now: number) =>
+      `Este computador marca ${instant(now)}. Se não estiver certo, acerte-o antes de continuar: é a partir desta hora que se contam os 30 dias do período experimental.`,
     submit: "Criar conta",
   },
   login: {

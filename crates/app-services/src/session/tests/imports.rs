@@ -140,7 +140,7 @@ pub(super) fn item_failed(plan: &ImportPlan, item: usize, reason_code: ReasonCod
     }
 }
 
-const fn finished(plan: &ImportPlan) -> IngestFinished {
+pub(super) const fn finished(plan: &ImportPlan) -> IngestFinished {
     IngestFinished {
         session_id: plan.session_id,
     }

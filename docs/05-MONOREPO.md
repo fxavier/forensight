@@ -28,7 +28,7 @@ forensight/
 │   ├── keys/                     # key hierarchy, recovery
 │   ├── package-format/           # export package, shared with verify
 │   ├── report-pdf/               # the PDF of a report; pure, with its own fonts (OFL)
-│   ├── components/               # signed component manifest: check, and the tool that signs it
+│   ├── components/               # signed component manifest and licence: check, and the tool that signs them
 │   ├── providers/
 │   │   ├── provider-api/
 │   │   └── android/

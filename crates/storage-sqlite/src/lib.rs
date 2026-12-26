@@ -8,9 +8,9 @@ mod connection;
 mod ledger;
 
 pub use app_db::{
-    Account, AppDb, AuditEvent, CaseChange, CaseCopy, CaseEntry, Credential, NewAccount, NewCase,
-    NewCaseCopy, NewUser, Recipient, RecoveryRecord, StoredKey, StoredPublicKey, TemporaryPassword,
-    UserRecord,
+    Account, AppDb, AuditEvent, CaseChange, CaseCopy, CaseEntry, Credential, Installation,
+    NewAccount, NewCase, NewCaseCopy, NewUser, Recipient, RecoveryRecord, StoredKey,
+    StoredPublicKey, TemporaryPassword, UserRecord,
 };
 pub use case_db::{
     AnalysisChange, AnalysisEnd, AnalysisRecord, AnalysisSource, AnchorRecord, ArtifactCount,
