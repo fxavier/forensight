@@ -590,11 +590,16 @@ fn telephone(page: &mut Layout, plan: &Value) {
         "Telefone:",
         &format!("{name}, número de série {}", of("serial")),
     );
-    let system = format!(
-        "Android {}, atualização de segurança de {}",
-        of("androidVersion"),
-        of("securityPatch")
-    );
+    let iphone = &device["iphone"];
+    let system = if let Some(version) = iphone["iosVersion"].as_str() {
+        format!("iOS {version}")
+    } else {
+        format!(
+            "Android {}, atualização de segurança de {}",
+            of("androidVersion"),
+            of("securityPatch")
+        )
+    };
     field(page, "Sistema:", &system);
     let clock = |value: &Value| value.as_i64().and_then(utc);
     let clock = |value| clock(value).unwrap_or_else(|| "não se sabe".to_owned());
@@ -604,6 +609,16 @@ fn telephone(page: &mut Layout, plan: &Value) {
         clock(&plan["workstationClockMs"])
     );
     field(page, "Relógios ao ligar:", &clocks);
+    if !iphone.is_null() {
+        let encrypted = match iphone["encryptsBackup"].as_bool() {
+            Some(true) => "já a tinha: o backup vem cifrado com ela",
+            Some(false) => {
+                "não tinha: a Apple não inclui o registo de chamadas, as palavras-passe nem os dados de saúde"
+            }
+            None => "não se sabe",
+        };
+        field(page, "Palavra-passe do backup:", encrypted);
+    }
     for left in plan["omitted"].as_array().into_iter().flatten() {
         let area = label(labels::AREAS, left["area"].as_str().unwrap_or_default());
         let count = |name: &str| left.get(name).and_then(Value::as_u64).unwrap_or_default();

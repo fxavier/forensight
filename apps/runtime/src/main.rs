@@ -18,7 +18,9 @@ fn main() -> ExitCode {
             forensight_runtime::run(NativeKeyStore::new(KEYSTORE_SERVICE), vault)
         }
         [mode] if mode == "acquire" => forensight_runtime::acquire(),
-        [mode] if mode == "device" => forensight_runtime::device(forensight_runtime::usb_phone),
+        [mode] if mode == "device" => {
+            forensight_runtime::device(forensight_runtime::usb_phone, forensight_runtime::iphones)
+        }
         [mode] if mode == "parse" => forensight_runtime::parse(),
         _ => {
             eprintln!("uso: forensight-runtime broker <pasta de dados> | acquire | device | parse");

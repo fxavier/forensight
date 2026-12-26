@@ -1,0 +1,21 @@
+[package]
+name = "provider-ios"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+chacha20 = { version = "0.10.2", default-features = false, features = ["rng"] }
+# Só o serviço USB da Apple, a sessão com o telefone e o canal do backup (ADR-026). O emparelhamento dela usa a `rsa` 0.9, com
+# o aviso RUSTSEC-2023-0071, e fica de fora. O TLS é o OpenSSL, que o SQLCipher já traz: nenhuma licença nova.
+idevice = { version = "0.1.68", default-features = false, features = ["mobilebackup2", "openssl", "usbmuxd"] }
+openssl = { version = "0.10.82", features = ["vendored"] }
+plist = "1.11.0"
+protocol = { path = "../../protocol" }
+rsa = { version = "0.10.0", default-features = false }
+sha2 = "0.11.3"
+tokio = { version = "1.55.0", features = ["rt", "time"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+test-iphone = { path = "../../test-support/iphone" }

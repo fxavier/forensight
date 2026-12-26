@@ -346,7 +346,7 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 
 ## ADR-026 — Extração de iPhone por backup
 
-**Status:** Accepted (2026-12-26)
+**Status:** Accepted (2026-12-26). Aceite por Xavier.
 
 **Contexto.** A DF-015 pede a extração de um iPhone desbloqueado, só com emparelhamento, backups e serviços documentados. O produto já abre e analisa um backup, cifrado ou não (DF-011.5); falta fazê-lo. Quatro factos pesam na decisão:
 - Num computador com Windows ou macOS, quem fala com o iPhone por USB é um serviço da Apple. No macOS vem com o sistema. No Windows instala-se com programas da Apple, e atende em `127.0.0.1:27015`.

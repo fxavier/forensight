@@ -123,6 +123,48 @@ pub fn hand_over_folder(folder: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Os bytes que este utilizador ainda pode escrever no volume desta pasta.
+///
+/// # Errors
+/// Se a pasta não existir ou o sistema não o disser.
+#[cfg(unix)]
+pub fn free_space(folder: &Path) -> io::Result<u64> {
+    use std::{ffi::CString, mem::MaybeUninit, os::unix::ffi::OsStrExt as _};
+    let folder = CString::new(folder.as_os_str().as_bytes())?;
+    let mut space = MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: o caminho acaba em zero e `space` tem o tamanho certo; os dois vivem durante a chamada.
+    if unsafe { libc::statvfs(folder.as_ptr(), space.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: a chamada correu bem, e por isso preencheu-o.
+    let space = unsafe { space.assume_init() };
+    #[allow(
+        clippy::useless_conversion,
+        clippy::unnecessary_cast,
+        reason = "o tamanho destes números muda de sistema para sistema"
+    )]
+    Ok((space.f_bavail as u64).saturating_mul(space.f_frsize as u64))
+}
+
+/// # Errors
+/// Se a pasta não existir ou o sistema não o disser.
+#[cfg(windows)]
+pub fn free_space(folder: &Path) -> io::Result<u64> {
+    use std::{os::windows::ffi::OsStrExt as _, ptr::null_mut};
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut folder: Vec<u16> = fs::canonicalize(folder)?
+        .as_os_str()
+        .encode_wide()
+        .collect();
+    folder.push(0);
+    let mut free = 0;
+    // SAFETY: o caminho acaba em zero, e ele e `free` vivem durante a chamada. Os outros dois são opcionais.
+    if unsafe { GetDiskFreeSpaceExW(folder.as_ptr(), &raw mut free, null_mut(), null_mut()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(free)
+}
+
 /// Apaga um ficheiro que pode já não existir.
 ///
 /// # Errors
@@ -220,6 +262,13 @@ mod tests {
         remove(&file).unwrap();
         fs::remove_dir(&pen).unwrap();
         assert!(remove(&file).is_err());
+    }
+
+    #[test]
+    fn a_folder_says_how_much_still_fits() {
+        let folder = tempfile::tempdir().unwrap();
+        assert!(free_space(folder.path()).unwrap() > 0);
+        assert!(free_space(&folder.path().join("missing")).is_err());
     }
 
     #[test]

@@ -20,7 +20,7 @@ const ALL: [DeviceArea; 4] = DeviceArea::ALL;
 
 impl Lab {
     /// Um telefone com mensagens, uma chamada, um contacto, uma fotografia e uma cópia do WhatsApp.
-    fn plug(&self) -> PathBuf {
+    pub(super) fn plug(&self) -> PathBuf {
         let phone = self.folder.join("phone");
         for (path, content) in [
             ("answers/sms", SMS.as_bytes()),
@@ -38,7 +38,7 @@ impl Lab {
         phone
     }
 
-    fn select_device(&self) -> Result<(ImportSource, DeviceView), CommandErrorCode> {
+    pub(super) fn select_device(&self) -> Result<(ImportSource, DeviceView), CommandErrorCode> {
         match self.app.dispatch(Command::SelectDevice) {
             Ok(Reply::ImportSource(source)) => {
                 let device = source.device.clone().unwrap();
@@ -65,7 +65,7 @@ impl Lab {
         }
     }
 
-    fn extract(&self, plan: &ImportPlanView) -> ImportView {
+    pub(super) fn extract(&self, plan: &ImportPlanView) -> ImportView {
         self.start(plan).unwrap();
         self.wait();
         self.evidence().remove(0)

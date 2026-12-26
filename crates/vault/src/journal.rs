@@ -169,6 +169,16 @@ impl Vault {
         })
     }
 
+    /// Os bytes que ainda cabem no disco dos casos.
+    ///
+    /// # Errors
+    /// Se o sistema não o disser.
+    pub fn free_space(&self, case_id: Id) -> Result<u64, VaultError> {
+        let case = self.case(case_id);
+        create_dir_all(&case)?;
+        Ok(platform_durability::free_space(&case)?)
+    }
+
     fn journals(&self) -> MutexGuard<'_, Journals> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }

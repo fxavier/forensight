@@ -139,6 +139,27 @@ fn an_extraction_says_which_phone_and_what_was_left_in_it() {
     }
 }
 
+/// De um iPhone, o que o backup dele não tem.
+#[test]
+fn a_backup_says_what_apple_leaves_out() {
+    let mut report = sample();
+    let mut event = report.custody.events[0].clone();
+    event.payload = json!({"action": "IMPORT_CONFIRMED", "detail": {"sessionId": "s1", "device": {
+        "device": {"manufacturer": "Apple", "model": "iPhone12,1", "serial": "F2", "clockMs": null,
+            "iphone": {"iosVersion": "17.5.1", "udid": "0000", "encryptsBackup": false, "usedBytes": null}},
+        "omitted": [], "workstationClockMs": null}}});
+    report.custody.events.push(event);
+    let all = written(&report);
+    for part in [
+        "Apple iPhone12,1",
+        "iOS 17.5.1",
+        "não inclui o registo de chamadas",
+    ] {
+        assert!(all.contains(part), "{part}: {all}");
+    }
+    assert!(!all.contains("Android ,"));
+}
+
 /// PDF-001: o que se marcou está todo, com a origem, e o que foi recuperado fica à parte e diz que o foi.
 #[test]
 fn recovered_records_are_never_among_the_live_ones() {

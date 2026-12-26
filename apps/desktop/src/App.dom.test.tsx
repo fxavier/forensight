@@ -1179,7 +1179,7 @@ it("lets only the manager void an import, with a reason, and undo it", async () 
 
 it("extracts only the chosen parts of a phone, and says what stays in it", async () => {
   await openCase("OPERATOR");
-  await press("Extrair de um telefone Android");
+  await press("Extrair de um telefone");
   expect(document.querySelector("[role=alert]")?.textContent).toContain("Permitir depuração USB");
 
   phone = {
@@ -1196,8 +1196,9 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
       { area: "MEDIA", files: 0, sizeBytes: 0, rejected: 0, chosen: true },
       { area: "OTHER", files: 0, sizeBytes: 0, rejected: 3, chosen: true },
     ],
+    iphone: null,
   };
-  await press("Extrair de um telefone Android");
+  await press("Extrair de um telefone");
   const seen = document.body.textContent;
   for (const fact of ["samsung SM-A515F", "Android 13", "R58", "diferença de 60 segundos"]) {
     expect(seen).toContain(fact);
@@ -1234,6 +1235,35 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
   expect(left).toContain("WhatsApp");
   expect(left).toContain("itens que não se podem ler: 3");
   expect(left).not.toContain("chamadas");
+});
+
+it("extracts the whole backup of an iPhone, and says what comes without a password", async () => {
+  await openCase("OPERATOR");
+  phone = {
+    manufacturer: "Apple",
+    model: "iPhone12,1",
+    androidVersion: "",
+    securityPatch: "",
+    serial: "F2",
+    clockMs: null,
+    workstationClockMs: 1_790_000_000_000,
+    areas: [],
+    iphone: { iosVersion: "17.5.1", encryptsBackup: false, usedBytes: 20_000_000_000 },
+  };
+  await press("Extrair de um telefone");
+  const seen = document.body.textContent;
+  for (const fact of ["Apple iPhone12,1", "iOS 17.5.1", "deixa de fora o registo de chamadas", "pode pedir o código"]) {
+    expect(seen).toContain(fact);
+  }
+  expect(seen).not.toContain("O que se extrai");
+  await press("Rever o plano");
+  expect(calls("prepare_import")).toBe(1);
+  expect(document.body.textContent).toContain("Um backup completo do iPhone");
+
+  await press("Cancelar");
+  phone = { ...phone, iphone: { iosVersion: "17.5.1", encryptsBackup: true, usedBytes: null } };
+  await press("Extrair de um telefone");
+  expect(document.querySelector("form [role=alert]")?.textContent).toContain("já tem uma palavra-passe");
 });
 
 it("offers to analyse what the phone answered, but not its description", async () => {

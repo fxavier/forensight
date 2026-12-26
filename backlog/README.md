@@ -262,6 +262,11 @@ O spike 001 provou a leitura e a recuperação em bases sintéticas. Aqui faz-se
 - A palavra-passe do backup, e qualquer alteração dela no telefone, ficam registadas como interação.
 - Exportação CASE/UCO validada com as ferramentas da comunidade.
 
+Parte feita em 2026-12-26 (#86): extrair um iPhone por USB com um backup completo, selado ficheiro a ficheiro, e abri-lo como um importado. Falta:
+- a palavra-passe temporária, que traz as chamadas (ADR-026);
+- provar com um iPhone verdadeiro, no macOS e no Windows, e saber que programa da Apple chega no Windows;
+- a exportação CASE/UCO, que fica para 1.x.
+
 ## DF-016 — Licença
 
 Regras no ADR-024.
@@ -292,7 +297,7 @@ Regras no ADR-024.
 | FR-014 | DF-012 | TL-001 |
 | FR-015 | DF-008, DF-013 | REPORT-001, REPORT-002, EXPORT-001, PDF-001, PDF-002 |
 | FR-016 | DF-007 | EVD-003 |
-| FR-017 | DF-015 | A definir |
+| FR-017 | DF-015 | ACQ-006, IOS-001 |
 | FR-018 | DF-014 | A definir |
 | FR-019 | DF-015 | A definir |
 | FR-021 | DF-010 | ACQ-003 |

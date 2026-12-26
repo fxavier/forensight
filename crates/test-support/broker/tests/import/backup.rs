@@ -18,12 +18,12 @@ use sha2::Sha256;
 
 use super::*;
 
-const PASSWORD: &str = "palavra-passe do iPhone";
+pub(super) const PASSWORD: &str = "palavra-passe do iPhone";
 const CLASS: u8 = 3;
 const CLASS_KEY: [u8; 32] = [0x33; 32];
 const DATABASE_KEY: [u8; 32] = [0x44; 32];
 const AT: i64 = 1_709_210_096;
-const SMS: &str = "Library/SMS/sms.db";
+pub(super) const SMS: &str = "Library/SMS/sms.db";
 
 fn dictionary<const N: usize>(entries: [(&str, Value); N]) -> Value {
     let entries = entries.into_iter();
@@ -90,7 +90,7 @@ fn keybag() -> Vec<u8> {
 }
 
 /// Um backup a fazer numa pasta.
-struct Backup {
+pub(super) struct Backup {
     folder: PathBuf,
     encrypted: bool,
     list: Connection,
@@ -98,7 +98,7 @@ struct Backup {
 }
 
 impl Backup {
-    fn new(folder: PathBuf, encrypted: bool) -> Self {
+    pub(super) fn new(folder: PathBuf, encrypted: bool) -> Self {
         fs::create_dir(&folder).unwrap();
         let list = Connection::open(folder.join("aberto.db")).unwrap();
         list.execute_batch(
@@ -117,7 +117,13 @@ impl Backup {
     }
 
     /// Junta um ficheiro à lista, e à pasta se houver `content`. Devolve o nome no disco.
-    fn add(&mut self, domain: &str, path: &str, flags: i64, content: Option<&[u8]>) -> String {
+    pub(super) fn add(
+        &mut self,
+        domain: &str,
+        path: &str,
+        flags: i64,
+        content: Option<&[u8]>,
+    ) -> String {
         self.files += 1;
         let key = [self.files; 32];
         let name = Sha1::digest(format!("{domain}-{path}"));
@@ -167,7 +173,7 @@ impl Backup {
         name
     }
 
-    fn finish(self) {
+    pub(super) fn finish(self) {
         self.list.close().unwrap();
         let open = self.folder.join("aberto.db");
         let mut list = fs::read(&open).unwrap();
@@ -210,7 +216,7 @@ impl Lab {
         found.unwrap().object_id.clone()
     }
 
-    fn opened(&self, name: &str, password: Option<&str>) -> ParsedView {
+    pub(super) fn opened(&self, name: &str, password: Option<&str>) -> ParsedView {
         self.open_backup(name, password).unwrap();
         self.last()
     }
@@ -220,7 +226,7 @@ impl Lab {
         self.job(&self.jobs().remove(0).id)
     }
 
-    fn files(&self, view: &ParsedView, search: &str, lost: bool) -> Vec<BackupFileView> {
+    pub(super) fn files(&self, view: &ParsedView, search: &str, lost: bool) -> Vec<BackupFileView> {
         let mut all: Vec<BackupFileView> = Vec::new();
         loop {
             let input = BackupFilesInput {
@@ -242,7 +248,7 @@ impl Lab {
         }
     }
 
-    fn analyse_file(&self, file: &BackupFileView) -> ParsedView {
+    pub(super) fn analyse_file(&self, file: &BackupFileView) -> ParsedView {
         self.run(Command::StartProcessing(StartProcessingInput {
             case_id: self.case_id.clone(),
             object_id: file.object_id.clone().unwrap(),

@@ -38,6 +38,9 @@ pub const JOURNAL_RESUME: &str = "journal.resume";
 
 /// Evento: estes objetos estão no cofre, relidos e com o hash confirmado. Selam-se em lotes.
 pub const INGEST_OBJECTS_READY: &str = "ingest.objects_ready";
+/// Evento: ficheiros de que só se soube ao recebê-los, como os de um backup de iPhone. O broker só os sela
+/// depois de a aplicação confirmar o evento, com eles já no caso.
+pub const INGEST_ITEMS_FOUND: &str = "ingest.items_found";
 /// Evento: um item acabou sem dar um objeto selado.
 pub const INGEST_ITEM_FINISHED: &str = "ingest.item_finished";
 /// Evento: um objeto foi relido, e como estava. Um por cada objeto a que se chegou.
@@ -249,6 +252,24 @@ pub struct ObjectReady {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ItemsFound {
+    pub session_id: Id,
+    /// O item do plano de onde vieram.
+    pub plan_item_id: Id,
+    pub items: Vec<FoundFile>,
+}
+
+/// Um ficheiro que passa a ser um item, com o identificador que o broker lhe deu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundFile {
+    pub plan_item_id: Id,
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ItemFinished {
     pub session_id: Id,
     pub plan_item_id: Id,
@@ -295,6 +316,10 @@ pub enum ReasonCode {
     IntegrityCheckFailed,
     /// O telefone desligou-se ou deixou de responder.
     DeviceUnavailable,
+    /// O iPhone parou o backup antes do fim, ou alguém o recusou no ecrã dele.
+    DeviceStopped,
+    /// O iPhone bloqueou-se.
+    DeviceLocked,
     /// O worker acabou antes de responder, ou não cumpriu o contrato.
     WorkerFailed,
 }
@@ -316,6 +341,8 @@ impl ReasonCode {
             Self::StorageUnavailable => "STORAGE_UNAVAILABLE",
             Self::IntegrityCheckFailed => "INTEGRITY_CHECK_FAILED",
             Self::DeviceUnavailable => "DEVICE_UNAVAILABLE",
+            Self::DeviceStopped => "DEVICE_STOPPED",
+            Self::DeviceLocked => "DEVICE_LOCKED",
             Self::WorkerFailed => "WORKER_FAILED",
         }
     }
@@ -409,6 +436,8 @@ mod tests {
             R::StorageUnavailable,
             R::IntegrityCheckFailed,
             R::DeviceUnavailable,
+            R::DeviceStopped,
+            R::DeviceLocked,
             R::WorkerFailed,
         ] {
             assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_str());

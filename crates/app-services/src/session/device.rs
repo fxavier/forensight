@@ -15,7 +15,7 @@ use super::{
     scan::{Source, group},
 };
 use crate::{
-    command::{Command, CommandError, CommandErrorCode, DeviceAreaView, DeviceView},
+    command::{Command, CommandError, CommandErrorCode, DeviceAreaView, DeviceView, IphoneView},
     keys::ask,
 };
 
@@ -72,6 +72,7 @@ impl Core {
 const fn refusal(failure: DeviceFailure) -> CommandErrorCode {
     match failure {
         DeviceFailure::NotFound => CommandErrorCode::DeviceNotFound,
+        DeviceFailure::AppleServiceMissing => CommandErrorCode::AppleServiceMissing,
         DeviceFailure::SeveralDevices => CommandErrorCode::SeveralDevices,
         DeviceFailure::NotAuthorised => CommandErrorCode::DeviceNotAuthorised,
         DeviceFailure::Busy => CommandErrorCode::DeviceBusy,
@@ -105,8 +106,12 @@ pub(super) fn source(
     }
     group(&mut items)?;
     let name = format!("{} {}", info.manufacturer, info.model);
+    let path = match &info.iphone {
+        Some(iphone) => iphone.path(""),
+        None => format!("android://{}", info.serial),
+    };
     Ok(Source {
-        path: format!("android://{}", info.serial),
+        path,
         name: name.trim().to_owned(),
         items,
         device: Some(Device {
@@ -131,7 +136,11 @@ pub(super) fn choose(
     items: &[PlanItem],
     areas: &[DeviceArea],
 ) -> (Vec<PlanItem>, DevicePlan) {
-    let (chosen, left): (Vec<_>, Vec<_>) = items.iter().partition(|item| is_chosen(item, areas));
+    // De um iPhone vai tudo, ou nada.
+    let whole = device.info.iphone.is_some();
+    let (chosen, left): (Vec<_>, Vec<_>) = items
+        .iter()
+        .partition(|item| whole || is_chosen(item, areas));
     let omitted = totals(left)
         .into_iter()
         .filter(|(_, found)| found.files + found.rejected > 0)
@@ -181,6 +190,8 @@ pub(super) fn view(device: &Device, items: &[PlanItem], areas: &[DeviceArea]) ->
         .iter()
         .filter(|item| areas.contains(&DeviceArea::of(&item.path)) || !is_chosen(item, areas));
     let totals = totals(shown).into_iter();
+    // Um iPhone não se escolhe por partes.
+    let totals = totals.filter(|_| info.iphone.is_none());
     DeviceView {
         manufacturer: info.manufacturer,
         model: info.model,
@@ -198,5 +209,10 @@ pub(super) fn view(device: &Device, items: &[PlanItem], areas: &[DeviceArea]) ->
                 chosen: areas.contains(&area),
             })
             .collect(),
+        iphone: info.iphone.map(|iphone| IphoneView {
+            ios_version: iphone.ios_version,
+            encrypts_backup: iphone.encrypts_backup,
+            used_bytes: iphone.used_bytes,
+        }),
     }
 }

@@ -1,0 +1,338 @@
+//! O backup de um iPhone, do lado do broker (ADR-026): sela cada ficheiro à medida que chega.
+//!
+//! Só ao recebê-los se sabe que ficheiros há. Antes de selar um lote, diz-se à aplicação o que há nele e espera-se que
+//! ela o tenha no caso: assim nunca há no cofre um objeto completo de que o caso não saiba. O item que o plano
+//! confirmou é o ficheiro que descreve o backup, e só se sela se o iPhone disse que o acabou.
+
+use std::{
+    io::Write,
+    sync::atomic::{AtomicBool, Ordering},
+};
+
+use protocol::{
+    BACKUP_INFO, BackupPiece, BackupRequest, DEVICE_BACKUP, DeviceBackedUp, FoundFile,
+    INGEST_ITEMS_FOUND, Id, ImportPlan, IphoneInfo, ItemsFound, ReasonCode, from_payload,
+    to_payload,
+};
+use vault::{Batch, Entry, Staged};
+
+use crate::{
+    device::Source,
+    ingest::{BATCH_BYTES, BATCH_ITEMS, Meter, VaultKey, new_entry, report, seal_batch, storage},
+};
+
+/// O que o iPhone diz de quanto já fez, no fim.
+pub(crate) const WHOLE: u64 = 10_000;
+/// Espaço que fica para o resto: o caso cresce com o que entra nele.
+const RESERVED: u64 = 1024 * 1024 * 1024;
+/// Um nome dentro da pasta de um backup.
+const MAX_NAME: usize = 255;
+
+/// Porque se deixa de ouvir o worker.
+enum Stop {
+    /// A aplicação já não ouve.
+    Gone,
+    Because(ReasonCode),
+}
+
+impl From<ReasonCode> for Stop {
+    fn from(reason: ReasonCode) -> Self {
+        Self::Because(reason)
+    }
+}
+
+/// `None` se a aplicação já não ouve.
+pub(crate) fn import<W: Write>(
+    plan: &ImportPlan,
+    iphone: &IphoneInfo,
+    source: &Source,
+    vault: &vault::Vault,
+    vault_key: &VaultKey,
+    meter: &mut Meter<'_, W>,
+    cancelled: &AtomicBool,
+) -> Option<()> {
+    let item = plan.items.first()?;
+    let parent = new_entry(plan, item);
+    let events = meter.events;
+    let failed = |reason| events.item_failed(&parent, reason);
+    let mut worker = match source.connect(cancelled) {
+        Ok(worker) => worker,
+        Err(reason) => return failed(reason),
+    };
+    let free_bytes = match vault.free_space(plan.case_id) {
+        Ok(free) => free.saturating_sub(RESERVED),
+        Err(error) => return failed(storage(error)),
+    };
+    let request = to_payload(&BackupRequest { free_bytes }).ok()?;
+    let mut backup = Backup {
+        plan,
+        iphone,
+        parent,
+        vault,
+        vault_key,
+        meter,
+        cancelled,
+        left: free_bytes,
+        group: None,
+        file: None,
+        info: None,
+        described: None,
+    };
+    let mut stop = None;
+    let answer = worker.ask(DEVICE_BACKUP, request, &mut |piece| {
+        let taken = backup.take(piece);
+        taken.map_err(|why| stop = Some(why)).ok()
+    });
+    // O que já veio inteiro aproveita-se, também quando se pára.
+    let answer = answer.and_then(|answer| from_payload(answer).ok());
+    let reason = match (stop, answer) {
+        (Some(Stop::Gone), _) => return None,
+        (Some(Stop::Because(reason)), _) => Some(reason),
+        (None, Some(DeviceBackedUp { failure })) => failure.map(told),
+        (None, None) => Some(ReasonCode::WorkerFailed),
+    };
+    backup.finish(reason)
+}
+
+/// Só pode falar do telefone: do cofre e da integridade sabe o broker.
+const fn told(reason: ReasonCode) -> ReasonCode {
+    match reason {
+        ReasonCode::DeviceUnavailable
+        | ReasonCode::DeviceStopped
+        | ReasonCode::DeviceLocked
+        | ReasonCode::StorageFull => reason,
+        _ => ReasonCode::WorkerFailed,
+    }
+}
+
+/// Um lote a encher.
+struct Group {
+    batch: Batch,
+    /// Os lugares do journal que ainda não têm ficheiro.
+    free: Vec<Entry>,
+    found: Vec<FoundFile>,
+    kept: Vec<Entry>,
+    /// Os que não vieram inteiros.
+    broken: Vec<Entry>,
+    bytes: u64,
+}
+
+/// Um ficheiro a chegar.
+struct File {
+    staged: Staged,
+    entry: Entry,
+    path: String,
+    bytes: u64,
+}
+
+struct Backup<'a, 'b, W> {
+    plan: &'a ImportPlan,
+    iphone: &'a IphoneInfo,
+    parent: Entry,
+    vault: &'a vault::Vault,
+    vault_key: &'a VaultKey,
+    meter: &'a mut Meter<'b, W>,
+    cancelled: &'a AtomicBool,
+    /// O que ainda pode chegar: um worker comprometido não enche o disco.
+    left: u64,
+    group: Option<Group>,
+    file: Option<File>,
+    /// Onde fica o que descreve o backup, e ele, que só se guarda quando o iPhone disser que acabou.
+    info: Option<Batch>,
+    described: Option<Staged>,
+}
+
+impl<W: Write> Backup<'_, '_, W> {
+    fn take(&mut self, piece: &[u8]) -> Result<(), Stop> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err(ReasonCode::Cancelled.into());
+        }
+        match (BackupPiece::decode(piece), &mut self.file) {
+            (Some(BackupPiece::Waiting), _) => Ok(()),
+            (Some(BackupPiece::Progress(done)), None) => {
+                self.meter.set(u64::from(done).min(WHOLE));
+                Ok(())
+            }
+            // Depois do que descreve o backup não vem mais nada.
+            (Some(BackupPiece::File(path)), None) if self.info.is_none() && is_name(path) => {
+                self.start(path)
+            }
+            (Some(BackupPiece::Content(bytes)), Some(file)) => {
+                let size = bytes.len() as u64;
+                let left = self.left.checked_sub(size);
+                self.left = left.ok_or(ReasonCode::StorageFull)?;
+                file.bytes = file.bytes.saturating_add(size);
+                file.staged.write(bytes).map_err(storage)?;
+                Ok(())
+            }
+            (Some(BackupPiece::End(whole)), Some(_)) => self.end(whole),
+            _ => Err(ReasonCode::WorkerFailed.into()),
+        }
+    }
+
+    fn start(&mut self, path: &str) -> Result<(), Stop> {
+        let vault = self.vault;
+        let begin = |entries| vault.begin(entries).map_err(storage);
+        let (batch, entry) = if path == BACKUP_INFO {
+            self.seal()?;
+            (self.info.insert(begin(vec![self.parent])?), self.parent)
+        } else {
+            let group = match self.group.take() {
+                Some(group) => group,
+                None => {
+                    let new = |_| Entry {
+                        plan_item_id: Id::random(),
+                        object_id: Id::random(),
+                        ..self.parent
+                    };
+                    let free: Vec<_> = (0..BATCH_ITEMS).map(new).collect();
+                    Group {
+                        batch: begin(free.clone())?,
+                        free,
+                        found: Vec::new(),
+                        kept: Vec::new(),
+                        broken: Vec::new(),
+                        bytes: 0,
+                    }
+                }
+            };
+            let group = self.group.insert(group);
+            // Um lote cheio sela-se antes de começar outro ficheiro.
+            let entry = group.free.pop().ok_or(ReasonCode::WorkerFailed)?;
+            (&mut group.batch, entry)
+        };
+        let staged = batch.stage(entry, self.vault_key).map_err(storage)?;
+        self.file = Some(File {
+            staged,
+            entry,
+            path: path.to_owned(),
+            bytes: 0,
+        });
+        Ok(())
+    }
+
+    fn end(&mut self, whole: bool) -> Result<(), Stop> {
+        let file = self.file.take().ok_or(ReasonCode::WorkerFailed)?;
+        if self.info.is_some() {
+            self.described = Some(file.staged);
+            // Escreveu-o o worker: não pode vir a meio.
+            return whole.then_some(()).ok_or(ReasonCode::WorkerFailed.into());
+        }
+        let group = self.group.as_mut().ok_or(ReasonCode::WorkerFailed)?;
+        if whole {
+            group.batch.keep(file.staged).map_err(storage)?;
+            group.kept.push(file.entry);
+        } else {
+            group.batch.discard(file.staged).map_err(storage)?;
+            group.broken.push(file.entry);
+        }
+        group.bytes = group.bytes.saturating_add(file.bytes);
+        group.found.push(FoundFile {
+            plan_item_id: file.entry.plan_item_id,
+            path: self.iphone.path(&file.path),
+            size_bytes: file.bytes,
+        });
+        if group.free.is_empty() || group.bytes >= BATCH_BYTES {
+            self.seal()?;
+        }
+        Ok(())
+    }
+
+    /// Põe no caso os ficheiros do lote, e depois sela-os.
+    fn seal(&mut self) -> Result<(), Stop> {
+        let Some(group) = self.group.take() else {
+            return Ok(());
+        };
+        let events = self.meter.events;
+        if !group.found.is_empty() {
+            let found = ItemsFound {
+                session_id: self.plan.session_id,
+                plan_item_id: self.parent.plan_item_id,
+                items: group.found,
+            };
+            let known = events.emit_and_wait(INGEST_ITEMS_FOUND, &found);
+            known.ok_or(Stop::Gone)?;
+        }
+        for entry in &group.broken {
+            let told = events.item_failed(entry, ReasonCode::SourceUnreadable);
+            told.ok_or(Stop::Gone)?;
+        }
+        // O progresso é o do telefone.
+        seal_batch(
+            group.batch,
+            &group.kept,
+            self.vault_key,
+            events,
+            &mut |_| {},
+        )
+        .ok_or(Stop::Gone)
+    }
+
+    /// Sela o que já estava inteiro e diz como acabou. `None` se a aplicação já não ouve.
+    fn finish(mut self, reason: Option<ReasonCode>) -> Option<()> {
+        let open = self.file.take().map(|file| file.staged);
+        // Só acabou bem se o que o descreve chegou inteiro, e nada ficou aberto.
+        let mut reason = reason.or(open.is_some().then_some(ReasonCode::WorkerFailed));
+        let mut info = self.info.take();
+        if let Some(staged) = open {
+            let batch = info.as_mut();
+            let batch = batch.or(self.group.as_mut().map(|group| &mut group.batch));
+            if let Some(Err(error)) = batch.map(|batch| batch.discard(staged)) {
+                report(&error);
+            }
+        }
+        match self.seal() {
+            Ok(()) => {}
+            Err(Stop::Gone) => return None,
+            Err(Stop::Because(why)) => reason = reason.or(Some(why)),
+        }
+        let events = self.meter.events;
+        let mut kept = Vec::new();
+        if let (Some(info), Some(staged)) = (&mut info, self.described.take()) {
+            let done = if reason.is_none() {
+                kept.push(self.parent);
+                info.keep(staged)
+            } else {
+                info.discard(staged)
+            };
+            if let Err(error) = done {
+                kept.clear();
+                reason = reason.or(Some(storage(error)));
+            }
+        }
+        if kept.is_empty() {
+            let reason = reason.unwrap_or(ReasonCode::WorkerFailed);
+            events.item_failed(&self.parent, reason)?;
+        }
+        self.meter.set(WHOLE);
+        info.map_or(Some(()), |info| {
+            seal_batch(info, &kept, self.vault_key, events, &mut |_| {})
+        })
+    }
+}
+
+/// Um nome de ficheiro dentro da pasta de um backup: dá o caminho dele no caso.
+fn is_name(path: &str) -> bool {
+    let part = |part: &str| {
+        !matches!(part, "" | "." | "..") && !part.chars().any(|c| c.is_control() || c == '\\')
+    };
+    path.len() <= MAX_NAME && path.split('/').all(part)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_name;
+
+    #[test]
+    fn only_a_plain_name_inside_the_backup_is_a_name() {
+        for name in ["Manifest.db", "3d/3d0d7e5f", "Snapshot/Manifest.plist"] {
+            assert!(is_name(name), "{name}");
+        }
+        let long = "a".repeat(256);
+        for name in [
+            "", "/a", "a/", "a//b", "../a", "a/./b", "a\nb", "a\\b", &long,
+        ] {
+            assert!(!is_name(name), "{name:?}");
+        }
+    }
+}
