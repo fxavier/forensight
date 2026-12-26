@@ -139,6 +139,43 @@ pub struct ArtifactRecord {
     pub still_live: Option<bool>,
 }
 
+/// O que se lê de um registo para saber se é o que se procura.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScannedArtifact<'a> {
+    pub id: i64,
+    pub lost: bool,
+    pub time_ms: Option<i64>,
+    /// Falta-lhe texto, ou pode faltar.
+    pub incomplete: bool,
+    pub outgoing: bool,
+    pub number: Option<&'a str>,
+    pub chat: Option<&'a str>,
+    pub recipients: Option<&'a str>,
+    pub name: Option<&'a str>,
+    pub chat_name: Option<&'a str>,
+    pub text: Option<&'a str>,
+    pub subject: Option<&'a str>,
+    /// O nome, o caminho e a legenda de cada ficheiro.
+    pub files: Option<&'a str>,
+}
+
+impl<'a> ScannedArtifact<'a> {
+    /// Tudo o que nele se pode ler.
+    pub fn texts(&self) -> impl Iterator<Item = &'a str> {
+        let all = [
+            self.text,
+            self.subject,
+            self.files,
+            self.name,
+            self.chat_name,
+            self.number,
+            self.chat,
+            self.recipients,
+        ];
+        all.into_iter().flatten()
+    }
+}
+
 /// O que se sabe de uma conversa.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConversationRecord {
@@ -558,13 +595,73 @@ impl CaseDb {
                 }
             }
         })?;
+        missing.page = self.artifacts_by_id(&page)?;
+        Ok(missing)
+    }
+
+    /// Estes registos, por data. Quem os pede tem de ter tirado cada `id` de uma análise que se pode ver.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn artifacts_by_id(&self, ids: &[i64]) -> Result<Vec<ArtifactRecord>, StorageError> {
         let mut found = self.connection.prepare(&records_query(
             "SELECT value AS artifact_id FROM json_each(?1)",
             "a.id",
         ))?;
-        let found = found.query_map([serde_json::json!(page).to_string()], artifact)?;
-        missing.page = self.with_files(found.collect::<Result<_, _>>()?)?;
-        Ok(missing)
+        let found = found.query_map([serde_json::json!(ids).to_string()], artifact)?;
+        self.with_files(found.collect::<Result<_, _>>()?)
+    }
+
+    /// Passa por todos os registos destes tipos de uma análise. Sem `contents`, só se sabe a data e se está vivo,
+    /// e não se lê a tabela. Sem `texts`, não se sabe se `incomplete`, que custa a saber.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn scan_artifacts(
+        &self,
+        id: &str,
+        kinds: &[&str],
+        contents: bool,
+        texts: bool,
+        visit: &mut dyn FnMut(ScannedArtifact<'_>),
+    ) -> Result<(), StorageError> {
+        let mut found = self.connection.prepare(&scan_query(contents))?;
+        for kind in kinds {
+            let mut rows = if contents {
+                found.query(params![id, kind, texts])?
+            } else {
+                found.query([id, kind])?
+            };
+            while let Some(row) = rows.next()? {
+                let mut scanned = ScannedArtifact {
+                    id: row.get(0)?,
+                    lost: row.get(1)?,
+                    time_ms: row.get(2)?,
+                    ..ScannedArtifact::default()
+                };
+                if contents {
+                    let text = |column| {
+                        Ok::<_, StorageError>(
+                            row.get_ref(column)?
+                                .as_str_or_null()
+                                .map_err(rusqlite::Error::from)?,
+                        )
+                    };
+                    scanned.incomplete = row.get(3)?;
+                    scanned.number = text(4)?;
+                    scanned.chat = text(5)?;
+                    scanned.recipients = text(6)?;
+                    scanned.name = text(7)?;
+                    scanned.chat_name = text(8)?;
+                    scanned.text = text(9)?;
+                    scanned.subject = text(10)?;
+                    scanned.files = text(11)?;
+                    scanned.outgoing = row.get(12)?;
+                }
+                visit(scanned);
+            }
+        }
+        Ok(())
     }
 
     /// Os nomes que os contactos analisados da mesma importação que a análise `id` dão a cada um destes números,
@@ -810,6 +907,25 @@ fn artifacts_query() -> String {
            ORDER BY time_ms DESC, id LIMIT ?5 OFFSET ?4"
         ),
         "a.id",
+    )
+}
+
+fn scan_query(contents: bool) -> String {
+    let contents = if contents {
+        ", text_unreadable OR text_note IS NOT NULL AND text_note <> 'RECOVERED'
+            OR ?3 AND (SELECT truncated FROM parsed_row AS r WHERE r.id = row_id),
+          number, chat, recipients, name, chat_name, text, subject,
+          CASE WHEN media_kind IS NOT NULL THEN
+            concat_ws(char(10), media_name, media_path, media_caption,
+              (SELECT group_concat(concat_ws(char(10), f.name, f.path, f.caption), char(10))
+               FROM artifact_file AS f WHERE f.artifact_id = artifact.id)) END,
+          direction IS 'OUTGOING'"
+    } else {
+        ""
+    };
+    format!(
+        "SELECT id, lost, time_ms {contents} FROM artifact
+         WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind = ?2"
     )
 }
 

@@ -300,6 +300,30 @@ pub(crate) enum Format {
     Contacts(contacts::Format),
 }
 
+impl Plan {
+    /// A aplicação de que é esta base: `ANDROID` ou `IPHONE` se é do próprio telefone, ou `WHATSAPP`. `None` se
+    /// não tem nada que se saiba ler.
+    #[must_use]
+    pub fn application(&self) -> Option<&'static str> {
+        self.sources.first().map(|source| match source.format {
+            Format::AndroidSms
+            | Format::AndroidMms
+            | Format::AndroidMmsParts
+            | Format::AndroidCalls
+            | Format::Contacts(contacts::Format::Android | contacts::Format::AndroidPerson) => {
+                "ANDROID"
+            }
+            Format::AppleMessages
+            | Format::AppleCalls
+            | Format::Contacts(contacts::Format::Apple | contacts::Format::ApplePerson) => "IPHONE",
+            Format::WhatsApp(_)
+            | Format::Contacts(contacts::Format::WhatsApp | contacts::Format::AppleWhatsApp) => {
+                "WHATSAPP"
+            }
+        })
+    }
+}
+
 impl From<contacts::Format> for Format {
     fn from(format: contacts::Format) -> Self {
         Self::Contacts(format)
@@ -930,6 +954,16 @@ pub(crate) fn possible(ms: i64) -> Option<i64> {
         .then_some(ms)
 }
 
+/// Se a base conta esta data em frações do segundo. Na dúvida, não.
+#[must_use]
+pub fn to_the_millisecond(raw: &str) -> bool {
+    match raw.split_once('.') {
+        Some((_, part)) => part.bytes().any(|digit| digit != b'0'),
+        // Em segundos, 11 algarismos só depois do ano 2286; em milissegundos, menos do que isso é antes de 1973.
+        None => raw.bytes().filter(u8::is_ascii_digit).count() > 11,
+    }
+}
+
 /// 1 de janeiro de 2001, em milissegundos.
 const APPLE_EPOCH: i64 = 978_307_200_000;
 
@@ -965,6 +999,29 @@ mod tests {
             name,
             columns: Some(&columns),
         }])
+    }
+
+    #[test]
+    fn the_precision_is_what_the_database_wrote() {
+        for raw in ["1700000000123", "700000000.5", "700000000123456789"] {
+            assert!(to_the_millisecond(raw), "{raw}");
+        }
+        for raw in ["1700000000", "700000000", "700000000.0"] {
+            assert!(!to_the_millisecond(raw), "{raw}");
+        }
+    }
+
+    #[test]
+    fn the_tables_say_the_application() {
+        let of = |name, columns: &[&str]| single(name, columns).application();
+        assert_eq!(
+            of("sms", &["address", "date", "type", "body"]),
+            Some("ANDROID")
+        );
+        let call = ["ZDATE", "ZDURATION", "ZADDRESS", "ZORIGINATED"];
+        assert_eq!(of("ZCALLRECORD", &call), Some("IPHONE"));
+        assert_eq!(of("sms", &["outra"]), None);
+        assert_eq!(of("urls", &["url"]), None);
     }
 
     #[test]

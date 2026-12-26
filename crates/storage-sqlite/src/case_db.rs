@@ -30,7 +30,7 @@ pub use analyses::{
 };
 pub use artifacts::{
     ArtifactCount, ArtifactMedia, ArtifactNote, ArtifactRecord, ContactName, ConversationRecord,
-    MediaFile, MissingArtifacts, NAMES, NewArtifact, RawRow,
+    MediaFile, MissingArtifacts, NAMES, NewArtifact, RawRow, ScannedArtifact,
 };
 pub use backups::{BackupFileRecord, BackupRecord, NewBackupFile, ObjectCipher};
 pub use checkpoints::{AnchorRecord, CheckpointRecord, NewCheckpoint};

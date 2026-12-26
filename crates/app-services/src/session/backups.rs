@@ -167,7 +167,10 @@ fn name_on_disk(domain: &str, path: &str) -> String {
 }
 
 /// O texto como se procura: sem maiúsculas nem acentos, que o iPhone pode escrever de duas maneiras.
-fn fold(text: &str) -> String {
+pub(super) fn fold(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
     let split = DecomposingNormalizer::new_nfd();
     let split = split.normalize_iter(text.chars());
     let marks = '\u{300}'..='\u{36f}';

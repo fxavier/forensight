@@ -653,6 +653,12 @@ pub(super) fn nothing_live_missed(file: &CaseDb, job_id: &str) -> Result<bool, C
     Ok(beside_read && worst(&warnings) < Severity::MayMissLive)
 }
 
+/// Se há avisos de que pode faltar alguma coisa, mesmo que só do que foi apagado.
+pub(super) fn has_gaps(file: &CaseDb, job_id: &str) -> Result<bool, CommandError> {
+    let warnings = file.parser_warnings(job_id).map_err(change_error)?;
+    Ok(worst(&warnings) > Severity::Note)
+}
+
 /// Veio com a base um ficheiro com alterações, que não se leu.
 fn beside_unread(record: &AnalysisRecord) -> bool {
     [&record.wal, &record.journal].contains(&&"UNAVAILABLE".to_owned())

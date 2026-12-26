@@ -39,6 +39,8 @@ import type {
   ParsedView,
   RowView,
   RowsInput,
+  SearchInput,
+  SearchView,
   PrepareImportInput,
   PreviewExportInput,
   StartImportInput,
@@ -111,6 +113,7 @@ export interface Commands {
   list_job_rows: [RowsInput, RowView[]];
   list_artifacts: [ArtifactsInput, ArtifactView[]];
   list_conversations: [ConversationsInput, ConversationsView];
+  search_artifacts: [SearchInput, SearchView];
   get_conversation: [ConversationInput, ArtifactView[]];
   compare_artifacts: [CompareInput, ComparisonView];
   list_images: [ImagesInput, ImageView[]];

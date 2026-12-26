@@ -11,6 +11,7 @@ import type {
   CellView,
   ComparisonView,
   ConversationView,
+  FoundView,
   ImageCountsView,
   ImageView,
   JobView,
@@ -206,17 +207,20 @@ function Body({ item, kind }: { item: ArtifactView; kind: ArtifactKind }) {
   );
 }
 
-function Artifacts(props: {
-  kind: ArtifactKind;
+export function Artifacts(props: {
+  /** `null` se há mensagens e chamadas juntas. */
+  kind: ArtifactKind | null;
   label: string;
   hint: string | null;
   found: ArtifactView[];
   /** As que na outra cópia só têm outro número ou conversa. */
   readdressed?: number[];
+  /** De que base veio cada um, pelo `id`, se são de várias. */
+  origins?: Map<number, FoundView>;
   left: number;
   onMore: () => void;
 }) {
-  const { kind, label, hint, found, readdressed, left } = props;
+  const { kind, label, hint, found, readdressed, origins, left } = props;
   const contact = kind === "CONTACT";
   // Nem um nem outro têm data nem texto.
   const member = kind === "MEMBER" || contact;
@@ -246,11 +250,23 @@ function Artifacts(props: {
                   ) : (
                     <When item={item} />
                   )}
+                  {item.timeRaw !== null && origins?.get(item.id)?.timePrecision && (
+                    <>
+                      <br />
+                      <small className="free">
+                        {text.rawTime(item.timeRaw, origins.get(item.id)?.timePrecision)}
+                      </small>
+                    </>
+                  )}
                 </th>
                 <td>
                   {contact
                     ? text.contactState(item.state)
-                    : member ? text.roleOf(item.state) : text.directionOf(item, kind)}
+                    : member
+                      ? text.roleOf(item.state)
+                      : kind === null
+                        ? text.talkKind(item)
+                        : text.directionOf(item, kind)}
                   {item.recentlyDeleted && (
                     <>
                       <br />
@@ -263,7 +279,7 @@ function Artifacts(props: {
                       <small className="free">{item.service}</small>
                     </>
                   )}
-                  {kind === "CALL" && text.videoOf(item) !== null && (
+                  {(kind ?? item.kind) === "CALL" && text.videoOf(item) !== null && (
                     <>
                       <br />
                       <small>{text.videoOf(item)}</small>
@@ -284,7 +300,7 @@ function Artifacts(props: {
                 </td>
                 {!member && (
                   <td className="free">
-                    <Body item={item} kind={kind} />
+                    <Body item={item} kind={kind ?? item.kind} />
                   </td>
                 )}
                 <td>
@@ -297,6 +313,12 @@ function Artifacts(props: {
                   {text.originOf(item)}
                   <br />
                   <small>{text.place(item)}</small>
+                  {origins && (
+                    <>
+                      <br />
+                      <small className="free">{text.fromBase(origins.get(item.id))}</small>
+                    </>
+                  )}
                 </td>
               </tr>
             ))}

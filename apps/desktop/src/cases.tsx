@@ -7,6 +7,7 @@ import {
 
 import { EvidenceList, ImportSourceForm, VerificationPanel } from "./evidence";
 import { AnalysisPanel } from "./analysis";
+import { SearchPanel } from "./search";
 import { CheckpointPanel } from "./checkpoints";
 import { ExportPanel } from "./export";
 import { ChoiceField, CredentialsForm, TextField, focus } from "./form";
@@ -818,6 +819,9 @@ export function CasesPanel({
                 run={run}
                 onCancelled={() => update(opened.view.id)}
               />
+              {opened.jobs.some((job) => job.parser === "sqlite" && job.status !== "RUNNING") && (
+                <SearchPanel caseId={opened.view.id} imports={opened.imports} run={run} />
+              )}
               {CREATORS.includes(session.role) &&
                 opened.view.status === "OPEN" && (
                   <ImportSourceForm

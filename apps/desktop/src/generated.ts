@@ -744,6 +744,90 @@ export type ConversationsView = {
  */
 total: number, conversations: Array<ConversationView>, };
 
+export type SearchInput = { caseId: string, 
+/**
+ * Palavras, ou partes delas, que têm de aparecer todas.
+ */
+text: string, 
+/**
+ * Um número, uma parte dele, ou um nome.
+ */
+person: string, 
+/**
+ * Milissegundos desde 1970, em UTC.
+ */
+fromMs: number | null, 
+/**
+ * O primeiro instante que já não conta.
+ */
+untilMs: number | null, 
+/**
+ * `ANDROID`, `IPHONE` ou `WHATSAPP`.
+ */
+application: string | null, 
+/**
+ * Só o que veio nesta importação.
+ */
+sessionId: string | null, 
+/**
+ * `null` para as mensagens e as chamadas.
+ */
+kind: ArtifactKind | null, 
+/**
+ * As que não estão vivas na base, em vez das que estão. Nunca vêm juntas.
+ */
+lost: boolean, 
+/**
+ * Quantas já se têm.
+ */
+skip: number, };
+
+export type TimePrecision = "SECOND" | "MILLISECOND";
+
+export type FoundView = { 
+/**
+ * A base, com o nome que tinha no telefone se se souber.
+ */
+path: string, 
+/**
+ * Como em `SearchInput`.
+ */
+application: string | null, 
+/**
+ * `null` se não há uma data.
+ */
+timePrecision: TimePrecision | null, artifact: ArtifactView, };
+
+export type SearchView = { 
+/**
+ * Quantas estão na base, e quantas não. Os números que se seguem são das duas juntas.
+ */
+total: number, lostTotal: number, 
+/**
+ * Ficaram de fora porque se pediram datas e estas não têm uma.
+ */
+undated: number, 
+/**
+ * Não têm o que se procurou, mas falta-lhes texto, ou não se conseguiu ler.
+ */
+unread: number, 
+/**
+ * Procurou-se uma pessoa, e não se sabe de quem são estas.
+ */
+anonymous: number, 
+/**
+ * As bases que não se leram todas: pode lá haver mais, ou nomes que não se encontraram.
+ */
+partial: Array<string>, 
+/**
+ * As outras em que pode faltar alguma coisa do que foi apagado, ou um valor.
+ */
+gaps: Array<string>, 
+/**
+ * Análises de uma base de que se usou outra, mais completa ou mais recente.
+ */
+repeated: number, found: Array<FoundView>, };
+
 export type ConversationView = { 
 /**
  * Para a abrir. `null` junta as mensagens e chamadas sem conversa nem número.
