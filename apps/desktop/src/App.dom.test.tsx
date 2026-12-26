@@ -40,7 +40,10 @@ const { invoke } = vi.hoisted(() => ({
   invoke:
     vi.fn<(command: string, args?: { input: unknown }) => Promise<unknown>>(),
 }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke,
+  convertFileSrc: (path: string, scheme: string) => `${scheme}://localhost/${path}`,
+}));
 
 let locked = false;
 let role: Role = "ADMIN";
@@ -353,6 +356,10 @@ beforeEach(async () => {
       return Promise.resolve(marked ? mark : null);
     }
     if (command === "list_images") return Promise.resolve(images);
+    if (command === "open_media") {
+      const known = JSON.stringify(args).includes("v1");
+      return Promise.resolve({ format: known ? "mp4" : null, failure: known ? null : "UNKNOWN_FORMAT" });
+    }
     if (command === "preview_media") {
       const { objectId } = (args as { input: { objectId: string } }).input;
       const image = { width: 4000, height: 3000, jpeg: "/9j/AAAA" };
@@ -2148,6 +2155,66 @@ it("shows pictures only when asked, one at a time, and says why one is missing",
   expect(pictures()).toHaveLength(1);
   await press("Esconder as imagens");
   expect(pictures()).toEqual([]);
+});
+
+it("opens a video only when asked, and says when it cannot", async () => {
+  parsed = {
+    images: null,
+    job: analysis(),
+    tables: [],
+    warnings: [],
+    artifacts: { messages: 2, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0, contacts: 0, lostContacts: 0 },
+    backup: null,
+    artifactNotes: [],
+  };
+  jobs = [parsed.job];
+  const media = (objectId: string, kind: string): MediaView => ({
+    kind,
+    path: "x/a",
+    name: null,
+    caption: null,
+    mime: null,
+    size: null,
+    recovered: false,
+    state: "PRESENT",
+    objectId,
+    file: objectId,
+    confirmed: true,
+  });
+  artifacts = [
+    message({ id: 1, media: media("v1", "VIDEO") }),
+    message({ id: 2, media: media("a1", "AUDIO") }),
+    message({ id: 3, media: media("d1", "DOCUMENT") }),
+  ];
+  await openCase("REVIEWER");
+  await press("Ver resultados");
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('button[aria-label="Mensagens: na base"]')?.click();
+    await Promise.resolve();
+  });
+  const asked = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === "open_media");
+  const player = () => document.querySelector("video, audio");
+  expect(document.body.textContent).toContain("é menos seguro");
+  expect([asked().length, player()]).toEqual([0, null]);
+
+  await press("Abrir o vídeo");
+  expect(asked()).toHaveLength(1);
+  expect(player()?.getAttribute("src")).toBe("forensight-media://localhost/c1.v1.mp4");
+  await press("Fechar");
+  expect(player()).toBeNull();
+
+  // O computador não tem como o tocar.
+  await press("Abrir o vídeo");
+  await act(async () => {
+    player()?.dispatchEvent(new Event("error"));
+    await Promise.resolve();
+  });
+  expect(player()).toBeNull();
+  expect(document.body.textContent).toContain("não consegue tocar este ficheiro");
+
+  await press("Abrir o áudio");
+  expect(player()).toBeNull();
+  expect(document.body.textContent).toContain("não é um vídeo nem um áudio");
 });
 
 it("shows a conversation in order, with the deleted ones apart", async () => {

@@ -1120,6 +1120,16 @@ export type PreviewView = { image: PreviewPicture | null,
  */
 failure: string | null, };
 
+export type OpenedMedia = { 
+/**
+ * O formato, pelo conteúdo e não pelo nome. É um dos que [`media_type`](crate::media_type) conhece.
+ */
+format: string | null, 
+/**
+ * Um `PreviewFailure` do broker.
+ */
+failure: string | null, };
+
 export type ImageView = { objectId: string, path: string, 
 /**
  * O nome que tinha no telefone, se é de um backup de iPhone já aberto.

@@ -56,7 +56,10 @@ pub use manifest::{
     Acquisition, AcquisitionOutcome, EvidenceManifest, HashAlgorithm, HashOrigin, ManifestVersion,
     ObjectHash, SealedObject, Software, Source,
 };
-pub use media::{MEDIA_PREVIEW, PreviewFailure, PreviewImage, PreviewRequest, PreviewResponse};
+pub use media::{
+    MEDIA_PREVIEW, MEDIA_READ, MediaPart, MediaReadRequest, MediaReadResponse, PreviewFailure,
+    PreviewImage, PreviewRequest, PreviewResponse,
+};
 pub use package::{
     BeginPackageRequest, BeginPackageResponse, PACKAGE_BEGIN, PACKAGE_FINISHED, PACKAGE_PART,
     PACKAGE_WRITE, PackageFailure, PackageFile, PackageFinished, PackagePartRequest,

@@ -445,8 +445,10 @@ fn the_images_of_an_encrypted_backup_are_read_together() {
             .all(|name| name.starts_with("CameraRollDomain/Media/DCIM/"))
     );
     assert_eq!((names.len(), lab.evidence()[0].unread_images), (4, 0));
-    // Vêem-se também as de um backup cifrado.
+    // Vêem-se também as de um backup cifrado, e um ficheiro dele chega à janela já decifrado.
     for image in &images {
+        let content = lab.played(&image.object_id).unwrap();
+        assert!([images::JPEG, images::WEBP, images::HEIC].contains(&&*content));
         let heic = image.format.as_deref() == Some("HEIF");
         let seen = lab.preview(image.object_id.clone()).unwrap();
         assert_eq!(

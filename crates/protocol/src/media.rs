@@ -54,6 +54,54 @@ impl PreviewImage {
     }
 }
 
+/// Lê um pedaço de um vídeo ou de um áudio selado, tal como veio.
+pub const MEDIA_READ: &str = "media.read";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MediaReadRequest {
+    pub file: PreviewRequest,
+    /// O primeiro byte que se quer. Quantos vêm é o broker que decide.
+    pub offset: u64,
+}
+
+/// Só um dos dois.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaReadResponse {
+    pub part: Option<MediaPart>,
+    pub failure: Option<PreviewFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaPart {
+    /// O tamanho do ficheiro todo.
+    pub size: u64,
+    /// Em base64. Vazio só a partir do fim.
+    pub bytes: String,
+}
+
+impl MediaPart {
+    /// O máximo de um pedaço.
+    pub const MAX: usize = 512 * 1024;
+
+    #[must_use]
+    pub fn new(size: u64, bytes: &[u8]) -> Self {
+        Self {
+            size,
+            bytes: STANDARD.encode(bytes),
+        }
+    }
+
+    /// Os bytes, ou `None` se não cumprem o contrato.
+    #[must_use]
+    pub fn decode(&self) -> Option<Vec<u8>> {
+        let bytes = STANDARD.decode(&self.bytes).ok()?;
+        (bytes.len() <= Self::MAX).then_some(bytes)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum PreviewFailure {
@@ -118,6 +166,15 @@ mod tests {
         let image = PreviewImage::new(u32::MAX, u32::MAX, &vec![0; PreviewImage::MAX_JPEG]);
         let response = to_payload(&PreviewResponse {
             image: Some(image),
+            failure: None,
+        });
+        let size = serde_json::to_vec(&response.unwrap()).unwrap().len();
+        assert!(size < MAX_MESSAGE - 4096, "{size}");
+
+        let part = MediaPart::new(u64::MAX, &vec![0; MediaPart::MAX]);
+        assert_eq!(part.decode().unwrap().len(), MediaPart::MAX);
+        let response = to_payload(&MediaReadResponse {
+            part: Some(part),
             failure: None,
         });
         let size = serde_json::to_vec(&response.unwrap()).unwrap().len();

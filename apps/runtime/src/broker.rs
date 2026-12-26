@@ -21,11 +21,12 @@ use protocol::{
     CancelIngestRequest, CommitObjectRequest, ErrorCode, Event, EventKind, FramingError, HEARTBEAT,
     HELLO, HelloRequest, HelloResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START, Id,
     JOURNAL_PENDING, JOURNAL_RESUME, LastCheckpointRequest, LastCheckpointResponse, Lookup,
-    MEDIA_PREVIEW, Message, MessageType, OBJECT_COMMIT, OBJECT_VERIFY, Outcome, PACKAGE_BEGIN,
-    PACKAGE_PART, PACKAGE_WRITE, PARSE_START, Payload, PendingRequest, PreviewRequest,
-    ProtocolVersion, Request, Response, ResponseCache, ResumeRequest, SignCheckpointResponse,
-    SignedPosition, StartIngestRequest, StartParseRequest, Timestamp, VAULT_LOCK, VerifyRequest,
-    WritePackageRequest, carries_secrets, from_payload, read_line, to_payload, write_message,
+    MEDIA_PREVIEW, MEDIA_READ, MediaReadRequest, Message, MessageType, OBJECT_COMMIT,
+    OBJECT_VERIFY, Outcome, PACKAGE_BEGIN, PACKAGE_PART, PACKAGE_WRITE, PARSE_START, Payload,
+    PendingRequest, PreviewRequest, ProtocolVersion, Request, Response, ResponseCache,
+    ResumeRequest, SignCheckpointResponse, SignedPosition, StartIngestRequest, StartParseRequest,
+    Timestamp, VAULT_LOCK, VerifyRequest, WritePackageRequest, carries_secrets, from_payload,
+    read_line, to_payload, write_message,
 };
 use vault::Vault;
 
@@ -227,6 +228,14 @@ fn answer(
                 ingests.write_package(request.correlation_id, package_id)
             })
             .map(|()| Payload::new()),
+        MEDIA_READ => parse(payload)
+            .and_then(|read: MediaReadRequest| {
+                let version = read.file.case_key_version;
+                let wrapped = &read.file.wrapped_key;
+                let key = identities.vault_key(read.file.case_id, version, wrapped)?;
+                Ok(ingests.read(&read, &key))
+            })
+            .and_then(|response| reply(&response)),
         other => {
             // `vault.unlock` não: é também como se volta a autenticar a mesma sessão, com imagens a carregar.
             if other == VAULT_LOCK {
