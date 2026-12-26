@@ -1,0 +1,14 @@
+[package]
+name = "spike-002-adb-usb"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+adb_client = { version = "=4.0.1", default-features = false, features = ["usb"] }
+sha2 = "0.11.3"
+
+[profile.release]
+overflow-checks = true
