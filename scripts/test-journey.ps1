@@ -315,7 +315,7 @@ try {
   Start-App
   Enter-Session 'rui' $people.rui 'Sessão de Rui'
   Press 'Abrir *'
-  $stopped = 'a aplicação ou o computador pararam a meio deste ficheiro'
+  $stopped = 'a aplicação ou o computador pararam antes de este ficheiro ficar selado'
   if ($Resume) {
     # Se o corte apanhou o objeto já completo, o produto acaba de o selar: também está certo.
     $page = Wait-Page "$stopped|1 ficheiro selado de 1" 600
