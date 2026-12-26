@@ -11,6 +11,8 @@ mod common;
 mod copy;
 #[path = "import/images.rs"]
 mod images;
+#[path = "import/iphone.rs"]
+mod iphone;
 #[path = "import/phone.rs"]
 mod phone;
 
@@ -826,7 +828,11 @@ fn helper_import() {
     if std::env::var_os("HELPER_ANALYSE").is_some() {
         analysis::start_and_die(&lab);
     }
-    let plan = lab.plan(&lab.folder.join("origem"));
+    let plan = if lab.folder.join("iphone").exists() {
+        lab.plan_iphone()
+    } else {
+        lab.plan(&lab.folder.join("origem"))
+    };
     stop_there();
     lab.start(&plan).unwrap();
     lab.wait();

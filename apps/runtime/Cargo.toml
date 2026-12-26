@@ -21,6 +21,7 @@ platform-process = { path = "../../crates/platform/process" }
 platform-usb = { path = "../../crates/platform/usb" }
 protocol = { path = "../../crates/protocol" }
 provider-android = { path = "../../crates/providers/android" }
+provider-ios = { path = "../../crates/providers/ios" }
 serde = "1.0.230"
 serde_json = "1.0.157"
 vault = { path = "../../crates/vault" }

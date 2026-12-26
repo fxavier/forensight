@@ -114,6 +114,7 @@ impl<P: Pipe> Phone<P> {
             security_patch: property(&["ro.build.version.security_patch"]),
             serial: property(&["ro.serialno", "ro.boot.serialno"]),
             clock_ms,
+            iphone: None,
         };
         Ok(Self {
             adb,

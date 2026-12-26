@@ -80,6 +80,18 @@ impl EventWindow {
         NonZeroU64::new(state.sent)
     }
 
+    /// Espera que o evento com este número esteja confirmado, e com ele o que a aplicação fez dele. `None` se a
+    /// janela fechar.
+    pub fn wait_for(&self, sequence: NonZeroU64) -> Option<()> {
+        let state = self
+            .changed
+            .wait_while(self.lock(), |state| {
+                !state.closed && state.acknowledged < sequence.get()
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        (!state.closed).then_some(())
+    }
+
     /// Se há folga para um evento que se pode perder. Os que contam nunca esperam por ele.
     pub fn has_room(&self) -> bool {
         let state = self.lock();

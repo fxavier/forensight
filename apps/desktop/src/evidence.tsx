@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 
 import { Checkbox, ChoiceField, CredentialsForm, TextField, focus } from "./form";
 import type {
@@ -7,6 +7,7 @@ import type {
   CaseView,
   DeviceArea,
   DeviceView,
+  IphoneView,
   ImportPlanView,
   ImportSource,
   ImportView,
@@ -110,10 +111,21 @@ export function VerificationPanel(props: {
 /** O que o telefone diz de si, com os dois relógios. */
 const deviceFacts = (device: DeviceView): [string, string][] => [
   [text.device, `${device.manufacturer} ${device.model}`.trim() || text.notGiven],
-  [text.android, text.androidOf(device)],
+  [text.system, text.systemOf(device)],
   [text.serial, device.serial || text.notGiven],
   [text.clock, text.clockOf(device)],
 ];
+
+/** O que é preciso saber antes de pedir um backup a um iPhone. */
+function IphoneNotes({ iphone }: { iphone: IphoneView }) {
+  return (
+    <>
+      <p role={iphone.encryptsBackup === false ? undefined : "alert"}>{text.iphonePassword(iphone)}</p>
+      <p>{text.iphoneSize(iphone)}</p>
+      <p>{text.iphoneCode}</p>
+    </>
+  );
+}
 
 /** Escolher um ficheiro, uma pasta ou um telefone, descrevê-los, ver o plano e confirmá-lo. */
 export function ImportSourceForm(props: {
@@ -197,7 +209,9 @@ export function ImportSourceForm(props: {
             ...(plan.device ? deviceFacts(plan.device) : ([[text.path, plan.path]] as [string, string][])),
             [
               text.content,
-              `${text.files(plan.files)}, ${text.bytes(plan.sizeBytes)}`,
+              plan.device?.iphone
+                ? text.wholeBackup
+                : `${text.files(plan.files)}, ${text.bytes(plan.sizeBytes)}`,
             ],
             [text.source, plan.sourceDescription],
             [text.purpose, plan.purpose ?? text.notGiven],
@@ -207,7 +221,11 @@ export function ImportSourceForm(props: {
         />
         {plan.device && (
           <>
-            <p>{text.sizeLater}</p>
+            {plan.device.iphone ? (
+              <IphoneNotes iphone={plan.device.iphone} />
+            ) : (
+              <p>{text.sizeLater}</p>
+            )}
             <p>{text.keepConnected}</p>
             {plan.device.areas.some(({ chosen, files, rejected }) => !chosen && files + rejected > 0) && (
               <div role="alert">
@@ -256,7 +274,7 @@ export function ImportSourceForm(props: {
         submit={text.review}
         onValues={(values) => {
           const value = (name: string) => values.get(name) ?? "";
-          if (source.device && areas.length === 0) return Promise.resolve(text.noArea);
+          if (source.device && !source.device.iphone && areas.length === 0) return Promise.resolve(text.noArea);
           return run(
             "prepare_import",
             {
@@ -274,25 +292,34 @@ export function ImportSourceForm(props: {
         {source.device ? (
           <>
             <Facts facts={deviceFacts(source.device)} />
-            <fieldset>
-              <legend>{text.areas}</legend>
-              {found.map((item) => (
-                <Checkbox
-                  key={item.area}
-                  checked={!left.includes(item.area)}
-                  onChange={(checked) => {
-                    setLeft((before) =>
-                      checked
-                        ? before.filter((area) => area !== item.area)
-                        : [...before, item.area],
-                    );
-                  }}
-                >
-                  {text.areaOf(item)}
-                </Checkbox>
-              ))}
-            </fieldset>
-            <p>{text.deviceLimits}</p>
+            {source.device.iphone ? (
+              <>
+                <IphoneNotes iphone={source.device.iphone} />
+                <p>{text.iphoneLimits}</p>
+              </>
+            ) : (
+              <>
+                <fieldset>
+                  <legend>{text.areas}</legend>
+                  {found.map((item) => (
+                    <Checkbox
+                      key={item.area}
+                      checked={!left.includes(item.area)}
+                      onChange={(checked) => {
+                        setLeft((before) =>
+                          checked
+                            ? before.filter((area) => area !== item.area)
+                            : [...before, item.area],
+                        );
+                      }}
+                    >
+                      {text.areaOf(item)}
+                    </Checkbox>
+                  ))}
+                </fieldset>
+                <p>{text.deviceLimits}</p>
+              </>
+            )}
           </>
         ) : (
           <p>{text.chosen(source.name, source.files, source.sizeBytes)}</p>
@@ -352,11 +379,21 @@ export function ImportSourceForm(props: {
       </button>
       <details>
         <summary>{text.deviceHelp}</summary>
-        <ol>
-          {text.deviceSteps.map((step) => (
-            <li key={step}>{step}</li>
-          ))}
-        </ol>
+        {(
+          [
+            [text.androidHelp, text.deviceSteps],
+            [text.iphoneHelp, text.iphoneSteps],
+          ] as const
+        ).map(([title, steps]) => (
+          <Fragment key={title}>
+            <p>{title}</p>
+            <ol>
+              {steps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+          </Fragment>
+        ))}
       </details>
     </>
   );

@@ -1120,6 +1120,20 @@ pub struct DeviceView {
     #[cfg_attr(test, ts(type = "number | null"))]
     pub workstation_clock_ms: Option<i64>,
     pub areas: Vec<DeviceAreaView>,
+    /// Só de um iPhone, que não tem versão de Android nem partes: extrai-se o backup inteiro.
+    pub iphone: Option<IphoneView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct IphoneView {
+    pub ios_version: String,
+    /// Se já tem uma palavra-passe do backup. `null` se ele não o disse.
+    pub encrypts_backup: Option<bool>,
+    /// Bytes ocupados no telefone.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub used_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2156,8 +2170,10 @@ pub enum CommandErrorCode {
     SourceNotUsable,
     /// A pasta, ou o telefone, tem mais ficheiros do que cabem numa importação.
     TooManyFiles,
-    /// Não há nenhum telefone ligado com a depuração USB ativa.
+    /// Não há nenhum Android ligado com a depuração USB ativa, nem nenhum iPhone.
     DeviceNotFound,
+    /// Não há nenhum Android ligado, e falta o serviço da Apple para saber se há um iPhone.
+    AppleServiceMissing,
     SeveralDevices,
     /// Ninguém aceitou no ecrã do telefone.
     DeviceNotAuthorised,

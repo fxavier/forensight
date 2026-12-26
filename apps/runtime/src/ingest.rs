@@ -7,6 +7,7 @@ use std::{
     collections::{HashMap, HashSet},
     env,
     io::{self, BufRead, BufReader, ErrorKind, Write},
+    num::NonZeroU64,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
         Arc,
@@ -19,7 +20,7 @@ use std::{
 use protocol::{
     ANDROID_PROVIDER, Ack, BeginPackageRequest, ErrorCode, Event, EventKind, EventWindow,
     ExpectedObject, FrameKind, IMPORT_PROVIDER, INGEST_FINISHED, INGEST_ITEM_FINISHED,
-    INGEST_OBJECTS_READY, INGEST_PROGRESS, ITEM_READ, Id, ImportPlan, IngestFinished,
+    INGEST_OBJECTS_READY, INGEST_PROGRESS, IOS_PROVIDER, ITEM_READ, Id, ImportPlan, IngestFinished,
     IngestProgress, ItemFinished, ItemRead, MAX_ANSWER, MAX_PLAN, MediaPart, MediaReadRequest,
     MediaReadResponse, Message, MessageType, OBJECT_VERIFIED, ObjectReady, ObjectVerified,
     ObjectsReady, OpenedBackup, OpenedCopy, Outcome, PACKAGE_FINISHED, PARSE_FINISHED,
@@ -37,6 +38,7 @@ use crate::{
     backup::{CaseVault, Input},
     broker::{Output, send},
     device::{Devices, Source},
+    iphone,
     package::{Draft, Package},
     parse,
     preview::{Order, Previews},
@@ -46,12 +48,12 @@ use crate::{
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 /// O que se sela de cada vez: até tantos ficheiros, ou tantos bytes. Um ficheiro maior vai sozinho. É também o que se
 /// pode ter de ler outra vez depois de uma interrupção.
-const BATCH_ITEMS: usize = 64;
-const BATCH_BYTES: u64 = 16 * 1024 * 1024;
+pub(crate) const BATCH_ITEMS: usize = 64;
+pub(crate) const BATCH_BYTES: u64 = 16 * 1024 * 1024;
 /// Objetos por apurar em cada resposta, para que ela caiba numa mensagem.
 const PENDING_PAGE: usize = 1000;
 
-type VaultKey = Zeroizing<[u8; 32]>;
+pub(crate) type VaultKey = Zeroizing<[u8; 32]>;
 /// Recebe os bytes já relidos de um objeto; um erro pára a leitura.
 type Read<'a> = dyn FnMut(u64) -> Result<(), VaultError> + 'a;
 
@@ -70,6 +72,8 @@ pub(crate) struct Ingests<W> {
     plan: Option<(Id, String)>,
     /// A última sessão começada, e como a parar.
     current: Option<(Id, Arc<AtomicBool>)>,
+    /// Se a aplicação recusou os ficheiros que a última sessão achou.
+    refused: Arc<AtomicBool>,
     /// Um pacote à espera dos objetos.
     package: Option<Draft>,
     /// A sessão do último pacote a que se acrescentaram objetos.
@@ -110,6 +114,7 @@ impl<W: Write + Send + 'static> Ingests<W> {
             busy: Arc::new(AtomicBool::new(false)),
             plan: None,
             current: None,
+            refused: Arc::default(),
             package: None,
             writing: None,
             previews: None,
@@ -186,6 +191,17 @@ impl<W: Write + Send + 'static> Ingests<W> {
         }
     }
 
+    /// A aplicação não conseguiu registar os ficheiros que esta sessão achou.
+    pub(crate) fn refuse(&self, session_id: Id) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(id, _)| *id == session_id)
+        {
+            self.refused.store(true, Ordering::Release);
+        }
+    }
+
     /// Confirma que a autorização é para este plano e que ainda serve, sem a gastar.
     pub(crate) fn check(&self, request: &StartIngestRequest) -> Result<ImportPlan, ErrorCode> {
         let grant = &request.grant;
@@ -214,17 +230,22 @@ impl<W: Write + Send + 'static> Ingests<W> {
             return Err(ErrorCode::GrantInvalid);
         }
         // Ficheiros deste computador, ou um telefone, que tem de ser o do plano.
-        let device = plan.device.as_ref().map(|plan| plan.device.reference());
-        let provider = if device.is_some() {
-            ANDROID_PROVIDER
-        } else {
-            IMPORT_PROVIDER
+        let phone = plan.device.as_ref().map(|plan| &plan.device);
+        let device = phone.map(protocol::DeviceInfo::reference);
+        let provider = match phone {
+            Some(phone) if phone.iphone.is_some() => IOS_PROVIDER,
+            Some(_) => ANDROID_PROVIDER,
+            None => IMPORT_PROVIDER,
         };
         if plan.provider_id.as_str() != provider {
             return Err(ErrorCode::UnsupportedMethod);
         }
         if grant.device_ref != device {
             return Err(ErrorCode::GrantInvalid);
+        }
+        // De um iPhone confirma-se o backup inteiro, e nada mais.
+        if provider == IOS_PROVIDER && plan.items.len() != 1 {
+            return Err(ErrorCode::ProtocolViolation);
         }
         // A aplicação só começa uma de cada vez.
         if self.busy.load(Ordering::Acquire) {
@@ -437,12 +458,14 @@ impl<W: Write + Send + 'static> Ingests<W> {
     ) -> Result<(), ErrorCode> {
         let cancelled = Arc::new(AtomicBool::new(false));
         self.current = Some((session_id, Arc::clone(&cancelled)));
+        self.refused = Arc::default();
         let window = Arc::new(EventWindow::default());
         self.windows.insert(correlation_id, Arc::clone(&window));
         let events = Events {
             output: Arc::clone(&self.output),
             window,
             correlation_id,
+            refused: Arc::clone(&self.refused),
         };
         let busy = Arc::clone(&self.busy);
         busy.store(true, Ordering::Release);
@@ -497,25 +520,43 @@ fn read_part(
 }
 
 /// Eventos de uma importação, numerados e com contrapressão.
-struct Events<W> {
+pub(crate) struct Events<W> {
     output: Output<W>,
     window: Arc<EventWindow>,
     correlation_id: Id,
+    refused: Arc<AtomicBool>,
 }
 
 impl<W: Write> Events<W> {
     /// `None` se o canal fechou.
     fn emit(&self, message_type: &str, payload: &impl Serialize) -> Option<()> {
+        self.send(message_type, payload).map(drop)
+    }
+
+    /// Só devolve depois de a aplicação ter feito o que o evento pede: `false` se ela não conseguiu. `None` se o canal
+    /// fechou.
+    pub(crate) fn emit_and_wait(
+        &self,
+        message_type: &str,
+        payload: &impl Serialize,
+    ) -> Option<bool> {
+        self.window.wait_for(self.send(message_type, payload)?)?;
+        Some(!self.refused.load(Ordering::Acquire))
+    }
+
+    fn send(&self, message_type: &str, payload: &impl Serialize) -> Option<NonZeroU64> {
+        let sequence = self.window.reserve()?;
         let event = Event {
             protocol_version: ProtocolVersion::current(),
             kind: EventKind::Event,
             message_type: MessageType::try_from(message_type.to_owned()).ok()?,
             correlation_id: self.correlation_id,
-            sequence: self.window.reserve()?,
+            sequence,
             occurred_at: Timestamp::now().ok()?,
             payload: to_payload(payload).ok()?,
         };
-        send(&self.output, &event).ok()
+        send(&self.output, &event).ok()?;
+        Some(sequence)
     }
 
     fn objects_ready(&self, sealed: &[(Entry, Digest)]) -> Option<()> {
@@ -530,7 +571,7 @@ impl<W: Write> Events<W> {
         self.emit(INGEST_OBJECTS_READY, &ObjectsReady { objects })
     }
 
-    fn item_failed(&self, entry: &Entry, reason_code: ReasonCode) -> Option<()> {
+    pub(crate) fn item_failed(&self, entry: &Entry, reason_code: ReasonCode) -> Option<()> {
         self.emit(
             INGEST_ITEM_FINISHED,
             &ItemFinished {
@@ -545,14 +586,48 @@ impl<W: Write> Events<W> {
 }
 
 /// Quanto já se fez, dito à aplicação sem a inundar.
-struct Meter<'a, W> {
-    events: &'a Events<W>,
+pub(crate) struct Meter<'a, W> {
+    pub(crate) events: &'a Events<W>,
     progress: IngestProgress,
     last: Instant,
 }
 
+#[cfg(test)]
+impl Events<Vec<u8>> {
+    /// Uma aplicação que confirma o primeiro evento, e que recusa ou não o que ele pede.
+    pub(crate) fn answering(refused: bool) -> Self {
+        let events = Self {
+            output: Arc::default(),
+            window: Arc::default(),
+            correlation_id: Id::random(),
+            refused: Arc::new(AtomicBool::new(refused)),
+        };
+        let window = Arc::clone(&events.window);
+        thread::spawn(move || {
+            while window.acknowledge(NonZeroU64::MIN).is_err() {
+                thread::yield_now();
+            }
+        });
+        events
+    }
+}
+
+impl<'a, W: Write> Meter<'a, W> {
+    pub(crate) fn of(events: &'a Events<W>, session_id: Id) -> Self {
+        Self {
+            events,
+            progress: IngestProgress {
+                session_id,
+                done_bytes: 0,
+                total_bytes: 0,
+            },
+            last: Instant::now(),
+        }
+    }
+}
+
 impl<W: Write> Meter<'_, W> {
-    fn set(&mut self, done_bytes: u64) {
+    pub(crate) fn set(&mut self, done_bytes: u64) {
         self.progress.done_bytes = done_bytes;
         if self.last.elapsed() >= PROGRESS_INTERVAL && self.events.window.has_room() {
             self.last = Instant::now();
@@ -584,15 +659,17 @@ fn import(
     cancelled: &AtomicBool,
 ) -> Option<()> {
     let mut worker = None;
-    let mut meter = Meter {
-        events,
-        progress: IngestProgress {
-            session_id: plan.session_id,
-            done_bytes: 0,
-            total_bytes: plan.items.iter().map(work).fold(0, u64::saturating_add),
-        },
-        last: Instant::now(),
-    };
+    let mut meter = Meter::of(events, plan.session_id);
+    meter.progress.total_bytes = plan.items.iter().map(work).fold(0, u64::saturating_add);
+    if let Some((iphone, phone)) = plan
+        .device
+        .as_ref()
+        .and_then(|it| it.device.iphone.as_ref())
+        .zip(phone)
+    {
+        meter.progress.total_bytes = iphone::WHOLE;
+        return iphone::import(plan, iphone, phone, vault, vault_key, &mut meter, cancelled);
+    }
     let mut before: u64 = 0;
     // Primeiro o que o plano já recusa: assim o motivo fica no caso, mesmo que se pare a seguir.
     let (rejected, readable): (Vec<_>, Vec<_>) =
@@ -627,7 +704,7 @@ fn import(
     Some(())
 }
 
-fn new_entry(plan: &ImportPlan, item: &PlanItem) -> Entry {
+pub(crate) fn new_entry(plan: &ImportPlan, item: &PlanItem) -> Entry {
     Entry {
         case_id: plan.case_id,
         session_id: plan.session_id,
@@ -976,6 +1053,37 @@ fn compare(
     })
 }
 
+fn failed(events: &Events<impl Write>, entries: &[Entry], error: VaultError) -> Option<()> {
+    let reason_code = storage(error);
+    let mut entries = entries.iter();
+    entries.try_for_each(|entry| events.item_failed(entry, reason_code))
+}
+
+/// Sela o que se guardou num lote, e diz à aplicação como ficou cada um. `None` se ela já não ouve.
+pub(crate) fn seal_batch(
+    batch: Batch,
+    kept: &[Entry],
+    vault_key: &VaultKey,
+    events: &Events<impl Write>,
+    read: &mut dyn FnMut(u64),
+) -> Option<()> {
+    let sealed = match batch.seal(vault_key, read) {
+        Ok(sealed) => sealed,
+        Err(error) => return failed(events, kept, error),
+    };
+    let mut ready = Vec::with_capacity(sealed.len());
+    for (entry, result) in sealed {
+        match result {
+            Ok(digest) => ready.push((entry, digest)),
+            Err(error) => failed(events, &[entry], error)?,
+        }
+    }
+    if ready.is_empty() {
+        return Some(());
+    }
+    events.objects_ready(&ready)
+}
+
 struct Job<'a, 'b, W> {
     vault: &'a Vault,
     vault_key: &'a VaultKey,
@@ -995,15 +1103,10 @@ impl<W: Write> Job<'_, '_, W> {
         slot: &mut Option<Worker>,
     ) -> Option<()> {
         let events = self.meter.events;
-        let failed = |entries: &[Entry], error| {
-            let reason_code = storage(error);
-            let mut entries = entries.iter();
-            entries.try_for_each(|entry| events.item_failed(entry, reason_code))
-        };
         let entries: Vec<_> = items.iter().map(|(_, entry)| *entry).collect();
         let mut batch = match self.vault.begin(entries.clone()) {
             Ok(batch) => batch,
-            Err(error) => return failed(&entries, error),
+            Err(error) => return failed(events, &entries, error),
         };
         let mut kept = Vec::with_capacity(items.len());
         for (item, entry) in items {
@@ -1019,22 +1122,8 @@ impl<W: Write> Job<'_, '_, W> {
             }
         }
         // Estes estão completos: acaba-se de os selar, mesmo que alguém cancele.
-        let sealed = batch.seal(self.vault_key, &mut |bytes| self.meter.add(bytes));
-        let sealed = match sealed {
-            Ok(sealed) => sealed,
-            Err(error) => return failed(&kept, error),
-        };
-        let mut ready = Vec::with_capacity(sealed.len());
-        for (entry, result) in sealed {
-            match result {
-                Ok(digest) => ready.push((entry, digest)),
-                Err(error) => failed(&[entry], error)?,
-            }
-        }
-        if ready.is_empty() {
-            return Some(());
-        }
-        events.objects_ready(&ready)
+        let mut read = |bytes| self.meter.add(bytes);
+        seal_batch(batch, &kept, self.vault_key, events, &mut read)
     }
 
     /// Lê um ficheiro para o cofre. Se falhar, não fica nada dele no lote.
@@ -1195,7 +1284,7 @@ impl Drop for Worker {
 }
 
 /// O que se diz de uma falha do cofre. A razão do sistema fica no stderr, para o suporte.
-fn storage(error: VaultError) -> ReasonCode {
+pub(crate) fn storage(error: VaultError) -> ReasonCode {
     report(&error);
     match error {
         VaultError::Integrity => ReasonCode::IntegrityCheckFailed,
@@ -1229,6 +1318,7 @@ mod tests {
             output: Arc::default(),
             window: Arc::default(),
             correlation_id: Id::random(),
+            refused: Arc::default(),
         }
     }
 
@@ -1575,6 +1665,20 @@ mod tests {
             thread::yield_now();
         }
         assert!(sealed.path().exists());
+    }
+
+    /// Uma recusa só serve a sessão de que fala.
+    #[test]
+    fn a_refusal_only_reaches_its_own_session() {
+        let folder = tempfile::tempdir().unwrap();
+        let vault = Vault::new(folder.path().to_owned());
+        let mut ingests = Ingests::new(Output::<Vec<u8>>::default(), vault);
+        let id = Id::random();
+        ingests.current = Some((id, Arc::default()));
+        for (session, refused) in [(Id::random(), false), (id, true)] {
+            ingests.refuse(session);
+            assert_eq!(ingests.refused.load(Ordering::Acquire), refused);
+        }
     }
 
     /// A aplicação morreu: manda-se parar o pacote e espera-se que o seu ficheiro se apague. Uma

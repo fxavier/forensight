@@ -16,6 +16,7 @@ import type {
   DeviceArea,
   DeviceAreaView,
   DeviceView,
+  IphoneView,
   ImportItemView,
   ImportStatus,
   ImportView,
@@ -125,11 +126,13 @@ const errors: Record<
   TOO_MANY_FILES:
     "Esta pasta, ou este telefone, tem mais ficheiros do que cabem numa importação: o máximo é 500 000. Se é uma pasta, importe as subpastas, uma de cada vez.",
   DEVICE_NOT_FOUND:
-    "Não se encontrou nenhum telefone Android com a depuração USB ligada. Veja os passos em «Como preparar o telefone», use um cabo que também passe dados e tente de novo. No Windows, pode faltar o controlador USB do fabricante.",
+    "Não se encontrou nenhum iPhone, nem nenhum Android com a depuração USB ligada. Veja os passos em «Como preparar o telefone», use um cabo que também passe dados e tente de novo. No Windows, a um Android pode faltar o controlador USB do fabricante.",
+  APPLE_SERVICE_MISSING:
+    "Não se encontrou nenhum Android com a depuração USB ligada, e para ver um iPhone falta neste computador o programa da Apple que fala com ele. Se é um iPhone, instale o «Dispositivos Apple» ou o iTunes, reinicie o computador e tente de novo.",
   SEVERAL_DEVICES:
     "Há mais do que um telefone ligado. Deixe só o que quer extrair e tente de novo.",
   DEVICE_NOT_AUTHORISED:
-    "O telefone não autorizou este computador. Desbloqueie-o, tente de novo e aceite a pergunta «Permitir depuração USB?» no ecrã dele. Se ela não aparecer, desligue e volte a ligar o cabo.",
+    "O telefone não autorizou este computador. Desbloqueie-o, tente de novo e aceite a pergunta no ecrã dele: «Permitir depuração USB?» num Android, «Confiar neste computador?» num iPhone. Se ela não aparecer, desligue e volte a ligar o cabo.",
   DEVICE_BUSY:
     "Outro programa está a usar o telefone, como o «adb», o Android Studio ou o programa do fabricante. Feche-o e tente de novo.",
   DEVICE_NO_ACCESS:
@@ -273,6 +276,7 @@ const custodyActions = new Map([
   ["IMPORT_STARTED", "Importação iniciada"],
   ["IMPORT_CANCEL_REQUESTED", "Pedido para cancelar a importação"],
   ["EVIDENCE_SEALED", "Evidência selada, SHA-256"],
+  ["IMPORT_ITEMS_FOUND", "Ficheiros que chegaram do telefone, por selar"],
   ["IMPORT_ITEM_FAILED", "Ficheiro não importado"],
   ["IMPORT_FINISHED", "Importação terminada"],
   ["IMPORT_INTERRUPTED", "Importação interrompida"],
@@ -305,6 +309,9 @@ const reasons = new Map([
   ["SOURCE_UNREADABLE", "não foi possível ler tudo"],
   ["PERMISSION_DENIED", "sem permissão para ler"],
   ["DEVICE_UNAVAILABLE", "o telefone desligou-se ou deixou de responder"],
+  ["DEVICE_STOPPED", "o iPhone parou o backup antes do fim, ou alguém o recusou no ecrã dele"],
+  ["DEVICE_LOCKED", "o iPhone bloqueou-se antes de acabar"],
+  ["TOO_MANY_FILES", "o iPhone enviou mais ficheiros do que se aceitam"],
   [
     "INVALID_PATH",
     "o nome tem caracteres que não se conseguem guardar tal como estão",
@@ -901,10 +908,19 @@ export const messages = {
     choose: "Importar ficheiro",
     chooseFolder: "Importar pasta",
     choosing: "A ver o que há para importar…",
-    chooseDevice: "Extrair de um telefone Android",
+    chooseDevice: "Extrair de um telefone",
     connecting:
-      "A ligar ao telefone. Desbloqueie-o e, se ele perguntar «Permitir depuração USB?», marque «Permitir sempre» e aceite. Depois espere: com muitos ficheiros, ver o que há demora alguns minutos.",
+      "A ligar ao telefone. Desbloqueie-o e aceite o que ele perguntar: num Android, «Permitir depuração USB?», com «Permitir sempre»; num iPhone, «Confiar neste computador?», com o código dele. Depois espere: com muitos ficheiros, ver o que há demora alguns minutos.",
     deviceHelp: "Como preparar o telefone",
+    androidHelp: "Android",
+    iphoneHelp: "iPhone",
+    iphoneSteps: [
+      "No Windows, instale primeiro o programa da Apple: «Dispositivos Apple», da Microsoft Store, ou o iTunes. Num Mac não falta nada.",
+      "Ligue o iPhone a este computador com um cabo que passe dados, e desbloqueie-o.",
+      "Toque em «Confiar» quando ele perguntar, e escreva o código do iPhone. É preciso saber esse código.",
+      "Um backup grande demora horas. Mantenha o iPhone desbloqueado e a carregar: em Definições › Ecrã e brilho › Bloqueio automático, escolha «Nunca», e reponha o que lá estava no fim.",
+      "No fim, se quiser que ele deixe de confiar neste computador: Definições › Geral › Transferir ou repor o iPhone › Repor › Repor localização e privacidade. Isso repõe também as permissões das aplicações.",
+    ],
     deviceSteps: [
       "No telefone, abra Definições › Acerca do telefone › Informações do software e toque sete vezes em «Número de compilação». O caminho pode mudar com a marca.",
       "Volte às Definições, abra «Opções de programador» e ligue «Depuração USB».",
@@ -912,9 +928,9 @@ export const messages = {
       "No fim, nas «Opções de programador», escolha «Revogar autorizações de depuração USB» e volte a desligar a «Depuração USB». Sem isso, o telefone continua a confiar neste computador.",
     ],
     device: "Telefone",
-    android: "Sistema",
-    androidOf: ({ androidVersion, securityPatch }: DeviceView) =>
-      [`Android ${androidVersion}`, securityPatch && `atualização de segurança de ${securityPatch}`]
+    system: "Sistema",
+    systemOf: ({ androidVersion, securityPatch, iphone }: DeviceView) =>
+      iphone ? `iOS ${iphone.iosVersion}` : [`Android ${androidVersion}`, securityPatch && `atualização de segurança de ${securityPatch}`]
         .filter(Boolean)
         .join(", "),
     serial: "Número de série",
@@ -945,6 +961,19 @@ export const messages = {
     noArea: "Escolha pelo menos uma parte do telefone.",
     deviceLimits:
       "Sai o que o Android deixa ler por esta ligação. O programa só pede leituras: não instala, não muda nem apaga nada do que lá está. O telefone guarda que aceitou este computador, se marcou «Permitir sempre». As mensagens e chamadas já apagadas e a pasta privada do WhatsApp não saem assim. As cópias cifradas do WhatsApp saem, e abrem-se depois com a chave dele. Das MMS saem os dados, mas ainda não se mostram como mensagens nem trazem as fotografias. Outros perfis do telefone, como o perfil de trabalho ou o das aplicações duplicadas, também não saem.",
+    wholeBackup: "Um backup completo do iPhone",
+    iphonePassword: ({ encryptsBackup }: IphoneView) =>
+      encryptsBackup === null
+        ? "O iPhone não disse se já tem uma palavra-passe do backup. Se tiver, é precisa para abrir o backup: a aplicação não a tenta adivinhar nem a muda."
+        : encryptsBackup
+          ? "Este iPhone já tem uma palavra-passe do backup, posta por quem o usa. O backup sai cifrado com ela, e só se abre com ela: a aplicação não a tenta adivinhar nem a muda. Extraia na mesma, e peça-a."
+          : "Este iPhone não tem palavra-passe do backup. Por isso, a Apple deixa de fora o registo de chamadas, as palavras-passe guardadas e os dados de saúde. As mensagens, o WhatsApp, os contactos e as fotografias saem, se estiverem no telefone.",
+    iphoneSize: ({ usedBytes }: IphoneView) =>
+      `${usedBytes === null ? "" : `O telefone tem ${about(usedBytes)} ocupados, e o backup pode chegar perto disso. `}Pode demorar horas. Só se sabe que ficheiros há à medida que chegam, e cada um é selado logo.`,
+    iphoneCode:
+      "Ao começar, o iPhone pode pedir o código dele no ecrã. Sem isso, o backup não começa: fique ao pé dele.",
+    iphoneLimits:
+      "Sai o que a Apple põe num backup. O programa não instala nada, nem muda nem apaga os dados que lá estão. O iPhone guarda que confia neste computador. As fotografias que só estão no iCloud, o correio e os ficheiros que as aplicações excluem do backup não saem. O que já foi apagado procura-se depois, ao analisar as bases de dados.",
     sizeLater:
       "O tamanho das mensagens, das chamadas e dos contactos só se sabe depois de lidos, e não está contado aqui.",
     keepConnected: "Até ao fim, mantenha o telefone ligado ao cabo e com bateria.",

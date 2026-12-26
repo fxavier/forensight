@@ -46,6 +46,11 @@ pub enum ImportChange<'a> {
     Cancelling {
         session_id: &'a str,
     },
+    /// Itens de que só se soube durante a importação. Cada um é `(id, descritor)`, como os do plano.
+    Found {
+        session_id: &'a str,
+        items: &'a [(String, String)],
+    },
     Sealed(NewEvidence<'a>),
     /// Um item que não foi adquirido, com o objeto em quarentena se o houver.
     ItemFailed {
@@ -86,6 +91,8 @@ pub enum ObjectRecord {
     StorageFailed,
     /// O item já tem outro resultado, sem este objeto.
     Settled,
+    /// O caso não tem este item, de uma extração em que eles só se conhecem ao chegar.
+    Unannounced,
     /// O caso não tem este item.
     Unknown,
 }
@@ -216,6 +223,7 @@ fn apply(
                  WHERE id = ?1 AND status = 'RUNNING'",
             [session_id],
         )?),
+        ImportChange::Found { session_id, items } => found(transaction, session_id, items),
         ImportChange::Sealed(evidence) => {
             finish_item(transaction, evidence.plan_item_id, "ACQUIRED", None)?;
             add_evidence(transaction, evidence, event)
@@ -330,8 +338,18 @@ impl CaseDb {
                 ObjectRecord::StorageFailed
             }
             Some(_) => ObjectRecord::Settled,
+            None if self.finds_items(session_id)? => ObjectRecord::Unannounced,
             None => ObjectRecord::Unknown,
         })
+    }
+
+    /// Se é uma extração de iPhone, cujos ficheiros só se conhecem ao chegar.
+    fn finds_items(&self, session_id: &str) -> Result<bool, StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM plan WHERE session_id = ?1 AND provider_id = 'ios.backup.usb')",
+            [session_id],
+            |row| row.get(0),
+        )?)
     }
 
     /// # Errors
@@ -614,6 +632,29 @@ fn confirm(
     Ok(())
 }
 
+fn found(
+    transaction: &Transaction<'_>,
+    session_id: &str,
+    items: &[(String, String)],
+) -> Result<(), StorageError> {
+    // Só se juntam itens a uma importação a correr.
+    let place = transaction.query_row(
+        "SELECT plan.id, (SELECT COALESCE(MAX(position), 0) FROM plan_item WHERE plan_id = plan.id)
+         FROM plan JOIN ingest_session AS s ON s.id = session_id
+         WHERE s.id = ?1 AND status IN ('RUNNING', 'CANCELLING')",
+        [session_id],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+    );
+    let (plan_id, last) = place.optional()?.ok_or(StorageError::Conflict)?;
+    let mut insert = transaction.prepare(
+        "INSERT INTO plan_item (id, plan_id, position, descriptor_json) VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for (position, (id, descriptor)) in (last.saturating_add(1)..).zip(items) {
+        insert.execute(params![id, plan_id, position, descriptor])?;
+    }
+    Ok(())
+}
+
 fn finish_item(
     transaction: &Transaction<'_>,
     id: &str,
@@ -706,7 +747,12 @@ pub(super) mod tests {
 
     pub(in super::super) fn evidence(item: &'static str, sealed: bool) -> NewEvidence<'static> {
         NewEvidence {
-            object_id: if item == "i1" { "o1" } else { "o2" },
+            object_id: match item {
+                "i1" => "o1",
+                "i3" => "o3",
+                "i4" => "o4",
+                _ => "o2",
+            },
             session_id: "s",
             plan_item_id: item,
             key_version: 1,

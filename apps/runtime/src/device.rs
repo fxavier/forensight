@@ -1,4 +1,4 @@
-//! O telefone ligado por USB (ADR-016): o worker que fala com ele, e o que o broker lhe pede.
+//! O telefone ligado por USB, Android (ADR-016) ou iPhone (ADR-026): o worker que fala com ele, e o que o broker lhe pede.
 //!
 //! O worker recebe a chave com que o telefone reconhece este computador, e nenhuma do cofre. O broker
 //! guarda-o ligado entre a procura e a extração, para que o telefone não pergunte duas vezes.
@@ -15,12 +15,14 @@ use std::{
 };
 
 use protocol::{
-    DEVICE_LIST, DEVICE_OPEN, DeviceFailure, DeviceInfo, DeviceListed, DeviceOpened, DeviceRef,
-    ErrorCode, FrameKind, FramingError, ITEM_READ, Id, ItemRead, MAX_SCAN, Message, MessageType,
+    BACKUP_INFO, BackupPiece, BackupRequest, DEVICE_BACKUP, DEVICE_LIST, DEVICE_OPEN,
+    DeviceBackedUp, DeviceFailure, DeviceInfo, DeviceListed, DeviceOpened, DeviceRef, ErrorCode,
+    FoundItem, FrameKind, FramingError, ITEM_READ, Id, ItemRead, MAX_SCAN, Message, MessageType,
     OpenDeviceRequest, Outcome, Payload, PlanItem, ReasonCode, Request, SCAN_PART, ScanPart,
     Secret, from_payload, read_frame, to_payload, write_frame,
 };
-use provider_android::{AdbKey, Fault, ListStop, Patience, Phone, Pipe, ReadStop};
+use provider_android::{AdbKey, Fault, ListStop, Phone, Pipe, ReadStop};
+use provider_ios::{Found, Iphone, PairingKey};
 use serde::Serialize;
 
 use crate::{acquire::requests, ingest::Worker};
@@ -32,7 +34,7 @@ const ABANDONED: Duration = Duration::from_secs(30);
 
 // ---- Worker ----
 
-/// Procura o telefone no USB. Só pode haver um.
+/// Procura um Android no USB. Só pode haver um.
 ///
 /// # Errors
 /// Porque não se conseguiu abrir.
@@ -50,15 +52,19 @@ pub fn usb_phone() -> Result<impl Pipe, DeviceFailure> {
     })
 }
 
-/// Atende o broker pelo stdin e pelo stdout, até ele fechar o canal. `find` abre o telefone: nos testes,
-/// um falso.
-pub fn device<P: Pipe>(find: impl FnMut() -> Result<P, DeviceFailure>) -> ExitCode {
-    let Some(requests) = requests(&[DEVICE_OPEN, DEVICE_LIST, ITEM_READ]) else {
+/// Atende o broker pelo stdin e pelo stdout, até ele fechar o canal. `android` abre o que estiver ligado e `iphones`
+/// diz quais há: nos testes, falsos.
+pub fn device<P: Pipe>(
+    android: impl FnMut() -> Result<P, DeviceFailure>,
+    iphones: impl FnMut() -> Result<Vec<Found>, DeviceFailure>,
+) -> ExitCode {
+    let Some(requests) = requests(&[DEVICE_OPEN, DEVICE_LIST, DEVICE_BACKUP, ITEM_READ]) else {
         return ExitCode::FAILURE;
     };
     let mut held = Held {
-        find,
-        key: None,
+        android,
+        iphones,
+        seed: None,
         phone: None,
     };
     for request in requests {
@@ -69,13 +75,50 @@ pub fn device<P: Pipe>(find: impl FnMut() -> Result<P, DeviceFailure>) -> ExitCo
     ExitCode::SUCCESS
 }
 
-struct Held<P, F> {
-    find: F,
-    key: Option<(Secret, AdbKey)>,
-    phone: Option<Phone<P>>,
+/// O que está ligado por cabo.
+enum Plugged<P> {
+    Android(P),
+    Iphone(Found),
 }
 
-impl<P: Pipe, F: FnMut() -> Result<P, DeviceFailure>> Held<P, F> {
+enum Connected<P> {
+    Android(Box<Phone<P>>),
+    Iphone(Box<Iphone>),
+}
+
+struct Held<P, A, I> {
+    android: A,
+    iphones: I,
+    /// A semente, e as chaves que dela já se fizeram: demoram.
+    seed: Option<Keys>,
+    phone: Option<Connected<P>>,
+}
+
+struct Keys {
+    seed: Secret,
+    adb: Option<AdbKey>,
+    pairing: Option<PairingKey>,
+}
+
+/// A chave que ainda não se tenha feito desta semente.
+fn made<'k, K>(
+    key: &'k mut Option<K>,
+    seed: &Secret,
+    make: fn([u8; 32]) -> Option<K>,
+) -> Result<&'k K, DeviceFailure> {
+    if key.is_none() {
+        let seed = hex::decode(seed.expose()).ok();
+        *key = seed.and_then(|seed| seed.try_into().ok()).and_then(make);
+    }
+    key.as_ref().ok_or(DeviceFailure::WorkerFailed)
+}
+
+impl<P, A, I> Held<P, A, I>
+where
+    P: Pipe,
+    A: FnMut() -> Result<P, DeviceFailure>,
+    I: FnMut() -> Result<Vec<Found>, DeviceFailure>,
+{
     /// `None` se o broker já não ouve ou não cumpriu o contrato.
     fn serve(&mut self, request: &Request) -> Option<()> {
         let payload = request.payload.clone();
@@ -97,10 +140,31 @@ impl<P: Pipe, F: FnMut() -> Result<P, DeviceFailure>> Held<P, F> {
                 let failure = self.list()?;
                 answer(request, &DeviceListed { failure })
             }
+            DEVICE_BACKUP => {
+                let failure = self.backup(&from_payload(payload).ok()?)?;
+                answer(request, &DeviceBackedUp { failure })
+            }
             _ => {
                 let failure = self.read(&from_payload(payload).ok()?)?;
                 answer(request, &ItemRead { failure })
             }
+        }
+    }
+
+    /// Só pode haver um telefone, seja qual for.
+    fn find(&mut self) -> Result<Plugged<P>, DeviceFailure> {
+        let iphones = (self.iphones)();
+        match ((self.android)(), iphones) {
+            (Err(DeviceFailure::NotFound), iphones) => {
+                let mut iphones = iphones?.into_iter();
+                match (iphones.next(), iphones.next()) {
+                    (None, _) => Err(DeviceFailure::NotFound),
+                    (Some(phone), None) => Ok(Plugged::Iphone(phone)),
+                    _ => Err(DeviceFailure::SeveralDevices),
+                }
+            }
+            (_, Ok(iphones)) if !iphones.is_empty() => Err(DeviceFailure::SeveralDevices),
+            (android, _) => android.map(Plugged::Android),
         }
     }
 
@@ -110,42 +174,83 @@ impl<P: Pipe, F: FnMut() -> Result<P, DeviceFailure>> Held<P, F> {
             let wanted = request.device_ref.as_ref();
             wanted.is_none_or(|wanted| *wanted == info.reference())
         };
-        if let Some(mut phone) = self.phone.take()
+        // A um iPhone volta-se a ligar: a sessão com ele não fica aberta, e ele já confia neste computador.
+        if let Some(Connected::Android(mut phone)) = self.phone.take()
             && expected(phone.info())
             && phone.answers()
         {
-            return Ok(self.phone.insert(phone).info().clone());
+            let info = phone.info().clone();
+            self.phone = Some(Connected::Android(phone));
+            return Ok(info);
         }
-        if self.key.as_ref().is_none_or(|(of, _)| *of != request.key) {
-            let seed = hex::decode(request.key.expose()).ok();
-            let key = seed
-                .and_then(|seed| seed.try_into().ok())
-                .and_then(AdbKey::from_seed)
-                .ok_or(DeviceFailure::WorkerFailed)?;
-            self.key = Some((request.key.clone(), key));
-        }
-        let (_, key) = self.key.as_ref().ok_or(DeviceFailure::WorkerFailed)?;
-        let pipe = (self.find)()?;
+        let plugged = self.find()?;
+        let keys = match self.seed.take() {
+            Some(keys) if keys.seed == request.key => keys,
+            _ => Keys {
+                seed: request.key.clone(),
+                adb: None,
+                pairing: None,
+            },
+        };
+        let keys = self.seed.insert(keys);
         // Um frame vazio diz ao broker que ainda se espera; se ele já não o aceitar, pára-se.
-        let alive = Box::new(|| data(&[]).is_ok());
-        let phone =
-            Phone::connect(pipe, key, Patience::default(), alive).map_err(|fault| match fault {
-                Fault::NotAuthorised => DeviceFailure::NotAuthorised,
-                Fault::Lost | Fault::Stopped => DeviceFailure::Lost,
-            })?;
+        let mut alive = || data(&[]).is_ok();
+        let (phone, info) = match plugged {
+            Plugged::Android(pipe) => {
+                let key = made(&mut keys.adb, &keys.seed, AdbKey::from_seed)?;
+                let patience = provider_android::Patience::default();
+                let phone = Phone::connect(pipe, key, patience, Box::new(alive));
+                let phone = phone.map_err(|fault| match fault {
+                    Fault::NotAuthorised => DeviceFailure::NotAuthorised,
+                    Fault::Lost | Fault::Stopped => DeviceFailure::Lost,
+                })?;
+                let info = phone.info().clone();
+                (Connected::Android(Box::new(phone)), info)
+            }
+            Plugged::Iphone(found) => {
+                let key = made(&mut keys.pairing, &keys.seed, PairingKey::from_seed)?;
+                let patience = provider_ios::Patience::default();
+                let phone = Iphone::connect(found, key, patience, &mut alive)?;
+                let info = phone.info().clone();
+                (Connected::Iphone(Box::new(phone)), info)
+            }
+        };
         // Sem número de série não se sabe se voltou o mesmo.
-        let unknown = request.device_ref.is_some() && phone.info().serial.is_empty();
-        if unknown || !expected(phone.info()) {
+        let unknown = request.device_ref.is_some() && info.serial.is_empty();
+        if unknown || !expected(&info) {
             return Err(DeviceFailure::OtherDevice);
         }
-        Ok(self.phone.insert(phone).info().clone())
+        self.phone = Some(phone);
+        Ok(info)
+    }
+
+    fn backup(&mut self, request: &BackupRequest) -> Option<Option<ReasonCode>> {
+        let Some(Connected::Iphone(phone)) = &self.phone else {
+            return Some(Some(ReasonCode::DeviceUnavailable));
+        };
+        let mut sink = |piece: BackupPiece<'_>| data(&piece.encode()).is_ok();
+        phone.backup(request.free_bytes, &mut sink).ok()
     }
 
     fn list(&mut self) -> Option<Option<DeviceFailure>> {
-        let Some(phone) = &mut self.phone else {
-            return Some(Some(DeviceFailure::Lost));
-        };
         let mut lines = Vec::new();
+        let phone = match &mut self.phone {
+            Some(Connected::Android(phone)) => phone,
+            // O que há num backup só se sabe ao fazê-lo: confirma-se o backup inteiro.
+            Some(Connected::Iphone(phone)) => {
+                let item = phone.info().iphone.as_ref().map(|iphone| FoundItem {
+                    path: iphone.path(BACKUP_INFO),
+                    size_bytes: 0,
+                    modified_at_ms: None,
+                    rejected: None,
+                });
+                serde_json::to_writer(&mut lines, &item?).ok()?;
+                lines.push(b'\n');
+                data(&lines).ok()?;
+                return Some(None);
+            }
+            None => return Some(Some(DeviceFailure::Lost)),
+        };
         let mut sink = |item| {
             serde_json::to_writer(&mut lines, &item).map_err(|_| Fault::Stopped)?;
             lines.push(b'\n');
@@ -170,7 +275,7 @@ impl<P: Pipe, F: FnMut() -> Result<P, DeviceFailure>> Held<P, F> {
 
     fn read(&mut self, item: &PlanItem) -> Option<Option<ReasonCode>> {
         let gone = Some(Some(ReasonCode::DeviceUnavailable));
-        let Some(phone) = &mut self.phone else {
+        let Some(Connected::Android(phone)) = &mut self.phone else {
             return gone;
         };
         let mut sink = |bytes: &[u8]| data(bytes).map_err(|_| Fault::Stopped);
@@ -201,7 +306,7 @@ fn answer(request: &Request, payload: &impl Serialize) -> Option<()> {
 impl Worker {
     /// Faz um pedido e entrega os bytes que vierem antes da resposta. `None` se o worker deixou de
     /// servir, ou se `sink` já não os quer.
-    fn ask(
+    pub(crate) fn ask(
         &mut self,
         message_type: &str,
         payload: Payload,

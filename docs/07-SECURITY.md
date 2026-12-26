@@ -167,7 +167,9 @@ Neither vault nor disk encryption protects data while a session is unlocked on a
 
 - No outbound calls and no listening ports. The official `adb` server is not used, because it listens on TCP 5037 ([Android documentation](https://developer.android.com/tools/adb)).
 - The phone identifies this computer by an ADB key of this installation, made from a secret in the OS key store. It opens nothing of the vault. "Always allow" on the phone trusts it until someone revokes the authorisations of USB debugging there.
-- The program sends the phone only reads. The phone keeps, by itself, that it was connected and the key it accepted.
+- An iPhone identifies this computer by certificates made from the same secret. The worker is a client of the service of Apple of this computer and opens no port; the address is fixed, and no environment variable changes it. Another program of the same user could stand in for that service. It could not open the encrypted session with the real phone, but the certificate of the phone is not checked, so it could pretend to be one: what identifies a phone is what it says of itself. The phone trusts this computer until someone resets its location and privacy.
+- Nothing of an iPhone backup is written in clear: every file goes from the memory of the worker to the vault.
+- The program sends an Android only reads, and asks an iPhone only for a backup. The phone keeps, by itself, that it was connected and the key it accepted.
 - Updates and parser modules are signed offline packages. In 0.1 an update is the signed installer, run over the old one; Windows shows who signed it, and the product does not check it by itself.
 - WebView2 is started with name resolution blocked, except for `127.0.0.1`, which development uses and the CSP closes, because it contacts Microsoft by itself. A machine policy for WebView2 arguments can still change this.
 - Egress and open-port tests run in CI and in the lab.

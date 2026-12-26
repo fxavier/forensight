@@ -9,12 +9,13 @@ use domain_acquisition::{ImportDetails, SessionStatus};
 use domain_custody::canonical;
 use protocol::{
     ANDROID_PROVIDER, CancelIngestRequest, CommitObjectRequest, DeviceArea, Event, ExecutionGrant,
-    IMPORT_PROVIDER, INGEST_CANCEL, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECTS_READY,
-    INGEST_PLAN_PART, INGEST_PROGRESS, INGEST_START, Id, ImportPlan, IngestFinished,
-    IngestProgress, ItemFinished, JOURNAL_PENDING, JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT,
-    OBJECT_VERIFIED, ObjectReady, ObjectsReady, PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT,
-    Payload, PendingObjects, PendingRequest, PlanItem, PlanPartRequest, PlanVersion, ProviderId,
-    ReasonCode, ResumeRequest, Sha256, StartIngestRequest, Timestamp, from_payload,
+    IMPORT_PROVIDER, INGEST_CANCEL, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_ITEMS_FOUND,
+    INGEST_OBJECTS_READY, INGEST_PLAN_PART, INGEST_PROGRESS, INGEST_REFUSE, INGEST_START,
+    IOS_PROVIDER, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemsFound,
+    JOURNAL_PENDING, JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT, OBJECT_VERIFIED, ObjectReady,
+    ObjectsReady, PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, Payload, PendingObjects,
+    PendingRequest, PlanItem, PlanPartRequest, PlanVersion, ProviderId, ReasonCode, ResumeRequest,
+    Sha256, StartIngestRequest, Timestamp, from_payload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -77,6 +78,8 @@ pub(super) enum Job {
         cancelled: bool,
         /// E o pedido ficou na custódia.
         cancel_recorded: bool,
+        /// Não se conseguiu pôr no caso o que ia chegando: não se pode dar por acabada.
+        unrecorded: bool,
     },
     /// Apurar o que uma interrupção deixou: `session_id` é o deste trabalho, e os objetos podem ser
     /// de várias importações.
@@ -195,16 +198,21 @@ impl Core {
             .filter(|chosen| chosen.id == input.selection_id && chosen.user_id == user_id)
             .ok_or(CommandErrorCode::PlanChanged)?;
         let source = &selection.source;
-        // Só um telefone se escolhe por partes.
-        if source.device.is_some() == input.areas.is_empty() {
+        // Só um Android se escolhe por partes.
+        let provider = match &source.device {
+            Some(device) if device.info.iphone.is_some() => IOS_PROVIDER,
+            Some(_) => ANDROID_PROVIDER,
+            None => IMPORT_PROVIDER,
+        };
+        if (provider == ANDROID_PROVIDER) == input.areas.is_empty() {
             return Err(CommandErrorCode::InvalidImportDetails.into());
         }
-        let (items, device, provider) = match &source.device {
+        let (items, device) = match &source.device {
             Some(device) => {
                 let (items, plan) = device::choose(device, &source.items, &input.areas);
-                (items, Some(plan), ANDROID_PROVIDER)
+                (items, Some(plan))
             }
-            None => (source.items.clone(), None, IMPORT_PROVIDER),
+            None => (source.items.clone(), None),
         };
         if readable(&items).0 == 0 {
             return Err(CommandErrorCode::SourceNotUsable.into());
@@ -317,6 +325,7 @@ impl Core {
             job: Job::Import {
                 cancelled: false,
                 cancel_recorded: false,
+                unrecorded: false,
             },
             file: case.file,
         };
@@ -399,6 +408,7 @@ impl Core {
         let Job::Import {
             cancelled,
             cancel_recorded,
+            ..
         } = &mut running.job
         else {
             return Err(CommandErrorCode::ImportRunning.into());
@@ -495,6 +505,22 @@ impl Core {
                 objects.retain(|ready| running.expects(ready.session_id));
                 self.seal(running, &objects)?;
             }
+            INGEST_ITEMS_FOUND => {
+                let found: ItemsFound = parse(payload)?;
+                if running.expects(found.session_id)
+                    && let Err(error) = self.items_found(running, &found)
+                {
+                    // O broker espera por isto para os selar: assim não os sela, e pára. Se se seguisse em frente, a
+                    // extração podia parecer completa sem eles.
+                    if let Job::Import { unrecorded, .. } = &mut running.job {
+                        *unrecorded = true;
+                    }
+                    let session_id = running.session_id;
+                    let request = CancelIngestRequest { session_id };
+                    let _: Payload = ask(&*self.broker, INGEST_REFUSE, &request)?;
+                    return Err(error);
+                }
+            }
             INGEST_ITEM_FINISHED => {
                 let item: ItemFinished = parse(payload)?;
                 if running.expects(item.session_id) {
@@ -526,9 +552,14 @@ impl Core {
                         Job::Verification(_) => self.verification_ended(work, &mut running)?,
                         Job::Export(_) => self.export_ended(&mut running),
                         Job::Analysis(_) => self.analysis_ended(&mut running),
-                        Job::Import { cancelled, .. } => {
+                        Job::Import {
+                            cancelled,
+                            unrecorded,
+                            ..
+                        } => {
                             let counts = running.file.import_counts(&String::from(session_id));
                             // Sem se saber o que ficou, não se diz que acabou.
+                            let counts = counts.ok().filter(|_| !unrecorded);
                             let status = counts.map_or(SessionStatus::Interrupted, |counts| {
                                 let cancelled = cancelled && counts.stopped > 0;
                                 SessionStatus::finished(counts.acquired, counts.total, cancelled)
@@ -580,6 +611,38 @@ impl Core {
         let objects = ready.iter().map(|ready| ready.object_id).collect();
         self.commit(running.case_id, objects);
         Ok(())
+    }
+
+    /// Põe no caso os ficheiros de que só se soube ao recebê-los. Na custódia ficam quantos são, e o hash da lista.
+    fn items_found(&self, running: &mut Running, found: &ItemsFound) -> Result<(), CommandError> {
+        let session = String::from(found.session_id);
+        let mut list = Vec::with_capacity(found.items.len());
+        let mut items = Vec::with_capacity(found.items.len());
+        for file in &found.items {
+            let descriptor = json!({
+                "planItemId": file.plan_item_id,
+                "path": file.path,
+                "sizeBytes": file.size_bytes,
+                "foundIn": found.plan_item_id,
+            });
+            items.push((
+                String::from(file.plan_item_id),
+                canonical(&descriptor).map_err(internal)?,
+            ));
+            list.push(descriptor);
+        }
+        let list = canonical(&list.into()).map_err(internal)?;
+        let detail = json!({
+            "sessionId": session,
+            "planItemId": found.plan_item_id,
+            "items": items.len(),
+            "itemsHash": Sha256::of(list.as_bytes()),
+        });
+        let change = ImportChange::Found {
+            session_id: &session,
+            items: &items,
+        };
+        self.record(running, None, action::IMPORT_ITEMS_FOUND, &change, detail)
     }
 
     fn item_failed(&self, running: &mut Running, item: &ItemFinished) -> Result<(), CommandError> {
@@ -727,7 +790,13 @@ impl Core {
                 match (record.map_err(change_error)?, object.complete) {
                     // Um incompleto de um item que já tem resultado: só faltava fechar o journal.
                     (ObjectRecord::Recorded, _)
-                    | (ObjectRecord::StorageFailed | ObjectRecord::Settled, false) => {}
+                    // E também o de um que ainda não se tinha dito ao caso.
+                    | (
+                        ObjectRecord::StorageFailed
+                        | ObjectRecord::Settled
+                        | ObjectRecord::Unannounced,
+                        false,
+                    ) => {}
                     (ObjectRecord::Open, false) => {
                         self.interrupted(running, &session, &item, &id)?;
                     }
@@ -736,7 +805,8 @@ impl Core {
                         left.complete.push(object.object_id);
                         continue;
                     }
-                    (ObjectRecord::Unknown, _) | (ObjectRecord::Settled, true) => {
+                    (ObjectRecord::Unknown, _)
+                    | (ObjectRecord::Settled | ObjectRecord::Unannounced, true) => {
                         left.unknown = left.unknown.saturating_add(1);
                         continue;
                     }

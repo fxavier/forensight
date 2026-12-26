@@ -85,6 +85,7 @@ mod action {
     pub const IMPORT_STARTED: &str = "IMPORT_STARTED";
     pub const IMPORT_CANCEL_REQUESTED: &str = "IMPORT_CANCEL_REQUESTED";
     pub const EVIDENCE_SEALED: &str = "EVIDENCE_SEALED";
+    pub const IMPORT_ITEMS_FOUND: &str = "IMPORT_ITEMS_FOUND";
     pub const IMPORT_ITEM_FAILED: &str = "IMPORT_ITEM_FAILED";
     pub const IMPORT_FINISHED: &str = "IMPORT_FINISHED";
     pub const IMPORT_INTERRUPTED: &str = "IMPORT_INTERRUPTED";

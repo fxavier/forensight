@@ -1,0 +1,13 @@
+[package]
+name = "test-iphone"
+description = "Só para testes: nunca é distribuído."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+idevice = { version = "0.1.68", default-features = false, features = ["mobilebackup2", "openssl", "usbmuxd"] }
+openssl = { version = "0.10.82", features = ["vendored"] }
+plist = "1.11.0"
+tokio = { version = "1.55.0", features = ["io-util", "rt"] }
+tokio-openssl = "0.6.5"

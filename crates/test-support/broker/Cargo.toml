@@ -9,6 +9,8 @@ publish.workspace = true
 forensight-runtime = { path = "../../../apps/runtime" }
 platform-keystore = { path = "../../platform/keystore" }
 protocol = { path = "../../protocol" }
+provider-ios = { path = "../../providers/ios" }
+test-iphone = { path = "../iphone" }
 test-phone = { path = "../phone" }
 zeroize = "1.9.2"
 

@@ -21,8 +21,14 @@ pub const DEVICE_OPEN: &str = "device.open";
 /// Pedido do broker ao worker: tudo o que há para ler, um [`FoundItem`] por linha.
 pub const DEVICE_LIST: &str = "device.list";
 
+/// Pedido do broker ao worker: um backup completo do iPhone. A resposta, [`DeviceBackedUp`], vem depois de
+/// tudo o que ele enviar, em frames de dados com um [`BackupPiece`] cada um.
+pub const DEVICE_BACKUP: &str = "device.backup";
+
 /// `providerId` da extração de um Android por USB (ADR-016).
 pub const ANDROID_PROVIDER: &str = "android.adb.usb";
+/// `providerId` da extração de um iPhone por backup (ADR-026).
+pub const IOS_PROVIDER: &str = "ios.backup.usb";
 
 /// Bytes de uma resposta a [`DEVICE_PART`]. Num JSON dentro de outro, cada carácter ocupa no máximo o dobro.
 pub const SCAN_PART: usize = 256 * 1024;
@@ -38,12 +44,47 @@ pub const MAX_ANSWER: u64 = 2 * 1024 * 1024 * 1024;
 pub struct DeviceInfo {
     pub manufacturer: String,
     pub model: String,
+    /// Só num Android, tal como o seguinte.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub android_version: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub security_patch: String,
     pub serial: String,
     /// O relógio do telefone, em milissegundos desde 1970.
     pub clock_ms: Option<i64>,
+    /// Só num iPhone.
+    #[serde(
+        default,
+        deserialize_with = "crate::values::not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub iphone: Option<IphoneInfo>,
 }
+
+/// O que só um iPhone diz de si.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct IphoneInfo {
+    pub ios_version: String,
+    /// O identificador do telefone, que dá o nome à pasta de um backup.
+    pub udid: String,
+    /// Se já tem uma palavra-passe do backup. `None` se ele não o disse.
+    pub encrypts_backup: Option<bool>,
+    /// Bytes ocupados no telefone. O backup costuma ter menos.
+    pub used_bytes: Option<u64>,
+}
+
+impl IphoneInfo {
+    /// O caminho, no caso, de um ficheiro do backup deste telefone.
+    #[must_use]
+    pub fn path(&self, file: &str) -> String {
+        format!("iphone://{}/{file}", self.udid)
+    }
+}
+
+/// O ficheiro que descreve o backup, escrito pelo worker com o que o iPhone diz de si, como faz o programa da
+/// Apple. Só existe se o backup chegou ao fim, e é o item que se confirma no plano.
+pub const BACKUP_INFO: &str = "Info.plist";
 
 impl DeviceInfo {
     /// A referência do telefone numa autorização. O número de série sozinho não chega: há telefones baratos
@@ -67,6 +108,8 @@ impl DeviceInfo {
 pub enum DeviceFailure {
     /// Nenhum telefone ligado com a depuração USB ativa.
     NotFound,
+    /// Nenhum Android ligado, e falta neste computador o serviço da Apple que fala com um iPhone.
+    AppleServiceMissing,
     SeveralDevices,
     /// Ninguém aceitou no ecrã do telefone.
     NotAuthorised,
@@ -88,6 +131,7 @@ impl DeviceFailure {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::NotFound => "NOT_FOUND",
+            Self::AppleServiceMissing => "APPLE_SERVICE_MISSING",
             Self::SeveralDevices => "SEVERAL_DEVICES",
             Self::NotAuthorised => "NOT_AUTHORISED",
             Self::Busy => "BUSY",
@@ -148,8 +192,8 @@ pub struct ScanPart {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct OpenDeviceRequest {
-    /// De onde sai a chave com que o telefone reconhece este computador: 32 bytes em hexadecimal.
-    /// Não abre nada do cofre.
+    /// De onde saem as chaves com que um Android ou um iPhone reconhecem este computador: 32 bytes em
+    /// hexadecimal. Não abrem nada do cofre.
     pub key: Secret,
     /// O telefone que se espera.
     pub device_ref: Option<DeviceRef>,
@@ -168,6 +212,65 @@ pub struct DeviceOpened {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeviceListed {
     pub failure: Option<DeviceFailure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackupRequest {
+    /// O espaço que o iPhone pode ocupar neste computador.
+    pub free_bytes: u64,
+}
+
+/// Resposta do worker a [`DEVICE_BACKUP`], depois de enviar tudo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeviceBackedUp {
+    /// `null` se o iPhone disse que acabou.
+    pub failure: Option<ReasonCode>,
+}
+
+/// O que vai chegando de um backup. Cada ficheiro é [`Self::File`], depois o conteúdo e [`Self::End`], sem nada de
+/// outro pelo meio.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackupPiece<'a> {
+    /// Ainda se espera pelo iPhone.
+    Waiting,
+    /// Quanto já se fez, em décimas de milésimo.
+    Progress(u16),
+    /// Começa um ficheiro, com o caminho que tem dentro da pasta do backup.
+    File(&'a str),
+    Content(&'a [u8]),
+    /// `true` se o ficheiro veio inteiro.
+    End(bool),
+}
+
+impl<'a> BackupPiece<'a> {
+    #[must_use]
+    pub fn encode(self) -> Vec<u8> {
+        match self {
+            Self::Waiting => Vec::new(),
+            Self::Progress(done) => [&b"p"[..], &done.to_be_bytes()].concat(),
+            Self::File(path) => [b"f", path.as_bytes()].concat(),
+            Self::Content(bytes) => [b"c", bytes].concat(),
+            Self::End(whole) => vec![b'e', u8::from(whole)],
+        }
+    }
+
+    /// `None` se não for um destes.
+    #[must_use]
+    pub fn decode(piece: &'a [u8]) -> Option<Self> {
+        let Some((tag, rest)) = piece.split_first() else {
+            return Some(Self::Waiting);
+        };
+        Some(match (tag, rest) {
+            (b'p', _) => Self::Progress(u16::from_be_bytes(rest.try_into().ok()?)),
+            (b'f', _) => Self::File(str::from_utf8(rest).ok()?),
+            (b'c', _) => Self::Content(rest),
+            (b'e', [0]) => Self::End(false),
+            (b'e', [1]) => Self::End(true),
+            _ => return None,
+        })
+    }
 }
 
 /// O telefone de um plano, e o que se decidiu não extrair dele.
@@ -266,6 +369,33 @@ mod tests {
     }
 
     #[test]
+    fn pieces_of_a_backup_come_back_as_they_were() {
+        use BackupPiece as P;
+        for piece in [
+            P::Waiting,
+            P::Progress(10_000),
+            P::File("3d/3d0d"),
+            P::Content(&[0, 255]),
+            P::Content(&[]),
+            P::End(true),
+            P::End(false),
+        ] {
+            assert_eq!(P::decode(&piece.encode()), Some(piece));
+        }
+        for bad in [&b"p1"[..], b"f\xff", b"e", b"e\x02", b"e\x01\x01", b"?"] {
+            assert_eq!(P::decode(bad), None, "{bad:?}");
+        }
+    }
+
+    /// Um plano de um Android tem o mesmo texto que tinha antes de haver iPhones.
+    #[test]
+    fn an_android_is_described_as_before() {
+        let text = r#"{"manufacturer":"a","model":"b","androidVersion":"13","securityPatch":"x","serial":"s","clockMs":1}"#;
+        let info: DeviceInfo = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_string(&info).unwrap(), text);
+    }
+
+    #[test]
     fn names_are_written_as_the_contract_has_them() {
         use DeviceFailure as F;
         for area in DeviceArea::ALL {
@@ -273,6 +403,7 @@ mod tests {
         }
         for failure in [
             F::NotFound,
+            F::AppleServiceMissing,
             F::SeveralDevices,
             F::NotAuthorised,
             F::Busy,

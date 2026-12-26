@@ -1,9 +1,16 @@
 //! Escolher um telefone, e o que dele entra no plano.
 
-use protocol::{ANDROID_PROVIDER, DeviceArea, DeviceInfo, FoundItem, OmittedArea, ReasonCode};
+use protocol::{
+    ANDROID_PROVIDER, DeviceArea, DeviceInfo, FoundFile, FoundItem, INGEST_FINISHED,
+    INGEST_ITEMS_FOUND, IOS_PROVIDER, IngestFinished, IphoneInfo, ItemsFound, ObjectReady,
+    OmittedArea, ReasonCode, Sha256Hex,
+};
 
 use super::*;
-use crate::{command::ImportSource, session::imports::to_canonical};
+use crate::{
+    command::{ImportSource, ImportStatus},
+    session::imports::to_canonical,
+};
 
 const SMS: &str = "content://sms";
 const PHOTO: &str = "/storage/emulated/0/DCIM/1.jpg";
@@ -18,6 +25,7 @@ fn info() -> DeviceInfo {
         security_patch: "2023-08-01".to_owned(),
         serial: "R58".to_owned(),
         clock_ms: Some(1_790_000_060_000),
+        iphone: None,
     }
 }
 
@@ -116,6 +124,91 @@ fn a_phone_is_extracted_by_the_parts_that_were_chosen() {
     let shown: Vec<_> = shown.collect();
     let telephone = "Telemóvel (samsung SM-A515F, R58)".to_owned();
     assert!(shown.contains(&telephone), "{shown:?}");
+}
+
+fn iphone() -> String {
+    let iphone = IphoneInfo {
+        ios_version: "17.5.1".to_owned(),
+        udid: "0000-1".to_owned(),
+        encrypts_backup: Some(false),
+        used_bytes: Some(5),
+    };
+    let item = FoundItem {
+        path: iphone.path(protocol::BACKUP_INFO),
+        size_bytes: 0,
+        modified_at_ms: None,
+        rejected: None,
+    };
+    let info = DeviceInfo {
+        android_version: String::new(),
+        security_patch: String::new(),
+        iphone: Some(iphone),
+        ..info()
+    };
+    [
+        serde_json::to_string(&info).unwrap(),
+        serde_json::to_string(&item).unwrap(),
+    ]
+    .join("\n")
+}
+
+/// ACQ-006: o que chega de um iPhone fica no caso antes de ser selado; se não ficar, a extração não se dá por completa.
+#[test]
+fn files_of_an_iphone_are_in_the_case_before_they_are_sealed() {
+    for lost in [false, true] {
+        let (app, id) = App::with_case();
+        lock(&app.broker).phone = Some(iphone());
+        let source = app.select_device().unwrap();
+        let invalid = Some(CommandErrorCode::InvalidImportDetails);
+        assert_eq!(app.code(prepare(&id, &source, &DeviceArea::ALL)), invalid);
+        let Ok(Reply::ImportPlan(view)) = app.core.dispatch(prepare(&id, &source, &[])) else {
+            panic!("no plan");
+        };
+        assert_eq!((&*view.path, view.files), ("iphone://0000-1/", 1));
+        assert_eq!(app.code(imports::start(&id, &view.plan_hash)), None);
+        let (_, plan, _) = app.received();
+        assert_eq!(plan.provider_id.as_str(), IOS_PROVIDER);
+
+        let parent = plan.items[0].plan_item_id;
+        let found = |plan_item_id| ItemsFound {
+            session_id: plan.session_id,
+            plan_item_id: parent,
+            items: vec![FoundFile {
+                plan_item_id,
+                path: "iphone://0000-1/ab/ab01".to_owned(),
+                size_bytes: 1,
+            }],
+        };
+        let file = Id::random();
+        app.event(INGEST_ITEMS_FOUND, &found(file));
+        assert_eq!(app.evidence(&id)[0].total, 2);
+        if lost {
+            // O mesmo item outra vez: não se consegue registar.
+            app.event(INGEST_ITEMS_FOUND, &found(file));
+        }
+        // O broker sabe-o antes da confirmação, e não os sela.
+        let refused = lock(&app.broker).refused.clone();
+        assert_eq!(refused, if lost { vec![plan.session_id] } else { vec![] });
+        let seal = |plan_item_id| ObjectReady {
+            session_id: plan.session_id,
+            plan_item_id,
+            object_id: Id::random(),
+            sha256: Sha256Hex::from_digest(&[7; 32]),
+            size_bytes: 1,
+        };
+        app.sealed(&seal(file));
+        app.sealed(&seal(parent));
+        let session_id = plan.session_id;
+        app.event(INGEST_FINISHED, &IngestFinished { session_id });
+        let import = app.evidence(&id).remove(0);
+        assert_eq!((import.acquired, import.total), (2, 2));
+        let expected = if lost {
+            ImportStatus::Interrupted
+        } else {
+            ImportStatus::Completed
+        };
+        assert_eq!(import.status, expected);
+    }
 }
 
 /// O que não se escolheu conta-se todo, mesmo o que o telefone não deixou ler.

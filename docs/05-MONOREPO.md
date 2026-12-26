@@ -31,7 +31,8 @@ forensight/
 │   ├── components/               # signed component manifest and licence: check, and the tool that signs them
 │   ├── providers/
 │   │   ├── provider-api/
-│   │   └── android/              # ADB, spoken directly; only reads
+│   │   ├── android/              # ADB, spoken directly; only reads
+│   │   └── ios/                  # a backup asked to an iPhone, through the service of Apple
 │   ├── parsers/                  # compiled to wasm32-unknown-unknown
 │   │   ├── parser-api/           # guest binding; the only unsafe outside platform/
 │   │   ├── sqlite/
@@ -41,6 +42,7 @@ forensight/
 │   ├── wasm-host/                # Wasmtime embedding and limits
 │   ├── test-support/             # never shipped
 │   │   ├── broker/               # the real broker over a fake key store
+│   │   ├── iphone/               # a fake iPhone, at the other end of the service of Apple
 │   │   └── phone/                # a fake Android phone, at the other end of the cable
 │   └── platform/                 # unsafe allowed here and in parser-api
 │       ├── keystore/
