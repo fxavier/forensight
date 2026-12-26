@@ -791,6 +791,17 @@ export function CasesPanel({
                   if (failure === null) await reopen(caseId);
                   return failure;
                 }}
+                onRemovePassword={
+                  CREATORS.includes(session.role)
+                    ? async (sessionId) => {
+                        const caseId = opened.view.id;
+                        const failure = await run("remove_backup_password", { caseId, sessionId });
+                        // Falhar também pode ter ficado na custódia.
+                        await update(caseId);
+                        return failure;
+                      }
+                    : null
+                }
                 voiding={
                   session.role === "LAB_MANAGER"
                     ? {

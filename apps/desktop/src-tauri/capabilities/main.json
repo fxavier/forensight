@@ -59,6 +59,7 @@
     "allow-save-checkpoint",
     "allow-verify-custody",
     "allow-void-import",
+    "allow-remove-backup-password",
     "allow-restore-voided-import",
     "allow-list-recoverable-cases",
     "allow-recover-case-access",

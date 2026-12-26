@@ -79,6 +79,8 @@ pub enum Command {
     ExportPackage(ExportPackageInput, PathBuf),
     CancelExport(CaseInput),
     VoidImport(VoidImportInput),
+    /// Tira do iPhone a palavra-passe temporária que lá pode ter ficado.
+    RemoveBackupPassword(ImportInput),
     RestoreVoidedImport(ImportInput),
     ListRecoverableCases,
     RecoverCaseAccess(RecoverCaseInput),
@@ -428,7 +430,9 @@ impl Command {
             | Self::SelectDevice
             | Self::PrepareImport(_)
             | Self::StartImport(_)
-            | Self::CancelImport(_) => only(&[Role::Operator, Role::LabManager])?,
+            | Self::CancelImport(_)
+            // Só repõe o telefone como estava: também sem licença.
+            | Self::RemoveBackupPassword(_) => only(&[Role::Operator, Role::LabManager])?,
             Self::CreateCheckpoint(_)
             | Self::AnchorCheckpoint(_)
             | Self::SaveCheckpoint(..)
@@ -2212,6 +2216,10 @@ pub enum CommandErrorCode {
     DeviceNoAccess,
     /// O telefone desligou-se ou deixou de responder.
     DeviceLost,
+    /// O iPhone da extração não está ligado.
+    IphoneNotFound,
+    /// O iPhone não tirou a palavra-passe, ou não se sabe.
+    PasswordNotRemoved,
     /// Falta a descrição da origem, ou um texto é grande de mais.
     InvalidImportDetails,
     /// O plano já não é o que foi mostrado: tem de ser preparado outra vez.

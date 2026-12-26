@@ -491,6 +491,8 @@ export function EvidenceList(props: {
   ) => Promise<string | null>;
   /** Ler o EXIF das imagens de uma importação. Só com `onAnalyse`. */
   onReadImages: (sessionId: string) => void;
+  /** Tirar a palavra-passe que ficou no iPhone. Devolve o erro, ou `null`. `null` se esta pessoa não extrai. */
+  onRemovePassword: ((sessionId: string) => Promise<string | null>) | null;
   /** Só para o responsável, que é quem pode anular. */
   voiding: { caseId: string; run: Run; onChanged: () => Promise<void> } | null;
 }) {
@@ -538,6 +540,15 @@ export function EvidenceList(props: {
           />
           {item.backupPassword?.state === "MAYBE_ON" && (
             <p role="alert">{text.temporaryLeft}</p>
+          )}
+          {!active && props.onRemovePassword && item.backupPassword?.state === "MAYBE_ON" && (
+            <CredentialsForm
+              title={text.removePassword}
+              submit={text.removePassword}
+              onValues={() => props.onRemovePassword?.(item.sessionId) ?? Promise.resolve(null)}
+            >
+              <p>{text.removePasswordHint}</p>
+            </CredentialsForm>
           )}
           {!active && props.onAnalyse && item.unreadImages > 0 && (
             <>

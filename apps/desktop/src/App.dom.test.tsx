@@ -2743,6 +2743,21 @@ it("shows the temporary password of a backup, and warns when it may still be in 
   });
 });
 
+it("removes a password left in the iPhone, for those who may extract", async () => {
+  const button = "Tirar a palavra-passe agora";
+  const left = { password: "abcd-ef01-2345-6789", state: "MAYBE_ON" } as const;
+  imports = [{ ...sealed(), backupPassword: left }];
+  await openCase("EXAMINER");
+  expect(document.body.textContent).not.toContain(button);
+  await openCase("OPERATOR");
+  imports = [{ ...sealed(), backupPassword: { ...left, state: "OFF" } }];
+  await press(button);
+  expect(invoke).toHaveBeenCalledWith("remove_backup_password", {
+    input: { caseId: "c1", sessionId: "i1" },
+  });
+  expect(document.body.textContent).not.toContain(button);
+});
+
 it("opens an iPhone backup and shows its files with their names", async () => {
   const path = "/origem/iphone/Manifest.db";
   const first = sealed();

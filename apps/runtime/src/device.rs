@@ -19,8 +19,8 @@ use protocol::{
     DEVICE_OPEN, DEVICE_PASSWORD, DeviceBackedUp, DeviceFailure, DeviceInfo, DeviceListed,
     DeviceOpened, DeviceRef, ErrorCode, FoundItem, FrameKind, FramingError, ITEM_READ, Id,
     ItemRead, MAX_SCAN, Message, MessageType, OpenDeviceRequest, Outcome, PasswordChange,
-    PasswordChanged, Payload, PlanItem, ReasonCode, Request, SCAN_PART, ScanPart, Secret,
-    from_payload, read_frame, to_payload, write_frame,
+    PasswordChanged, Payload, PlanItem, ReasonCode, RemovePassword, Request, SCAN_PART, ScanPart,
+    Secret, from_payload, read_frame, to_payload, write_frame,
 };
 use provider_android::{AdbKey, Fault, ListStop, Phone, Pipe, ReadStop};
 use provider_ios::{Found, Iphone, PairingKey};
@@ -462,6 +462,36 @@ impl Scan {
         (!abandoned && !self.cancelled.load(Ordering::Acquire)).then_some(())
     }
 
+    /// Tira a palavra-passe, só ao iPhone dela. Não se insiste: quem pediu vê o que falhou, e volta a pedir.
+    fn take_off(
+        &self,
+        key: Secret,
+        slot: &Slot,
+        remove: RemovePassword,
+    ) -> Result<(), DeviceFailure> {
+        let failed = DeviceFailure::WorkerFailed;
+        let worker = take(slot).map_or_else(|| Worker::start("device"), Ok);
+        let mut worker = worker.map_err(|_| failed)?;
+        let request = OpenDeviceRequest {
+            key,
+            device_ref: Some(remove.device_ref),
+            udid: Some(remove.udid),
+        };
+        worker.open_phone(&request, &mut || self.wanted())?;
+        let mut change = worker.change_password(&remove.password, false, &mut || self.wanted());
+        if change == PasswordChange::Refused {
+            // Podem tê-la tirado no programa da Apple. Só uma ligação nova o diz.
+            let again = worker.open_phone(&request, &mut || self.wanted());
+            let iphone = again.ok().and_then(|device| device.iphone);
+            if iphone.is_some_and(|iphone| iphone.encrypts_backup == Some(false)) {
+                change = PasswordChange::Absent;
+            }
+        }
+        let text = serde_json::to_string(&PasswordChanged { change });
+        self.state().text = text.map_err(|_| failed)?;
+        Ok(())
+    }
+
     fn run(&self, key: Secret, slot: &Slot) -> Result<(), DeviceFailure> {
         let failed = DeviceFailure::WorkerFailed;
         let worker = take(slot).map_or_else(|| Worker::start("device"), Ok);
@@ -514,8 +544,14 @@ pub(crate) struct Devices {
 }
 
 impl Devices {
-    /// Começa a ver o telefone ligado, e desiste do que estivesse a ver. Não espera pelo fim.
-    pub(crate) fn scan(&mut self, id: Id, key: Secret) -> Result<(), ErrorCode> {
+    /// Começa a ver o telefone ligado, ou a tirar-lhe a palavra-passe, e desiste do que estivesse a ver. Não espera
+    /// pelo fim.
+    pub(crate) fn scan(
+        &mut self,
+        id: Id,
+        key: Secret,
+        remove: Option<RemovePassword>,
+    ) -> Result<(), ErrorCode> {
         self.stop();
         let earlier = self.running.take();
         let scan = Arc::new(Scan {
@@ -536,7 +572,11 @@ impl Devices {
                 if let Some(earlier) = earlier {
                     let _ = earlier.join();
                 }
-                let ended = scan.run(key, &slot).err();
+                let ended = match remove {
+                    Some(remove) => scan.take_off(key, &slot, remove),
+                    None => scan.run(key, &slot),
+                };
+                let ended = ended.err();
                 scan.state().ended = Some(ended);
             });
         self.running = Some(running.map_err(|_| ErrorCode::InternalError)?);

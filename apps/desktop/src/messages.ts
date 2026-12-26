@@ -139,6 +139,10 @@ const errors: Record<
     "O computador não deixou usar o telefone. No Windows, falta o controlador USB do fabricante; no Linux, falta a permissão para o dispositivo USB.",
   DEVICE_LOST:
     "O telefone desligou-se ou deixou de responder. Verifique o cabo, desbloqueie o telefone e tente de novo.",
+  IPHONE_NOT_FOUND:
+    "Não se encontrou o iPhone desta extração, e a palavra-passe pode continuar lá. Ligue esse iPhone por cabo, desbloqueie-o e tente de novo.",
+  PASSWORD_NOT_REMOVED:
+    "O iPhone não confirmou que tirou a palavra-passe. Desbloqueie-o, tente de novo e escreva o código dele se o pedir.",
   INVALID_IMPORT_DETAILS:
     "Escreva a descrição da origem, com 500 caracteres no máximo. A finalidade e a referência podem ficar vazias, e têm no máximo 10 000 caracteres.",
   PLAN_CHANGED:
@@ -280,6 +284,7 @@ const custodyActions = new Map([
   ["BACKUP_PASSWORD_SET", "Palavra-passe temporária do backup posta no iPhone"],
   ["BACKUP_PASSWORD_NOT_SET", "Palavra-passe temporária do backup não posta: o iPhone ficou sem ela"],
   ["BACKUP_PASSWORD_REMOVED", "Palavra-passe temporária do backup tirada do iPhone"],
+  ["BACKUP_PASSWORD_ABSENT", "O iPhone diz que já não tem palavra-passe do backup: não foi este programa que a tirou, ou não chegou a confirmá-lo"],
   ["BACKUP_PASSWORD_LEFT", "Palavra-passe temporária do backup por tirar: pode ter ficado no iPhone"],
   ["IMPORT_ITEM_FAILED", "Ficheiro não importado"],
   ["IMPORT_FINISHED", "Importação terminada"],
@@ -990,8 +995,11 @@ export const messages = {
       "O iPhone tem, ou vai ter, a palavra-passe temporária do backup. O programa tira-a no fim, ou se cancelar. O iPhone pode pedir o código dele para a pôr e para a tirar: escreva-o, e mantenha-o desbloqueado e ligado ao cabo. Não feche a aplicação antes disso, ou a palavra-passe pode ficar no telefone.",
     temporaryShown: "Palavra-passe temporária do backup",
     temporaryUsed: "Abre-se com a palavra-passe temporária, que já está neste caso.",
+    removePassword: "Tirar a palavra-passe agora",
+    removePasswordHint:
+      "Ligue o iPhone desta extração por cabo e desbloqueie-o. Ele pode pedir o código para a tirar.",
     temporaryLeft:
-      "A palavra-passe temporária pode ter ficado no iPhone. Para a tirar, ligue o iPhone a um computador e abra-o no Finder, na aplicação «Dispositivos Apple» ou no iTunes; em Cópias de segurança, desligue «Encriptar cópia de segurança local» e escreva a palavra-passe que está acima. Se a opção já estiver desligada, não há nada a tirar.",
+      "A palavra-passe temporária pode ter ficado no iPhone. Para a tirar sem este programa, ligue o iPhone a um computador e abra-o no Finder, na aplicação «Dispositivos Apple» ou no iTunes; em Cópias de segurança, desligue «Encriptar cópia de segurança local» e escreva a palavra-passe que está acima. Se a opção já estiver desligada, não há nada a tirar.",
     iphoneLimits:
       "Sai o que a Apple põe num backup. O programa não instala nada, nem muda nem apaga os dados que lá estão. O iPhone guarda que confia neste computador. As fotografias que só estão no iCloud, o correio e os ficheiros que as aplicações excluem do backup não saem. O que já foi apagado procura-se depois, ao analisar as bases de dados.",
     sizeLater:

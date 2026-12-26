@@ -331,6 +331,19 @@ impl CaseDb {
         Ok(found.optional()?)
     }
 
+    /// O plano de uma importação, tal como foi confirmado.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn plan(&self, session_id: &str) -> Result<Option<String>, StorageError> {
+        let found = self.connection.query_row(
+            "SELECT plan_jcs FROM plan WHERE session_id = ?1",
+            [session_id],
+            |row| row.get(0),
+        );
+        Ok(found.optional()?)
+    }
+
     /// A palavra-passe temporária posta no iPhone desta importação, e o que lhe aconteceu.
     ///
     /// # Errors

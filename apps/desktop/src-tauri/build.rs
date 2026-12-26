@@ -58,6 +58,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "save_checkpoint",
         "verify_custody",
         "void_import",
+        "remove_backup_password",
         "restore_voided_import",
         "list_recoverable_cases",
         "recover_case_access",

@@ -3,13 +3,13 @@
 use protocol::{
     ANDROID_PROVIDER, BackupPassword, BackupPasswordChanged, DeviceArea, DeviceInfo, FoundFile,
     FoundItem, INGEST_FINISHED, INGEST_ITEMS_FOUND, INGEST_PASSWORD, IOS_PROVIDER, IngestFinished,
-    IphoneInfo, ItemsFound, ObjectReady, OmittedArea, ReasonCode, Sha256Hex,
+    IphoneInfo, ItemsFound, ObjectReady, OmittedArea, PasswordChange, ReasonCode, Sha256Hex,
 };
 
 use super::*;
 use crate::{
     command::{BackupPasswordState, ImportSource, ImportStatus},
-    session::imports::to_canonical,
+    session::{device::TakenOff, imports::to_canonical},
 };
 
 const SMS: &str = "content://sms";
@@ -283,6 +283,106 @@ fn a_temporary_password_is_kept_shown_and_used() {
     assert_eq!(app.code(open), None);
     let given = lock(&app.broker).parses.last().unwrap().backup.clone();
     assert_eq!(given.unwrap().password, Some(sent));
+}
+
+/// O que ficou no iPhone tira-se na aplicação, e só se diz que saiu se ele o disser.
+#[test]
+fn a_password_left_in_the_phone_can_be_removed_later() {
+    let (app, id) = App::with_case();
+    lock(&app.broker).phone = Some(iphone());
+    let source = app.select_device().unwrap();
+    let Command::PrepareImport(mut input) = prepare(&id, &source, &[]) else {
+        panic!("another command");
+    };
+    input.temporary_password = true;
+    let Ok(Reply::ImportPlan(view)) = app.core.dispatch(Command::PrepareImport(input)) else {
+        panic!("no plan");
+    };
+    assert_eq!(app.code(imports::start(&id, &view.plan_hash)), None);
+    let session_id = app.received().1.session_id;
+    let remove = || {
+        app.code(Command::RemoveBackupPassword(ImportInput {
+            case_id: id.clone(),
+            session_id: session_id.into(),
+        }))
+    };
+    assert_eq!(remove(), Some(CommandErrorCode::ImportRunning));
+    app.event(INGEST_FINISHED, &IngestFinished { session_id });
+
+    let state = || app.evidence(&id)[0].backup_password.clone().unwrap().state;
+    let password = app.evidence(&id)[0]
+        .backup_password
+        .clone()
+        .unwrap()
+        .password;
+    let before = app.custody(&id).unwrap().total;
+    // Só um de cada vez fala com o telefone.
+    let busy = app.core.phone().unwrap();
+    assert_eq!(remove(), Some(CommandErrorCode::ImportRunning));
+    assert_eq!(app.select_device(), Err(CommandErrorCode::ImportRunning));
+    let start = imports::start(&id, &view.plan_hash);
+    assert_eq!(app.code(start), Some(CommandErrorCode::ImportRunning));
+    // Quem entrou entretanto não pediu nada.
+    let taken = TakenOff {
+        user_id: "outra".to_owned(),
+        change: PasswordChange::Done,
+        _phone: busy,
+    };
+    let input = ImportInput {
+        case_id: id.clone(),
+        session_id: session_id.into(),
+    };
+    let recorded = app
+        .core
+        .password_taken_off(&mut lock(&app.core.work), &input, &taken);
+    assert_eq!(
+        recorded.unwrap_err().code,
+        CommandErrorCode::NotAuthenticated
+    );
+    drop(taken);
+    for (phone, code, after, events) in [
+        // Nem se falou com ele: nada mudou.
+        (
+            None,
+            Some(CommandErrorCode::IphoneNotFound),
+            BackupPasswordState::MaybeOn,
+            0,
+        ),
+        (
+            Some("REFUSED"),
+            Some(CommandErrorCode::PasswordNotRemoved),
+            BackupPasswordState::MaybeOn,
+            1,
+        ),
+        (
+            Some("UNKNOWN"),
+            Some(CommandErrorCode::PasswordNotRemoved),
+            BackupPasswordState::MaybeOn,
+            2,
+        ),
+        (Some("ABSENT"), None, BackupPasswordState::Off, 3),
+        // Já saiu: não se volta a pedir.
+        (
+            Some("DONE"),
+            Some(CommandErrorCode::CaseChanged),
+            BackupPasswordState::Off,
+            3,
+        ),
+    ] {
+        lock(&app.broker).phone = phone.map(|change| format!("{{\"change\":\"{change}\"}}"));
+        assert_eq!((remove(), state()), (code, after), "{phone:?}");
+        assert_eq!(
+            app.custody(&id).unwrap().total,
+            before + events,
+            "{phone:?}"
+        );
+    }
+    let actions = app.custody(&id).unwrap().events;
+    let last = actions.last().unwrap().action.as_deref();
+    assert_eq!(last, Some("BACKUP_PASSWORD_ABSENT"));
+    // Pediu-se só a este iPhone, e só para tirar a que o programa lá pôs.
+    let asked = lock(&app.broker).removals.last().cloned().unwrap();
+    assert_eq!((&*asked.udid, asked.password), ("0000-1", password));
 }
 
 /// O que não se escolheu conta-se todo, mesmo o que o telefone não deixou ler.

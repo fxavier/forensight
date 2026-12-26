@@ -830,7 +830,8 @@ fn helper_import() {
         analysis::start_and_die(&lab);
     }
     let plan = if lab.folder.join("iphone").exists() {
-        lab.plan_iphone()
+        let password = lab.folder.join("with-password").exists();
+        lab.plan_iphone_with(password).unwrap()
     } else {
         lab.plan(&lab.folder.join("origem"))
     };

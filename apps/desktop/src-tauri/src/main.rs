@@ -250,6 +250,12 @@ fn void_import(dispatcher: State<'_, Dispatcher>, input: VoidImportInput) -> Ans
     dispatcher.dispatch(Command::VoidImport(input))
 }
 
+/// Pode esperar por quem escreve o código no ecrã do iPhone.
+#[tauri::command(async)]
+fn remove_backup_password(dispatcher: State<'_, Dispatcher>, input: ImportInput) -> Answer {
+    dispatcher.dispatch(Command::RemoveBackupPassword(input))
+}
+
 #[tauri::command(async)]
 fn restore_voided_import(dispatcher: State<'_, Dispatcher>, input: ImportInput) -> Answer {
     dispatcher.dispatch(Command::RestoreVoidedImport(input))
@@ -521,6 +527,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             save_checkpoint,
             verify_custody,
             void_import,
+            remove_backup_password,
             restore_voided_import,
             list_recoverable_cases,
             recover_case_access,
@@ -639,6 +646,7 @@ mod tests {
                 "allow-save-checkpoint",
                 "allow-verify-custody",
                 "allow-void-import",
+                "allow-remove-backup-password",
                 "allow-restore-voided-import",
                 "allow-list-recoverable-cases",
                 "allow-recover-case-access",

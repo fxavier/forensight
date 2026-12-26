@@ -90,6 +90,7 @@ mod action {
     pub const BACKUP_PASSWORD_SET: &str = "BACKUP_PASSWORD_SET";
     pub const BACKUP_PASSWORD_NOT_SET: &str = "BACKUP_PASSWORD_NOT_SET";
     pub const BACKUP_PASSWORD_REMOVED: &str = "BACKUP_PASSWORD_REMOVED";
+    pub const BACKUP_PASSWORD_ABSENT: &str = "BACKUP_PASSWORD_ABSENT";
     pub const BACKUP_PASSWORD_LEFT: &str = "BACKUP_PASSWORD_LEFT";
     pub const IMPORT_ITEM_FAILED: &str = "IMPORT_ITEM_FAILED";
     pub const IMPORT_FINISHED: &str = "IMPORT_FINISHED";
@@ -256,6 +257,8 @@ pub(crate) struct Core {
     // já fez falhar o pedido de quem o tiver.
     work: Mutex<Work>,
     view: Mutex<View>,
+    /// De quem está a tirar uma palavra-passe a um telefone. Nunca se espera por ele.
+    phone: Mutex<()>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -278,6 +281,7 @@ impl Core {
             clock,
             folder,
             licence_key,
+            phone: Mutex::new(()),
             work: Mutex::new(Work {
                 instance: None,
                 db: None,
@@ -330,6 +334,10 @@ impl Core {
                 Some((self.session()?.user_id, scan::scan(path)?))
             }
             Command::SelectDevice => Some(self.scan_device()?),
+            _ => None,
+        };
+        let change = match &command {
+            Command::RemoveBackupPassword(input) => Some(self.take_password_off(&command, input)?),
             _ => None,
         };
         let checkpoint = match &command {
@@ -515,6 +523,10 @@ impl Core {
                     ..
                 } = input;
                 self.mark_import(&mut work, &case_id, &session_id, Some(&reason))?;
+            }
+            Command::RemoveBackupPassword(input) => {
+                let change = change.ok_or(CommandErrorCode::InternalError)?;
+                self.password_taken_off(&mut work, &input, &change)?;
             }
             Command::RestoreVoidedImport(input) => {
                 self.mark_import(&mut work, &input.case_id, &input.session_id, None)?;

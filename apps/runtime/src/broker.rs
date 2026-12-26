@@ -234,9 +234,9 @@ fn answer(
             })
             .map(|()| Payload::new()),
         DEVICE_SCAN => parse(payload)
-            .and_then(|ScanRequest { scan_id }| {
+            .and_then(|ScanRequest { scan_id, remove }| {
                 let key = identities.adb_key()?;
-                ingests.devices.scan(scan_id, key)
+                ingests.devices.scan(scan_id, key, remove)
             })
             .map(|()| Payload::new()),
         DEVICE_PART => parse(payload)

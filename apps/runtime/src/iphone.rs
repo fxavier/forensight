@@ -73,7 +73,7 @@ pub(crate) fn import<W: Write>(
         let told = password.map(|_| events.password(plan.session_id, BackupPassword::NotSet));
         told.unwrap_or(Some(()))
     };
-    let mut worker = match source.connect(None, cancelled) {
+    let mut worker = match source.connect(Some(&iphone.udid), cancelled) {
         Ok(worker) => worker,
         Err(reason) => return untouched(reason),
     };
@@ -91,7 +91,7 @@ pub(crate) fn import<W: Write>(
         };
         let state = match change {
             PasswordChange::Done => BackupPassword::Set,
-            PasswordChange::Refused => BackupPassword::NotSet,
+            PasswordChange::Refused | PasswordChange::Absent => BackupPassword::NotSet,
             // Pode tê-la posto.
             PasswordChange::Unknown => {
                 drop(worker);
