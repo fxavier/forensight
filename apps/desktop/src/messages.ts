@@ -643,15 +643,20 @@ export const messages = {
     withFiles: "Incluir os ficheiros: exportar um pacote de evidência",
     intro: {
       REPORT:
-        "O relatório leva os dados do caso, o resultado e o hash de cada ficheiro das importações que escolher, e a custódia. Não leva os ficheiros.",
+        "O relatório leva os dados do caso, o resultado e o hash de cada ficheiro das importações que escolher, os registos que marcou nelas, com as notas, e a custódia. Não leva os ficheiros. Saem dois: um «.json», que é a referência, e um PDF feito dele, para ler e imprimir.",
       EVIDENCE_PACKAGE:
-        "O pacote leva os ficheiros selados das importações que escolher, o relatório, a custódia e a sua assinatura. Quem o recebe verifica-o com o forensight-verify, sem precisar deste programa. Um ficheiro em quarentena não sai, e o relatório di-lo.",
+        "O pacote leva os ficheiros selados das importações que escolher, o relatório com os registos que marcou nelas (sem o PDF, que sai ao exportar o relatório), a custódia e a sua assinatura. Quem o recebe verifica-o com o forensight-verify, sem precisar deste programa. Um ficheiro em quarentena não sai, e o relatório di-lo.",
     } satisfies Record<ExportKind, string>,
     preview: "Ver o que sai",
     included: "Sai",
     excluded: "Fica de fora, e o relatório declara-o",
     nothing: "Nada.",
     item: (item: ExportImport) => {
+      const lost = item.markedLost > 0 ? `, ${number.format(item.markedLost)} deles recuperados` : "";
+      const marked =
+        item.marked === 0
+          ? ", sem registos marcados"
+          : `, ${number.format(item.marked)} ${item.marked === 1 ? "registo marcado" : "registos marcados"}${lost}`;
       const why =
         item.exclusion === null
           ? ""
@@ -660,7 +665,7 @@ export const messages = {
               RUNNING: ". Ainda está a decorrer",
               VOIDED: ". Foi anulada",
             }[item.exclusion];
-      return `${messages.evidence.title(item.sourceDescription, item.createdAt)}: ${files(item.acquired, "selado", "selados")} de ${number.format(item.total)}${why}.`;
+      return `${messages.evidence.title(item.sourceDescription, item.createdAt)}: ${files(item.acquired, "selado", "selados")} de ${number.format(item.total)}${marked}${why}.`;
     },
     declares: (seq: number, unanchored: number) =>
       `A custódia vai até ao evento ${number.format(seq)}. O relatório também diz quantos eventos estão por ancorar: ${number.format(unanchored)}. Leva os nomes de quem trabalhou no caso.`,
@@ -697,6 +702,7 @@ export const messages = {
       EVIDENCE_PACKAGE: (file: string) =>
         `Pacote guardado como ${file}. Entregue também o hash, por outra via: o forensight-verify mostra-o, e quem recebe o pacote confirma que é igual.`,
     } satisfies Record<ExportKind, (file: string) => string>,
+    pdf: (file: string) => `O mesmo, para ler e imprimir, está em ${file}. SHA-256 do PDF:`,
     hash: { REPORT: "SHA-256:", EVIDENCE_PACKAGE: "SHA-256 do manifesto:" },
     unsigned:
       "O relatório saiu e ficou registado, mas não se conseguiu assinar um ponto de controlo. Veja os avisos dos pontos de controlo e tente assinar um agora.",

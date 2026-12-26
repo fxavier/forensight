@@ -1,0 +1,140 @@
+//! O que os códigos do relatório querem dizer. As palavras são as do ecrã, e um teste compara-as com
+//! `apps/desktop/src/messages.ts`. De um código que aqui não está, mostra-se o próprio código.
+
+type Labels = &'static [(&'static str, &'static str)];
+
+pub const STATES: Labels = &[
+    ("DRAFT", "rascunho, não enviada"),
+    (
+        "NOT_DOWNLOADED",
+        "chegou o aviso, mas a mensagem não foi descarregada para o telefone",
+    ),
+    ("CONTACT_DELETED", "apagado no telefone, que ainda o guarda"),
+    (
+        "NOTICE_ONLY",
+        "encontrou-se só o aviso de uma mensagem. O telefone apaga-o quando a descarrega, e por isso ela pode ter sido recebida",
+    ),
+    (
+        "PART_ONLY",
+        "só uma parte de uma mensagem, sem se saber ao certo de qual, de quem nem quando. Pode ser o que uma mensagem que também se mostra dizia antes",
+    ),
+    ("WAITING", "à espera de ser enviada"),
+    ("NOT_SENT", "o envio falhou"),
+    ("NOT_MARKED_SENT", "o telefone não a marca como enviada"),
+    ("MAYBE_NOT_SENT", "não se sabe se chegou a sair do telefone"),
+    ("GROUP_EVENT", "alteração do grupo, e não uma mensagem"),
+    (
+        "OTHER_EVENT",
+        "acontecimento da conversa, e não uma mensagem",
+    ),
+    ("MISSED", "não atendida"),
+    ("NOT_ANSWERED", "não atendida"),
+    ("VOICEMAIL", "correio de voz"),
+    ("REJECTED", "rejeitada"),
+    ("BLOCKED", "bloqueada"),
+    ("ANSWERED_ELSEWHERE", "atendida noutro aparelho"),
+    ("CALL_NOTICE", "aviso de uma chamada, e não uma mensagem"),
+    (
+        "REVOKED",
+        "apagada para todos por quem a enviou, ou por um administrador do grupo",
+    ),
+    ("LOCATION", "localização"),
+    ("CONTACT_CARD", "cartão de contacto"),
+    ("POLL", "sondagem"),
+    ("OTHER_KIND", "de um tipo que ainda não se conhece"),
+    ("UNKNOWN_RESULT", "não se conhece o resultado"),
+    ("ADMIN", "administrador"),
+    ("NOT_ACTIVE", "já não está no grupo"),
+    ("SELF", "a pessoa deste telefone"),
+];
+
+pub const MEDIA: Labels = &[
+    ("IMAGE", "Imagem"),
+    ("VIDEO", "Vídeo"),
+    ("AUDIO", "Áudio"),
+    ("DOCUMENT", "Documento"),
+    ("GIF", "GIF"),
+    ("STICKER", "Autocolante"),
+    ("OTHER", "Ficheiro"),
+];
+
+pub const VERSIONS: Labels = &[
+    (
+        "BASE_REPLACED",
+        "de uma parte da base que as alterações mais recentes substituíram",
+    ),
+    ("WAL_OLD", "de uma alteração anterior, no ficheiro «-wal»"),
+    (
+        "WAL_UNCOMMITTED",
+        "de uma alteração que o telefone não chegou a confirmar, no ficheiro «-wal»",
+    ),
+    (
+        "JOURNAL",
+        "de como a base era antes de uma alteração, no ficheiro «-journal»",
+    ),
+];
+
+pub const VERSION_FILES: Labels = &[
+    ("BASE_REPLACED", "da própria base"),
+    ("WAL_OLD", "do ficheiro «-wal»"),
+    ("WAL_UNCOMMITTED", "do ficheiro «-wal»"),
+    ("JOURNAL", "do ficheiro «-journal»"),
+];
+
+/// Estes não estão no ecrã com estas palavras.
+pub const APPLICATIONS: Labels = &[
+    ("ANDROID", "Telefone Android"),
+    ("IPHONE", "iPhone"),
+    ("WHATSAPP", "WhatsApp"),
+];
+
+pub const CASE: Labels = &[
+    ("OPEN", "Aberto"),
+    ("CLOSED", "Fechado"),
+    ("ARCHIVED", "Arquivado"),
+];
+
+pub const IMPORTS: Labels = &[
+    ("COMPLETED", "Completa"),
+    ("PARTIAL", "Parcial: nem tudo foi importado"),
+    ("FAILED", "Falhou: nada foi importado"),
+    ("CANCELLED", "Cancelada"),
+    ("INTERRUPTED", "Interrompida antes de acabar"),
+];
+
+pub const VERIFICATIONS: Labels = &[
+    ("COMPLETED", "completa"),
+    ("CANCELLED", "cancelada a meio"),
+    ("INTERRUPTED", "interrompida a meio"),
+];
+
+pub fn label(labels: Labels, code: &str) -> &str {
+    let known = labels.iter().find(|(known, _)| *known == code);
+    known.map_or(code, |(_, label)| label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_words_are_those_of_the_screen() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../apps/desktop/src/messages.ts"
+        );
+        let screen = std::fs::read_to_string(path).unwrap();
+        for (code, label) in [STATES, MEDIA, VERSIONS, VERSION_FILES].concat() {
+            let line = format!("[\"{code}\", \"{label}\"]");
+            assert!(screen.contains(&line), "{line}");
+        }
+        for (code, label) in [APPLICATIONS, CASE].concat() {
+            let line = format!("{code}: \"{label}\"");
+            assert!(screen.contains(&line), "{line}");
+        }
+        // Um estado novo no ecrã tem de chegar aqui.
+        let states = screen.split("const artifactStates = new Map([").nth(1);
+        let states = states.unwrap().split("]);").next().unwrap();
+        assert_eq!(states.matches("  [\"").count(), STATES.len());
+    }
+}

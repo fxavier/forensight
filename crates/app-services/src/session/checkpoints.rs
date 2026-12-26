@@ -302,9 +302,9 @@ pub(super) fn read(path: &Path) -> Result<Checkpoint, CommandError> {
 
 /// Escreve na pasta que se escolheu no diálogo. Nunca por cima de outro ficheiro; se já lá estiver o
 /// mesmo, não há nada a fazer, e devolve `false`.
-pub(super) fn save(path: &Path, content: &str) -> Result<bool, CommandError> {
+pub(super) fn save(path: &Path, content: &[u8]) -> Result<bool, CommandError> {
     let written = File::create_new(path).and_then(|mut file| {
-        file.write_all(content.as_bytes())
+        file.write_all(content)
             .and_then(|()| file.sync_all())
             // Podem tirar a pen a seguir.
             .and_then(|()| sync_parent(path))
@@ -321,7 +321,7 @@ pub(super) fn save(path: &Path, content: &str) -> Result<bool, CommandError> {
         .ok()
         .filter(std::fs::Metadata::is_file);
     let same = size.is_some_and(|found| found.len() == content.len() as u64)
-        && std::fs::read(path).is_ok_and(|found| found == content.as_bytes());
+        && std::fs::read(path).is_ok_and(|found| found == content);
     if same {
         Ok(false)
     } else {

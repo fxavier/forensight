@@ -29,6 +29,7 @@ fn export(case_id: &str, sessions: &[&str], custody_seq: i64, folder: &Path) -> 
         kind: ExportKind::Report,
         session_ids: sessions.iter().map(|id| (*id).to_owned()).collect(),
         custody_seq,
+        marks: 0,
         clear: false,
     };
     Command::ExportPackage(input, folder.to_owned())
@@ -113,6 +114,14 @@ fn a_report_says_what_it_has_and_what_was_left_out() {
         Sha256::of(text.as_bytes()).as_str(),
         format!("sha256:{}", done.sha256)
     );
+    let pdf = done.pdf.as_ref().unwrap();
+    assert_eq!(pdf.file, format!("relatorio-FS-2027-0001-{total}.pdf"));
+    let bytes = fs::read(outside.path().join(&pdf.file)).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+    assert_eq!(
+        Sha256::of(&bytes).as_str(),
+        format!("sha256:{}", pdf.sha256)
+    );
     let value: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(canonical(&value).unwrap(), text);
 
@@ -170,7 +179,11 @@ fn a_report_says_what_it_has_and_what_was_left_out() {
     let events = app.events(&id);
     let last = events.last().unwrap();
     assert_eq!(last.0, "REPORT_EXPORTED");
-    let expected = format!("{}, SHA-256 {}", done.file, done.sha256);
+    let pdf = done.pdf.as_ref().unwrap();
+    let expected = format!(
+        "{}, SHA-256 {}; {}, SHA-256 {}",
+        done.file, done.sha256, pdf.file, pdf.sha256
+    );
     assert_eq!(last.1.as_deref(), Some(&*expected));
     let anchoring = app.custody(&id).unwrap().anchoring;
     assert_eq!(anchoring.checkpoints[0].seq, total + 1);
@@ -236,8 +249,16 @@ fn nothing_leaves_without_being_confirmed_and_recorded() {
     assert!(app.code(command(seq)).is_some());
     assert_eq!(files(), 0);
     app.tamper(&id, "DROP TRIGGER fail;");
+    // O que já lá estava não se apaga, e o que esta exportação criou não fica sozinho.
+    let pdf = outside
+        .path()
+        .join(format!("relatorio-FS-2027-0001-{seq}.pdf"));
+    fs::write(&pdf, "outro").unwrap();
+    assert_eq!(app.code(command(seq)), Some(CommandErrorCode::FileNotSaved));
+    assert_eq!((files(), fs::read(&pdf).unwrap()), (1, b"outro".to_vec()));
+    fs::remove_file(&pdf).unwrap();
     assert_eq!(app.code(command(seq)), None);
-    assert_eq!(files(), 1);
+    assert_eq!(files(), 2);
 
     // Quem só consulta não exporta.
     app.enter("ivo", PASSWORD);

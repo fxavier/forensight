@@ -1114,6 +1114,7 @@ fn an_old_copy_of_the_case_does_not_pass_for_the_current_one() {
         kind: ExportKind::Report,
         session_ids,
         custody_seq: custody.total.into(),
+        marks: 0,
         clear: false,
     };
     let exported = Command::ExportPackage(input, outside.clone());
@@ -1155,6 +1156,7 @@ impl Lab {
             kind: ExportKind::EvidencePackage,
             session_ids: sessions.map(|import| import.session_id).collect(),
             custody_seq: self.custody().total.into(),
+            marks: 0,
             clear,
         };
         match self

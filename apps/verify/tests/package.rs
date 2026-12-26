@@ -78,6 +78,7 @@ fn report(events: Vec<ReportEvent>) -> Report {
         size_bytes: 1,
     };
     Report {
+        analyses: vec![],
         anchoring: ReportAnchoring {
             last_anchor: None,
             signed: text("CONSISTENT"),
@@ -133,7 +134,8 @@ fn report(events: Vec<ReportEvent>) -> Report {
             code: text("a"),
             text: text("b"),
         }],
-        report_version: ReportVersion::V1,
+        records: vec![],
+        report_version: ReportVersion::V1_1,
         software: Software {
             product: text("ForenSight"),
             version: text("0.1.0"),

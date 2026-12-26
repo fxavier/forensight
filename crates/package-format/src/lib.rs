@@ -25,8 +25,9 @@ mod zip;
 pub use manifest::{Manifest, ManifestVersion, PackagedFile, object_name};
 pub use report::{
     BrokenAt, Counts, ExcludedImport, Exclusion, ImportMethod, Incident, Limitation, Report,
-    ReportAnchor, ReportAnchoring, ReportCase, ReportCustody, ReportEvent, ReportImport,
-    ReportItem, ReportObject, ReportVerification, ReportVersion, ReportVoid, Software,
+    ReportAnalysis, ReportAnchor, ReportAnchoring, ReportCase, ReportCustody, ReportEvent,
+    ReportFile, ReportImport, ReportItem, ReportMark, ReportName, ReportObject, ReportPlace,
+    ReportRecord, ReportVerification, ReportVersion, ReportVoid, Software,
 };
 pub use sealed::{Opener, is_sealed};
 pub use writer::PackageWriter;

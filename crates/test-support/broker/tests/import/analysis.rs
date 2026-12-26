@@ -2,9 +2,9 @@
 
 use app_services::{
     ArtifactKind, ArtifactView, ArtifactsInput, BesideState, BookmarkInput, CompareInput,
-    ConversationInput, ConversationsInput, ConversationsView, JobInput, JobStatus, JobView,
-    MediaState, ParsedView, RowView, RowsInput, SearchInput, SearchView, StartProcessingInput,
-    TimePrecision, VoidImportInput,
+    ConversationInput, ConversationsInput, ConversationsView, ExportPreview, JobInput, JobStatus,
+    JobView, MediaState, ParsedView, PreviewExportInput, RowView, RowsInput, SearchInput,
+    SearchView, StartProcessingInput, TimePrecision, VoidImportInput,
 };
 use rusqlite::Connection;
 
@@ -608,6 +608,124 @@ fn a_search_finds_what_is_in_every_analysis_and_says_what_it_left_out() {
     assert_eq!(marked.total, 2);
     let refused = mark(voided, true, "");
     assert_eq!(code(refused), CommandErrorCode::CaseChanged);
+}
+
+/// BOOK-002 e PDF-001: o relatório leva o que se marcou, com a nota e a origem, e nada das importações que ficam de fora.
+#[test]
+fn a_report_has_what_was_marked_and_a_pdf() {
+    let lab = Lab::new();
+    let origin = lab.folder.join("origem");
+    let long = "comprida ".repeat(1_000);
+    let create = |name: &str, first: &str| {
+        let db = Connection::open(origin.join(name)).unwrap();
+        db.execute_batch(&format!(
+            "PRAGMA secure_delete = off;
+             CREATE TABLE sms (_id INTEGER PRIMARY KEY, thread_id INTEGER, address TEXT,
+               date INTEGER, type INTEGER, body TEXT);
+             INSERT INTO sms VALUES (1, 1, '+258841234567', 1700000000123, 1, '{first}'),
+               (2, 1, '+258841234567', 1700000100000, 1, 'apagada à pressa'),
+               (3, 1, '+258841234567', 1700000200000, 2, 'ninguém a marcou');
+             DELETE FROM sms WHERE _id = 2;",
+        ))
+        .unwrap();
+    };
+    let mark = |id: i64, marked: bool, note: &str| {
+        let input = BookmarkInput {
+            case_id: lab.case_id.clone(),
+            artifact_id: id,
+            marked,
+            note: note.to_owned(),
+        };
+        lab.app.dispatch(Command::Bookmark(input)).unwrap();
+    };
+    create("mmssms.db", &long);
+    lab.import_all();
+    let job = lab.analysed("mmssms.db").job;
+    let live = lab.artifacts(&job, ArtifactKind::Message, false);
+    let first = live.iter().find(|one| one.cut).unwrap().id;
+    let lost = lab.artifacts(&job, ArtifactKind::Message, true)[0].id;
+    mark(lost, true, "");
+    mark(first, true, "ver com calma");
+    let chosen = lab.evidence()[0].session_id.clone();
+
+    // Outro telefone, que não se escolhe.
+    fs::remove_file(origin.join("mmssms.db")).unwrap();
+    create("outro.db", "segredo de outro caso");
+    lab.import_all();
+    let job = lab.analysed("outro.db").job;
+    for one in lab.artifacts(&job, ArtifactKind::Message, false) {
+        mark(one.id, true, "de fora");
+    }
+
+    let preview = || {
+        let input = PreviewExportInput {
+            case_id: lab.case_id.clone(),
+            kind: ExportKind::Report,
+            session_ids: vec![chosen.clone()],
+        };
+        match lab.app.dispatch(Command::PreviewExport(input)) {
+            Ok(Reply::ExportPreview(seen)) => seen,
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let export = |seen: &ExportPreview| {
+        let input = ExportPackageInput {
+            case_id: lab.case_id.clone(),
+            kind: ExportKind::Report,
+            session_ids: vec![chosen.clone()],
+            custody_seq: seen.custody_seq,
+            marks: seen.marks,
+            clear: false,
+        };
+        let folder = lab.folder.join("pen");
+        fs::create_dir_all(&folder).unwrap();
+        let done = lab
+            .app
+            .dispatch(Command::ExportPackage(input, folder.clone()));
+        done.map(|done| match done {
+            Reply::Exported(done) => (folder, done),
+            other => panic!("unexpected {other:?}"),
+        })
+    };
+    let seen = preview();
+    let marked = |import: &app_services::ExportImport| (import.marked, import.marked_lost);
+    assert_eq!(marked(&seen.included[0]), (2, 1));
+    assert_eq!(marked(&seen.excluded[0]), (2, 0));
+    // Uma marca que muda depois de se ver o que sai obriga a ver outra vez.
+    mark(first, true, "é o mesmo número");
+    let refused = export(&seen).map(|_| ()).unwrap_err();
+    assert_eq!(refused.code, CommandErrorCode::CaseChanged);
+
+    let (folder, done) = export(&preview()).unwrap();
+    let text = fs::read_to_string(folder.join(&done.file)).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let records = report["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2);
+    let [one, other] = [&records[0], &records[1]];
+    assert_eq!(
+        (&one["live"], &other["live"]),
+        (&true.into(), &false.into())
+    );
+    assert_eq!(one["text"], long);
+    assert_eq!(one["mark"]["note"], "é o mesmo número");
+    assert_eq!(one["application"], "ANDROID");
+    assert_eq!(one["timePrecision"], "MILLISECOND");
+    assert_eq!(other["text"], "apagada à pressa");
+    assert_eq!(other["origin"], "RECOVERED");
+    let analyses = report["analyses"].as_array().unwrap();
+    assert_eq!(analyses.len(), 1);
+    assert_eq!(analyses[0]["id"], one["analysisId"]);
+    assert_eq!(analyses[0]["complete"], true);
+    let codes = report["limitations"].as_array().unwrap().iter();
+    let codes: Vec<_> = codes.map(|one| one["code"].as_str().unwrap()).collect();
+    assert!(codes.contains(&"RECORDS_RECOVERED") && !codes.contains(&"ANALYSIS_NOT_COMPLETE"));
+    for hidden in ["ninguém a marcou", "segredo de outro caso", "de fora"] {
+        assert!(!text.contains(&format!("\"{hidden}\"")), "{hidden}");
+    }
+    let pdf = done.pdf.unwrap();
+    let bytes = fs::read(folder.join(&pdf.file)).unwrap();
+    assert!(bytes.starts_with(b"%PDF-"));
+    assert_eq!(sha256(&bytes), pdf.sha256);
 }
 
 /// O Android escreve o nome de uma chamada depois dela. A linha de antes, que fica no `-wal`, não a faz passar por

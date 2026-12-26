@@ -1,0 +1,15 @@
+[package]
+name = "report-pdf"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Sem `simple-text`, que traz o rustybuzz e o ttf-parser, sem manutenção (RUSTSEC-2026-0206 e 0192).
+krilla = { version = "0.8.2", default-features = false }
+package-format = { path = "../package-format" }
+skrifa = "0.42.1"
+time = { version = "0.3.55", features = ["formatting", "macros"] }
+
+[dev-dependencies]
+serde_json = "1.0.157"

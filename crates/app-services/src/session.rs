@@ -123,6 +123,7 @@ mod exports;
 mod images;
 mod imports;
 mod packages;
+mod records;
 mod recovery;
 mod scan;
 mod search;
@@ -422,7 +423,7 @@ impl Core {
                 let (name, content) = self.checkpoint_file(&mut work, &input)?;
                 // Uma pen lenta não pode parar o resto.
                 drop(work);
-                checkpoints::save(&folder.join(&name), &content)?;
+                checkpoints::save(&folder.join(&name), content.as_bytes())?;
                 return Ok(Reply::SavedCheckpoint(crate::command::SavedCheckpoint {
                     file: name,
                 }));

@@ -117,6 +117,7 @@ export function ExportPanel(props: {
         kind,
         sessionIds,
         custodySeq: chosen.custodySeq,
+        marks: chosen.marks,
         clear: kind === "EVIDENCE_PACKAGE" && clear,
       },
       (reply) => {
@@ -157,6 +158,11 @@ export function ExportPanel(props: {
           <p>
             {text.hash[done.kind]} <code className="hash">{done.sha256}</code>
           </p>
+          {done.pdf !== null && (
+            <p>
+              {text.pdf(done.pdf.file)} <code className="hash">{done.pdf.sha256}</code>
+            </p>
+          )}
         </div>
       )}
       {done && failed && <p role="alert">{text.failed(done.file, result)}</p>}

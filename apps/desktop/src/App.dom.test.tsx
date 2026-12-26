@@ -20,6 +20,7 @@ import type {
   CommandError,
   CustodyComparison,
   CustodyView,
+  Exported,
   ExportPreview,
   ImportPlanView,
   ImageView,
@@ -88,6 +89,7 @@ let conversations: ConversationView[] = [];
 let copies: ComparisonView;
 let chosen = true;
 let exportCode: string | null = null;
+let exportPdf: Exported["pdf"] = null;
 let unresolved: number | null = 0;
 let signed = true;
 let exportPreview: ExportPreview;
@@ -179,13 +181,14 @@ beforeEach(async () => {
   moreItems = [];
   unresolved = 0;
   signed = true;
-  exportPreview = { custodySeq: 7, included: [], excluded: [], unanchored: 3 };
+  exportPreview = { custodySeq: 7, marks: 0, included: [], excluded: [], unanchored: 3 };
   imports = [];
   jobs = [];
   parsed = null;
   rows = [];
   chosen = true;
   exportCode = null;
+  exportPdf = null;
   comparison = null;
   anchoring = {
     unanchored: 1,
@@ -294,7 +297,7 @@ beforeEach(async () => {
     if (command === "export_package") {
       return Promise.resolve(
         chosen
-          ? { file: "relatorio.json", sha256: "ab12", signed, code: exportCode }
+          ? { file: "relatorio.json", sha256: "ab12", pdf: exportPdf, signed, code: exportCode }
           : null,
       );
     }
@@ -1492,9 +1495,12 @@ it("shows what a report leaves out before asking for the password", async () => 
     createdAt: done.createdAt,
     total: 1,
     acquired: 1,
+    marked: 3,
+    markedLost: 1,
   });
   exportPreview = {
     custodySeq: 7,
+    marks: 4,
     included: [{ ...item("i1", "Telemóvel"), exclusion: null }],
     excluded: [
       { ...item("i2", "Pen"), exclusion: "NOT_SELECTED" },
@@ -1506,6 +1512,7 @@ it("shows what a report leaves out before asking for the password", async () => 
   expect(invoke).toHaveBeenCalledWith("preview_export", {
     input: { caseId: "c1", kind: "REPORT", sessionIds: ["i1"] },
   });
+  expect(document.body.textContent).toContain("3 registos marcados, 1 deles recuperados");
   expect(document.body.textContent).toContain("Foi anulada");
   expect(document.body.textContent).toContain("Não foi escolhida");
   expect(calls("export_package")).toBe(0);
@@ -1521,13 +1528,15 @@ it("shows what a report leaves out before asking for the password", async () => 
 
   chosen = true;
   signed = false;
+  exportPdf = { file: "relatorio.pdf", sha256: "cd34" };
   fill("Escolher a pasta e exportar", "password", "frase");
   await press("Escolher a pasta e exportar");
   expect(invoke).toHaveBeenCalledWith("export_package", {
-    input: { caseId: "c1", kind: "REPORT", sessionIds: ["i1"], custodySeq: 7, clear: false },
+    input: { caseId: "c1", kind: "REPORT", sessionIds: ["i1"], custodySeq: 7, marks: 4, clear: false },
   });
   expect(document.body.textContent).toContain("guardado como relatorio.json");
   expect(document.body.textContent).toContain("ab12");
+  expect(document.body.textContent).toContain("está em relatorio.pdf. SHA-256 do PDF: cd34");
   expect(document.body.textContent).toContain("não se conseguiu assinar");
 });
 
@@ -1592,6 +1601,8 @@ it("shows the code of a package once and says how it ended", async () => {
         createdAt: "2026-12-23T09:50:00Z",
         total: 1,
         acquired: 1,
+        marked: 0,
+        markedLost: 0,
         exclusion: null,
       },
     ],
@@ -1608,6 +1619,7 @@ it("shows the code of a package once and says how it ended", async () => {
       kind: "EVIDENCE_PACKAGE",
       sessionIds: ["i1"],
       custodySeq: 7,
+      marks: 0,
       clear: false,
     },
   });

@@ -11,7 +11,8 @@ use storage_sqlite::{AnalysisRecord, ArtifactCount, ArtifactNote, CaseDb, Scanne
 
 use super::{Core, Work, analyses, artifacts, backups::fold, cases::change_error};
 use crate::command::{
-    ArtifactKind, CommandError, CommandErrorCode, FoundView, SearchInput, SearchView, TimePrecision,
+    ArtifactKind, ArtifactView, CommandError, CommandErrorCode, FoundView, SearchInput, SearchView,
+    TimePrecision,
 };
 
 /// Resultados de cada vez no ecrã.
@@ -314,7 +315,7 @@ fn tell_what_is_missing(
     Ok(())
 }
 
-fn shown_path(record: &AnalysisRecord) -> String {
+pub(super) fn shown_path(record: &AnalysisRecord) -> String {
     record.original.as_ref().unwrap_or(&record.path).clone()
 }
 
@@ -379,13 +380,12 @@ fn rank(notes: &[ArtifactNote], counts: &[ArtifactCount], ended: bool, whole: bo
     (artifacts::was_read(notes), live, ended, whole)
 }
 
-/// A aplicação de uma base vê-se pelas tabelas dela.
-fn place(
+/// A aplicação de uma base, que se vê pelas tabelas dela, e se pode ter contactos.
+pub(super) fn application(
     file: &CaseDb,
-    record: AnalysisRecord,
-    input: &SearchInput,
-) -> Result<Place, CommandError> {
-    let found = file.table_layouts(&record.id).map_err(change_error)?;
+    id: &str,
+) -> Result<(Option<&'static str>, bool), CommandError> {
+    let found = file.table_layouts(id).map_err(change_error)?;
     let columns = |columns: Option<&String>| {
         let columns = columns.map(|columns| serde_json::from_str::<Vec<String>>(columns));
         columns.transpose()
@@ -401,18 +401,38 @@ fn place(
         })
         .collect();
     let plan = records::plan(&tables);
-    let application = plan.application();
+    let contacts = !plan.unknown.is_empty()
+        || plan
+            .sources
+            .iter()
+            .any(|source| source.kind == Kind::Contact);
+    Ok((plan.application(), contacts))
+}
+
+fn place(
+    file: &CaseDb,
+    record: AnalysisRecord,
+    input: &SearchInput,
+) -> Result<Place, CommandError> {
+    let (application, contacts) = application(file, &record.id)?;
     let wanted = input.application.as_ref();
     Ok(Place {
         // De uma que não se sabe de que aplicação é, só se diz se ficou por ler.
         wanted: wanted.is_none_or(|wanted| application.is_none_or(|found| found == wanted)),
-        contacts: !plan.unknown.is_empty()
-            || plan
-                .sources
-                .iter()
-                .any(|source| source.kind == Kind::Contact),
+        contacts,
         application,
         record,
+    })
+}
+
+/// Sem uma data que se saiba, também não se sabe a precisão.
+pub(super) fn precision(artifact: &ArtifactView) -> Option<TimePrecision> {
+    let raw = artifact.time_raw.as_deref();
+    let raw = raw.filter(|_| artifact.time_ms.is_some())?;
+    Some(if records::to_the_millisecond(raw) {
+        TimePrecision::Millisecond
+    } else {
+        TimePrecision::Second
     })
 }
 
@@ -431,18 +451,10 @@ fn found_views(
         }
         let records = file.artifacts_by_id(&ids).map_err(change_error)?;
         for artifact in artifacts::views(file, &place.record.id, records)? {
-            let raw = artifact.time_raw.as_deref();
-            let raw = raw.filter(|_| artifact.time_ms.is_some());
             let view = FoundView {
                 path: shown_path(&place.record),
                 application: place.application.map(str::to_owned),
-                time_precision: raw.map(|raw| {
-                    if records::to_the_millisecond(raw) {
-                        TimePrecision::Millisecond
-                    } else {
-                        TimePrecision::Second
-                    }
-                }),
+                time_precision: precision(&artifact),
                 artifact,
             };
             found.insert(view.artifact.id, view);

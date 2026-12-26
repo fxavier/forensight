@@ -28,6 +28,7 @@ multiple-versions = "allow"
 allow = [
     "Apache-2.0",
     "Apache-2.0 WITH LLVM-exception", # target-lexicon, na compilação em Linux
+    "BSD-2-Clause",                   # arrayref, por causa do PDF
     "BSD-3-Clause",                   # brotli
     "MIT",
     "MPL-2.0",                        # copyleft por ficheiro: cssparser, selectors, dtoa-short, option-ext

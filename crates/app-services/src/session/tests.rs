@@ -900,6 +900,7 @@ fn every_command() -> Vec<Command> {
                 kind: ExportKind::Report,
                 session_ids: Vec::new(),
                 custody_seq: 1,
+                marks: 0,
                 clear: false,
             },
             "x".into(),
