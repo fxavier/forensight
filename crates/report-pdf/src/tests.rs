@@ -133,7 +133,7 @@ fn an_extraction_says_which_phone_and_what_was_left_in_it() {
         "computador: não se sabe",
         "Mensagens SMS e MMS, chamadas, contactos e a descrição do telefone",
         "Outras fotografias, vídeos e áudio (2 ficheiros)",
-        "Outros ficheiros (0 ficheiros; itens que o telefone não deixou ler: 3)",
+        "Outros ficheiros (0 ficheiros; itens que não se podiam ler: 3)",
     ] {
         assert!(all.contains(part), "{part}: {all}");
     }

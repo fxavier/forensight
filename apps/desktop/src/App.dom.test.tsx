@@ -1232,7 +1232,7 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
   const left = document.querySelector("form [role=alert]")?.textContent;
   expect(left).toContain("Escolheu deixar no telefone");
   expect(left).toContain("WhatsApp");
-  expect(left).toContain("itens que o telefone não deixa ler: 3");
+  expect(left).toContain("itens que não se podem ler: 3");
   expect(left).not.toContain("chamadas");
 });
 
@@ -2426,6 +2426,13 @@ it("shows a conversation in order, with the deleted ones apart", async () => {
   expect(invoke).toHaveBeenCalledWith("get_conversation", {
     input: { caseId: "c1", jobId: "j1", key: "=+258841234567", lost: false, skip: 3 },
   });
+
+  // A de um telefone que pode ser falsa diz-se logo, sem abrir nada.
+  artifacts = [message({ page: 0, truncated: true }), message({ page: 3, truncated: true })];
+  await open("Ana (+258841234567): na base");
+  const visible = [...document.querySelectorAll(".talk li")].map((item) => item.querySelector("details") === null);
+  expect(visible).toEqual([false, true]);
+  expect(items()[1]).toContain("pode ser falsa");
 
   artifacts = [message({ origin: "RECOVERED", stillLive: false, text: "apagada" })];
   await open("Ana (+258841234567): apagadas ou antigas");

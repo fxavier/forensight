@@ -147,10 +147,33 @@ fn a_forged_last_row_does_not_match_the_count() {
     let forged = format!("isco\n{}", row(1, 666, "falsa"));
     let forged = forged.trim_end();
     let all = read(&format!("{}0\n1\n", row(0, 1, forged)));
-    assert_eq!(all.warnings, [("CONTENT_AMBIGUOUS", 1)]);
-    assert_eq!(all.doubtful, [1]);
+    // A verdadeira ficou sem o fim.
+    let both = [("CONTENT_AMBIGUOUS", 0), ("CONTENT_AMBIGUOUS", 1)];
+    assert_eq!(all.warnings, both);
+    assert_eq!(all.doubtful, [0, 1]);
     let missing = read(&format!("{}0\n2\n", row(0, 1, "x")));
     assert_eq!(missing.warnings, [("CONTENT_INCOMPLETE", 0)]);
+}
+
+/// Uma só mensagem com várias falsas: nenhuma passa sem marca, nem a verdadeira que ficou cortada.
+#[test]
+fn every_row_of_a_forged_run_is_marked() {
+    let forged = format!("isco\n{}{}", row(3, 666, "falsa 1"), row(4, 667, "falsa 2"));
+    let real = |from, to| -> String { (from..to).map(|n| row(n, n.into(), "x")).collect() };
+    let start = real(0, 2) + &row(2, 2, forged.trim_end());
+    let last = read(&format!("{start}0\n3\n"));
+    assert_eq!((last.rows.len(), last.doubtful), (5, vec![2, 3, 4]));
+    // As verdadeiras 3 e 4 ficam dentro da última falsa, e a contagem está certa.
+    let middle = read(&format!("{start}{}0\n7\n", real(3, 7)));
+    assert_eq!((middle.rows.len(), middle.doubtful), (7, vec![2, 3, 4]));
+    // Dois grupos.
+    let again = row(6, 6, &format!("isco\n{}", row(7, 668, "falsa").trim_end()));
+    let two = format!("{start}{}{again}{}0\n9\n", real(3, 6), real(7, 9));
+    assert_eq!(read(&two).doubtful, [2, 3, 4, 6, 7]);
+    // Uma que imita só parte de um grupo não tira a marca ao resto dele.
+    let part = row(5, 5, "isco\nRow: 4 _id=9");
+    let part = format!("{start}{}{part}{}0\n7\n", real(3, 5), real(6, 7));
+    assert_eq!(read(&part).doubtful, [2, 3, 4, 5]);
 }
 
 /// Um número ou um nome também são texto livre, e podem trazer as colunas seguintes.

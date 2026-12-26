@@ -941,7 +941,7 @@ export const messages = {
     areaOf: ({ area, files: count, sizeBytes, rejected }: DeviceAreaView) =>
       area === "RECORDS"
         ? areaNames[area]
-        : `${areaNames[area]} (${files(count)}, ${about(sizeBytes)}${rejected === 0 ? "" : `; itens que o telefone não deixa ler: ${number.format(rejected)}`})`,
+        : `${areaNames[area]} (${files(count)}, ${about(sizeBytes)}${rejected === 0 ? "" : `; itens que não se podem ler: ${number.format(rejected)}`})`,
     noArea: "Escolha pelo menos uma parte do telefone.",
     deviceLimits:
       "Sai o que o Android deixa ler por esta ligação. O programa só pede leituras: não instala, não muda nem apaga nada do que lá está. O telefone guarda que aceitou este computador, se marcou «Permitir sempre». As mensagens e chamadas já apagadas e a pasta privada do WhatsApp não saem assim. As cópias cifradas do WhatsApp saem, e abrem-se depois com a chave dele. Das MMS saem os dados, mas ainda não se mostram como mensagens nem trazem as fotografias. Outros perfis do telefone, como o perfil de trabalho ou o das aplicações duplicadas, também não saem.",
@@ -1514,6 +1514,8 @@ export const messages = {
     noNumber: "sem número",
     value: (position: number) => `Valor ${String(position)}`,
     more: (left: number) => `Mostrar mais (faltam ${number.format(left)})`,
+    /** Só as respostas de um telefone não têm página. */
+    isDoubtful: (row: Pick<RowView, "page" | "truncated">) => row.truncated && row.page === 0,
     originOf: (row: Pick<RowView, "origin" | "page" | "stillLive" | "truncated" | "version">) => {
       const cut = !row.truncated
         ? ""

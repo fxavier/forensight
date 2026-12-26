@@ -426,7 +426,7 @@ function Talk(props: {
             <p>
               <When item={item} />
             </p>
-            {lost ? (
+            {lost || text.isDoubtful(item) ? (
               <p>
                 <strong>{text.originOf(item)}</strong> <small>{text.place(item)}</small>
               </p>

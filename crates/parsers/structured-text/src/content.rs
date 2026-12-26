@@ -193,82 +193,115 @@ fn rows<S: ReadAt + ?Sized>(
         window.take(17);
         while window.grow() {}
         // A mesma frase conta como uma linha.
-        let (_, rows) = trailer(window.take(usize::MAX), output);
+        let rows = trailer(&mut window.take(usize::MAX), output);
         if rows.is_some_and(|rows| rows > 1) {
             output.warn(Warn::ContentIncomplete, 0);
         }
         return;
     }
-    let mut number: u64 = 0;
-    // A última linha que se leu: só com a seguinte se sabe se está inteira.
-    let mut before: Option<(Vec<u8>, bool)> = None;
     if !window.left().starts_with(b"Row: 0 ") {
         output.warn(Warn::ContentBroken, 0);
         return;
     }
+    // Primeiro vê-se tudo, e só depois se mostra: uma imitação só se descobre linhas mais à frente.
+    let mut again = Window {
+        source: window.source,
+        end: window.end,
+        bytes: window.left().to_vec(),
+        start: 0,
+        failed: false,
+    };
+    let doubts = doubts(&mut again, first);
+    drop(again);
+    let mut doubts = doubts.into_iter().peekable();
+    let ended = walk(window, first, &mut |mut row, number, last| {
+        if last {
+            let rows = trailer(&mut row, output);
+            if rows.is_some_and(|rows| rows > number + 1) {
+                output.warn(Warn::ContentIncomplete, 0);
+            }
+        }
+        while doubts.next_if(|(_, end)| *end < number).is_some() {}
+        let doubtful = doubts.peek().is_some_and(|(start, _)| *start <= number);
+        one(&row, number, doubtful, columns, output);
+    });
+    if let Err(number) = ended {
+        // Daqui para a frente não se sabe nada.
+        output.warn(Warn::ContentBroken, number);
+    }
+}
+
+/// Dá cada linha a `visit`, com o número dela e se é a última. `Err` com o número da primeira que não se lê
+/// ou que é grande demais.
+fn walk<S: ReadAt + ?Sized>(
+    window: &mut Window<'_, S>,
+    first: &str,
+    visit: &mut dyn FnMut(Vec<u8>, u64, bool),
+) -> Result<(), u64> {
+    let mut number = 0;
     loop {
         let next = window.find(format!("\nRow: {} {first}=", number + 1).as_bytes());
-        let (mut row, last) = match next {
-            Some(at) => {
-                let row = window.take(at);
-                window.take(1);
-                (row, false)
+        let Some(at) = next else {
+            if !window.at_end() {
+                return Err(number);
             }
-            None => {
-                if !window.at_end() {
-                    if let Some((row, doubtful)) = before {
-                        one(&row, number - 1, doubtful, columns, output);
-                    }
-                    // Não se lê mais, ou a linha é grande demais: daqui para a frente não se sabe nada.
-                    output.warn(Warn::ContentBroken, number);
-                    return;
-                }
-                (window.take(usize::MAX), true)
-            }
+            visit(window.take(usize::MAX), number, true);
+            return Ok(());
         };
-        let mut doubtful = false;
-        if last {
-            let (body, rows) = trailer(row, output);
-            row = body;
-            // Contadas à parte, sem texto que as imite.
-            match rows {
-                Some(rows) if rows < number + 1 => doubtful = true,
-                Some(rows) if rows > number + 1 => output.warn(Warn::ContentIncomplete, 0),
-                _ => {}
-            }
-        }
-        let imitates = imitates(&row, first);
-        if let Some((row, doubtful)) = before.take() {
-            // Pode ter ficado sem o fim, que está nesta.
-            one(&row, number - 1, doubtful || imitates, columns, output);
-        }
-        doubtful |= imitates;
-        if last {
-            one(&row, number, doubtful, columns, output);
-            return;
-        }
-        before = Some((row, doubtful));
+        let row = window.take(at);
+        window.take(1);
+        visit(row, number, false);
         number += 1;
     }
 }
 
-/// Separa as duas últimas linhas: os bytes de erros e as linhas que o telefone contou. Sem elas, a resposta
-/// foi cortada, e é toda do último valor.
-fn trailer(mut text: Vec<u8>, output: &mut Output<'_, impl Sink>) -> (Vec<u8>, Option<u64>) {
-    let counts = || {
-        let (text, rows) = last_number(text.strip_suffix(b"\n")?)?;
-        let (text, errors) = last_number(text)?;
-        Some((text.len(), errors, rows))
-    };
-    let Some((length, errors, rows)) = counts() else {
+/// As linhas que podem ser falsas, ou ter ficado sem o fim: da primeira à última de cada grupo, por ordem.
+///
+/// Quem escreve uma mensagem pode pôr lá as linhas que quiser. As verdadeiras com os mesmos números ficam
+/// então dentro da última falsa, e o número delas diz onde as falsas começaram. Se forem as últimas de todas,
+/// não há verdadeiras depois, mas o telefone contou menos linhas.
+fn doubts<S: ReadAt + ?Sized>(window: &mut Window<'_, S>, first: &str) -> Vec<(u64, u64)> {
+    let mut found: Vec<(u64, u64)> = Vec::new();
+    // Um número que não se conseguiu ler também não estraga nada: o fim já se avisa.
+    let _ = walk(window, first, &mut |row, number, last| {
+        let mut start = imitated(&row, first);
+        if last
+            && let Some((_, _, rows)) = counts(&row)
+            && rows <= number
+        {
+            start = Some(start.map_or(rows, |start| start.min(rows)));
+        }
+        // A anterior às falsas é a que as trazia.
+        let Some(mut start) = start.map(|start| start.min(number).saturating_sub(1)) else {
+            return;
+        };
+        while let Some((earlier, _)) = found.pop_if(|(_, end)| *end >= start) {
+            start = start.min(earlier);
+        }
+        found.push((start, number));
+    });
+    found
+}
+
+/// Tira as duas últimas linhas: os bytes de erros e as linhas que o telefone contou, que devolve. Sem elas, a
+/// resposta foi cortada, e é toda do último valor.
+fn trailer(text: &mut Vec<u8>, output: &mut Output<'_, impl Sink>) -> Option<u64> {
+    let Some((length, errors, rows)) = counts(text) else {
         output.warn(Warn::ContentIncomplete, 0);
-        return (text, None);
+        return None;
     };
     if errors != 0 {
         output.warn(Warn::ContentIncomplete, errors);
     }
     text.truncate(length);
-    (text, Some(rows))
+    Some(rows)
+}
+
+/// Onde acaba o texto, os bytes de erros e as linhas que o telefone contou.
+fn counts(text: &[u8]) -> Option<(usize, u64, u64)> {
+    let (text, rows) = last_number(text.strip_suffix(b"\n")?)?;
+    let (text, errors) = last_number(text)?;
+    Some((text.len(), errors, rows))
 }
 
 /// O número da última linha, e o que está antes dela.
@@ -279,23 +312,27 @@ fn last_number(text: &[u8]) -> Option<(&[u8], u64)> {
     Some((text.get(..at.unwrap_or_default())?, number))
 }
 
-/// Se dentro desta linha há o que parece o princípio de outra.
-fn imitates(row: &[u8], first: &str) -> bool {
+/// O menor número do que, dentro desta linha, parece o princípio de outra.
+fn imitated(row: &[u8], first: &str) -> Option<u64> {
     let mut rest = row;
+    let mut least = None;
     while let Some(at) = find(rest, b"\nRow: ") {
         rest = rest.get(at + 6..).unwrap_or_default();
         let digits = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
-        let after = rest.get(digits..).unwrap_or_default();
-        if digits > 0
-            && after
-                .strip_prefix(b" ")
-                .and_then(|after| after.strip_prefix(first.as_bytes()))
-                .is_some_and(|after| after.starts_with(b"="))
-        {
-            return true;
+        let (digits, after) = rest.split_at_checked(digits).unwrap_or_default();
+        let starts = after
+            .strip_prefix(b" ")
+            .and_then(|after| after.strip_prefix(first.as_bytes()))
+            .is_some_and(|after| after.starts_with(b"="));
+        if starts && !digits.is_empty() {
+            let number = str::from_utf8(digits)
+                .ok()
+                .and_then(|text| text.parse().ok());
+            let number = number.unwrap_or(u64::MAX);
+            least = Some(least.map_or(number, |least: u64| least.min(number)));
         }
     }
-    false
+    least
 }
 
 /// Uma linha. `doubtful` se pode ser falsa, ou ter um bocado de outra.

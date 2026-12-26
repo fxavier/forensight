@@ -611,7 +611,7 @@ fn telephone(page: &mut Layout, plan: &Value) {
             (Some("RECORDS"), _) => area.to_owned(),
             (_, 0) => format!("{area} ({})", files(count("files"))),
             (_, refused) => format!(
-                "{area} ({}; itens que o telefone não deixou ler: {refused})",
+                "{area} ({}; itens que não se podiam ler: {refused})",
                 files(count("files"))
             ),
         };

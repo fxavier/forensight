@@ -437,7 +437,7 @@ export type DeviceArea = "RECORDS" | "WHATSAPP" | "MEDIA" | "OTHER";
 
 export type DeviceAreaView = { area: DeviceArea, files: number, sizeBytes: number, 
 /**
- * Ficheiros e pastas que o telefone não deixa ler. Num plano, os de uma parte por escolher são só os
+ * Ficheiros e pastas que não se podem ler. Num plano, os de uma parte por escolher são só os
  * que não entram nele.
  */
 rejected: number, 

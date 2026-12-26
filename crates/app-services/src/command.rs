@@ -1132,7 +1132,7 @@ pub struct DeviceAreaView {
     pub files: u64,
     #[cfg_attr(test, ts(type = "number"))]
     pub size_bytes: u64,
-    /// Ficheiros e pastas que o telefone não deixa ler. Num plano, os de uma parte por escolher são só os
+    /// Ficheiros e pastas que não se podem ler. Num plano, os de uma parte por escolher são só os
     /// que não entram nele.
     #[cfg_attr(test, ts(type = "number"))]
     pub rejected: u64,
