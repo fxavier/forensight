@@ -146,6 +146,7 @@ const imported = (
     },
   ],
   backups: [],
+  backupPassword: null,
   copies: [],
   keyFiles: [],
   unreadImages: 0,
@@ -398,6 +399,7 @@ beforeEach(async () => {
     if (command === "prepare_import") {
       return Promise.resolve({
         planHash: "sha256:abc",
+        temporaryPassword: (args as { input: PrepareImportInput }).input.temporaryPassword,
         path: "/origem/chat.db",
         files: 1,
         sizeBytes: 2048,
@@ -1060,6 +1062,7 @@ it("imports a file only after its plan is confirmed", async () => {
       purpose: "",
       authorizationReference: "12/B",
       areas: [],
+      temporaryPassword: false,
     },
   });
   expect(document.activeElement?.textContent).toContain("Confirme que é isto");
@@ -1228,6 +1231,7 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
       purpose: "",
       authorizationReference: "",
       areas: ["RECORDS"],
+      temporaryPassword: false,
     },
   });
   const left = document.querySelector("form [role=alert]")?.textContent;
@@ -1259,11 +1263,26 @@ it("extracts the whole backup of an iPhone, and says what comes without a passwo
   await press("Rever o plano");
   expect(calls("prepare_import")).toBe(1);
   expect(document.body.textContent).toContain("Um backup completo do iPhone");
+  // Pôr uma palavra-passe no telefone é uma escolha, e nunca vem escolhida.
+  const asked = () => invoke.mock.calls.filter(([name]) => name === "prepare_import").at(-1)?.[1];
+  expect(asked()).toMatchObject({ input: { temporaryPassword: false } });
+
+  const box = () => document.querySelector<HTMLInputElement>("form [type=checkbox]");
+  for (const [round, checked] of [true, false].entries()) {
+    await press("Cancelar");
+    await press("Extrair de um telefone");
+    expect(box()?.checked).toBe(false);
+    if (checked) act(() => box()?.click());
+    await press("Rever o plano");
+    expect(asked()).toMatchObject({ input: { temporaryPassword: checked } });
+    expect(document.body.textContent.includes("Vai pôr-se no iPhone"), String(round)).toBe(checked);
+  }
 
   await press("Cancelar");
   phone = { ...phone, iphone: { iosVersion: "17.5.1", encryptsBackup: true, usedBytes: null } };
   await press("Extrair de um telefone");
   expect(document.querySelector("form [role=alert]")?.textContent).toContain("já tem uma palavra-passe");
+  expect(box()).toBeNull();
 });
 
 it("offers to analyse what the phone answered, but not its description", async () => {
@@ -1328,10 +1347,15 @@ it("shows the progress and cancels only the import of the open case", async () =
   expect(document.body.textContent).toContain("41%");
   expect(document.body.textContent).not.toContain("Cancelar a importação");
 
+  const warning = "Não feche a aplicação antes disso";
   imports = [imported("RUNNING")];
   await press("Abrir");
-  imports = [imported("CANCELLING")];
+  expect(document.body.textContent).not.toContain(warning);
+  const backupPassword = { password: "abcd-ef01-2345-6789", state: "ON" } as const;
+  imports = [{ ...imported("CANCELLING"), backupPassword }];
   await press("Cancelar a importação");
+  // Cancelada, ainda falta tirá-la do telefone.
+  expect(document.body.textContent).toContain(warning);
   expect(invoke).toHaveBeenCalledWith("cancel_import", {
     input: { caseId: "c1" },
   });
@@ -2700,6 +2724,23 @@ it("compares two copies without promising that what is missing was deleted", asy
   expect(alerts.join()).toContain("A outra cópia não tem nenhuma na base");
   expect(alerts.join()).toContain("esta pode ser a mesma, e não ter sido apagada");
   expect(seen()).toContain("Há uma parecida na outra cópia");
+});
+
+it("shows the temporary password of a backup, and warns when it may still be in the phone", async () => {
+  const first = { ...sealed(), backups: [{ objectId: "o9", path: "iphone://1/Manifest.db" }] };
+  const password = "abcd-ef01-2345-6789";
+  for (const state of ["OFF", "MAYBE_ON"] as const) {
+    imports = [{ ...first, backupPassword: { password, state } }];
+    await openCase("EXAMINER");
+    expect(document.body.textContent).toContain(password);
+    expect(document.body.textContent.includes("pode ter ficado no iPhone")).toBe(state === "MAYBE_ON");
+    // Já está no caso: não se pede.
+    expect(document.querySelector("[name=password]")).toBeNull();
+  }
+  await press("Abrir o backup");
+  expect(invoke).toHaveBeenCalledWith("start_processing", {
+    input: { caseId: "c1", objectId: "o9", password: null, keyObjectId: null },
+  });
 });
 
 it("opens an iPhone backup and shows its files with their names", async () => {

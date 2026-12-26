@@ -1,14 +1,14 @@
 //! Escolher um telefone, e o que dele entra no plano.
 
 use protocol::{
-    ANDROID_PROVIDER, DeviceArea, DeviceInfo, FoundFile, FoundItem, INGEST_FINISHED,
-    INGEST_ITEMS_FOUND, IOS_PROVIDER, IngestFinished, IphoneInfo, ItemsFound, ObjectReady,
-    OmittedArea, ReasonCode, Sha256Hex,
+    ANDROID_PROVIDER, BackupPassword, BackupPasswordChanged, DeviceArea, DeviceInfo, FoundFile,
+    FoundItem, INGEST_FINISHED, INGEST_ITEMS_FOUND, INGEST_PASSWORD, IOS_PROVIDER, IngestFinished,
+    IphoneInfo, ItemsFound, ObjectReady, OmittedArea, ReasonCode, Sha256Hex,
 };
 
 use super::*;
 use crate::{
-    command::{ImportSource, ImportStatus},
+    command::{BackupPasswordState, ImportSource, ImportStatus},
     session::imports::to_canonical,
 };
 
@@ -62,6 +62,7 @@ fn prepare(case_id: &str, source: &ImportSource, areas: &[DeviceArea]) -> Comman
         purpose: String::new(),
         authorization_reference: String::new(),
         areas: areas.to_vec(),
+        temporary_password: false,
     })
 }
 
@@ -209,6 +210,79 @@ fn files_of_an_iphone_are_in_the_case_before_they_are_sealed() {
         };
         assert_eq!(import.status, expected);
     }
+}
+
+/// ADR-026: a palavra-passe temporária fica no caso antes de o broker a receber, vê-se se pode ter ficado no telefone, e
+/// abre o backup sem que ninguém a escreva.
+#[test]
+fn a_temporary_password_is_kept_shown_and_used() {
+    let (app, id) = App::with_case();
+    lock(&app.broker).phone = Some(iphone());
+    let source = app.select_device().unwrap();
+    let Command::PrepareImport(mut input) = prepare(&id, &source, &[]) else {
+        panic!("another command");
+    };
+    input.temporary_password = true;
+    let Ok(Reply::ImportPlan(view)) = app.core.dispatch(Command::PrepareImport(input)) else {
+        panic!("no plan");
+    };
+    assert!(view.temporary_password);
+    assert_eq!(app.code(imports::start(&id, &view.plan_hash)), None);
+    let (_, plan, jcs) = app.received();
+    let sent = lock(&app.broker)
+        .ingests
+        .last()
+        .unwrap()
+        .0
+        .backup_password
+        .clone();
+    let sent = sent.unwrap();
+    assert_eq!(sent.expose().len(), 19);
+    // Nem no plano, nem na custódia.
+    assert!(jcs.contains("\"temporaryPassword\":true") && !jcs.contains(sent.expose()));
+
+    let shown = || app.evidence(&id)[0].backup_password.clone().unwrap();
+    assert_eq!(
+        (shown().password, shown().state),
+        (sent.clone(), BackupPasswordState::On)
+    );
+    let session_id = plan.session_id;
+    let changed = |state| BackupPasswordChanged { session_id, state };
+    app.event(INGEST_PASSWORD, &changed(BackupPassword::Set));
+    let items = ["Manifest.db", "Manifest.plist"].map(|name| FoundFile {
+        plan_item_id: Id::random(),
+        path: format!("iphone://0000-1/{name}"),
+        size_bytes: 1,
+    });
+    let found = ItemsFound {
+        session_id,
+        plan_item_id: plan.items[0].plan_item_id,
+        items: items.to_vec(),
+    };
+    app.event(INGEST_ITEMS_FOUND, &found);
+    for item in items {
+        app.sealed(&ObjectReady {
+            session_id,
+            plan_item_id: item.plan_item_id,
+            object_id: Id::random(),
+            sha256: Sha256Hex::from_digest(&[7; 32]),
+            size_bytes: 1,
+        });
+    }
+    app.event(INGEST_PASSWORD, &changed(BackupPassword::Left));
+    app.event(INGEST_FINISHED, &IngestFinished { session_id });
+    assert_eq!(shown().state, BackupPasswordState::MaybeOn);
+
+    let backup = app.evidence(&id)[0].backups[0].object_id.clone();
+    let open = Command::StartProcessing(StartProcessingInput {
+        case_id: id.clone(),
+        object_id: backup,
+        password: None,
+        key_object_id: None,
+    });
+    assert_eq!(app.code(open), None);
+    let given = lock(&app.broker).parses.last().unwrap().backup.clone();
+    assert_eq!(given.unwrap().password, Some(sent));
 }
 
 /// O que não se escolheu conta-se todo, mesmo o que o telefone não deixou ler.

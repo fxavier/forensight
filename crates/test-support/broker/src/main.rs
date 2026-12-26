@@ -112,6 +112,7 @@ fn fake_iphones() -> Result<Vec<Found>, DeviceFailure> {
     let phone = FakeIphone::from_folder(&folder.with_file_name("iphone"));
     let phone = phone.map_err(|_| DeviceFailure::NoAccess)?;
     let found = phone.map(|phone| Found {
+        udid: phone.udid().replace('-', ""),
         provider: Arc::new(phone),
     });
     Ok(found.into_iter().collect())

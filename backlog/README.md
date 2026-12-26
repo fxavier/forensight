@@ -262,8 +262,7 @@ O spike 001 provou a leitura e a recuperação em bases sintéticas. Aqui faz-se
 - A palavra-passe do backup, e qualquer alteração dela no telefone, ficam registadas como interação.
 - Exportação CASE/UCO validada com as ferramentas da comunidade.
 
-Parte feita em 2026-12-26 (#86): extrair um iPhone por USB com um backup completo, selado ficheiro a ficheiro, e abri-lo como um importado. Falta:
-- a palavra-passe temporária, que traz as chamadas (ADR-026);
+Parte feita em 2026-12-26 (#86): extrair um iPhone por USB com um backup completo, selado ficheiro a ficheiro, e abri-lo como um importado; e a palavra-passe temporária, que traz as chamadas (ADR-026), posta e tirada pelo programa se quem extrai aceitar. Falta:
 - provar com um iPhone verdadeiro, no macOS e no Windows, e saber que programa da Apple chega no Windows;
 - a exportação CASE/UCO, que fica para 1.x.
 

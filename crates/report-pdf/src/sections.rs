@@ -617,6 +617,11 @@ fn telephone(page: &mut Layout, plan: &Value) {
             }
             None => "não se sabe",
         };
+        let encrypted = if plan["temporaryPassword"].as_bool() == Some(true) {
+            "não tinha: aceitou-se pôr uma temporária, só durante o backup; o resultado está na custódia"
+        } else {
+            encrypted
+        };
         field(page, "Palavra-passe do backup:", encrypted);
     }
     for left in plan["omitted"].as_array().into_iter().flatten() {

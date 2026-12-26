@@ -492,11 +492,19 @@ authorizationReference: string,
 /**
  * As partes do telefone que se extraem. Vazio nas outras importações.
  */
-areas: Array<DeviceArea>, };
+areas: Array<DeviceArea>, 
+/**
+ * Pôr no iPhone, só durante o backup, uma palavra-passe gerada pelo programa. Só num que não tenha nenhuma.
+ */
+temporaryPassword: boolean, };
 
 export type RejectedItem = { path: string, reasonCode: string, };
 
-export type ImportPlanView = { planHash: string, path: string, 
+export type ImportPlanView = { planHash: string, 
+/**
+ * Aceitou-se pôr no iPhone uma palavra-passe temporária.
+ */
+temporaryPassword: boolean, path: string, 
 /**
  * Ficheiros que se vão tentar ler.
  */
@@ -564,6 +572,10 @@ export type BackupSource = {
  */
 objectId: string, path: string, };
 
+export type BackupPasswordView = { password: string, state: BackupPasswordState, };
+
+export type BackupPasswordState = "OFF" | "ON" | "MAYBE_ON";
+
 export type ImportView = { sessionId: string, status: ImportStatus, sourceDescription: string, purpose: string | null, authorizationReference: string | null, 
 /**
  * Quem confirmou o plano e o executou.
@@ -601,7 +613,11 @@ unreadImages: number,
  * Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
  * aconteceu.
  */
-voided: VoidView | null, };
+voided: VoidView | null, 
+/**
+ * Só se se aceitou pôr uma no iPhone.
+ */
+backupPassword: BackupPasswordView | null, };
 
 export type ImportInput = { caseId: string, sessionId: string, };
 

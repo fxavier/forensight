@@ -802,6 +802,7 @@ fn every_command() -> Vec<Command> {
             purpose: String::new(),
             authorization_reference: String::new(),
             areas: Vec::new(),
+            temporary_password: false,
         })),
         Command::PrepareImport(_) => Some(Command::StartImport(StartImportInput {
             case_id: "x".to_owned(),

@@ -577,6 +577,8 @@ impl Batch {
     /// # Errors
     /// Se o journal não se puder escrever.
     pub fn give_up(mut self) -> Result<(), VaultError> {
+        // No Windows, um ficheiro aberto não se apaga.
+        drop(self.last.take());
         for (entry, _) in std::mem::take(&mut self.kept) {
             let _ = self.remove(entry.object_id);
         }

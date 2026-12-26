@@ -24,6 +24,9 @@ pub const DEVICE_LIST: &str = "device.list";
 /// Pedido do broker ao worker: um backup completo do iPhone. A resposta, [`DeviceBackedUp`], vem depois de
 /// tudo o que ele enviar, em frames de dados com um [`BackupPiece`] cada um.
 pub const DEVICE_BACKUP: &str = "device.backup";
+/// Pedido do broker ao worker: põe ou tira a palavra-passe do backup do iPhone. Enquanto espera por quem tem de
+/// escrever o código no ecrã, envia frames de dados vazios.
+pub const DEVICE_PASSWORD: &str = "device.password";
 
 /// `providerId` da extração de um Android por USB (ADR-016).
 pub const ANDROID_PROVIDER: &str = "android.adb.usb";
@@ -197,6 +200,9 @@ pub struct OpenDeviceRequest {
     pub key: Secret,
     /// O telefone que se espera.
     pub device_ref: Option<DeviceRef>,
+    /// Só este iPhone, a que já se ligou: a outro que lá esteja agora nem se fala.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udid: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,12 +227,41 @@ pub struct BackupRequest {
     pub free_bytes: u64,
 }
 
+/// O que se conta por cada ficheiro de um iPhone, além do conteúdo: uma linha no caso e outras no journal.
+pub const FILE_COST: u64 = 4096;
+
 /// Resposta do worker a [`DEVICE_BACKUP`], depois de enviar tudo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeviceBackedUp {
     /// `null` se o iPhone disse que acabou.
     pub failure: Option<ReasonCode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ChangePasswordRequest {
+    pub password: Secret,
+    /// `true` para a pôr num iPhone que não tenha nenhuma; `false` para tirar esta.
+    pub set: bool,
+}
+
+/// Resposta do worker a [`DEVICE_PASSWORD`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PasswordChanged {
+    pub change: PasswordChange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PasswordChange {
+    /// O iPhone disse que sim.
+    Done,
+    /// Disse que não, ou não se lhe pediu: nada mudou.
+    Refused,
+    /// Não respondeu: pode ter mudado.
+    Unknown,
 }
 
 /// O que vai chegando de um backup. Cada ficheiro é [`Self::File`], depois o conteúdo e [`Self::End`], sem nada de
@@ -281,6 +316,9 @@ pub struct DevicePlan {
     /// O relógio deste computador quando se viu o do telefone.
     pub workstation_clock_ms: Option<i64>,
     pub omitted: Vec<OmittedArea>,
+    /// Quem extrai aceitou pôr no iPhone, só durante o backup, uma palavra-passe gerada pelo programa.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub temporary_password: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

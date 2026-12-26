@@ -16,7 +16,7 @@ use idevice::{
     usbmuxd::{Connection, UsbmuxdAddr},
 };
 use plist::{Dictionary, Value};
-use protocol::{BackupPiece, DeviceFailure, DeviceInfo, IphoneInfo, ReasonCode};
+use protocol::{BackupPiece, DeviceFailure, DeviceInfo, IphoneInfo, PasswordChange, ReasonCode};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     runtime::{Builder, Runtime},
@@ -55,7 +55,18 @@ impl Default for Patience {
 
 /// Um iPhone ligado por cabo.
 pub struct Found {
+    /// O que o serviço da Apple diz, antes de se falar com o telefone.
+    pub udid: String,
     pub provider: Arc<dyn IdeviceProvider>,
+}
+
+impl Found {
+    /// Se é este. O serviço da Apple pode dar o nome sem o traço.
+    #[must_use]
+    pub fn is(&self, udid: &str) -> bool {
+        let plain = |udid: &str| udid.replace('-', "").to_ascii_lowercase();
+        plain(&self.udid) == plain(udid)
+    }
 }
 
 /// Os iPhones que o serviço da Apple desta máquina vê por USB. Os que ele alcança pela rede não contam.
@@ -77,6 +88,7 @@ pub fn connected() -> Result<Vec<Found>, DeviceFailure> {
     Ok(found
         .filter(|phone| phone.connection_type == Connection::Usb)
         .map(|phone| Found {
+            udid: phone.udid.clone(),
             provider: Arc::new(phone.to_provider(address.clone(), LABEL)),
         })
         .collect())
@@ -124,6 +136,7 @@ impl IdeviceProvider for Paired {
 /// Um iPhone que aceitou este computador.
 pub struct Iphone {
     runtime: Runtime,
+    patience: Patience,
     paired: Paired,
     info: DeviceInfo,
     /// O que ele diz de si, para o ficheiro que descreve o backup.
@@ -185,6 +198,7 @@ impl Iphone {
         })?;
         Ok(Self {
             runtime,
+            patience,
             paired: Paired {
                 provider: found.provider,
                 record,
@@ -197,6 +211,24 @@ impl Iphone {
     #[must_use]
     pub const fn info(&self) -> &DeviceInfo {
         &self.info
+    }
+
+    /// Põe esta palavra-passe do backup, ou tira-a. Só a põe se o iPhone disse, ao ligar, que não tinha nenhuma.
+    pub fn change_password(
+        &self,
+        password: &str,
+        set: bool,
+        alive: &mut dyn FnMut() -> bool,
+    ) -> PasswordChange {
+        let Some(iphone) = &self.info.iphone else {
+            return PasswordChange::Refused;
+        };
+        if set && iphone.encrypts_backup != Some(false) {
+            return PasswordChange::Refused;
+        }
+        let (phone, person) = (&self.paired, self.patience.person);
+        let change = backup::change_password(phone, &iphone.udid, password, set, person, alive);
+        self.runtime.block_on(change)
     }
 
     /// Pede um backup completo e entrega cada pedaço a `sink`, que devolve `false` para desistir. `None` se o iPhone

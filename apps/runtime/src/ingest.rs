@@ -18,17 +18,18 @@ use std::{
 };
 
 use protocol::{
-    ANDROID_PROVIDER, Ack, BeginPackageRequest, ErrorCode, Event, EventKind, EventWindow,
-    ExpectedObject, FrameKind, IMPORT_PROVIDER, INGEST_FINISHED, INGEST_ITEM_FINISHED,
-    INGEST_OBJECTS_READY, INGEST_PROGRESS, IOS_PROVIDER, ITEM_READ, Id, ImportPlan, IngestFinished,
-    IngestProgress, ItemFinished, ItemRead, MAX_ANSWER, MAX_PLAN, MediaPart, MediaReadRequest,
-    MediaReadResponse, Message, MessageType, OBJECT_VERIFIED, ObjectReady, ObjectVerified,
-    ObjectsReady, OpenedBackup, OpenedCopy, Outcome, PACKAGE_FINISHED, PARSE_FINISHED,
-    PARSE_OUTPUT, PackageFailure, PackageFinished, PackagePartRequest, ParseFinished, ParseOutput,
-    ParseSource, ParseStop, Parser, PendingObject, PendingObjects, PlanItem, PlanPartRequest,
-    ProtocolVersion, ReasonCode, Request, ResumeRequest, SEGMENT, Sha256, Sha256Hex,
-    StartIngestRequest, StartParseRequest, StartParseResponse, Timestamp, VerifyFailure,
-    VerifyRequest, from_payload, is_query, read_frame, to_payload, write_frame,
+    ANDROID_PROVIDER, Ack, BackupPassword, BackupPasswordChanged, BeginPackageRequest, ErrorCode,
+    Event, EventKind, EventWindow, ExpectedObject, FrameKind, IMPORT_PROVIDER, INGEST_FINISHED,
+    INGEST_ITEM_FINISHED, INGEST_OBJECTS_READY, INGEST_PASSWORD, INGEST_PROGRESS, IOS_PROVIDER,
+    ITEM_READ, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemRead, MAX_ANSWER,
+    MAX_PLAN, MediaPart, MediaReadRequest, MediaReadResponse, Message, MessageType,
+    OBJECT_VERIFIED, ObjectReady, ObjectVerified, ObjectsReady, OpenedBackup, OpenedCopy, Outcome,
+    PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, PackageFailure, PackageFinished,
+    PackagePartRequest, ParseFinished, ParseOutput, ParseSource, ParseStop, Parser, PendingObject,
+    PendingObjects, PlanItem, PlanPartRequest, ProtocolVersion, ReasonCode, Request, ResumeRequest,
+    SEGMENT, Secret, Sha256, Sha256Hex, StartIngestRequest, StartParseRequest, StartParseResponse,
+    Timestamp, VerifyFailure, VerifyRequest, from_payload, is_query, read_frame, to_payload,
+    write_frame,
 };
 use serde::Serialize;
 use vault::{Batch, Digest, Entry, Pending, State, Vault, VaultError};
@@ -247,6 +248,14 @@ impl<W: Write + Send + 'static> Ingests<W> {
         if provider == IOS_PROVIDER && plan.items.len() != 1 {
             return Err(ErrorCode::ProtocolViolation);
         }
+        // A palavra-passe vem se o plano a pede, e só então.
+        let asked = plan
+            .device
+            .as_ref()
+            .is_some_and(|plan| plan.temporary_password);
+        if asked != request.backup_password.is_some() || asked && provider != IOS_PROVIDER {
+            return Err(ErrorCode::ProtocolViolation);
+        }
         // A aplicação só começa uma de cada vez.
         if self.busy.load(Ordering::Acquire) {
             return Err(ErrorCode::ProtocolViolation);
@@ -261,6 +270,7 @@ impl<W: Write + Send + 'static> Ingests<W> {
         grant_id: Id,
         plan: ImportPlan,
         phone: Option<Source>,
+        password: Option<Secret>,
         vault_key: VaultKey,
     ) -> Result<(), ErrorCode> {
         self.used.insert(grant_id);
@@ -268,7 +278,15 @@ impl<W: Write + Send + 'static> Ingests<W> {
         let vault = self.vault.clone();
         self.run(correlation_id, plan.session_id, move |events, cancelled| {
             // `None` se a aplicação já não ouve: o processo está a acabar.
-            let _ = import(&plan, phone.as_ref(), &vault, &vault_key, events, cancelled);
+            let _ = import(
+                &plan,
+                phone.as_ref(),
+                password.as_ref(),
+                &vault,
+                &vault_key,
+                events,
+                cancelled,
+            );
         })
     }
 
@@ -571,6 +589,11 @@ impl<W: Write> Events<W> {
         self.emit(INGEST_OBJECTS_READY, &ObjectsReady { objects })
     }
 
+    pub(crate) fn password(&self, session_id: Id, state: BackupPassword) -> Option<()> {
+        let changed = BackupPasswordChanged { session_id, state };
+        self.emit(INGEST_PASSWORD, &changed)
+    }
+
     pub(crate) fn item_failed(&self, entry: &Entry, reason_code: ReasonCode) -> Option<()> {
         self.emit(
             INGEST_ITEM_FINISHED,
@@ -653,6 +676,7 @@ fn work(item: &PlanItem) -> u64 {
 fn import(
     plan: &ImportPlan,
     phone: Option<&Source>,
+    password: Option<&Secret>,
     vault: &Vault,
     vault_key: &VaultKey,
     events: &Events<impl Write>,
@@ -668,7 +692,9 @@ fn import(
         .zip(phone)
     {
         meter.progress.total_bytes = iphone::WHOLE;
-        return iphone::import(plan, iphone, phone, vault, vault_key, &mut meter, cancelled);
+        return iphone::import(
+            plan, iphone, phone, password, vault, vault_key, &mut meter, cancelled,
+        );
     }
     let mut before: u64 = 0;
     // Primeiro o que o plano já recusa: assim o motivo fica no caso, mesmo que se pare a seguir.
@@ -1141,7 +1167,7 @@ impl<W: Write> Job<'_, '_, W> {
             .take()
             .map_or_else(
                 || match self.phone {
-                    Some(phone) => phone.connect(self.cancelled),
+                    Some(phone) => phone.connect(None, self.cancelled),
                     None => Worker::start("acquire"),
                 },
                 Ok,
@@ -1387,7 +1413,16 @@ mod tests {
         let vault = Vault::new(folder.path().join("cases"));
         let key = Zeroizing::new([0; 32]);
         let events = events();
-        import(&plan, None, &vault, &key, &events, &AtomicBool::new(true)).unwrap();
+        import(
+            &plan,
+            None,
+            None,
+            &vault,
+            &key,
+            &events,
+            &AtomicBool::new(true),
+        )
+        .unwrap();
         let written = written(&events);
         assert_eq!(
             written.matches(INGEST_ITEM_FINISHED).count(),

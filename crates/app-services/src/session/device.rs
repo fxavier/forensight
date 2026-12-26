@@ -154,6 +154,7 @@ pub(super) fn choose(
         device: device.info.clone(),
         workstation_clock_ms: device.workstation_clock_ms,
         omitted: omitted.collect(),
+        temporary_password: false,
     };
     (chosen.into_iter().cloned().collect(), plan)
 }

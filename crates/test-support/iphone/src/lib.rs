@@ -4,7 +4,12 @@
 //! - `files/`: o que o backup tem, já com os nomes que o iPhone lhes dá no disco;
 //! - `trusted`: o certificado e o nome do computador em que confia, escrito por ele;
 //! - `ask`: quantas vezes ainda responde que espera por quem o tem na mão;
-//! - `deny`, `encrypted`, `serial`: recusa o computador; já tem palavra-passe; outro número de série;
+//! - `deny`, `encrypted`, `serial`, `udid`: recusa o computador; já tem palavra-passe; outro número de série; outro UDID;
+//! - `encrypted` tem a palavra-passe, e só com ela se tira. `keep`: não a deixa tirar; `never`: não a deixa pôr; `mute`:
+//!   põe-na, mas desliga-se sem responder, ou, com `wait`, fica calado;
+//! - `locks`: quantas vezes, depois do backup, diz que está bloqueado antes de alguém o desbloquear, ora ao abrir o serviço,
+//!   ora ao tirar a palavra-passe;
+//! - `history`: o que lhe pediram, uma coisa por linha: `set`, `backup` ou `off`;
 //! - `unplug`: bytes que ainda saem até alguém tirar o cabo;
 //! - `cut`: o caminho de um ficheiro que não consegue enviar inteiro; `unchecked`: não confirma o que chegou;
 //! - `chatty`: segundos em que não faz senão perguntar, e depressa;
@@ -72,6 +77,11 @@ impl FakeIphone {
         }))
     }
 
+    #[must_use]
+    pub fn udid(&self) -> String {
+        self.text("udid").unwrap_or_else(|| UDID.into())
+    }
+
     fn has(&self, name: &str) -> bool {
         self.folder.join(name).exists()
     }
@@ -121,6 +131,9 @@ impl FakeIphone {
                     reply.insert("Error".into(), "InvalidHostID".into());
                 }
                 "StopSession" => {}
+                "StartService" if self.is_locked(0)? => {
+                    reply.insert("Error".into(), "PasswordProtected".into());
+                }
                 "StartService" if trusted => {
                     if text("Service") != Some("com.apple.mobilebackup2") {
                         return Err("another service".into());
@@ -160,14 +173,14 @@ impl FakeIphone {
                     ("ProductVersion", "17.5.1"),
                     ("PhoneNumber", "+258 84 123 4567"),
                     ("SerialNumber", &serial),
-                    ("UniqueDeviceID", UDID),
+                    ("UniqueDeviceID", &self.udid()),
                 ] {
                     values.insert(name.into(), value.into());
                 }
                 let clock = Value::Real(1_700_000_000.5);
                 values.insert("TimeIntervalSince1970".into(), clock);
             }
-            (None, Some("UniqueDeviceID")) => return Ok(Some(UDID.into())),
+            (None, Some("UniqueDeviceID")) => return Ok(Some(self.udid().into())),
             (Some("com.apple.mobile.backup"), Some("WillEncrypt")) => {
                 return Ok(self.has("encrypted").then(|| true.into()));
             }
@@ -254,6 +267,61 @@ impl FakeIphone {
         }
     }
 
+    /// `turn` é o resto por dois da contagem em que cabe a quem pergunta.
+    fn is_locked(&self, turn: u32) -> Done<bool> {
+        let done = self
+            .text("history")
+            .is_some_and(|text| text.ends_with("backup"));
+        let times = self
+            .text("locks")
+            .and_then(|times| times.parse::<u32>().ok());
+        let Some(left) = times
+            .filter(|times| done && times % 2 == turn)
+            .and_then(|times| times.checked_sub(1))
+        else {
+            return Ok(false);
+        };
+        fs::write(self.folder.join("locks"), left.to_string())?;
+        Ok(true)
+    }
+
+    fn note(&self, what: &str) -> Done<()> {
+        let before = self.text("history").unwrap_or_default();
+        let history = format!("{before}\n{what}");
+        Ok(fs::write(self.folder.join("history"), history.trim())?)
+    }
+
+    /// O código da resposta. `None` se não responde.
+    fn change_password(&self, asked: &Dictionary) -> Done<Option<i64>> {
+        let text = |name: &str| asked.get(name).and_then(Value::as_string);
+        if text("TargetIdentifier") != Some(UDID) {
+            return Err("another phone".into());
+        }
+        let path = self.folder.join("encrypted");
+        match (text("OldPassword"), text("NewPassword")) {
+            (None, Some(_)) if self.has("encrypted") => Err("it already had a password".into()),
+            (None, Some(_)) if self.has("never") => Ok(Some(-1)),
+            (None, Some(new)) => {
+                fs::write(path, new)?;
+                self.note("set")?;
+                Ok((!self.has("mute")).then_some(0))
+            }
+            (Some(old), None) if self.text("encrypted").as_deref() == Some(old) => {
+                if self.is_locked(1)? {
+                    return Ok(Some(208));
+                }
+                if self.has("keep") {
+                    return Ok(Some(-1));
+                }
+                fs::remove_file(path)?;
+                self.note("off")?;
+                Ok(Some(0))
+            }
+            (Some(_), None) => Ok(Some(207)),
+            _ => Err("not a change".into()),
+        }
+    }
+
     async fn backup(self, socket: Box<dyn ReadWrite>) -> Done<()> {
         let mut line = self.secure(self.line(socket)).await?;
         let version = vec!["DLMessageVersionExchange".into(), 300.into(), 0.into()];
@@ -268,7 +336,20 @@ impl FakeIphone {
         hello.insert("ProtocolVersion".into(), 2.1.into());
         line.process(hello).await?;
 
-        let asked = line.expect_request("Backup").await?;
+        let asked = line.request().await?;
+        if asked.get("MessageName").and_then(Value::as_string) == Some("ChangePassword") {
+            let Some(code) = self.change_password(&asked)? else {
+                if self.text("mute").as_deref() == Some("wait") {
+                    // Até quem espera desistir.
+                    line.read().await?;
+                }
+                return Ok(());
+            };
+            let mut result = Dictionary::new();
+            result.insert("ErrorCode".into(), code.into());
+            return line.process(result).await;
+        }
+        self.note("backup")?;
         let options = asked.get("Options").and_then(Value::as_dictionary);
         let full = options.and_then(|options| options.get("ForceFullBackup"));
         let target = asked.get("TargetIdentifier").and_then(Value::as_string);
@@ -488,13 +569,17 @@ impl Line {
     }
 
     async fn expect_request(&mut self, name: &str) -> Done<Dictionary> {
-        let message = self.expect("DLMessageProcessMessage").await?;
-        let request = message.into_iter().nth(1).and_then(Value::into_dictionary);
-        let request = request.ok_or("no request")?;
+        let request = self.request().await?;
         if request.get("MessageName").and_then(Value::as_string) != Some(name) {
             return Err(format!("not {name}").into());
         }
         Ok(request)
+    }
+
+    async fn request(&mut self) -> Done<Dictionary> {
+        let message = self.expect("DLMessageProcessMessage").await?;
+        let request = message.into_iter().nth(1).and_then(Value::into_dictionary);
+        Ok(request.ok_or("no request")?)
     }
 
     async fn process(&mut self, message: Dictionary) -> Done<()> {
