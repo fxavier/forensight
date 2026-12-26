@@ -22,6 +22,7 @@ fn package(case_id: &str, sessions: &[&str], custody_seq: i64, clear: bool, to: 
         kind: ExportKind::EvidencePackage,
         session_ids: sessions.iter().map(|id| (*id).to_owned()).collect(),
         custody_seq,
+        marks: 0,
         clear,
     };
     Command::ExportPackage(input, to.to_owned())

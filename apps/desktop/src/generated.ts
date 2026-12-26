@@ -313,6 +313,10 @@ export type ExportPackageInput = { caseId: string, kind: ExportKind, sessionIds:
  */
 custodySeq: number, 
 /**
+ * O mesmo, para as marcas, que não estão na custódia.
+ */
+marks: number, 
+/**
  * A pessoa confirmou que o pacote sai sem cifra. Um relatório sai sempre em claro.
  */
 clear: boolean, };
@@ -325,6 +329,10 @@ export type ExportImport = { sessionId: string, sourceDescription: string,
  */
 createdAt: string, total: number, acquired: number, 
 /**
+ * Registos marcados nas bases desta importação, e quantos deles foram recuperados.
+ */
+marked: number, markedLost: number, 
+/**
  * Porque fica de fora. `null` se é incluída.
  */
 exclusion: ExclusionReason | null, };
@@ -333,7 +341,11 @@ export type ExportPreview = {
 /**
  * Último evento da custódia que se incluiu.
  */
-custodySeq: number, included: Array<ExportImport>, excluded: Array<ExportImport>, 
+custodySeq: number, 
+/**
+ * Última mudança de uma marca.
+ */
+marks: number, included: Array<ExportImport>, excluded: Array<ExportImport>, 
 /**
  * Eventos que o relatório vai declarar por ancorar.
  */
@@ -345,6 +357,10 @@ export type Exported = { file: string,
  */
 sha256: string, 
 /**
+ * O mesmo relatório para ler ou imprimir. `null` num pacote.
+ */
+pdf: ExportedPdf | null, 
+/**
  * Se ficou assinado um checkpoint que cobre a exportação.
  */
 signed: boolean, 
@@ -352,6 +368,8 @@ signed: boolean,
  * O que abre um pacote cifrado. É a única vez que é mostrado.
  */
 code: string | null, };
+
+export type ExportedPdf = { file: string, sha256: string, };
 
 export type SetCaseMemberInput = { caseId: string, userId: string, 
 /**

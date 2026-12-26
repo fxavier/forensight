@@ -258,6 +258,9 @@ pub struct ExportPackageInput {
     /// O da pré-visualização: se o caso mudou depois dela, tem de se ver outra vez.
     #[cfg_attr(test, ts(type = "number"))]
     pub custody_seq: i64,
+    /// O mesmo, para as marcas, que não estão na custódia.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub marks: i64,
     /// A pessoa confirmou que o pacote sai sem cifra. Um relatório sai sempre em claro.
     pub clear: bool,
 }
@@ -886,6 +889,9 @@ pub struct ExportPreview {
     /// Último evento da custódia que se incluiu.
     #[cfg_attr(test, ts(type = "number"))]
     pub custody_seq: i64,
+    /// Última mudança de uma marca.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub marks: i64,
     pub included: Vec<ExportImport>,
     pub excluded: Vec<ExportImport>,
     /// Eventos que o relatório vai declarar por ancorar.
@@ -902,6 +908,9 @@ pub struct ExportImport {
     pub created_at: String,
     pub total: u32,
     pub acquired: u32,
+    /// Registos marcados nas bases desta importação, e quantos deles foram recuperados.
+    pub marked: u32,
+    pub marked_lost: u32,
     /// Porque fica de fora. `null` se é incluída.
     pub exclusion: Option<ExclusionReason>,
 }
@@ -923,11 +932,21 @@ pub struct Exported {
     pub file: String,
     /// Do relatório, ou do manifesto do pacote, que cobre tudo o que ele tem.
     pub sha256: String,
+    /// O mesmo relatório para ler ou imprimir. `null` num pacote.
+    pub pdf: Option<ExportedPdf>,
     /// Se ficou assinado um checkpoint que cobre a exportação.
     pub signed: bool,
     /// O que abre um pacote cifrado. É a única vez que é mostrado.
     #[cfg_attr(test, ts(type = "string | null"))]
     pub code: Option<Secret>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ExportedPdf {
+    pub file: String,
+    pub sha256: String,
 }
 
 /// A custódia comparada com um checkpoint guardado.

@@ -507,7 +507,8 @@ mod tests {
             recovered: false,
         };
         let found = |db: &CaseDb, path: &str| {
-            let found = db.media_files("j1", &[&media("x"), &media(path)]).unwrap();
+            let found = db.media_files("j1", &[&media("x"), &media(path)], None);
+            let found = found.unwrap();
             assert_eq!(found[0], MediaFile::Missing);
             found[1].clone()
         };
@@ -538,6 +539,16 @@ mod tests {
         let (_folder, mut db) = imported(["/w/msgstore.db", path]);
         started(&mut db, "j1", "6").unwrap();
         assert_eq!(found(&db, "Media/b.jpg"), present(path, Some(false)));
+        // Fora das importações que se escolheram, é como se não estivesse.
+        let only = |session: &str| {
+            let only = [session.to_owned()];
+            let found = db.media_files("j1", &[&media("Media/b.jpg")], Some(&only));
+            found.unwrap().remove(0)
+        };
+        assert_eq!(only("outra"), MediaFile::Missing);
+        let read = "SELECT session_id FROM evidence_object WHERE id = 'o2'";
+        let own: String = db.connection.query_row(read, [], |row| row.get(0)).unwrap();
+        assert_eq!(only(&own), present(path, Some(false)));
     }
 
     #[test]

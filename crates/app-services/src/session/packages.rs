@@ -70,7 +70,7 @@ impl Core {
         let case_id = &input.case_id;
         let found = self.select_export(&mut work, case_id, &input.session_ids)?;
         let seq = found.seq();
-        if seq != input.custody_seq {
+        if seq != input.custody_seq || found.marks() != input.marks {
             return Err(CommandErrorCode::CaseChanged.into());
         }
         // Não se podia assinar, e um pacote por assinar não prova nada.
@@ -180,6 +180,7 @@ impl Core {
         started.map(|code| Exported {
             file,
             sha256: manifest_sha256,
+            pdf: None,
             signed: true,
             code,
         })

@@ -34,7 +34,7 @@ pub use artifacts::{
     MediaFile, MissingArtifacts, NAMES, NewArtifact, RawRow, ScannedArtifact,
 };
 pub use backups::{BackupFileRecord, BackupRecord, NewBackupFile, ObjectCipher};
-pub use bookmarks::Bookmark;
+pub use bookmarks::{Bookmark, MarkedArtifact};
 pub use checkpoints::{AnchorRecord, CheckpointRecord, NewCheckpoint};
 pub use images::{ImageCounts, ImageData, ImageRecord, is_image};
 pub use imports::{

@@ -714,7 +714,15 @@ fn subject(detail: &Value) -> Option<String> {
         let hash = text("sha256").or_else(|| text("manifestSha256"));
         return Some(match (text("reasonCode"), hash) {
             (Some(reason), _) => reason.to_owned(),
-            (None, Some(hash)) => format!("{file}, SHA-256 {hash}"),
+            (None, Some(hash)) => {
+                let pdf = |name: &str| detail.pointer(name).and_then(Value::as_str);
+                match (pdf("/pdf/fileName"), pdf("/pdf/sha256")) {
+                    (Some(pdf), Some(own)) => {
+                        format!("{file}, SHA-256 {hash}; {pdf}, SHA-256 {own}")
+                    }
+                    _ => format!("{file}, SHA-256 {hash}"),
+                }
+            }
             (None, None) => file.to_owned(),
         });
     }

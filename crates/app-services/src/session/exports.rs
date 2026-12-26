@@ -1,11 +1,11 @@
-//! Exportar um relatório: o que se escolheu, o que ficou de fora e a custódia, em JSON canónico.
+//! Exportar um relatório: o que se escolheu, o que ficou de fora e a custódia, em JSON canónico, e o PDF feito dele.
 //!
-//! O ficheiro escreve-se primeiro e regista-se a seguir: a custódia nunca diz que saiu o que não
-//! saiu. Se não se conseguir registar, o ficheiro é apagado.
+//! Os ficheiros escrevem-se primeiro e registam-se a seguir: a custódia nunca diz que saiu o que não
+//! saiu. Se não se conseguir registar, são apagados.
 
 use std::{
     collections::{HashMap, HashSet},
-    path::Path,
+    path::{Path, PathBuf},
     sync::MutexGuard,
 };
 
@@ -17,20 +17,20 @@ use package_format::{
     ReportItem, ReportObject, ReportVerification, ReportVersion, ReportVoid, Software,
 };
 use serde_json::{Value, json};
-use storage_sqlite::{CaseDb, CaseFileChange, FullItemRecord, ImportRecord};
+use storage_sqlite::{CaseDb, CaseFileChange, FullItemRecord, ImportRecord, MarkedArtifact};
 
 use super::{
     Core, Work, action,
     cases::{OpenCase, change_error, custody_event},
     checkpoints::{holds, save},
-    imports::{parse_id, status},
+    imports::{count, parse_id, status},
     lock,
     packages::hex,
-    report,
+    records, report,
 };
 use crate::command::{
     AnchoringView, CommandError, CommandErrorCode, ExclusionReason, ExportImport,
-    ExportPackageInput, ExportPreview, Exported, PreviewExportInput, SignedStanding,
+    ExportPackageInput, ExportPreview, Exported, ExportedPdf, PreviewExportInput, SignedStanding,
 };
 
 /// O que nenhum relatório de uma importação prova. O texto vai no ficheiro, para quem o recebe.
@@ -44,8 +44,8 @@ const LIMITATIONS: [(&str, &str); 5] = [
         "Os hashes foram calculados ao importar. Não provam que os ficheiros não tinham sido alterados antes disso.",
     ),
     (
-        "CONTENT_NOT_ANALYSED",
-        "O conteúdo dos ficheiros não foi analisado nem interpretado. As subpastas vazias não deixaram registo.",
+        "CONTENT_NOT_DESCRIBED",
+        "Do conteúdo dos ficheiros só se diz o que alguém marcou, em \"records\". O relatório não diz o que mais há neles, nem o que ficou por analisar. As subpastas vazias não deixaram registo.",
     ),
     (
         "CUSTODY_UP_TO_LAST_ANCHOR",
@@ -59,6 +59,18 @@ const LIMITATIONS: [(&str, &str); 5] = [
 const EXCLUDED: (&str, &str) = (
     "IMPORTS_EXCLUDED",
     "Há importações do caso que ficaram de fora deste relatório. Estão declaradas em \"excluded\", e os eventos de custódia delas aparecem sem o detalhe. As verificações de todo o caso contam também os ficheiros dessas importações; as de um só ficheiro delas não aparecem.",
+);
+const AS_STORED: (&str, &str) = (
+    "RECORDS_AS_STORED",
+    "Os registos são o que as bases de dados do telefone dizem. As datas, os números e os nomes podem estar errados, ou ter sido alterados no telefone antes de ele ser examinado. As notas são de quem examinou, e não fazem parte da evidência.",
+);
+const RECOVERED: (&str, &str) = (
+    "RECORDS_RECOVERED",
+    "Os registos com \"live\" a \"false\" já não estavam na base: foram encontrados em espaço que ela já não usa, ou em versões antigas dela. Podem ter erros ou partes trocadas, e podem ser cópias antigas de um registo que ainda existe. O que não se encontrou também pode ter existido.",
+);
+const NOT_COMPLETE: (&str, &str) = (
+    "ANALYSIS_NOT_COMPLETE",
+    "Pelo menos uma das bases de onde vieram os registos não se leu toda, ou tem partes que o programa não conhece. São as que têm \"complete\" a \"false\" em \"analyses\".",
 );
 const UNRECORDED: (&str, &str) = (
     "VERIFICATION_NOT_RECORDED",
@@ -77,6 +89,30 @@ const INTERRUPTED: (&str, &str) = (
     "Há uma importação interrompida por apurar: pode haver ficheiros guardados que não contam ainda como evidência.",
 );
 
+/// Os ficheiros que esta exportação criou. O que já lá estava não se apaga.
+struct Created(Vec<PathBuf>);
+
+impl Created {
+    fn save(&mut self, path: PathBuf, content: &[u8]) -> Result<(), CommandError> {
+        if save(&path, content)? {
+            self.0.push(path);
+        }
+        Ok(())
+    }
+
+    /// Apaga-os todos, ou diz que pode ter ficado algum.
+    fn discard(self) -> Result<(), CommandError> {
+        let left = self
+            .0
+            .iter()
+            .filter(|path| std::fs::remove_file(path).is_err());
+        if left.count() > 0 {
+            return Err(CommandErrorCode::ExportLeftBehind.into());
+        }
+        Ok(())
+    }
+}
+
 /// O que se leu do caso para exportar.
 pub(super) struct Selection {
     case: OpenCase,
@@ -86,11 +122,19 @@ pub(super) struct Selection {
     unrecorded: bool,
     /// Da mais antiga para a mais recente, com o estado e o motivo de ficarem de fora.
     imports: Vec<(ImportRecord, SessionStatus, Option<ExclusionReason>)>,
+    /// Também os das importações que ficam de fora.
+    marked: Vec<MarkedArtifact>,
+    marks: i64,
 }
 
 impl Selection {
     pub(super) fn seq(&self) -> i64 {
         self.events.last().map_or(0, |event| event.seq)
+    }
+
+    /// A última mudança de uma marca.
+    pub(super) const fn marks(&self) -> i64 {
+        self.marks
     }
 
     pub(super) const fn is_broken(&self) -> bool {
@@ -113,17 +157,25 @@ impl Core {
         let (included, excluded) = found
             .imports
             .iter()
-            .map(|(import, _, exclusion)| ExportImport {
-                session_id: import.session_id.clone(),
-                source_description: import.source_description.clone(),
-                created_at: import.created_at.clone(),
-                total: u32::try_from(import.counts.total).unwrap_or(u32::MAX),
-                acquired: u32::try_from(import.counts.acquired).unwrap_or(u32::MAX),
-                exclusion: *exclusion,
+            .map(|(import, _, exclusion)| {
+                let own = found.marked.iter();
+                let own = own.filter(|one| one.session_id == import.session_id);
+                let (lost, live): (Vec<_>, Vec<_>) = own.partition(|one| one.lost);
+                ExportImport {
+                    marked: count(live.len() + lost.len()),
+                    marked_lost: count(lost.len()),
+                    session_id: import.session_id.clone(),
+                    source_description: import.source_description.clone(),
+                    created_at: import.created_at.clone(),
+                    total: u32::try_from(import.counts.total).unwrap_or(u32::MAX),
+                    acquired: u32::try_from(import.counts.acquired).unwrap_or(u32::MAX),
+                    exclusion: *exclusion,
+                }
             })
             .partition(|import| import.exclusion.is_none());
         Ok(ExportPreview {
             custody_seq: found.seq(),
+            marks: found.marks,
             included,
             excluded,
             unanchored: anchoring.unanchored,
@@ -138,12 +190,13 @@ impl Core {
     ) -> Result<Exported, CommandError> {
         let user_id = self.session()?.user_id;
         let found = self.select_export(&mut work, &input.case_id, &input.session_ids)?;
-        let seq = found.seq();
+        let (seq, marks) = (found.seq(), found.marks);
         // O que se confirmou foi a pré-visualização: com mais um evento já não é a mesma coisa.
-        if seq != input.custody_seq {
+        if seq != input.custody_seq || marks != input.marks {
             return Err(CommandErrorCode::CaseChanged.into());
         }
-        let file = format!("relatorio-{}-{seq}.json", found.case.info.number);
+        let name = format!("relatorio-{}-{seq}", found.case.info.number);
+        let (file, pdf_file) = (format!("{name}.json"), format!("{name}.pdf"));
         let chosen = |included: bool| {
             let imports = found.imports.iter();
             let ids: Vec<_> = imports
@@ -159,26 +212,46 @@ impl Core {
             "included": chosen(true),
             "excluded": chosen(false),
         });
-        // O relatório não fica em memória enquanto se escreve.
-        let content = self.report(&input.case_id, found)?.to_json();
-        let content = content.map_err(|_| CommandErrorCode::InternalError)?;
+        let report = self.report(&input.case_id, found)?;
+        // O PDF e uma pen lenta não podem parar o resto.
+        drop(work);
+        let internal = |_| CommandErrorCode::InternalError;
+        let content = report.to_json().map_err(internal)?;
         let sha256 = hex(content.as_bytes());
         detail["sha256"] = json!(sha256);
         detail["sizeBytes"] = json!(content.len());
+        let pdf = report_pdf::render(&report, &file, &sha256);
+        let pdf = pdf.map_err(|_| CommandErrorCode::InternalError)?;
+        drop(report);
+        let pdf_sha256 = hex(&pdf);
+        detail["pdf"] = json!({
+            "fileName": pdf_file,
+            "sha256": pdf_sha256,
+            "sizeBytes": pdf.len(),
+        });
 
-        // Uma pen lenta não pode parar o resto.
-        drop(work);
         let path = folder.join(&file);
-        let created = save(&path, &content)?;
+        let pdf_path = folder.join(&pdf_file);
+        let mut created = Created(Vec::new());
+        created.save(path, content.as_bytes())?;
+        if let Err(error) = created.save(pdf_path, &pdf) {
+            created.discard()?;
+            return Err(error);
+        }
         let mut work = lock(&self.work);
-        let recorded = self.record_export(&mut work, &user_id, &input.case_id, seq, detail);
+        let recorded =
+            self.record_export(&mut work, &user_id, &input.case_id, (seq, marks), detail);
         // Nada sai sem ficar registado. O que já lá estava não se apaga.
-        if recorded.is_err() && created && std::fs::remove_file(&path).is_err() {
-            return Err(CommandErrorCode::ExportLeftBehind.into());
+        if recorded.is_err() {
+            created.discard()?;
         }
         Ok(Exported {
             file,
             sha256,
+            pdf: Some(ExportedPdf {
+                file: pdf_file,
+                sha256: pdf_sha256,
+            }),
             signed: recorded?,
             code: None,
         })
@@ -187,13 +260,13 @@ impl Core {
     /// Regista o que saiu e assina um checkpoint que o cobre. Devolve se assinou.
     ///
     /// Se a custódia passou de `seq`, recusa: podia ter sido anulada uma importação que o ficheiro
-    /// tem.
+    /// tem. Se uma marca mudou depois de `marks`, também.
     pub(super) fn record_export(
         &self,
         work: &mut Work,
         user_id: &str,
         case_id: &str,
-        seq: i64,
+        (seq, marks): (i64, i64),
         detail: Value,
     ) -> Result<bool, CommandError> {
         // Enquanto se escrevia, podia ter entrado outra pessoa.
@@ -205,6 +278,9 @@ impl Core {
         let users = db.users()?;
         let user = users.iter().find(|user| user.id == user_id);
         let user = user.ok_or(CommandErrorCode::AccountChanged)?;
+        if case.file.marked().map_err(change_error)?.1 != marks {
+            return Err(CommandErrorCode::CaseChanged.into());
+        }
         let event = self.event(None, action::REPORT_EXPORTED, None, Value::Null)?;
         let event = custody_event(user, &event, detail);
         let recorded = case
@@ -237,6 +313,7 @@ impl Core {
         if !session_ids.iter().all(known) {
             return Err(CommandErrorCode::CaseChanged.into());
         }
+        let (marked, marks) = case.file.marked().map_err(change_error)?;
         let imports = imports.into_iter().map(|import| {
             let running = current.as_ref() == Some(&import.session_id);
             let status = status(&import.status, running)?;
@@ -255,6 +332,8 @@ impl Core {
             imports: imports.collect::<Result<_, CommandError>>()?,
             case,
             events,
+            marked,
+            marks,
             unrecorded,
             broken: intact.err().map(|found| BrokenAt {
                 kind: match found.kind {
@@ -320,8 +399,20 @@ impl Core {
                 .collect(),
             before: found.broken.as_ref().map(|broken| broken.seq),
         };
-        if found.unrecorded {
-            limitations.push(UNRECORDED);
+        let mut marked = found.marked;
+        marked.retain(|one| shown.sessions.contains(&*one.session_id));
+        let sessions = included.iter().map(|import| import.session_id.clone());
+        let sessions: Vec<_> = sessions.collect();
+        let (analyses, records) = records::records(file, &marked, &sessions)?;
+        for (applies, limitation) in [
+            (!records.is_empty(), AS_STORED),
+            (records.iter().any(|record| !record.live), RECOVERED),
+            (analyses.iter().any(|one| !one.complete), NOT_COMPLETE),
+            (found.unrecorded, UNRECORDED),
+        ] {
+            if applies {
+                limitations.push(limitation);
+            }
         }
         if !shown.all && found.broken.is_some() {
             limitations.push(ALTERED);
@@ -333,6 +424,7 @@ impl Core {
             .collect();
         let info = found.case.info;
         Ok(Report {
+            analyses,
             anchoring,
             case: ReportCase {
                 classification: info.details.classification,
@@ -357,7 +449,8 @@ impl Core {
                     text: text.to_owned(),
                 })
                 .collect(),
-            report_version: ReportVersion::V1,
+            records,
+            report_version: ReportVersion::V1_1,
             software: Software {
                 product: "ForenSight".to_owned(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),

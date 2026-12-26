@@ -27,6 +27,7 @@ forensight/
 │   ├── vault/                    # segmented AEAD, seal journal
 │   ├── keys/                     # key hierarchy, recovery
 │   ├── package-format/           # export package, shared with verify
+│   ├── report-pdf/               # the PDF of a report; pure, with its own fonts (OFL)
 │   ├── components/               # signed component manifest: check, and the tool that signs it
 │   ├── providers/
 │   │   ├── provider-api/

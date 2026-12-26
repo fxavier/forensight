@@ -17,6 +17,16 @@ pub struct Bookmark {
     pub at: String,
 }
 
+/// Um registo marcado, e de onde vem.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkedArtifact {
+    pub id: i64,
+    pub analysis_id: String,
+    pub session_id: String,
+    /// Não está na base: foi recuperado.
+    pub lost: bool,
+}
+
 impl CaseDb {
     /// Marca um registo, ou tira-lhe a marca se `marked` for falso. O que lá estava fica no histórico.
     ///
@@ -45,6 +55,34 @@ impl CaseDb {
                 new.at
             ],
         )?)
+    }
+
+    /// Os registos marcados que se podem ver: primeiro os que estão nas bases, e por data. Devolve também a última
+    /// mudança de qualquer marca.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn marked(&self) -> Result<(Vec<MarkedArtifact>, i64), StorageError> {
+        let mut found = self.connection.prepare(&format!(
+            "SELECT a.id, j.id, e.session_id, a.lost {VISIBLE}
+             JOIN artifact AS a ON a.job_number = j.number
+             JOIN bookmark AS b ON b.artifact_id = a.id
+             WHERE b.marked = 1
+               AND b.id = (SELECT MAX(id) FROM bookmark WHERE artifact_id = a.id)
+             ORDER BY a.lost, a.time_ms IS NULL, a.time_ms, a.id"
+        ))?;
+        let found = found.query_map([], |row| {
+            Ok(MarkedArtifact {
+                id: row.get(0)?,
+                analysis_id: row.get(1)?,
+                session_id: row.get(2)?,
+                lost: row.get(3)?,
+            })
+        })?;
+        let found = found.collect::<Result<_, _>>()?;
+        let last = "SELECT COALESCE(MAX(id), 0) FROM bookmark";
+        let last = self.connection.query_row(last, [], |row| row.get(0))?;
+        Ok((found, last))
     }
 
     /// O que está marcado agora, por registo. Só se pede com os que se podem ver.

@@ -62,6 +62,8 @@ Wine results do not count as Windows certification. Windows 10 is not supported 
 - `EXPORT-002`: `forensight-verify` accepts a valid package and rejects every tampered variant, on a machine without the product. Tampering includes a rewritten history joined to a genuine event whose detail is withheld, and a package without an object that its report lists as sealed.
 - `REPORT-001`: report contains method, scope, free-text authorisation reference when present, item outcomes, interactions, clock offset, hashes, versions, limitations and custody.
 - `REPORT-002`: same input yields identical `report.json` bytes.
+- `PDF-001`: the PDF is made from the report alone, names it with its SHA-256 on every page, gives the same bytes for the same report, and keeps recovered records in a section of their own, each labelled. Tested in `crates/report-pdf` and, with the real processes, in `import/analysis.rs`.
+- `PDF-002`: hostile text never stops the PDF, and a character that cannot be seen or drawn shows its code. Text from outside is never bold and its continuation lines are always further in, so it cannot pass for a line of the report.
 
 ### Device and acquisition
 - `DEVICE-001`: discovery never triggers acquisition.
@@ -93,6 +95,7 @@ Wine results do not count as Windows certification. Windows 10 is not supported 
 - `LIC-002`: an altered, foreign or expired licence is refused, and setting the clock back does not extend it.
 - `SEARCH-001`: search and filters over content return source and origin label, and say what could not be searched. Tested in `session/search.rs`, with the real processes in `import/analysis.rs`, and in the interface.
 - `BOOK-001`: a bookmark and its note add nothing to the custody chain, keep their history, which cannot be changed or deleted, and are found again after the database is analysed anew.
+- `BOOK-002`: the report has every marked record of the chosen imports, whole, with its note and origin, and nothing of what was left out: a file that is only in an import left out is `EXCLUDED`, however many there are. A mark that changes after the preview, or while the files are being written, stops the export.
 - `TL-001`: timeline shows timezone source, precision and offset. Tested with `SEARCH-001`: the timeline is a search for nothing. The offset is always unknown until a device is connected (ADR-018).
 
 ### Operation

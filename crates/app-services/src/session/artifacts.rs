@@ -554,12 +554,33 @@ pub(super) fn views(
     job_id: &str,
     found: Vec<ArtifactRecord>,
 ) -> Result<Vec<ArtifactView>, CommandError> {
+    let mut views = whole_views(file, job_id, found, None)?;
+    for view in &mut views {
+        let (text, cut) = view.text.take().map(shorten).unzip();
+        (view.text, view.cut) = (text, cut.unwrap_or_default());
+        let media = view.media.iter_mut().chain(&mut view.more);
+        let captions = media.map(|media| &mut media.caption);
+        let names = [&mut view.chat_name, &mut view.name, &mut view.subject];
+        for text in names.into_iter().chain(captions) {
+            *text = text.take().map(short);
+        }
+    }
+    Ok(views)
+}
+
+/// O mesmo, com os textos inteiros. Com `only`, os ficheiros só se procuram nessas importações.
+pub(super) fn whole_views(
+    file: &CaseDb,
+    job_id: &str,
+    found: Vec<ArtifactRecord>,
+    only: Option<&[String]>,
+) -> Result<Vec<ArtifactView>, CommandError> {
     let read_all = analyses::read_all(file, job_id)?;
     let media: Vec<_> = found
         .iter()
         .flat_map(|record| record.media.iter().chain(&record.more))
         .collect();
-    let files = file.media_files(job_id, &media);
+    let files = file.media_files(job_id, &media, only);
     let mut files = files.map_err(change_error)?.into_iter();
     let numbers = found.iter().map(|record| {
         // Um contacto já é o nome.
@@ -612,7 +633,7 @@ fn media_view(media: ArtifactMedia, file: MediaFile) -> MediaView {
         kind: media.kind,
         path: media.path,
         name: media.name,
-        caption: media.caption.map(short),
+        caption: media.caption,
         mime: media.mime,
         size: media.size,
         recovered: media.recovered,
@@ -631,8 +652,6 @@ fn view(
     read_all: bool,
 ) -> ArtifactView {
     let size = record.text.as_ref().map_or(0, |text| count(text.len()));
-    let shown = record.text.map(shorten);
-    let cut = shown.as_ref().is_some_and(|(_, cut)| *cut);
     ArtifactView {
         id: record.id,
         kind: match &*record.kind {
@@ -650,20 +669,20 @@ fn view(
         time_raw: record.time_raw,
         time_ms: record.time_ms,
         duration: record.duration,
-        text: shown.map(|(text, _)| text),
+        text: record.text,
         text_unreadable: record.text_unreadable,
-        cut,
+        cut: false,
         size,
         chat: record.chat,
-        chat_name: record.chat_name.map(short),
-        name: record.name.map(short),
+        chat_name: record.chat_name,
+        name: record.name,
         names,
         video: record.video,
         media,
         more,
         recipients: record.recipients,
         text_note: record.text_note,
-        subject: record.subject.map(short),
+        subject: record.subject,
         table: record.table,
         origin: record.origin,
         row_number: record.row_number.map(|number| number.to_string()),

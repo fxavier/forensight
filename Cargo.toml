@@ -13,6 +13,7 @@ members = [
     "crates/platform/*",
     "crates/protocol",
     "crates/providers/*",
+    "crates/report-pdf",
     "crates/storage-sqlite",
     "crates/test-support/*",
     "crates/vault",

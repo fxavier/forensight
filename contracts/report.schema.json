@@ -1,10 +1,17 @@
 {
-  "$id": "forensight/report/1.0",
+  "$id": "forensight/report/1.1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Report",
   "description": "Um relatório inteiro.",
   "type": "object",
   "properties": {
+    "analyses": {
+      "description": "As análises de onde vêm os registos de `records`, e só essas.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ReportAnalysis"
+      }
+    },
     "anchoring": {
       "$ref": "#/$defs/ReportAnchoring"
     },
@@ -33,6 +40,13 @@
         "$ref": "#/$defs/Limitation"
       }
     },
+    "records": {
+      "description": "Só o que alguém marcou. Primeiro o que está nas bases, e depois o que se recuperou; em cada parte, por data.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ReportRecord"
+      }
+    },
     "reportVersion": {
       "$ref": "#/$defs/ReportVersion"
     },
@@ -49,12 +63,14 @@
   },
   "additionalProperties": false,
   "required": [
+    "analyses",
     "anchoring",
     "case",
     "custody",
     "excluded",
     "imports",
     "limitations",
+    "records",
     "reportVersion",
     "software",
     "verifications"
@@ -220,6 +236,92 @@
       "required": [
         "code",
         "text"
+      ]
+    },
+    "ReportAnalysis": {
+      "description": "Uma leitura de uma base de dados.",
+      "type": "object",
+      "properties": {
+        "complete": {
+          "description": "Leu-se tudo, e não ficou nenhum aviso de que pode faltar alguma coisa.",
+          "type": "boolean"
+        },
+        "finishedAt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "journal": {
+          "description": "Se houve um ficheiro `-journal`: `NONE`, `INCLUDED` ou `UNAVAILABLE`.",
+          "type": "string"
+        },
+        "moduleHash": {
+          "description": "SHA-256 do módulo que leu a base.",
+          "type": "string"
+        },
+        "notes": {
+          "description": "O que se deve saber ao ler o que esta base tem.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReportNote"
+          }
+        },
+        "objectId": {
+          "type": "string"
+        },
+        "parserName": {
+          "type": "string"
+        },
+        "parserVersion": {
+          "type": "string"
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "sourcePath": {
+          "description": "O nome que tinha no telefone, se se souber; senão, o do computador que importou.",
+          "type": "string"
+        },
+        "startedAt": {
+          "type": "string"
+        },
+        "startedBy": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "stopReason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "wal": {
+          "description": "O mesmo que `journal`, para o `-wal`.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "complete",
+        "id",
+        "journal",
+        "moduleHash",
+        "notes",
+        "objectId",
+        "parserName",
+        "parserVersion",
+        "sessionId",
+        "sourcePath",
+        "startedAt",
+        "startedBy",
+        "status",
+        "wal"
       ]
     },
     "ReportAnchor": {
@@ -401,6 +503,82 @@
         "withheld"
       ]
     },
+    "ReportFile": {
+      "description": "O ficheiro de uma mensagem.",
+      "type": "object",
+      "properties": {
+        "caption": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confirmed": {
+          "description": "Se o conteúdo é o que a mensagem diz.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "kind": {
+          "type": "string"
+        },
+        "mime": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "objectId": {
+          "description": "Só se `state` for `PRESENT`. O hash está em `imports`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "otherExcluded": {
+          "description": "Numa importação que ficou de fora há outro ficheiro com este nome, ou com o conteúdo que a\nmensagem diz. Se `state` for `AMBIGUOUS` ou `EXCLUDED`, é sempre `false`, e não quer dizer nada.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "Onde a aplicação diz que está.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recovered": {
+          "description": "O que aqui está veio de uma linha apagada, e pode não ser desta mensagem.",
+          "type": "boolean"
+        },
+        "sizeBytes": {
+          "description": "O que a mensagem diz. `null` também se for impossível: 2^53 ou mais.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "state": {
+          "description": "`PRESENT`, `MISSING`, `AMBIGUOUS`, ou `EXCLUDED` se só numa importação que ficou de fora há algum com\neste nome, ou com o conteúdo que a mensagem diz.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "otherExcluded",
+        "recovered",
+        "state"
+      ]
+    },
     "ReportImport": {
       "type": "object",
       "properties": {
@@ -533,6 +711,94 @@
         "sizeBytes"
       ]
     },
+    "ReportMark": {
+      "description": "Quem marcou um registo, e o que escreveu. Não faz parte da evidência.",
+      "type": "object",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "at",
+        "by"
+      ]
+    },
+    "ReportName": {
+      "type": "object",
+      "properties": {
+        "elsewhere": {
+          "description": "Outra base da mesma importação dá-lhe o mesmo nome.",
+          "type": "boolean"
+        },
+        "more": {
+          "description": "O número tem mais nomes do que os que aqui estão.",
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "number": {
+          "type": "string"
+        },
+        "own": {
+          "description": "É o que a pessoa deu a si própria, e não o que lhe deu o dono do telefone.",
+          "type": "boolean"
+        },
+        "path": {
+          "description": "A base de contactos de onde veio.",
+          "type": "string"
+        },
+        "uncertain": {
+          "description": "O contacto foi apagado, ou não se sabe ao certo se o nome é deste número.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "elsewhere",
+        "more",
+        "name",
+        "number",
+        "own",
+        "path",
+        "uncertain"
+      ]
+    },
+    "ReportNote": {
+      "description": "Um aviso de uma análise.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "subject": {
+          "description": "O nome da tabela, ou vazio.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "count",
+        "subject"
+      ]
+    },
     "ReportObject": {
       "description": "O que ficou no cofre.",
       "type": "object",
@@ -581,6 +847,247 @@
         "incidents",
         "objectId",
         "state"
+      ]
+    },
+    "ReportPlace": {
+      "description": "Onde estava na base, para se poder confirmar com outro programa.",
+      "type": "object",
+      "properties": {
+        "offset": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "page": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "rowNumber": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "`BASE_REPLACED`, `WAL_OLD`, `WAL_UNCOMMITTED` ou `JOURNAL`, se a página é uma versão antiga.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "versionOffset": {
+          "description": "O byte desse ficheiro onde a página começa. `null` também se for impossível: 2^53 ou mais.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "offset",
+        "page"
+      ]
+    },
+    "ReportRecord": {
+      "description": "Uma mensagem, uma chamada, um contacto ou uma pessoa de um grupo que alguém marcou, como está na base. `null` é\nsempre «não se sabe».",
+      "type": "object",
+      "properties": {
+        "analysisId": {
+          "type": "string"
+        },
+        "application": {
+          "description": "`ANDROID`, `IPHONE` ou `WHATSAPP`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "chat": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "chatName": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "direction": {
+          "description": "`INCOMING` ou `OUTGOING`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "durationSeconds": {
+          "description": "`null` também se for impossível: 2^53 ou mais.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReportFile"
+          }
+        },
+        "id": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "kind": {
+          "description": "`MESSAGE`, `CALL`, `MEMBER` ou `CONTACT`.",
+          "type": "string"
+        },
+        "live": {
+          "description": "Está na base tal como ela se abre. Se não, foi recuperado, e pode ter erros.",
+          "type": "boolean"
+        },
+        "mark": {
+          "$ref": "#/$defs/ReportMark"
+        },
+        "name": {
+          "description": "O nome que a própria base lhe dá.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "names": {
+          "description": "Os que os contactos da mesma importação dão aos números.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReportName"
+          }
+        },
+        "number": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "numberRecovered": {
+          "description": "O número veio de uma linha apagada, e pode não ser o certo.",
+          "type": "boolean"
+        },
+        "origin": {
+          "description": "`LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED` ou `RECOVERED`.",
+          "type": "string"
+        },
+        "place": {
+          "$ref": "#/$defs/ReportPlace"
+        },
+        "recentlyDeleted": {
+          "description": "Apagada no telefone, que ainda a guardava.",
+          "type": "boolean"
+        },
+        "recipients": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stillLive": {
+          "description": "Num recuperado, se ainda há na base uma linha com o mesmo número.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "subject": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "table": {
+          "type": "string"
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "textNote": {
+          "description": "`RECOVERED`, `PARTIAL` ou `UNKNOWN`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "textUnreadable": {
+          "type": "boolean"
+        },
+        "timeMs": {
+          "description": "Milissegundos desde 1970, em UTC. `null` também se for impossível: 2^53 ou mais, para qualquer dos lados.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "timePrecision": {
+          "description": "`SECOND` ou `MILLISECOND`: a unidade em que a base a conta.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "timeRaw": {
+          "description": "A data como está na base.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "truncated": {
+          "description": "Falta uma parte da linha.",
+          "type": "boolean"
+        },
+        "video": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "analysisId",
+        "files",
+        "id",
+        "kind",
+        "live",
+        "mark",
+        "names",
+        "numberRecovered",
+        "origin",
+        "place",
+        "recentlyDeleted",
+        "table",
+        "textUnreadable",
+        "truncated"
       ]
     },
     "ReportVerification": {
@@ -641,7 +1148,7 @@
     "ReportVersion": {
       "type": "string",
       "enum": [
-        "1.0"
+        "1.1"
       ]
     },
     "ReportVoid": {
