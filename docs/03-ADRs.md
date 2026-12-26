@@ -343,3 +343,37 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 - A cópia serve para ver, e não para medir nem comparar: é reduzida e comprimida outra vez.
 - O vídeo e o áudio alteram a regra de `06-INTEGRATION-CONTRACTS.md` de que o conteúdo da evidência não passa por mensagens JSON: vão, aos pedaços e só a pedido, do broker para a aplicação.
 - Um ficheiro de vídeo ou de áudio malicioso pode atacar a janela. O que ele alcança é o que a pessoa alcança com a sessão aberta, e não as chaves.
+
+## ADR-026 — Extração de iPhone por backup
+
+**Status:** Proposed (2026-12-26)
+
+**Contexto.** A DF-015 pede a extração de um iPhone desbloqueado, só com emparelhamento, backups e serviços documentados. O produto já abre e analisa um backup, cifrado ou não (DF-011.5); falta fazê-lo. Quatro factos pesam na decisão:
+- Num computador com Windows ou macOS, quem fala com o iPhone por USB é um serviço da Apple. No macOS vem com o sistema. No Windows instala-se com programas da Apple, e atende em `127.0.0.1:27015`.
+- Um backup sem palavra-passe não traz as chamadas desde o iOS 13, segundo a Cellebrite e a ElcomSoft. Com palavra-passe, traz.
+- Desde o iOS 16.1, o iPhone pede o código dele em cada backup.
+- É o iPhone que decide que ficheiros envia: a lista só se conhece no fim, ao contrário do Android.
+
+**Decisão.**
+- **Transporte:** o worker de aquisição liga-se ao serviço da Apple da própria máquina. O produto não abre nenhuma porta: é cliente de uma que já existe. Se o serviço faltar, o ecrã diz o que instalar.
+- **Protocolo:** a crate [`idevice`](https://github.com/jkcoxson/idevice) (MIT, só Rust), apenas com as partes do serviço USB e do backup. O emparelhamento é nosso: o dela usa a `rsa` 0.9, que tem o aviso RUSTSEC-2023-0071. A chave de emparelhamento é própria e guardada pelo broker, como a do ADB. O serviço da Apple não fica com ela.
+- **Nada em claro no disco:** o backup não passa por uma pasta temporária legível. O que tiver de esperar fica cifrado com uma chave que só existe na memória, como já se faz com as cópias do WhatsApp.
+- **Plano:** confirma-se «um backup completo deste iPhone», com o telefone, os relógios e o que se decidiu sobre a palavra-passe. Os ficheiros que vierem ficam ligados a esse item. Um backup que não chegue ao fim é `PARTIAL` e nunca se apresenta como completo.
+- **Palavra-passe do backup:** é uma escolha de quem extrai, em cada extração, e nunca acontece por omissão.
+  - Se o iPhone já tem uma, não se toca nela. O backup sai cifrado, e só se analisa com essa palavra-passe. O programa nunca a tenta adivinhar.
+  - Se não tem, o ecrã explica que sem ela não saem as chamadas, e propõe pôr uma temporária. Quem extrai aceita ou recusa.
+  - A temporária é gerada pelo programa, guarda-se cifrada em `case.db` **antes** de ser posta no telefone, e retira-se no fim. Se não se conseguir retirar, por exemplo porque o cabo saiu, o ecrã mostra-a e diz como a tirar.
+  - Pôr e retirar ficam na custódia, com o resultado de cada um.
+
+**Alternativas.**
+- Falar diretamente por USB, como no Android: dispensava o serviço da Apple, mas no Windows obrigava a trocar o controlador do iPhone, e no macOS a disputá-lo ao sistema.
+- Usar os programas da `libimobiledevice`: muito testados, mas são LGPL e em C, e escrevem o backup em claro numa pasta.
+- Nunca mudar a palavra-passe: não altera nada no telefone, mas perde as chamadas de quase todos os iPhones.
+- Mudá-la sempre: extrai mais, mas altera uma definição de um objeto apreendido sem que ninguém o tenha decidido.
+
+**Consequências.**
+- Cada computador com Windows precisa do programa da Apple, instalado uma vez e a partir de um ficheiro, porque pode não ter Internet. Falta confirmar qual das versões serve.
+- Não saem as mensagens já apagadas do telefone, a não ser as que restem dentro das bases copiadas, nem o que as aplicações excluem do backup. Não há acesso ao sistema de ficheiros completo (ADR-009).
+- Pôr a palavra-passe temporária é uma alteração no telefone, pequena e reversível, e a única que se faz de propósito. O iPhone pode pedir o código dele para a pôr e para a tirar.
+- O iPhone passa a confiar neste computador, até alguém repor «Localização e privacidade» no telefone.
+- Sem um iPhone real só se prova contra um simulado. O suporte de cada versão do iOS só se afirma depois de testado.
