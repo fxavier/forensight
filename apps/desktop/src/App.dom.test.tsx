@@ -2134,7 +2134,9 @@ it("shows pictures only when asked, one at a time, and says why one is missing",
     vi.mocked(invoke).mock.calls.filter(([command]) => command === "preview_media").map(([, args]) => args);
   // Podem ser chocantes: só a pedido.
   expect(asked()).toEqual([]);
-  expect(document.querySelector("img")).toBeNull();
+  // O logótipo, no título, não conta.
+  const pictures = () => [...document.querySelectorAll<HTMLImageElement>("section img")].map((image) => image.src);
+  expect(pictures()).toEqual([]);
   await press("Mostrar as imagens");
   const scroll = (near: boolean) =>
     act(async () => {
@@ -2149,7 +2151,6 @@ it("shows pictures only when asked, one at a time, and says why one is missing",
     { input: { caseId: "c1", objectId: "o1" } },
     { input: { caseId: "c1", objectId: "bad" } },
   ]);
-  const pictures = () => [...document.querySelectorAll("img")].map((image) => image.src);
   expect(pictures()).toEqual(["data:image/jpeg;base64,/9j/AAAA"]);
   expect(document.body.textContent).toContain("O original tem 4000 × 3000 pontos");
   expect(document.body.textContent).toContain("O HEIC do iPhone ainda não se mostra");
