@@ -4,10 +4,23 @@
 //! pode usar para tocar, porque a CSP só abre este esquema para isso, e o tipo é sempre de vídeo ou de áudio.
 
 use app_services::{MediaInput, MediaPart, media_type};
-use tauri::http::{Request, Response, StatusCode, header};
+use tauri::{
+    Manager, Runtime, WebviewWindowBuilder,
+    http::{Request, Response, StatusCode, header},
+    utils::config::WindowConfig,
+};
 
 /// Em Windows, o WebView2 chama-lhe `http://forensight-media.localhost`.
 pub const SCHEME: &str = "forensight-media";
+
+/// A janela da configuração, que nunca descarrega nada: o menu de quem toca um vídeo guardava-o em claro, sem a
+/// permissão de exportar e sem ficar na custódia.
+pub fn window<'a, R: Runtime, M: Manager<R>>(
+    manager: &'a M,
+    config: &WindowConfig,
+) -> tauri::Result<WebviewWindowBuilder<'a, R, M>> {
+    Ok(WebviewWindowBuilder::from_config(manager, config)?.on_download(|_, _| false))
+}
 
 /// Responde a um pedido da janela. `read` dá os bytes a partir de uma posição, ou `None` se não os pode dar.
 pub fn answer(

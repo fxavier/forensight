@@ -9,10 +9,16 @@
 #[path = "../../src/media.rs"]
 mod media;
 
-use std::{fs, path::Path, process::ExitCode, thread, time::Duration};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    thread,
+    time::Duration,
+};
 
 use app_services::MediaPart;
-use tauri::{Manager, WebviewWindowBuilder};
+use tauri::Manager;
 
 /// Vai dentro do vídeo: se aparecer no disco, a janela guardou-o.
 const MARK: &[u8] = b"FORENSIGHT-VIEW-002-MARCA";
@@ -46,20 +52,31 @@ fn sound() -> Vec<u8> {
     file
 }
 
-/// Os ficheiros da pasta que têm a marca, e quantos não se conseguiram ler.
-fn marked(folder: &Path, found: &mut Vec<String>, unread: &mut u32) {
-    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
-        let path = entry.path();
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            marked(&path, found, unread);
-            continue;
-        }
-        match fs::read(&path) {
-            Ok(content) if content.windows(MARK.len()).any(|part| part == MARK) => {
-                found.push(path.display().to_string());
+/// O que se viu no disco.
+#[derive(Debug, Default)]
+struct Disk {
+    marked: Vec<PathBuf>,
+    read: u32,
+    unread: u32,
+}
+
+impl Disk {
+    fn look(&mut self, folder: &Path) {
+        for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                self.look(&path);
+                continue;
             }
-            Ok(_) => {}
-            Err(_) => *unread += 1,
+            match fs::read(&path) {
+                Ok(content) => {
+                    self.read += 1;
+                    if content.windows(MARK.len()).any(|part| part == MARK) {
+                        self.marked.push(path);
+                    }
+                }
+                Err(_) => self.unread += 1,
+            }
         }
     }
 }
@@ -68,12 +85,11 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let (video, sound) = (video(), sound());
     let mut context = tauri::generate_context!();
     context.config_mut().identifier = "mz.forensight.player".to_owned();
-    let windows = std::mem::take(&mut context.config_mut().app.windows);
-    let window = windows.into_iter().next().ok_or("no window")?;
+    let window = context.config().app.windows.first().cloned();
+    let window = window.ok_or("no window")?;
 
     let app = tauri::Builder::default()
         .register_uri_scheme_protocol(media::SCHEME, move |_, request| {
-            println!("{} {:?}", request.uri(), request.headers().get("range"));
             media::answer(&request, |input, offset| {
                 let content = match &*input.object_id {
                     "video" => &video[..],
@@ -90,26 +106,19 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             })
         })
         .setup(move |app| {
-            WebviewWindowBuilder::from_config(app, &window)?
+            // A mesma janela do produto, com quem a experimenta.
+            media::window(app, &window)?
                 .initialization_script(include_str!("check.js"))
                 .on_document_title_changed(|window, title| {
                     let Some(results) = title.strip_prefix("RESULTADO|") else {
                         return;
                     };
                     println!("{}", results.replace('|', "\n"));
-                    let (mut found, mut unread) = (Vec::new(), 0);
-                    let paths = window.path();
-                    for folder in [paths.app_local_data_dir(), paths.app_cache_dir()] {
-                        marked(&folder.unwrap_or_default(), &mut found, &mut unread);
-                    }
-                    println!("no disco: {found:?}; por ler: {unread}");
                     // O macOS só lê Ogg a partir do 15.4; as mensagens de voz do WhatsApp são Ogg.
                     let expected = |line: &str| cfg!(windows) || !line.contains(".ogg:");
                     let mut lines = results.split('|').filter(|line| expected(line));
                     let good = lines.all(|line| line.ends_with(": sim"));
-                    window
-                        .app_handle()
-                        .exit(i32::from(!good || !found.is_empty()));
+                    window.app_handle().exit(i32::from(!good));
                 })
                 .build()?;
             let handle = app.handle().clone();
@@ -121,6 +130,29 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(())
         })
         .build(context)?;
+    let paths = app.path();
+    let folders = [paths.app_local_data_dir()?, paths.app_cache_dir()?];
+    let download = paths.download_dir()?.join("forensight-view-002.txt");
+    // Uma que tenha ficado de outra vez não conta.
+    let _ = fs::remove_file(&download);
     let code = app.run_return(|_, _| ());
+
+    // A janela só larga os seus ficheiros algum tempo depois de fechar.
+    let mut disk = Disk::default();
+    for _ in 0..20 {
+        disk = Disk::default();
+        folders.iter().for_each(|folder| disk.look(folder));
+        if disk.unread == 0 {
+            break;
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+    let downloaded = download.exists();
+    println!("no disco: {disk:?}; descarregado: {downloaded}");
+    // No macOS, uma janela privada pode não criar pasta nenhuma. Em Windows, sem ficheiros é porque não se procurou.
+    let looked = disk.unread == 0 && (disk.read > 0 || !cfg!(windows));
+    if !looked || downloaded || !disk.marked.is_empty() {
+        return Ok(ExitCode::FAILURE);
+    }
     Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
 }

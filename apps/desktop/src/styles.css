@@ -162,6 +162,12 @@ figure {
   max-height: 24rem;
 }
 
+/* Sem imagem, só os botões. */
+.sound {
+  width: 20rem;
+  height: 3.5rem;
+}
+
 .picture[aria-pressed="true"] {
   cursor: zoom-out;
 }

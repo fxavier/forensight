@@ -509,6 +509,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             export_package,
             cancel_export
         ])
+        .setup(|app| {
+            // Feita aqui, e não pela configuração, que não sabe recusar descargas.
+            for window in &app.config().app.windows {
+                media::window(app, window)?.build()?;
+            }
+            Ok(())
+        })
         .build(context())?;
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
     let folder = app.path().app_local_data_dir()?;
@@ -640,6 +647,8 @@ mod tests {
         assert!(!app.windows.is_empty());
         for window in &app.windows {
             assert!(window.incognito && !window.general_autofill_enabled);
+            // Quem a cria é `media::window`, que recusa descargas.
+            assert!(!window.create);
             // A exceção é o servidor de `tauri dev`, que a CSP fecha no produto.
             // Sem isto, o WebView2 liga-se à Microsoft. Substitui os argumentos do wry, por isso repete-os.
             let arguments = window

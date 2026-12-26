@@ -1431,6 +1431,8 @@ export const messages = {
       "Abre o ficheiro original dentro do programa, o que é menos seguro do que ver uma imagem: um ficheiro feito para isso pode atacar o programa.",
     openFailure: (code: string | null) =>
       playerFailures.get(code ?? "") ?? "Não foi possível abrir este ficheiro.",
+    onlySound:
+      "Só se ouve o som: este ficheiro não tem imagem, ou este computador não a consegue mostrar. Para o ver noutro programa, exporte-o num pacote de evidência.",
     notPlayed:
       "Este computador não consegue tocar este ficheiro, ou deixou de o conseguir ler. Para o ver noutro programa, exporte-o num pacote de evidência.",
   },

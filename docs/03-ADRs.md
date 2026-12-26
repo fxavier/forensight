@@ -326,7 +326,7 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 **Decisão.**
 - **As imagens nunca chegam à janela como vieram.** Um módulo WebAssembly, num processo sem chaves, converte-as em pontos de cor. O broker confirma as medidas e faz com eles um JPEG novo, reduzido, que é o que se mostra. Não leva nenhum byte do original, nem metadados.
 - O processo que converte serve para várias imagens do mesmo caso, uma de cada vez, porque compilar o módulo demora mais do que converter. Cada imagem tem memória nova. O processo acaba quando se pede uma imagem de outro caso, quando a sessão se bloqueia ou termina, e depois de qualquer falha.
-- **Os vídeos e o áudio abrem na janela, tal como vieram, e só quando a pessoa carrega,** com um aviso de que isso é menos seguro. Não há como os converter com o mesmo isolamento.
+- **Os vídeos e o áudio abrem na janela, tal como vieram, e só quando a pessoa carrega,** com um aviso de que isso é menos seguro. Não há como os converter com o mesmo isolamento. A janela recusa qualquer descarga: guardar um deles é exportar, com a sua permissão e a sua custódia.
 - Nada fica no disco em claro: decifra-se só para a memória.
 - As imagens começam escondidas, e mostram-se a pedido. Só se convertem as que estão perto de se ver. Pedi-las não conta como atividade: não adia o bloqueio automático.
 - Ver não é um evento de custódia, tal como abrir uma conversa: não muda a evidência nem a tira do cofre.

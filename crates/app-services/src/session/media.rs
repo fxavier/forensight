@@ -68,7 +68,8 @@ fn format(head: &[u8]) -> Option<&'static str> {
         [b'c', b'a', b'f', b'f', ..] => "caf",
         [b'I', b'D', b'3', ..] => "mp3",
         [0xff, second, ..] if second & 0xf6 == 0xf0 => "aac",
-        [0xff, second, ..] if second & 0xe0 == 0xe0 && second & 0x06 != 0 => "mp3",
+        // Só a camada III: `ff fe` é também o princípio de um texto em UTF-16.
+        [0xff, second, ..] if second & 0xe6 == 0xe2 => "mp3",
         _ => return None,
     })
 }
@@ -181,7 +182,7 @@ mod tests {
 
     #[test]
     fn the_content_says_the_format() {
-        let cases: [(&[u8], Option<&str>); 16] = [
+        let cases: [(&[u8], Option<&str>); 18] = [
             (b"\0\0\0\x18ftypmp42\0\0\0\0", Some("mp4")),
             (b"\0\0\0\x18ftypM4A \0\0\0\0", Some("mp4")),
             (b"\0\0\0\x18ftyp3gp4\0\0\0\0", Some("3gp")),
@@ -197,6 +198,8 @@ mod tests {
             (b"\xff\xfb\x90\x64", Some("mp3")),
             (b"\xff\xf1\x50\x80", Some("aac")),
             (b"\xff\xd8\xff\xe0", None),
+            (b"\xff\xfeO\0l\0", None),
+            (b"\xff\xff\xff\xff", None),
             (b"<html><script>", None),
         ];
         for (head, expected) in cases {

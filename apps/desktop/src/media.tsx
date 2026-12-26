@@ -145,28 +145,49 @@ function Converted(props: {
   );
 }
 
-/** Um vídeo ou um áudio, que só se abre quando a pessoa carrega: aqui, a janela recebe o ficheiro original. */
+/** Uma função fixa, para só correr quando o elemento aparece. */
+const focus = (element: HTMLElement | null) => {
+  element?.focus();
+};
+
+/**
+ * Um vídeo ou um áudio, que só se abre quando a pessoa carrega: aqui, a janela recebe o ficheiro original.
+ * `audio` é o que diz a mensagem, e pode não ser verdade: toca-se sempre como vídeo, para não esconder a imagem.
+ */
 export function Player({ objectId, name, audio }: { objectId: string; name: string; audio: boolean }) {
   const { open } = use(Context);
   const [opened, setOpened] = useState<{ source: string } | { failure: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [blind, setBlind] = useState(false);
+  const [closed, setClosed] = useState(false);
 
   if (opened !== null && "source" in opened) {
-    const playing = {
-      src: opened.source,
-      controls: true,
-      autoPlay: true,
-      "aria-label": name,
-      onError: () => {
-        setOpened({ failure: text.notPlayed });
-      },
-    };
     return (
       <div>
-        {audio ? <audio {...playing} /> : <video className="player" {...playing} />}
+        <video
+          ref={focus}
+          className={blind ? "player sound" : "player"}
+          src={opened.source}
+          aria-label={name}
+          controls
+          controlsList="nodownload"
+          autoPlay
+          onContextMenu={(event) => {
+            event.preventDefault();
+          }}
+          onLoadedMetadata={(event) => {
+            setBlind(event.currentTarget.videoWidth === 0);
+          }}
+          onError={() => {
+            setOpened({ failure: text.notPlayed });
+          }}
+        />
+        {blind && !audio && <p role="alert">{text.onlySound}</p>}
         <button
           type="button"
+          aria-label={`${text.close}: ${name}`}
           onClick={() => {
+            setClosed(true);
             setOpened(null);
           }}
         >
@@ -175,20 +196,24 @@ export function Player({ objectId, name, audio }: { objectId: string; name: stri
       </div>
     );
   }
+  const label = audio ? text.openAudio : text.openVideo;
   return (
     <div>
       <button
         type="button"
+        ref={closed ? focus : undefined}
+        aria-label={`${label}: ${name}`}
         disabled={busy}
         onClick={() => {
           setBusy(true);
+          setBlind(false);
           void open(objectId).then((result) => {
             setOpened(result);
             setBusy(false);
           });
         }}
       >
-        {audio ? text.openAudio : text.openVideo}
+        {label}
       </button>
       {opened === null ? (
         <p>

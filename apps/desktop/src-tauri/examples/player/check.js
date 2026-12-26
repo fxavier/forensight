@@ -1,40 +1,57 @@
 // Corre na página verdadeira, com a CSP verdadeira. O resultado vai no título, que o exemplo ouve.
 addEventListener("DOMContentLoaded", () => {
   const address = (name) => window.__TAURI_INTERNALS__.convertFileSrc(name, "forensight-media");
+  const within = (seconds, name, work) =>
+    Promise.race([
+      new Promise(work),
+      new Promise((resolve) => setTimeout(() => resolve("não acabou"), seconds * 1000)),
+    ]).then((result) => `${name}: ${result}`);
 
-  // Toca se abre, diz quanto dura e consegue saltar para perto do fim.
-  const plays = ([tag, name]) =>
-    new Promise((resolve) => {
-      const player = document.createElement(tag);
+  // Abre, salta para perto do fim, volta ao princípio e toca. De um vídeo, também se vê a imagem.
+  const plays = (name, picture) =>
+    within(30, name, (resolve) => {
+      const player = document.createElement("video");
       player.muted = true;
       player.preload = "auto";
-      const end = (what) => resolve(`${name}: ${what}`);
-      player.onerror = () => end(`erro ${player.error?.code} ${player.error?.message}`);
+      player.onerror = () => resolve(`erro ${player.error?.code} ${player.error?.message}`);
       player.onloadeddata = () => {
-        player.onseeked = () => end(player.currentTime > 0.5 ? "sim" : `parou em ${player.currentTime}`);
+        if (player.videoWidth > 0 !== picture) return resolve(`largura ${player.videoWidth}`);
+        player.onseeked = () => {
+          if (player.currentTime < 0.5) return resolve(`parou em ${player.currentTime}`);
+          player.onseeked = null;
+          player.ontimeupdate = () => {
+            if (player.currentTime > 0.3 && player.currentTime < player.duration * 0.8) resolve("sim");
+          };
+          player.currentTime = 0;
+          player.play().catch((error) => resolve(`não toca: ${error}`));
+        };
         player.currentTime = player.duration * 0.9;
       };
-      setTimeout(() => end("não acabou"), 30000);
       player.src = address(name);
       document.body.append(player);
     });
 
-  // A CSP só abre o esquema para tocar.
-  const closed = async () => {
-    try {
-      await fetch(address("caso.video.mp4"));
-      return "fetch: aberto";
-    } catch {
-      return "fetch: sim";
-    }
-  };
+  // A CSP só abre o esquema para tocar. Só conta se foi ela que o fechou.
+  const closed = within(10, "fetch fechado", (resolve) => {
+    addEventListener("securitypolicyviolation", (event) => {
+      if (event.effectiveDirective === "connect-src") resolve("sim");
+    });
+    fetch(address("caso.video.mp4")).catch(() => undefined);
+  });
 
-  const files = [
-    ["video", "caso.video.mp4"],
-    ["audio", "caso.som.wav"],
-    ["audio", "caso.voz.ogg"],
-  ];
-  Promise.all([...files.map(plays), closed()]).then((results) => {
+  // Se a janela descarregasse, isto ficava na pasta das transferências, onde o exemplo o procura.
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob(["FORENSIGHT"]));
+  link.download = "forensight-view-002.txt";
+  document.body.append(link);
+  link.click();
+
+  Promise.all([
+    plays("caso.video.mp4", true),
+    plays("caso.som.wav", false),
+    plays("caso.voz.ogg", false),
+    closed,
+  ]).then((results) => {
     document.title = `RESULTADO|${results.join("|")}`;
   });
 });

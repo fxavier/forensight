@@ -2193,13 +2193,23 @@ it("opens a video only when asked, and says when it cannot", async () => {
     await Promise.resolve();
   });
   const asked = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === "open_media");
-  const player = () => document.querySelector("video, audio");
+  const player = () => document.querySelector("video");
   expect(document.body.textContent).toContain("é menos seguro");
   expect([asked().length, player()]).toEqual([0, null]);
 
   await press("Abrir o vídeo");
   expect(asked()).toHaveLength(1);
   expect(player()?.getAttribute("src")).toBe("forensight-media://localhost/c1.v1.mp4");
+  // Guardar é exportar: o menu de quem toca não o pode fazer.
+  expect(player()?.getAttribute("controlslist")).toBe("nodownload");
+  expect(player()?.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }))).toBe(false);
+  // Sem imagem, di-lo: pode ser este computador que não a mostra.
+  expect(document.body.textContent).not.toContain("Só se ouve o som");
+  await act(async () => {
+    player()?.dispatchEvent(new Event("loadedmetadata"));
+    await Promise.resolve();
+  });
+  expect(document.body.textContent).toContain("Só se ouve o som");
   await press("Fechar");
   expect(player()).toBeNull();
 
