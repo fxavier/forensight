@@ -29,7 +29,7 @@ export function SearchPanel({ caseId, imports, run }: {
   const [shown, setShown] = useState<{
     asked: SearchInput;
     view: SearchView;
-    marks: typeof marks;
+    marks: number;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

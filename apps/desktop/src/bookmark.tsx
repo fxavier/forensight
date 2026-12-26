@@ -7,14 +7,22 @@ import type { Run } from "./run";
 
 const text = messages.bookmarks;
 
+interface Marked {
+  id: number;
+  /** Se já o estava. */
+  marked: boolean;
+}
+
 interface Bookmarks {
   /** O que mudou desde que se leu cada registo: o mesmo pode estar à vista em vários sítios. */
   changed: Map<number, BookmarkView | null>;
+  /** Sobe quando se marca ou desmarca um registo, e não quando só muda a nota. */
+  version: number;
   /** `null` se não se pode marcar. */
-  change: ((artifactId: number, marked: boolean, note: string) => Promise<string | null>) | null;
+  change: ((item: Marked, marked: boolean, note: string) => Promise<string | null>) | null;
 }
 
-const Context = createContext<Bookmarks>({ changed: new Map(), change: null });
+const Context = createContext<Bookmarks>({ changed: new Map(), version: 0, change: null });
 
 export function Bookmarking(props: {
   caseId: string;
@@ -24,17 +32,21 @@ export function Bookmarking(props: {
 }) {
   const { caseId, run } = props;
   const [changed, setChanged] = useState<Bookmarks["changed"]>(new Map());
-  const change = (artifactId: number, marked: boolean, note: string) =>
-    run("bookmark", { caseId, artifactId, marked, note }, (mark) => {
-      setChanged((last) => new Map(last).set(artifactId, mark));
+  const [version, setVersion] = useState(0);
+  const change = (item: Marked, marked: boolean, note: string) =>
+    run("bookmark", { caseId, artifactId: item.id, marked, note }, (mark) => {
+      setChanged((last) => new Map(last).set(item.id, mark));
+      if (marked !== item.marked) setVersion((last) => last + 1);
     });
   return (
-    <Context value={{ changed, change: props.allowed ? change : null }}>{props.children}</Context>
+    <Context value={{ changed, version, change: props.allowed ? change : null }}>
+      {props.children}
+    </Context>
   );
 }
 
-/** Muda sempre que se põe ou se tira uma marca. */
-export const useMarks = () => use(Context).changed;
+/** Muda sempre que se marca ou desmarca um registo. */
+export const useMarks = () => use(Context).version;
 
 /** A marca de um registo e a nota que tem, e como as mudar. */
 export function Bookmark({ item }: { item: ArtifactView }) {
@@ -43,6 +55,7 @@ export function Bookmark({ item }: { item: ArtifactView }) {
   const [error, setError] = useState<string | null>(null);
   const now = changed.get(item.id);
   const mark = now === undefined ? item.bookmark : now;
+  const own = { id: item.id, marked: mark !== null };
   return (
     <div>
       {mark && (
@@ -60,7 +73,7 @@ export function Bookmark({ item }: { item: ArtifactView }) {
               title={mark ? text.change : text.mark}
               submit={text.save}
               onValues={async (values) => {
-                const failure = await change(item.id, true, values.get("note") ?? "");
+                const failure = await change(own, true, values.get("note") ?? "");
                 if (failure === null) setEditing(false);
                 return failure;
               }}
@@ -97,7 +110,7 @@ export function Bookmark({ item }: { item: ArtifactView }) {
               <button
                 type="button"
                 onClick={() => {
-                  void change(item.id, false, "").then(setError);
+                  void change(own, false, "").then(setError);
                 }}
               >
                 {text.unmark}

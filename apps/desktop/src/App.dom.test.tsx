@@ -2291,7 +2291,14 @@ it("marks what is found, with a note, and only for those who may", async () => {
   expect(rows.slice(1).join()).not.toContain("Mensagem");
   const asked = () =>
     vi.mocked(invoke).mock.calls.filter(([command]) => command === "search_artifacts").at(-1)?.[1];
+  // Mudar só a nota não muda a lista.
+  await press("Mudar a nota");
+  await press("Guardar");
+  await press("Mostrar mais (faltam 2)");
+  expect(asked()).toMatchObject({ input: { skip: 3 } });
+  await press("Procurar");
   await press("Tirar a marca");
+  expect(document.querySelector("[role=group] tbody tr")?.textContent).not.toContain("Marcado.");
   await press("Mostrar mais (faltam 2)");
   expect(asked()).toMatchObject({ input: { marked: true, skip: 0 } });
   expect(seen()).toContain("a lista voltou ao princípio");
