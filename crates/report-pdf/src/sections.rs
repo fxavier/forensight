@@ -432,7 +432,7 @@ fn attached(page: &mut Layout, file: &ReportFile, objects: &Objects<'_>) {
             }
         },
         "EXCLUDED" => {
-            "Não está neste relatório. Numa importação que ficou de fora há pelo menos um ficheiro que pode ser este."
+            "Não está neste relatório. Numa importação que ficou de fora há pelo menos um ficheiro com este nome, ou com o conteúdo que a mensagem diz."
         }
         "AMBIGUOUS" => {
             "Há neste relatório vários ficheiros diferentes com este nome, e não se sabe qual é."
@@ -443,7 +443,7 @@ fn attached(page: &mut Layout, file: &ReportFile, objects: &Objects<'_>) {
     };
     page.text(Style::Small, Color::Grey, state);
     if file.other_excluded {
-        let what = "Atenção: numa importação que ficou de fora deste relatório há outro ficheiro, diferente, que pode ser o desta mensagem.";
+        let what = "Atenção: numa importação que ficou de fora deste relatório há outro ficheiro com este nome, ou com o conteúdo que a mensagem diz.";
         page.text(Style::Small, Color::Red, what);
     }
     if let Some((path, object)) = sealed {

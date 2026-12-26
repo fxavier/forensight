@@ -419,7 +419,8 @@ pub struct ReportFile {
     pub name: Option<String>,
     /// Só se `state` for `PRESENT`. O hash está em `imports`.
     pub object_id: Option<String>,
-    /// Numa importação que ficou de fora há outro ficheiro, diferente, que pode ser o desta mensagem.
+    /// Numa importação que ficou de fora há outro ficheiro com este nome, ou com o conteúdo que a
+    /// mensagem diz. Se `state` for `AMBIGUOUS` ou `EXCLUDED`, é sempre `false`, e não quer dizer nada.
     pub other_excluded: bool,
     /// Onde a aplicação diz que está.
     pub path: Option<String>,
@@ -427,8 +428,8 @@ pub struct ReportFile {
     pub recovered: bool,
     /// O que a mensagem diz. `null` também se for impossível: 2^53 ou mais.
     pub size_bytes: Option<u64>,
-    /// `PRESENT`, `MISSING`, `AMBIGUOUS`, ou `EXCLUDED` se só numa importação que ficou de fora há algum que
-    /// pode ser este.
+    /// `PRESENT`, `MISSING`, `AMBIGUOUS`, ou `EXCLUDED` se só numa importação que ficou de fora há algum com
+    /// este nome, ou com o conteúdo que a mensagem diz.
     pub state: String,
 }
 

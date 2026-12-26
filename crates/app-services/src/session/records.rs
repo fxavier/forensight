@@ -178,7 +178,8 @@ fn is_exact(value: i64) -> bool {
 fn report_file(media: MediaView, all: &MediaView) -> ReportFile {
     let only_outside = media.state == MediaState::Missing;
     let better = all.confirmed == Some(true) && media.confirmed != Some(true);
-    let more = all.state == MediaState::Ambiguous && media.state != MediaState::Ambiguous;
+    let unsure = media.state == MediaState::Ambiguous;
+    let more = all.state == MediaState::Ambiguous;
     let state = match media.state {
         MediaState::Present => "PRESENT",
         MediaState::Missing if all.state == MediaState::Missing => "MISSING",
@@ -192,7 +193,7 @@ fn report_file(media: MediaView, all: &MediaView) -> ReportFile {
         mime: media.mime,
         name: media.name,
         object_id: media.object_id,
-        other_excluded: !only_outside && (better || more),
+        other_excluded: !only_outside && !unsure && (better || more),
         path: media.path,
         recovered: media.recovered,
         size_bytes: media

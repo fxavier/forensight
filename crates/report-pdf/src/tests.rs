@@ -129,10 +129,10 @@ fn recovered_records_are_never_among_the_live_ones() {
         "Ana Sitoe",
         "Ver com calma: é o mesmo número.",
         "Nome da conversa: Obra 🏗 Conversa: 120363841234000001@g.us",
-        "há outro ficheiro, diferente, que pode ser o desta mensagem. Ficheiro importado: /origem/IMG-1.jpg SHA-256: 3f2a",
+        "há outro ficheiro com este nome, ou com o conteúdo que a mensagem diz. Ficheiro importado: /origem/IMG-1.jpg SHA-256: 3f2a",
         "Está em: contacts2.db",
         "Veja em 3.1 o aviso",
-        "há pelo menos um ficheiro que pode ser este",
+        "há pelo menos um ficheiro com este nome",
         "1.3  Chamada recebida (não atendida)",
         "Nome que deu a si próprio no WhatsApp: Aninha",
     ] {

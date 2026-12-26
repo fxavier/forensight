@@ -543,7 +543,7 @@
           ]
         },
         "otherExcluded": {
-          "description": "Numa importação que ficou de fora há outro ficheiro, diferente, que pode ser o desta mensagem.",
+          "description": "Numa importação que ficou de fora há outro ficheiro com este nome, ou com o conteúdo que a\nmensagem diz. Se `state` for `AMBIGUOUS` ou `EXCLUDED`, é sempre `false`, e não quer dizer nada.",
           "type": "boolean"
         },
         "path": {
@@ -567,7 +567,7 @@
           "minimum": 0
         },
         "state": {
-          "description": "`PRESENT`, `MISSING`, `AMBIGUOUS`, ou `EXCLUDED` se só numa importação que ficou de fora há algum que\npode ser este.",
+          "description": "`PRESENT`, `MISSING`, `AMBIGUOUS`, ou `EXCLUDED` se só numa importação que ficou de fora há algum com\neste nome, ou com o conteúdo que a mensagem diz.",
           "type": "string"
         }
       },
