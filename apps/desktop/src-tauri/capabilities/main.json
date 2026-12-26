@@ -63,6 +63,7 @@
     "allow-recover-case-access",
     "allow-preview-export",
     "allow-export-package",
-    "allow-cancel-export"
+    "allow-cancel-export",
+    "allow-install-licence"
   ]
 }

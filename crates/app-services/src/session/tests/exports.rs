@@ -44,7 +44,7 @@ impl App {
     }
 
     /// Exporta o que se acabou de ver.
-    fn export(&self, case_id: &str, sessions: &[&str], folder: &Path) -> Exported {
+    pub(super) fn export(&self, case_id: &str, sessions: &[&str], folder: &Path) -> Exported {
         let seq = self.preview(case_id, sessions).custody_seq;
         match self.core.dispatch(export(case_id, sessions, seq, folder)) {
             Ok(Reply::Exported(done)) => done,

@@ -115,7 +115,7 @@ impl Lab {
     fn open(folder: &Path, expected: StorageState) -> Dispatcher {
         let data = folder.join("data");
         let broker = Broker::start(Self::program(folder), &data, Timeouts::default()).unwrap();
-        let app = Dispatcher::new(broker, data).unwrap();
+        let app = Dispatcher::new(broker, data, None).unwrap();
         wait_until("storage", || match app.dispatch(Command::GetAppStatus) {
             Ok(Reply::AppStatus(status)) => status.storage == expected,
             other => panic!("unexpected {other:?}"),

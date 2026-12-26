@@ -46,6 +46,8 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 
 let locked = false;
+let installed = true;
+let licence: AppStatus["licence"] = null;
 let role: Role = "ADMIN";
 let users: UserSummary[] = [];
 let verified = true;
@@ -101,9 +103,10 @@ let root: Root;
 const status = (): AppStatus => ({
   version: "9.8.7",
   broker: "active",
-  storage: "ready",
+  storage: installed ? "ready" : "setupRequired",
   activity,
-  session: {
+  licence,
+  session: !installed ? null : {
     displayName: "Ana",
     role,
     locked,
@@ -177,6 +180,8 @@ beforeEach(async () => {
   watched.clear();
   vi.useFakeTimers();
   locked = false;
+  installed = true;
+  licence = null;
   role = "ADMIN";
   verified = true;
   offline = false;
@@ -2736,4 +2741,46 @@ it("reads all the images of an import at once and says what each one tells", asy
   expect(invoke).toHaveBeenCalledWith("list_images", {
     input: { caseId: "c1", jobId: "j1", skip: 4 },
   });
+});
+
+it("installs a licence and shows why one was refused", async () => {
+  licence = {
+    installation: "1A2B-3C4D-5E6F-7A8B-9C0D",
+    client: null,
+    endsMs: Date.UTC(2027, 0, 25),
+    daysLeft: 0,
+    clockBehindMs: null,
+  };
+  await wait(2000);
+  const answer = invoke.getMockImplementation();
+  let refused = true;
+  invoke.mockImplementation((command, args) => {
+    if (command !== "install_licence") return answer?.(command, args) ?? Promise.resolve(null);
+    if (refused) {
+      return Promise.reject(
+        Object.assign(new Error(), {
+          code: "LICENCE_OF_ANOTHER_INSTALLATION",
+          retryAfterSeconds: null,
+        }),
+      );
+    }
+    licence = licence && { ...licence, client: "Polícia", daysLeft: 366 };
+    return Promise.resolve(null);
+  });
+  await press("Instalar licença…");
+  expect(document.body.textContent).toContain("Esta licença é de outra instalação");
+  refused = false;
+  await press("Instalar licença…");
+  expect(document.body.textContent).not.toContain("Esta licença é de outra instalação");
+  expect(document.querySelector("aside [role=status]")?.textContent).toContain("Licença de Polícia");
+});
+
+it("shows the clock before the first account, and follows it", async () => {
+  installed = false;
+  vi.setSystemTime(new Date(2026, 11, 26, 10, 0));
+  await wait(2000);
+  expect(document.body.textContent).toContain("Este computador marca 26/12/26, 10:00.");
+  vi.setSystemTime(new Date(2027, 0, 5, 11, 30));
+  await wait(1000);
+  expect(document.body.textContent).toContain("Este computador marca 05/01/27, 11:30.");
 });

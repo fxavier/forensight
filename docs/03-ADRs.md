@@ -297,7 +297,7 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 
 ## ADR-024 — Licença e período experimental
 
-**Status:** Proposed (2026-12-25). As duas primeiras regras são decisão de Xavier; falta aceitar o resto.
+**Status:** Accepted (2026-12-26). Aceite por Xavier.
 
 **Contexto.** O cliente paga uma licença anual. O produto não tem Internet, e guarda provas que não podem ficar reféns de um pagamento.
 
@@ -319,7 +319,7 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 
 ## ADR-025 — Ver imagens, vídeos e áudio
 
-**Status:** Proposed (2026-12-26). A opção foi escolhida por Xavier; falta aceitar o texto.
+**Status:** Accepted (2026-12-26). Aceite por Xavier.
 
 **Contexto.** A DF-012 pede as conversas com as imagens, os vídeos e o áudio à vista. Esses ficheiros são hostis (ADR-011): um deles pode ser feito para atacar quem o abre. A janela não tem chaves do cofre (ADR-014), mas mostra o caso aberto e pode pedir comandos em nome da pessoa.
 

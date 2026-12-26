@@ -111,6 +111,8 @@ mod action {
     pub const PACKAGE_EXPORTED: &str = "PACKAGE_EXPORTED";
     /// Não ficou nenhum pacote.
     pub const PACKAGE_EXPORT_FAILED: &str = "PACKAGE_EXPORT_FAILED";
+    /// Só na auditoria: o cliente e a validade.
+    pub const LICENCE_INSTALLED: &str = "LICENCE_INSTALLED";
 }
 
 mod analyses;
@@ -122,6 +124,7 @@ mod checkpoints;
 mod exports;
 mod images;
 mod imports;
+mod licence;
 mod media;
 pub use media::media_type;
 mod packages;
@@ -187,6 +190,7 @@ struct View {
     storage: StorageState,
     session: Option<Session>,
     activity: Option<Activity>,
+    licensing: Option<licence::Licensing>,
 }
 
 impl Access {
@@ -240,6 +244,7 @@ pub(crate) struct Core {
     broker: Arc<dyn Channel>,
     clock: Box<dyn Clock>,
     folder: PathBuf,
+    licence_key: Option<String>,
     // Ordem: primeiro `work`, depois `view`. A morte do broker também pede `work`, mas antes disso
     // já fez falhar o pedido de quem o tiver.
     work: Mutex<Work>,
@@ -255,11 +260,17 @@ fn millis(time: Duration) -> i64 {
 }
 
 impl Core {
-    pub fn new(broker: Arc<dyn Channel>, clock: Box<dyn Clock>, folder: PathBuf) -> Self {
+    pub fn new(
+        broker: Arc<dyn Channel>,
+        clock: Box<dyn Clock>,
+        folder: PathBuf,
+        licence_key: Option<String>,
+    ) -> Self {
         Self {
             broker,
             clock,
             folder,
+            licence_key,
             work: Mutex::new(Work {
                 instance: None,
                 db: None,
@@ -277,18 +288,27 @@ impl Core {
                 storage: StorageState::Starting,
                 session: None,
                 activity: None,
+                licensing: None,
             }),
         }
     }
 
     /// Se `command` podia correr agora, sem o correr nem contar como atividade.
     pub fn check(&self, command: &Command) -> Result<(), CommandError> {
-        command.check(self.session_state())?;
+        self.permits(command)?;
         match command {
             // Antes de escolher a pasta, e não depois.
             Command::ExportPackage(..) => self.require_recent_authentication(),
             _ => Ok(()),
         }
+    }
+
+    fn permits(&self, command: &Command) -> Result<(), CommandError> {
+        command.check(self.session_state())?;
+        if command.needs_licence() {
+            self.require_licence()?;
+        }
+        Ok(())
     }
 
     pub fn dispatch(&self, command: Command) -> Result<Reply, CommandError> {
@@ -311,6 +331,13 @@ impl Core {
             }
             _ => None,
         };
+        let licence = match &command {
+            Command::InstallLicence(path) => {
+                self.check(&command)?;
+                Some(licence::read(path)?)
+            }
+            _ => None,
+        };
         let mut work = lock(&self.work);
         self.lock_if_idle(&mut work);
         // As imagens, e os pedaços do que está a tocar, pede-os o ecrã sozinho: não provam que haja alguém.
@@ -319,7 +346,7 @@ impl Core {
         {
             session.last_activity = self.clock.now();
         }
-        command.check(self.session_state())?;
+        self.permits(&command)?;
         match command {
             Command::GetAppStatus => return Ok(Reply::AppStatus(self.status())),
             Command::Bootstrap(input) => self.bootstrap(&mut work, input)?,
@@ -468,6 +495,10 @@ impl Core {
                 return Ok(Reply::RecoverableCases(self.recoverable_cases(&mut work)?));
             }
             Command::RecoverCaseAccess(input) => self.recover_case_access(&mut work, input)?,
+            Command::InstallLicence(_) => {
+                let text = licence.ok_or(CommandErrorCode::InternalError)?;
+                self.install_licence(&mut work, &text)?;
+            }
             Command::VoidImport(input) => {
                 let reason = reason(&input.reason).ok_or(CommandErrorCode::InvalidReason)?;
                 let VoidImportInput {
@@ -518,6 +549,7 @@ impl Core {
                 if let Err(error) = self.expire_passwords(&mut work) {
                     report("temporary passwords not expired", &error);
                 }
+                self.keep_time(&mut work, false);
             }
         }
     }
@@ -539,6 +571,7 @@ impl Core {
         if let Err(error) = self.end_session(&mut work, "APP_CLOSED") {
             report("close not audited", &error);
         }
+        self.keep_time(&mut work, true);
     }
 
     /// Para as ações sensíveis: a palavra-passe tem de ter sido confirmada há pouco, ao entrar ou
@@ -566,6 +599,10 @@ impl Core {
             broker: self.broker.state(),
             storage: view.storage,
             activity: view.activity,
+            licence: view
+                .licensing
+                .as_ref()
+                .and_then(|licensing| licensing.status(self.clock.now())),
             session: view.session.as_ref().map(|session| SessionStatus {
                 display_name: session.display_name.clone(),
                 role: session.role,
@@ -614,6 +651,9 @@ impl Core {
             .and_then(|db| db.has_accounts().map(|has_accounts| (db, has_accounts)));
         Some(match opened {
             Ok((db, has_accounts)) => {
+                if self.load_licensing(&db).is_err() {
+                    return Some(StorageState::Unavailable);
+                }
                 work.db = Some(db);
                 if has_accounts {
                     StorageState::Ready
@@ -669,6 +709,7 @@ impl Core {
             },
             &event,
         )?;
+        self.load_licensing(db)?;
         lock(&self.view).storage = StorageState::Ready;
         Ok(())
     }

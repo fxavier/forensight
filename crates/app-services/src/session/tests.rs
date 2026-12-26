@@ -35,6 +35,7 @@ mod cases;
 mod checkpoints;
 mod exports;
 mod imports;
+mod licence;
 mod packages;
 mod recovery;
 mod verifications;
@@ -459,6 +460,7 @@ impl App {
             Arc::clone(&broker) as _,
             Box::new(Arc::clone(&clock)),
             folder.path().join("data"),
+            Some(licence::public_key()),
         );
         core.tick();
         Self {
@@ -921,7 +923,8 @@ fn every_command() -> Vec<Command> {
             "x".into(),
         )),
         Command::ExportPackage(..) => Some(Command::CancelExport(case("x"))),
-        Command::CancelExport(_) => None,
+        Command::CancelExport(_) => Some(Command::InstallLicence("x".into())),
+        Command::InstallLicence(_) => None,
     };
     let mut commands = vec![Command::GetAppStatus];
     while let Some(next) = after(commands.last().unwrap()) {
@@ -965,7 +968,7 @@ fn each_state_only_runs_its_commands() {
     // select_import_source, prepare_import, start_import, list_evidence, list_import_items,
     // cancel_import, verify_evidence, cancel_verification, start_processing, read_images, cancel_job, list_jobs,
     // get_job, list_job_rows, list_artifacts, compare_artifacts, list_conversations, search_artifacts, bookmark, get_conversation, list_backup_files, list_images, preview_media, open_media, read_media, create_checkpoint, anchor_checkpoint, save_checkpoint, verify_custody, void_import, restore_voided_import,
-    // list_recoverable_cases, recover_case_access, preview_export, export_package, cancel_export.
+    // list_recoverable_cases, recover_case_access, preview_export, export_package, cancel_export, install_licence.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
     assert_eq!(
@@ -974,6 +977,7 @@ fn each_state_only_runs_its_commands() {
             None,
             Some(CommandErrorCode::AlreadyInitialised),
             None,
+            no,
             no,
             no,
             no,
@@ -1040,7 +1044,7 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
         ]
     );
     let no = Some(SessionActive);
@@ -1050,11 +1054,68 @@ fn each_state_only_runs_its_commands() {
     assert_eq!(
         run(App::logged_in),
         [
-            None, no, no, None, None, None, no, None, None, missing, missing, unknown, None, never,
-            never, None, never, never, never, never, never, never, never, missing, never, never,
-            never, never, never, never, never, never, never, never, never, never, never, never,
-            never, never, never, never, never, never, never, never, never, never, never, never,
-            never, never, never, never, never, never, never, never, never, never, never
+            None,
+            no,
+            no,
+            None,
+            None,
+            None,
+            no,
+            None,
+            None,
+            missing,
+            missing,
+            unknown,
+            None,
+            never,
+            never,
+            None,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            missing,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            never,
+            Some(CommandErrorCode::InvalidLicence)
         ]
     );
     let own = Some(VerifierNotAllowed);
@@ -1122,7 +1183,8 @@ fn each_state_only_runs_its_commands() {
             never,
             absent,
             absent,
-            absent
+            absent,
+            never
         ]
     );
     let manager = || {
@@ -1186,7 +1248,8 @@ fn each_state_only_runs_its_commands() {
             unverified,
             absent,
             absent,
-            absent
+            absent,
+            Some(CommandErrorCode::InvalidLicence)
         ]
     );
     let no = Some(PasswordRequired);
@@ -1195,7 +1258,7 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
         ]
     );
 }
@@ -1766,6 +1829,7 @@ fn a_second_instance_waits_without_asking_for_the_key() {
         Arc::clone(&broker) as _,
         Box::new(Arc::clone(&first.clock)),
         first.folder.path().join("data"),
+        None,
     );
     second.tick();
     assert_eq!(second.status().storage, StorageState::InUse);

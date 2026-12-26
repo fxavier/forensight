@@ -2,6 +2,7 @@
 // e lá usa chaves que deita fora.
 //
 //   FORENSIGHT_COMPONENT_KEY_FILE  chave do manifesto de componentes (forensight-components nova-chave)
+//   FORENSIGHT_LICENCE_KEY         chave PÚBLICA de quem passa licenças (forensight-components chave-publica)
 //   FORENSIGHT_CERT_THUMBPRINT     certificado de assinatura, em Cert:\CurrentUser\My
 //   FORENSIGHT_TIMESTAMP_URL       opcional; sem ele, a assinatura deixa de valer com o certificado
 //
@@ -17,9 +18,11 @@ const files = join(output, "files");
 const release = join(root, "target/release");
 
 const { FORENSIGHT_COMPONENT_KEY_FILE: keyFile, FORENSIGHT_CERT_THUMBPRINT: thumbprint } = process.env;
+const licenceKey = process.env.FORENSIGHT_LICENCE_KEY;
 const timestampUrl = process.env.FORENSIGHT_TIMESTAMP_URL ?? null;
 if (process.platform !== "win32") throw new Error("O instalador só se faz em Windows.");
 if (!keyFile) throw new Error("Falta FORENSIGHT_COMPONENT_KEY_FILE.");
+if (!/^[0-9a-f]{64}$/.test(licenceKey ?? "")) throw new Error("Falta FORENSIGHT_LICENCE_KEY, a chave pública das licenças.");
 if (!/^[0-9A-Fa-f]{40}$/.test(thumbprint ?? "")) throw new Error("Falta FORENSIGHT_CERT_THUMBPRINT.");
 if (!timestampUrl) console.warn("AVISO: sem carimbo temporal, a assinatura deixa de valer quando o certificado expirar.");
 
@@ -76,6 +79,7 @@ const expected = [...shipped.map((name) => `${name}.exe`), "sbom-interface.json"
 if (names.toSorted().join() !== expected.toSorted().join()) throw new Error(`Ficheiros inesperados: ${names.join(", ")}`);
 run(components, ["assinar", keyFile, files, ...names]);
 env.FORENSIGHT_COMPONENT_KEY = execFileSync(components, ["chave-publica", keyFile], { encoding: "utf8" }).trim();
+if (env.FORENSIGHT_COMPONENT_KEY === licenceKey) throw new Error("A chave das licenças não pode ser a do manifesto de componentes.");
 
 const signing = "target/installer/signing.json";
 writeFileSync(join(root, signing), JSON.stringify({ bundle: { windows: { certificateThumbprint: thumbprint, timestampUrl, tsp: timestampUrl !== null } } }));

@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+components = { path = "../components" }
 domain-acquisition = { path = "../domain/acquisition" }
 domain-cases = { path = "../domain/cases" }
 domain-custody = { path = "../domain/custody" }

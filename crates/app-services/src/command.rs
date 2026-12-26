@@ -80,6 +80,8 @@ pub enum Command {
     RestoreVoidedImport(ImportInput),
     ListRecoverableCases,
     RecoverCaseAccess(RecoverCaseInput),
+    /// O ficheiro vem do diálogo nativo, como em `SaveCheckpoint`.
+    InstallLicence(PathBuf),
 }
 
 /// Primeira conta, sempre de administrador.
@@ -365,6 +367,18 @@ pub(crate) enum SessionState {
 }
 
 impl Command {
+    /// Se cria um caso ou traz evidência nova, o que sem licença não se faz (ADR-024). Um comando de
+    /// extração tem de entrar aqui.
+    pub(crate) fn needs_licence(&self) -> bool {
+        matches!(
+            self,
+            Self::CreateCase(_)
+                | Self::SelectImportSource(_)
+                | Self::PrepareImport(_)
+                | Self::StartImport(_)
+        )
+    }
+
     /// Única decisão sobre o que corre em cada estado da sessão e com que perfil (`docs/07`,
     /// tabela de permissões). Sem `_`, para que um comando novo não compile sem ser classificado.
     pub(crate) fn check(&self, session: SessionState) -> Result<(), CommandError> {
@@ -390,6 +404,7 @@ impl Command {
             | Self::SetUserRole(_)
             | Self::DisableUser(_)
             | Self::ResetUser(_) => only(&[Role::Admin])?,
+            Self::InstallLicence(_) => only(&[Role::LabManager, Role::Admin])?,
             Self::CreateRecoveryKey
             | Self::TestRecoveryKey(_)
             | Self::SetCaseMember(_)
@@ -527,6 +542,27 @@ pub struct AppStatus {
     pub session: Option<SessionStatus>,
     /// O que está a correr no cofre, em qualquer caso. `null` se não houver nada.
     pub activity: Option<Activity>,
+    /// `null` enquanto não houver contas, ou a base não abrir.
+    pub licence: Option<LicenceStatus>,
+}
+
+/// Até quando se pode criar casos e importar (ADR-024).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct LicenceStatus {
+    /// O que se dá a quem passa a licença.
+    pub installation: String,
+    /// O nome que está na licença, ou `null` no período experimental.
+    pub client: Option<String>,
+    /// O primeiro instante em que já não serve.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub ends_ms: i64,
+    /// `0` se já acabou. Um dia começado conta.
+    pub days_left: u32,
+    /// O relógio do computador está atrás da hora mais tardia que se viu, que é esta e que conta.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub clock_behind_ms: Option<i64>,
 }
 
 /// Um trabalho demorado. Só corre um de cada vez.
@@ -2108,6 +2144,14 @@ pub enum CommandErrorCode {
     NothingToExport,
     /// Alguém cancelou a exportação antes de o pacote começar a ser escrito.
     ExportCancelled,
+    /// O período experimental ou a licença acabou: não se cria nada de novo.
+    LicenceRequired,
+    /// O ficheiro não é uma licença, ou foi alterado.
+    InvalidLicence,
+    LicenceOfAnotherInstallation,
+    LicenceExpired,
+    /// Acaba antes da que já está instalada.
+    LicenceShorter,
     BrokerUnavailable,
     KeyUnavailable,
     AppInUse,

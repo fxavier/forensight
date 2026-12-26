@@ -80,6 +80,19 @@ _Evitar_: incluir, recuperar
 Uso da chave offline para voltar a abrir um caso que mais ninguém consegue abrir.
 _Evitar_: reposição
 
+## Licença
+
+**Instalação** (*installation*):
+A aplicação num computador, com as suas contas. Tem um identificador próprio, que se envia para pedir a licença.
+_Evitar_: máquina, dispositivo
+
+**Período experimental** (*trial*):
+Os 30 dias, contados da primeira conta, em que tudo funciona sem licença.
+
+**Licença** (*licence*):
+Ficheiro assinado que permite a uma instalação criar casos, importar e extrair até um certo dia. Nunca é precisa para abrir, verificar, analisar ou exportar o que já existe.
+_Evitar_: ativação, subscrição
+
 ## Custódia
 
 **Checkpoint**:

@@ -179,6 +179,7 @@ try {
   Go-To 'Nome da pessoa' Edit
   Send-Form 'Ana', 'ana', $people.ana, $people.ana
   Enter-Session 'ana' $people.ana 'Sessão de Ana'
+  [void](Wait-Page 'Período experimental: faltam 30 dias')
   $temporary = @{}
   foreach ($person in @('Rui', 'Respons'), @('Eva', 'Operador')) {
     $name, $role = $person

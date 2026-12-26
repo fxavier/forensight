@@ -66,6 +66,7 @@ Case actions also require case membership. Commands for later releases are added
 | `list_users`, `verify_user_key`, `get_recovery_key` | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `create_user`, `reset_user`, `disable_user`, `set_user_role` | – | – | – | – | ✓ |
 | `create_recovery_key`, `test_recovery_key`, `list_recoverable_cases`, `recover_case_access` | – | – | ✓ | – | – |
+| `install_licence` | – | – | ✓ | – | ✓ |
 
 - `list_users` shows every role the enabled accounts, their role and key code, because members are chosen from it. Only `ADMIN` also sees disabled accounts and pending temporary passwords.
 - `set_user_role` is refused for an `ADMIN` with a verified key, who otherwise could become a lab manager through another account of their own (ADR-023). They need a new account, or a reset by another administrator, after which the new key must be verified again.
@@ -151,6 +152,16 @@ Neither vault nor disk encryption protects data while a session is unlocked on a
 - Backups contain ciphertext and wrapped keys, and are verified after creation.
 - Warn when the vault location appears to be a synced folder or removable media.
 - Secure deletion on SSD is not claimed.
+
+### Licence (ADR-024)
+
+- Everything works for 30 days from the first account; after that, a licence is needed to run `create_case`, `select_import_source`, `prepare_import` and `start_import`. No other command asks for it, so existing cases always open, verify, analyse, recover and export. The dispatcher decides, and an import that already started ends.
+- A licence is a file signed with Ed25519 over `forensight/licence/v1`, a zero byte and the canonical JSON `[client, installation, validUntil]`. The app holds only the public key, given when it is built, and checks the signature each time it opens `app.db`. The private key stays with who sells licences, and is not the one of the component manifest: the build refuses it if it is.
+- `installation` is a random identifier created with `app.db`. It is not secret and says nothing about the computer.
+- The time that counts is the latest one the app has seen, plus what passed while it is open. It is noted every minute, written every hour and on closing. So setting the clock back never brings a deadline back, but it can slow it: with the clock kept behind, the time that passes with the app closed is not counted. The screen says that the computer already showed a later time.
+- Nothing is noted before the first account, and the setup screen shows the time, so that a wrong clock can be corrected first. If the first account is created with the clock behind, the trial ends that much earlier.
+- A clock set far ahead later, even by mistake, brings the deadline closer for good. Only a new licence solves it.
+- It protects against carelessness, not fraud: whoever controls the computer can delete the data, and with it the accounts, or replace the app.
 
 ## 8. Network and telemetry
 

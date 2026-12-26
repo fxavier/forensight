@@ -177,6 +177,9 @@ jobs:
           }
           cargo run --release --locked -p components -- nova-chave "$env:RUNNER_TEMP\ci.key"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $licence = cargo run --release --locked -p components -- nova-chave "$env:RUNNER_TEMP\licencas.key"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          "FORENSIGHT_LICENCE_KEY=$licence" >> $env:GITHUB_ENV
           "FORENSIGHT_CERT_THUMBPRINT=$($cert.Thumbprint)" >> $env:GITHUB_ENV
           "FORENSIGHT_COMPONENT_KEY_FILE=$env:RUNNER_TEMP\ci.key" >> $env:GITHUB_ENV
       - run: node scripts/build-installer.mjs
