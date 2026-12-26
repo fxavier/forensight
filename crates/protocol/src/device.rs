@@ -273,8 +273,10 @@ pub enum PasswordChange {
     Done,
     /// Disse que não, ou não se lhe pediu: nada mudou.
     Refused,
-    /// Não respondeu: pode ter mudado.
+    /// Não respondeu, e pode ter mudado; ou, ao tirá-la, disse que estava bloqueado.
     Unknown,
+    /// Não a tirou, mas diz que já não tem nenhuma.
+    Absent,
 }
 
 /// O que vai chegando de um backup. Cada ficheiro é [`Self::File`], depois o conteúdo e [`Self::End`], sem nada de

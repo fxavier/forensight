@@ -478,7 +478,15 @@ impl Scan {
             udid: Some(remove.udid),
         };
         worker.open_phone(&request, &mut || self.wanted())?;
-        let change = worker.change_password(&remove.password, false, &mut || self.wanted());
+        let mut change = worker.change_password(&remove.password, false, &mut || self.wanted());
+        if change == PasswordChange::Refused {
+            // Podem tê-la tirado no programa da Apple. Só uma ligação nova o diz.
+            let again = worker.open_phone(&request, &mut || self.wanted());
+            let iphone = again.ok().and_then(|device| device.iphone);
+            if iphone.is_some_and(|iphone| iphone.encrypts_backup == Some(false)) {
+                change = PasswordChange::Absent;
+            }
+        }
         let text = serde_json::to_string(&PasswordChanged { change });
         self.state().text = text.map_err(|_| failed)?;
         Ok(())

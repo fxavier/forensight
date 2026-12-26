@@ -2,7 +2,12 @@
 //!
 //! O resto é uma importação como as outras. Um telefone é só outra origem.
 
-use std::{collections::BTreeMap, thread, time::Duration};
+use std::{
+    collections::BTreeMap,
+    sync::{MutexGuard, TryLockError},
+    thread,
+    time::Duration,
+};
 
 use protocol::{
     BackupPassword, DEVICE_PART, DEVICE_SCAN, DeviceArea, DeviceFailure, DeviceInfo, DevicePlan,
@@ -37,10 +42,29 @@ pub(super) struct Device {
     pub workstation_clock_ms: Option<i64>,
 }
 
+/// O que o iPhone respondeu, a quem o pediu. Enquanto existir, ninguém mais fala com um telefone.
+pub(super) struct TakenOff<'a> {
+    pub user_id: String,
+    pub change: PasswordChange,
+    pub _phone: MutexGuard<'a, ()>,
+}
+
 impl Core {
+    /// O telefone, se ninguém lhe está a tirar uma palavra-passe.
+    pub(super) fn phone(&self) -> Result<MutexGuard<'_, ()>, CommandError> {
+        match self.phone.try_lock() {
+            Ok(phone) => Ok(phone),
+            Err(TryLockError::Poisoned(poisoned)) => Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => Err(CommandErrorCode::ImportRunning.into()),
+        }
+    }
+
     /// Vê o que há no telefone ligado. Demora, e pode esperar por quem tem de aceitar no ecrã dele: não
     /// ocupa a vez dos outros comandos.
     pub(super) fn scan_device(&self) -> Result<(String, Source), CommandError> {
+        self.check(&Command::SelectDevice)?;
+        // Outra procura acabava com o que está a ser tirado.
+        drop(self.phone()?);
         let (user_id, text, workstation_clock_ms) = self.look(&Command::SelectDevice, None)?;
         Ok((user_id, source(&text, workstation_clock_ms)?))
     }
@@ -51,8 +75,9 @@ impl Core {
         &self,
         command: &Command,
         input: &ImportInput,
-    ) -> Result<PasswordChange, CommandError> {
+    ) -> Result<TakenOff<'_>, CommandError> {
         self.check(command)?;
+        let phone = self.phone()?;
         let remove = {
             let mut work = lock(&self.work);
             // A extração que corre ainda a há de tirar, e só há um telefone.
@@ -77,13 +102,17 @@ impl Core {
             }
         };
         let looked = self.look(command, Some(remove));
-        let (_, text, _) = looked.map_err(|error| match error.code {
+        let (user_id, text, _) = looked.map_err(|error| match error.code {
             CommandErrorCode::DeviceNotFound => CommandErrorCode::IphoneNotFound.into(),
             _ => error,
         })?;
         let changed: PasswordChanged =
             serde_json::from_str(&text).map_err(|_| CommandErrorCode::DeviceLost)?;
-        Ok(changed.change)
+        Ok(TakenOff {
+            user_id,
+            change: changed.change,
+            _phone: phone,
+        })
     }
 
     /// Regista o que se conseguiu. Se já não puder, continua a dizer que pode ter ficado.
@@ -91,16 +120,22 @@ impl Core {
         &self,
         work: &mut Work,
         input: &ImportInput,
-        change: PasswordChange,
+        taken: &TakenOff<'_>,
     ) -> Result<(), CommandError> {
         let user_id = self.session()?.user_id;
+        // Entretanto pode ter entrado outra pessoa, que não pediu nada.
+        if user_id != taken.user_id {
+            return Err(CommandErrorCode::NotAuthenticated.into());
+        }
         let db = self.db(&mut work.db)?;
         let mut case = self.open_case(db, &input.case_id)?;
         let users = db.users()?;
         let user = users.iter().find(|user| user.id == user_id);
         let user = user.ok_or(CommandErrorCode::AccountChanged)?;
-        let (state, action) = match change {
+        let (state, action) = match taken.change {
             PasswordChange::Done => (BackupPassword::Removed, action::BACKUP_PASSWORD_REMOVED),
+            // Não foi o programa que a tirou, e a custódia di-lo.
+            PasswordChange::Absent => (BackupPassword::Removed, action::BACKUP_PASSWORD_ABSENT),
             PasswordChange::Refused | PasswordChange::Unknown => {
                 (BackupPassword::Left, action::BACKUP_PASSWORD_LEFT)
             }

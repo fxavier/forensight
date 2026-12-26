@@ -91,7 +91,7 @@ pub(crate) fn import<W: Write>(
         };
         let state = match change {
             PasswordChange::Done => BackupPassword::Set,
-            PasswordChange::Refused => BackupPassword::NotSet,
+            PasswordChange::Refused | PasswordChange::Absent => BackupPassword::NotSet,
             // Pode tê-la posto.
             PasswordChange::Unknown => {
                 drop(worker);

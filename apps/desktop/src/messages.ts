@@ -140,9 +140,9 @@ const errors: Record<
   DEVICE_LOST:
     "O telefone desligou-se ou deixou de responder. Verifique o cabo, desbloqueie o telefone e tente de novo.",
   IPHONE_NOT_FOUND:
-    "Não se encontrou o iPhone desta extração, e a palavra-passe continua por tirar. Ligue esse iPhone por cabo, desbloqueie-o e tente de novo.",
+    "Não se encontrou o iPhone desta extração, e a palavra-passe pode continuar lá. Ligue esse iPhone por cabo, desbloqueie-o e tente de novo.",
   PASSWORD_NOT_REMOVED:
-    "O iPhone não confirmou que tirou a palavra-passe. Desbloqueie-o, tente de novo e escreva o código dele se o pedir. Se já a tirou de outra forma, não há nada a tirar.",
+    "O iPhone não confirmou que tirou a palavra-passe. Desbloqueie-o, tente de novo e escreva o código dele se o pedir.",
   INVALID_IMPORT_DETAILS:
     "Escreva a descrição da origem, com 500 caracteres no máximo. A finalidade e a referência podem ficar vazias, e têm no máximo 10 000 caracteres.",
   PLAN_CHANGED:
@@ -284,6 +284,7 @@ const custodyActions = new Map([
   ["BACKUP_PASSWORD_SET", "Palavra-passe temporária do backup posta no iPhone"],
   ["BACKUP_PASSWORD_NOT_SET", "Palavra-passe temporária do backup não posta: o iPhone ficou sem ela"],
   ["BACKUP_PASSWORD_REMOVED", "Palavra-passe temporária do backup tirada do iPhone"],
+  ["BACKUP_PASSWORD_ABSENT", "O iPhone diz que já não tem palavra-passe do backup: não foi este programa que a tirou, ou não chegou a confirmá-lo"],
   ["BACKUP_PASSWORD_LEFT", "Palavra-passe temporária do backup por tirar: pode ter ficado no iPhone"],
   ["IMPORT_ITEM_FAILED", "Ficheiro não importado"],
   ["IMPORT_FINISHED", "Importação terminada"],

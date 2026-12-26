@@ -290,6 +290,7 @@ impl Core {
         if work.running.is_some() {
             return Err(CommandErrorCode::ImportRunning.into());
         }
+        drop(self.phone()?);
         let user_id = self.session()?.user_id;
         let case_id = parse_id(&input.case_id)?;
         // Um plano só se confirma uma vez, mesmo que a tentativa falhe.

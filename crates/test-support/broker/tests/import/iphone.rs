@@ -432,6 +432,22 @@ fn a_password_left_in_the_phone_is_removed_on_request() {
     assert_eq!(remove(&lab), Ok(()));
     assert_eq!(state(&lab), Off);
     assert!(!encrypted.exists());
+    assert_eq!(lab.actions().last().unwrap(), "BACKUP_PASSWORD_REMOVED");
+
+    // Outra vez, mas tiram-na no programa da Apple: não foi este que a tirou.
+    lab = lab.reopened_after(|lab| {
+        lab.kill_at("both STAGING", false);
+    });
+    lab.settle();
+    let session_id = lab.evidence()[0].session_id.clone();
+    fs::remove_file(&encrypted).unwrap();
+    let input = app_services::ImportInput {
+        case_id: lab.input().case_id,
+        session_id,
+    };
+    lab.run(Command::RemoveBackupPassword(input)).unwrap();
+    assert_eq!(state(&lab), Off);
+    assert_eq!(lab.actions().last().unwrap(), "BACKUP_PASSWORD_ABSENT");
 }
 
 /// Cancelar fecha a extração, e o que já estava inteiro fica.
