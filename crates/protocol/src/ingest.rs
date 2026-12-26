@@ -22,6 +22,9 @@ pub const INGEST_START: &str = "ingest.start";
 pub const INGEST_PLAN_PART: &str = "ingest.plan_part";
 /// Pára depois do que já está selado. Responde logo; a sessão acaba com `ingest.finished`.
 pub const INGEST_CANCEL: &str = "ingest.cancel";
+/// A aplicação não conseguiu pôr no caso os ficheiros de um [`INGEST_ITEMS_FOUND`]. Vem antes da confirmação do evento:
+/// o broker não os sela, e pára.
+pub const INGEST_REFUSE: &str = "ingest.refuse";
 /// A aplicação já registou o resultado destes objetos na `case.db`.
 pub const OBJECT_COMMIT: &str = "object.commit";
 
@@ -320,6 +323,8 @@ pub enum ReasonCode {
     DeviceStopped,
     /// O iPhone bloqueou-se.
     DeviceLocked,
+    /// O iPhone enviou mais ficheiros do que se aceita.
+    TooManyFiles,
     /// O worker acabou antes de responder, ou não cumpriu o contrato.
     WorkerFailed,
 }
@@ -343,6 +348,7 @@ impl ReasonCode {
             Self::DeviceUnavailable => "DEVICE_UNAVAILABLE",
             Self::DeviceStopped => "DEVICE_STOPPED",
             Self::DeviceLocked => "DEVICE_LOCKED",
+            Self::TooManyFiles => "TOO_MANY_FILES",
             Self::WorkerFailed => "WORKER_FAILED",
         }
     }
@@ -438,6 +444,7 @@ mod tests {
             R::DeviceUnavailable,
             R::DeviceStopped,
             R::DeviceLocked,
+            R::TooManyFiles,
             R::WorkerFailed,
         ] {
             assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_str());

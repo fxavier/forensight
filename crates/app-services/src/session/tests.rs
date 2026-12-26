@@ -6,8 +6,8 @@ use protocol::{
     CHECKPOINT_LAST, CHECKPOINT_SIGN, CancelIngestRequest, CaseKeyRecipient, CheckPasswordRequest,
     CheckRecoveryKeyRequest, CommitObjectRequest, CreateCaseKeyRequest, CreateCaseKeyResponse,
     CreateKeyRequest, CreateRecoveryKeyResponse, DEVICE_PART, DEVICE_SCAN, DeviceFailure,
-    ErrorCode, GrantCaseRequest, GrantCaseResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START,
-    IssuePasswordRequest, IssuePasswordResponse, JOURNAL_PENDING, JOURNAL_RESUME,
+    ErrorCode, GrantCaseRequest, GrantCaseResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_REFUSE,
+    INGEST_START, IssuePasswordRequest, IssuePasswordResponse, JOURNAL_PENDING, JOURNAL_RESUME,
     LastCheckpointRequest, LastCheckpointResponse, OBJECT_COMMIT, OBJECT_VERIFY, OpenCaseRequest,
     OpenCaseResponse, PACKAGE_BEGIN, PACKAGE_PART, PACKAGE_WRITE, PARSE_START, PackagePartRequest,
     Payload, PendingObject, PendingObjects, PendingRequest, PlanPartRequest, RECOVERY_CHECK_KEY,
@@ -75,6 +75,7 @@ struct FakeBroker {
     plan: (Option<Id>, String),
     ingests: Vec<(StartIngestRequest, String)>,
     cancelled: Vec<Id>,
+    refused: Vec<Id>,
     committed: Vec<Id>,
     /// O journal do cofre.
     pending: Vec<PendingObject>,
@@ -318,6 +319,11 @@ impl Channel for Mutex<FakeBroker> {
                 assert_eq!(fake.plan.0, Some(part.session_id));
                 assert_eq!(fake.plan.1.len(), part.offset);
                 fake.plan.1 += &part.text;
+                Ok(Payload::new())
+            }
+            INGEST_REFUSE => {
+                let request: CancelIngestRequest = from_payload(payload).unwrap();
+                fake.refused.push(request.session_id);
                 Ok(Payload::new())
             }
             INGEST_CANCEL => {

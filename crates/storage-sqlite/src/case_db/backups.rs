@@ -82,30 +82,34 @@ const WHOLE: &str = "(
                      WHERE n.job_number = b.job_number AND n.code = 'BACKUP_LIST_PARTIAL'))";
 
 impl CaseDb {
-    /// Os objetos selados na mesma importação que este, com o caminho de cada um.
+    /// Os objetos selados na mesma importação que este, com o caminho de cada um, pela ordem em que entraram: um
+    /// iPhone pode enviar duas vezes o mesmo ficheiro, e é o último que conta.
     ///
     /// # Errors
     /// Se a leitura falhar.
     pub fn sealed_beside(&self, object_id: &str) -> Result<Vec<(String, String)>, StorageError> {
         let mut found = self.connection.prepare(
-            "SELECT source_path, id FROM evidence_object
-             WHERE session_id = (SELECT session_id FROM evidence_object WHERE id = ?1)
-               AND state = 'SEALED'",
+            "SELECT e.source_path, e.id FROM evidence_object AS e JOIN plan_item AS p ON p.id = e.plan_item_id
+             WHERE e.session_id = (SELECT session_id FROM evidence_object WHERE id = ?1)
+               AND e.state = 'SEALED' ORDER BY p.position",
         )?;
         let found = found.query_map([object_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
         Ok(found.collect::<Result<_, _>>()?)
     }
 
-    /// Os `Manifest.db` selados numa importação que têm ao lado o seu `Manifest.plist`.
+    /// Os `Manifest.db` selados numa importação que têm ao lado o seu `Manifest.plist`. De cada
+    /// pasta, o último.
     pub(super) fn backup_sources(
         &self,
         session_id: &str,
     ) -> Result<Vec<(String, String)>, StorageError> {
         let mut found = self.connection.prepare(
             "WITH sealed AS MATERIALIZED (
-               SELECT id, source_path FROM evidence_object
+               SELECT e.id, source_path, MAX(p.position)
+               FROM evidence_object AS e JOIN plan_item AS p ON p.id = e.plan_item_id
                WHERE session_id = ?1 AND state = 'SEALED'
-                 AND (source_path GLOB '*[/\\]Manifest.db' OR source_path GLOB '*[/\\]Manifest.plist'))
+                 AND (source_path GLOB '*[/\\]Manifest.db' OR source_path GLOB '*[/\\]Manifest.plist')
+               GROUP BY source_path)
              SELECT id, source_path FROM sealed
              WHERE source_path GLOB '*.db'
                AND substr(source_path, 1, length(source_path) - 3) || '.plist' IN (SELECT source_path FROM sealed)
@@ -380,17 +384,18 @@ mod tests {
         *,
     };
 
-    /// Uma importação com dois objetos selados, `o1` e `o2`, nestes caminhos.
-    fn imported(paths: [&str; 2]) -> (tempfile::TempDir, CaseDb) {
+    /// Uma importação com um objeto selado, `o1`, `o2`…, em cada um destes caminhos.
+    fn imported<const N: usize>(paths: [&str; N]) -> (tempfile::TempDir, CaseDb) {
         let (folder, mut db) = database();
-        let items = ["i1", "i2"].into_iter().zip(paths).map(|(id, path)| {
+        let ids = ["i1", "i2", "i3", "i4"];
+        let items = ids.into_iter().zip(paths).map(|(id, path)| {
             let descriptor = serde_json::json!({"path": path, "sizeBytes": 5});
             (id.to_owned(), descriptor.to_string())
         });
         let items: Vec<_> = items.collect();
         db.change_import(&import(&items), &event("2")).unwrap();
         db.change_import(&STARTED, &event("3")).unwrap();
-        for (item, at) in [("i1", "4"), ("i2", "5")] {
+        for (item, at) in ids.into_iter().zip(["4", "5", "5b", "5c"]).take(N) {
             let sealed = ImportChange::Sealed(evidence(item, true));
             db.change_import(&sealed, &event(at)).unwrap();
         }
@@ -428,6 +433,20 @@ mod tests {
             subject: String::new(),
             count: 1,
         }
+    }
+
+    /// Um iPhone pode enviar um ficheiro outra vez: os dois são evidência, e conta o último.
+    #[test]
+    fn the_last_copy_of_a_file_of_a_backup_is_the_one_used() {
+        let [list, keys] = ["/b/Manifest.db", "/b/Manifest.plist"];
+        let (_folder, db) = imported([list, keys, keys, list]);
+        let last = ("o4".to_owned(), list.to_owned());
+        assert_eq!(db.backup_sources("s").unwrap(), [last]);
+        let source = db.analysis_source("o4").unwrap().unwrap();
+        assert_eq!(source.manifest.unwrap().object_id, "o3");
+        let beside = db.sealed_beside("o1").unwrap();
+        let ids: Vec<_> = beside.iter().map(|(_, id)| &**id).collect();
+        assert_eq!(ids, ["o1", "o2", "o3", "o4"]);
     }
 
     #[test]

@@ -10,12 +10,12 @@ use domain_custody::canonical;
 use protocol::{
     ANDROID_PROVIDER, CancelIngestRequest, CommitObjectRequest, DeviceArea, Event, ExecutionGrant,
     IMPORT_PROVIDER, INGEST_CANCEL, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_ITEMS_FOUND,
-    INGEST_OBJECTS_READY, INGEST_PLAN_PART, INGEST_PROGRESS, INGEST_START, IOS_PROVIDER, Id,
-    ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemsFound, JOURNAL_PENDING,
-    JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT, OBJECT_VERIFIED, ObjectReady, ObjectsReady,
-    PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, Payload, PendingObjects, PendingRequest,
-    PlanItem, PlanPartRequest, PlanVersion, ProviderId, ReasonCode, ResumeRequest, Sha256,
-    StartIngestRequest, Timestamp, from_payload,
+    INGEST_OBJECTS_READY, INGEST_PLAN_PART, INGEST_PROGRESS, INGEST_REFUSE, INGEST_START,
+    IOS_PROVIDER, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemsFound,
+    JOURNAL_PENDING, JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT, OBJECT_VERIFIED, ObjectReady,
+    ObjectsReady, PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, Payload, PendingObjects,
+    PendingRequest, PlanItem, PlanPartRequest, PlanVersion, ProviderId, ReasonCode, ResumeRequest,
+    Sha256, StartIngestRequest, Timestamp, from_payload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -510,14 +510,14 @@ impl Core {
                 if running.expects(found.session_id)
                     && let Err(error) = self.items_found(running, &found)
                 {
-                    // O broker espera por isto para os selar. Parar aqui, e apurar depois: se se seguisse em
-                    // frente, a extração podia parecer completa sem eles.
+                    // O broker espera por isto para os selar: assim não os sela, e pára. Se se seguisse em frente, a
+                    // extração podia parecer completa sem eles.
                     if let Job::Import { unrecorded, .. } = &mut running.job {
                         *unrecorded = true;
                     }
                     let session_id = running.session_id;
                     let request = CancelIngestRequest { session_id };
-                    let _: Payload = ask(&*self.broker, INGEST_CANCEL, &request)?;
+                    let _: Payload = ask(&*self.broker, INGEST_REFUSE, &request)?;
                     return Err(error);
                 }
             }

@@ -28,7 +28,7 @@ use crate::{PairingKey, Stopped, backup};
 /// O nome com que nos apresentamos ao telefone e ao serviço da Apple.
 const LABEL: &str = "forensight";
 /// De quanto em quanto se diz que ainda se espera.
-const TICK: Duration = Duration::from_millis(500);
+pub(crate) const TICK: Duration = Duration::from_millis(500);
 /// Bytes de uma resposta ao emparelhamento.
 const MAX_REPLY: u32 = 1024 * 1024;
 
@@ -171,7 +171,9 @@ impl Iphone {
             let encrypts = match wait.next(encrypts).await? {
                 Ok(value) => value.as_boolean(),
                 // Respondeu, e não há valor nenhum: nunca se definiu uma.
-                Err(IdeviceError::UnexpectedResponse(_)) => Some(false),
+                Err(IdeviceError::UnexpectedResponse(why)) if why.starts_with("missing Value") => {
+                    Some(false)
+                }
                 Err(_) => None,
             };
             let disk = lockdown.get_value(None, Some("com.apple.disk_usage"));

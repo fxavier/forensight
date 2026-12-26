@@ -72,6 +72,8 @@ pub(crate) struct Ingests<W> {
     plan: Option<(Id, String)>,
     /// A última sessão começada, e como a parar.
     current: Option<(Id, Arc<AtomicBool>)>,
+    /// Se a aplicação recusou os ficheiros que a última sessão achou.
+    refused: Arc<AtomicBool>,
     /// Um pacote à espera dos objetos.
     package: Option<Draft>,
     /// A sessão do último pacote a que se acrescentaram objetos.
@@ -112,6 +114,7 @@ impl<W: Write + Send + 'static> Ingests<W> {
             busy: Arc::new(AtomicBool::new(false)),
             plan: None,
             current: None,
+            refused: Arc::default(),
             package: None,
             writing: None,
             previews: None,
@@ -185,6 +188,17 @@ impl<W: Write + Send + 'static> Ingests<W> {
             && *current == session_id
         {
             cancelled.store(true, Ordering::Release);
+        }
+    }
+
+    /// A aplicação não conseguiu registar os ficheiros que esta sessão achou.
+    pub(crate) fn refuse(&self, session_id: Id) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|(id, _)| *id == session_id)
+        {
+            self.refused.store(true, Ordering::Release);
         }
     }
 
@@ -444,12 +458,14 @@ impl<W: Write + Send + 'static> Ingests<W> {
     ) -> Result<(), ErrorCode> {
         let cancelled = Arc::new(AtomicBool::new(false));
         self.current = Some((session_id, Arc::clone(&cancelled)));
+        self.refused = Arc::default();
         let window = Arc::new(EventWindow::default());
         self.windows.insert(correlation_id, Arc::clone(&window));
         let events = Events {
             output: Arc::clone(&self.output),
             window,
             correlation_id,
+            refused: Arc::clone(&self.refused),
         };
         let busy = Arc::clone(&self.busy);
         busy.store(true, Ordering::Release);
@@ -508,6 +524,7 @@ pub(crate) struct Events<W> {
     output: Output<W>,
     window: Arc<EventWindow>,
     correlation_id: Id,
+    refused: Arc<AtomicBool>,
 }
 
 impl<W: Write> Events<W> {
@@ -516,9 +533,15 @@ impl<W: Write> Events<W> {
         self.send(message_type, payload).map(drop)
     }
 
-    /// Só devolve depois de a aplicação ter feito o que o evento pede. `None` se o canal fechou.
-    pub(crate) fn emit_and_wait(&self, message_type: &str, payload: &impl Serialize) -> Option<()> {
-        self.window.wait_for(self.send(message_type, payload)?)
+    /// Só devolve depois de a aplicação ter feito o que o evento pede: `false` se ela não conseguiu. `None` se o canal
+    /// fechou.
+    pub(crate) fn emit_and_wait(
+        &self,
+        message_type: &str,
+        payload: &impl Serialize,
+    ) -> Option<bool> {
+        self.window.wait_for(self.send(message_type, payload)?)?;
+        Some(!self.refused.load(Ordering::Acquire))
     }
 
     fn send(&self, message_type: &str, payload: &impl Serialize) -> Option<NonZeroU64> {
@@ -569,6 +592,40 @@ pub(crate) struct Meter<'a, W> {
     last: Instant,
 }
 
+#[cfg(test)]
+impl Events<Vec<u8>> {
+    /// Uma aplicação que confirma o primeiro evento, e que recusa ou não o que ele pede.
+    pub(crate) fn answering(refused: bool) -> Self {
+        let events = Self {
+            output: Arc::default(),
+            window: Arc::default(),
+            correlation_id: Id::random(),
+            refused: Arc::new(AtomicBool::new(refused)),
+        };
+        let window = Arc::clone(&events.window);
+        thread::spawn(move || {
+            while window.acknowledge(NonZeroU64::MIN).is_err() {
+                thread::yield_now();
+            }
+        });
+        events
+    }
+}
+
+impl<'a, W: Write> Meter<'a, W> {
+    pub(crate) fn of(events: &'a Events<W>, session_id: Id) -> Self {
+        Self {
+            events,
+            progress: IngestProgress {
+                session_id,
+                done_bytes: 0,
+                total_bytes: 0,
+            },
+            last: Instant::now(),
+        }
+    }
+}
+
 impl<W: Write> Meter<'_, W> {
     pub(crate) fn set(&mut self, done_bytes: u64) {
         self.progress.done_bytes = done_bytes;
@@ -602,15 +659,8 @@ fn import(
     cancelled: &AtomicBool,
 ) -> Option<()> {
     let mut worker = None;
-    let mut meter = Meter {
-        events,
-        progress: IngestProgress {
-            session_id: plan.session_id,
-            done_bytes: 0,
-            total_bytes: plan.items.iter().map(work).fold(0, u64::saturating_add),
-        },
-        last: Instant::now(),
-    };
+    let mut meter = Meter::of(events, plan.session_id);
+    meter.progress.total_bytes = plan.items.iter().map(work).fold(0, u64::saturating_add);
     if let Some((iphone, phone)) = plan
         .device
         .as_ref()
@@ -1268,6 +1318,7 @@ mod tests {
             output: Arc::default(),
             window: Arc::default(),
             correlation_id: Id::random(),
+            refused: Arc::default(),
         }
     }
 
@@ -1614,6 +1665,20 @@ mod tests {
             thread::yield_now();
         }
         assert!(sealed.path().exists());
+    }
+
+    /// Uma recusa só serve a sessão de que fala.
+    #[test]
+    fn a_refusal_only_reaches_its_own_session() {
+        let folder = tempfile::tempdir().unwrap();
+        let vault = Vault::new(folder.path().to_owned());
+        let mut ingests = Ingests::new(Output::<Vec<u8>>::default(), vault);
+        let id = Id::random();
+        ingests.current = Some((id, Arc::default()));
+        for (session, refused) in [(Id::random(), false), (id, true)] {
+            ingests.refuse(session);
+            assert_eq!(ingests.refused.load(Ordering::Acquire), refused);
+        }
     }
 
     /// A aplicação morreu: manda-se parar o pacote e espera-se que o seu ficheiro se apague. Uma

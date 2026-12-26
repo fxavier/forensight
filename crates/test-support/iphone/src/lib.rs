@@ -6,7 +6,8 @@
 //! - `ask`: quantas vezes ainda responde que espera por quem o tem na mão;
 //! - `deny`, `encrypted`, `serial`: recusa o computador; já tem palavra-passe; outro número de série;
 //! - `unplug`: bytes que ainda saem até alguém tirar o cabo;
-//! - `cut`: o caminho de um ficheiro que não consegue enviar inteiro;
+//! - `cut`: o caminho de um ficheiro que não consegue enviar inteiro; `unchecked`: não confirma o que chegou;
+//! - `chatty`: segundos em que não faz senão perguntar, e depressa;
 //! - `end`: o código com que acaba, em vez de zero; `unfinished`: diz que acabou sem ter acabado.
 
 #![forbid(unsafe_code)]
@@ -21,6 +22,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use idevice::{
@@ -286,6 +288,13 @@ impl FakeIphone {
         if free.is_none_or(|free| free == 0) {
             return Err("no space".into());
         }
+        let chatty = self.text("chatty").and_then(|text| text.parse().ok());
+        if let Some(chatty) = chatty.map(Duration::from_secs) {
+            let started = Instant::now();
+            while started.elapsed() < chatty {
+                line.ask(vec!["DLMessageGetFreeDiskSpace".into()]).await?;
+            }
+        }
         let snapshot = format!("{UDID}/Snapshot");
         let create = vec!["DLMessageCreateDirectory".into(), snapshot.clone().into()];
         line.ask(create).await?;
@@ -335,7 +344,7 @@ impl FakeIphone {
         names.dedup();
         let mut found: Vec<_> = there.keys().map(String::as_str).collect();
         found.sort_unstable();
-        if found != names {
+        if found != names && !self.has("unchecked") {
             return Err(format!("not what was sent: {found:?}").into());
         }
         let mut moves = Dictionary::new();

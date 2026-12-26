@@ -311,6 +311,7 @@ const reasons = new Map([
   ["DEVICE_UNAVAILABLE", "o telefone desligou-se ou deixou de responder"],
   ["DEVICE_STOPPED", "o iPhone parou o backup antes do fim, ou alguém o recusou no ecrã dele"],
   ["DEVICE_LOCKED", "o iPhone bloqueou-se antes de acabar"],
+  ["TOO_MANY_FILES", "o iPhone enviou mais ficheiros do que se aceitam"],
   [
     "INVALID_PATH",
     "o nome tem caracteres que não se conseguem guardar tal como estão",
@@ -909,7 +910,7 @@ export const messages = {
     choosing: "A ver o que há para importar…",
     chooseDevice: "Extrair de um telefone",
     connecting:
-      "A ligar ao telefone. Desbloqueie-o e, aceite o que ele perguntar: num Android, «Permitir depuração USB?», com «Permitir sempre»; num iPhone, «Confiar neste computador?», com o código dele. Depois espere: com muitos ficheiros, ver o que há demora alguns minutos.",
+      "A ligar ao telefone. Desbloqueie-o e aceite o que ele perguntar: num Android, «Permitir depuração USB?», com «Permitir sempre»; num iPhone, «Confiar neste computador?», com o código dele. Depois espere: com muitos ficheiros, ver o que há demora alguns minutos.",
     deviceHelp: "Como preparar o telefone",
     androidHelp: "Android",
     iphoneHelp: "iPhone",
@@ -917,6 +918,7 @@ export const messages = {
       "No Windows, instale primeiro o programa da Apple: «Dispositivos Apple», da Microsoft Store, ou o iTunes. Num Mac não falta nada.",
       "Ligue o iPhone a este computador com um cabo que passe dados, e desbloqueie-o.",
       "Toque em «Confiar» quando ele perguntar, e escreva o código do iPhone. É preciso saber esse código.",
+      "Um backup grande demora horas. Mantenha o iPhone desbloqueado e a carregar: em Definições › Ecrã e brilho › Bloqueio automático, escolha «Nunca», e reponha o que lá estava no fim.",
       "No fim, se quiser que ele deixe de confiar neste computador: Definições › Geral › Transferir ou repor o iPhone › Repor › Repor localização e privacidade. Isso repõe também as permissões das aplicações.",
     ],
     deviceSteps: [

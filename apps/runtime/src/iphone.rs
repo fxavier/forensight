@@ -25,6 +25,9 @@ use crate::{
 pub(crate) const WHOLE: u64 = 10_000;
 /// Espaço que fica para o resto: o caso cresce com o que entra nele.
 const RESERVED: u64 = 1024 * 1024 * 1024;
+/// Um iPhone cheio tem à volta de cem mil. Cada um dá uma linha no caso e outras no journal, mesmo vazio.
+const MAX_FILES: u32 = 500_000;
+const FILE_COST: u64 = 4096;
 /// Um nome dentro da pasta de um backup.
 const MAX_NAME: usize = 255;
 
@@ -65,7 +68,6 @@ pub(crate) fn import<W: Write>(
     };
     let request = to_payload(&BackupRequest { free_bytes }).ok()?;
     let mut backup = Backup {
-        plan,
         iphone,
         parent,
         vault,
@@ -73,6 +75,7 @@ pub(crate) fn import<W: Write>(
         meter,
         cancelled,
         left: free_bytes,
+        files: 0,
         group: None,
         file: None,
         info: None,
@@ -126,7 +129,6 @@ struct File {
 }
 
 struct Backup<'a, 'b, W> {
-    plan: &'a ImportPlan,
     iphone: &'a IphoneInfo,
     parent: Entry,
     vault: &'a vault::Vault,
@@ -135,6 +137,7 @@ struct Backup<'a, 'b, W> {
     cancelled: &'a AtomicBool,
     /// O que ainda pode chegar: um worker comprometido não enche o disco.
     left: u64,
+    files: u32,
     group: Option<Group>,
     file: Option<File>,
     /// Onde fica o que descreve o backup, e ele, que só se guarda quando o iPhone disser que acabou.
@@ -171,6 +174,12 @@ impl<W: Write> Backup<'_, '_, W> {
     }
 
     fn start(&mut self, path: &str) -> Result<(), Stop> {
+        if self.files == MAX_FILES {
+            return Err(ReasonCode::TooManyFiles.into());
+        }
+        self.files += 1;
+        let left = self.left.checked_sub(FILE_COST);
+        self.left = left.ok_or(ReasonCode::StorageFull)?;
         let vault = self.vault;
         let begin = |entries| vault.begin(entries).map_err(storage);
         let (batch, entry) = if path == BACKUP_INFO {
@@ -246,12 +255,15 @@ impl<W: Write> Backup<'_, '_, W> {
         let events = self.meter.events;
         if !group.found.is_empty() {
             let found = ItemsFound {
-                session_id: self.plan.session_id,
+                session_id: self.parent.session_id,
                 plan_item_id: self.parent.plan_item_id,
                 items: group.found,
             };
             let known = events.emit_and_wait(INGEST_ITEMS_FOUND, &found);
-            known.ok_or(Stop::Gone)?;
+            if !known.ok_or(Stop::Gone)? {
+                group.batch.give_up().map_err(storage)?;
+                return Err(ReasonCode::StorageUnavailable.into());
+            }
         }
         for entry in &group.broken {
             let told = events.item_failed(entry, ReasonCode::SourceUnreadable);
@@ -321,7 +333,72 @@ fn is_name(path: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::is_name;
+    use zeroize::Zeroizing;
+
+    use super::*;
+    use crate::ingest::Events;
+
+    fn file<W: Write>(backup: &mut Backup<'_, '_, W>, path: &str) -> Result<(), Stop> {
+        let end = BackupPiece::End(true);
+        for piece in [BackupPiece::File(path), BackupPiece::Content(b"abc"), end] {
+            backup.take(&piece.encode())?;
+        }
+        Ok(())
+    }
+
+    /// Um lote que a aplicação não pôs no caso não se sela, e dele não fica nada. E um iPhone não envia ficheiros sem
+    /// fim, mesmo vazios.
+    #[test]
+    fn what_the_case_could_not_take_is_not_sealed() {
+        for refused in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let vault = vault::Vault::new(folder.path().to_owned());
+            let [case_id, session_id, plan_item_id, object_id] = [(); 4].map(|()| Id::random());
+            let parent = Entry {
+                case_id,
+                session_id,
+                plan_item_id,
+                object_id,
+            };
+            let events = Events::answering(refused);
+            let mut backup = Backup {
+                iphone: &IphoneInfo {
+                    ios_version: String::new(),
+                    udid: "0000-1".to_owned(),
+                    encrypts_backup: None,
+                    used_bytes: None,
+                },
+                parent,
+                vault: &vault,
+                vault_key: &Zeroizing::new([7; 32]),
+                meter: &mut Meter::of(&events, session_id),
+                cancelled: &AtomicBool::new(false),
+                left: 1 << 20,
+                files: 0,
+                group: None,
+                file: None,
+                info: None,
+                described: None,
+            };
+            assert!(file(&mut backup, "ab/ab01").is_ok());
+            let because = |done| match done {
+                Err(Stop::Because(reason)) => Some(reason),
+                _ => None,
+            };
+            let sealed = because(backup.seal());
+            assert_eq!(sealed, refused.then_some(ReasonCode::StorageUnavailable));
+            let (open, unreadable) = vault.open_entries(case_id).unwrap();
+            // Selado, falta só a aplicação confirmar que o registou.
+            assert_eq!((open.len(), unreadable), (usize::from(!refused), 0));
+
+            backup.left = FILE_COST - 1;
+            let full = because(file(&mut backup, "ab/ab02"));
+            assert_eq!(full, Some(ReasonCode::StorageFull));
+            (backup.left, backup.files) = (1 << 20, MAX_FILES);
+            let many = because(file(&mut backup, "ab/ab02"));
+            assert_eq!(many, Some(ReasonCode::TooManyFiles));
+        }
+    }
 
     #[test]
     fn only_a_plain_name_inside_the_backup_is_a_name() {

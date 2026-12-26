@@ -186,6 +186,9 @@ fn files_of_an_iphone_are_in_the_case_before_they_are_sealed() {
             // O mesmo item outra vez: não se consegue registar.
             app.event(INGEST_ITEMS_FOUND, &found(file));
         }
+        // O broker sabe-o antes da confirmação, e não os sela.
+        let refused = lock(&app.broker).refused.clone();
+        assert_eq!(refused, if lost { vec![plan.session_id] } else { vec![] });
         let seal = |plan_item_id| ObjectReady {
             session_id: plan.session_id,
             plan_item_id,

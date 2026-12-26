@@ -5,10 +5,10 @@
 //! não ter conseguido enviar.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     future::Future,
     io::Write as _,
-    time::SystemTime,
+    time::{Instant, SystemTime},
 };
 
 use idevice::{
@@ -18,13 +18,23 @@ use idevice::{
 use plist::{Dictionary, Value};
 use protocol::{BACKUP_INFO, BackupPiece, ReasonCode};
 
-use crate::{Stopped, phone::watched};
+use crate::{
+    Stopped,
+    phone::{TICK, watched},
+};
 
 /// Bytes de um ficheiro em cada pedaço.
 const PART: usize = 256 * 1024;
-/// O maior dos ficheiros que descrevem o backup, e o maior caminho ou aviso.
+/// O maior dos ficheiros que descrevem o backup, ou mensagem; todos esses ficheiros juntos, e quantos. São três, e
+/// pequenos: um telefone que mande mais não enche a memória.
 const MAX_KEPT: usize = 16 * 1024 * 1024;
+const MAX_ALL_KEPT: usize = 64 * 1024 * 1024;
+const MAX_KEPT_FILES: usize = 64;
+/// O maior caminho ou aviso.
 const MAX_TEXT: usize = 64 * 1024;
+
+/// A lista dos ficheiros do backup.
+const MANIFEST: &str = "Manifest.db";
 
 // O que vem antes de cada bloco de um ficheiro.
 const DONE: u8 = 0;
@@ -82,6 +92,9 @@ pub(crate) async fn run(
         free_bytes: request.free_bytes,
         kept: HashMap::from([(info.clone(), request.info)]),
         files: BTreeMap::new(),
+        lost: BTreeSet::new(),
+        listed: false,
+        last: Instant::now(),
     };
     let failure = match backup.serve().await {
         Ok(()) if backup.is_finished() => None,
@@ -102,16 +115,31 @@ struct Backup<'a> {
     kept: HashMap<String, Vec<u8>>,
     /// O tamanho de todos os outros que já saíram, para quando ele perguntar o que há.
     files: BTreeMap<String, u64>,
+    /// Os nomes, no fim, dos que deviam ter ficado na memória e não vieram inteiros.
+    lost: BTreeSet<String>,
+    /// Se a lista dos ficheiros, o `Manifest.db`, veio inteira.
+    listed: bool,
+    /// Quando se deu pela última vez a quem ouve a ocasião de desistir.
+    last: Instant,
 }
 
 impl Backup<'_> {
-    /// Espera pelo iPhone sem deixar de dizer que se espera.
+    /// Espera pelo iPhone sem deixar de dizer que se espera, também se ele responder sempre depressa: senão, um que
+    /// nunca acabasse não se podia cancelar.
     async fn wait<T>(
         sink: &mut dyn FnMut(BackupPiece<'_>) -> bool,
+        last: &mut Instant,
         work: impl Future<Output = Result<T, IdeviceError>>,
     ) -> Result<T, Stop> {
         let done = watched(work, &mut || sink(BackupPiece::Waiting)).await;
-        Ok(done.ok_or(Stop::Unwanted)??)
+        let done = done.ok_or(Stop::Unwanted)??;
+        if last.elapsed() >= TICK {
+            *last = Instant::now();
+            if !sink(BackupPiece::Waiting) {
+                return Err(Stop::Unwanted);
+            }
+        }
+        Ok(done)
     }
 
     fn say(&mut self, piece: BackupPiece<'_>) -> Result<(), Stop> {
@@ -119,7 +147,12 @@ impl Backup<'_> {
     }
 
     async fn read(&mut self, size: usize) -> Result<Vec<u8>, Stop> {
-        Self::wait(self.sink, self.client.idevice.read_raw(size)).await
+        Self::wait(
+            self.sink,
+            &mut self.last,
+            self.client.idevice.read_raw(size),
+        )
+        .await
     }
 
     async fn size(&mut self) -> Result<usize, Stop> {
@@ -128,13 +161,29 @@ impl Backup<'_> {
         usize::try_from(u32::from_be_bytes(bytes)).map_err(|_| broken())
     }
 
+    /// Uma mensagem. A `idevice` reservaria a memória que o telefone dissesse, até 4 GiB.
+    async fn message(&mut self) -> Result<Vec<Value>, Stop> {
+        let size = self.size().await?;
+        if size > MAX_KEPT {
+            return Err(broken());
+        }
+        let message = plist::from_bytes::<Value>(&self.read(size).await?);
+        let message = message.ok().and_then(Value::into_array);
+        message.ok_or_else(broken)
+    }
+
     async fn write(&mut self, bytes: &[u8]) -> Result<(), Stop> {
-        Self::wait(self.sink, self.client.idevice.send_raw(bytes)).await
+        Self::wait(
+            self.sink,
+            &mut self.last,
+            self.client.idevice.send_raw(bytes),
+        )
+        .await
     }
 
     async fn reply(&mut self, code: i64, value: Option<Value>) -> Result<(), Stop> {
         let sent = self.client.send_status_response(code, None, value);
-        Self::wait(self.sink, sent).await
+        Self::wait(self.sink, &mut self.last, sent).await
     }
 
     /// Faz o que o iPhone pede até ele dizer que acabou.
@@ -144,15 +193,16 @@ impl Backup<'_> {
         let asked =
             self.client
                 .send_request("Backup", Some(self.udid), Some(self.udid), Some(options));
-        Self::wait(self.sink, asked).await?;
+        Self::wait(self.sink, &mut self.last, asked).await?;
         loop {
-            let (name, message) = Self::wait(self.sink, self.client.receive_dl_message()).await?;
-            let message = message.into_array().ok_or_else(broken)?;
+            let message = self.message().await?;
+            let name = message.first().and_then(Value::as_string);
+            let name = name.ok_or_else(broken)?;
             let given = message.get(1);
             let progress = if name == "DLMessageUploadFiles" { 2 } else { 3 };
             let progress = message.get(progress).and_then(Value::as_real);
             let nothing = || Some(Value::from(Dictionary::new()));
-            match name.as_str() {
+            match name {
                 "DLMessageUploadFiles" => {
                     self.receive().await?;
                     self.reply(0, nothing()).await?;
@@ -251,26 +301,44 @@ impl Backup<'_> {
         }
         let mut total: u64 = 0;
         let received = self.content(&mut kept, &mut total).await;
-        let (whole, more) = match received {
-            // Quem ouve tem um ficheiro aberto, e ainda vai receber outros.
-            Err(Stop::Failed(_)) if kept.is_none() => {
-                self.say(BackupPiece::End(false))?;
-                return received.map(|_| false);
-            }
-            received => received?,
+        // Mesmo que não se possa continuar, quem ouve tem um ficheiro aberto.
+        let whole = match &received {
+            Err(Stop::Unwanted) => return Err(Stop::Unwanted),
+            Err(Stop::Failed(_)) => false,
+            Ok((whole, _)) => *whole,
         };
-        match kept {
-            // Se não veio inteiro, fica o anterior: o iPhone não acaba o backup sem ele.
-            Some(kept) if whole => {
-                self.kept.insert(path, kept);
+        if let Some(content) = kept {
+            self.keep(path, name, content, whole)?;
+        } else {
+            self.say(BackupPiece::End(whole))?;
+            if name == MANIFEST {
+                self.listed = whole;
             }
-            Some(_) => {}
-            None => {
-                self.say(BackupPiece::End(whole))?;
-                self.files.insert(path, total);
-            }
+            self.files.insert(path, total);
         }
-        Ok(more)
+        received.map(|(_, more)| more)
+    }
+
+    /// Guarda um dos que descrevem o backup. Se não veio inteiro, fica dito, e o anterior já não serve.
+    fn keep(
+        &mut self,
+        path: String,
+        name: String,
+        content: Vec<u8>,
+        whole: bool,
+    ) -> Result<(), Stop> {
+        if whole {
+            self.lost.remove(&name);
+            self.kept.insert(path, content);
+        } else {
+            self.kept.remove(&path);
+            self.lost.insert(name);
+        }
+        let bytes: usize = self.kept.values().map(Vec::len).sum();
+        if bytes > MAX_ALL_KEPT || self.kept.len() + self.lost.len() > MAX_KEPT_FILES {
+            return Err(broken());
+        }
+        Ok(())
     }
 
     /// O conteúdo de um ficheiro: se veio inteiro, e se há mais no grupo.
@@ -390,17 +458,31 @@ impl Backup<'_> {
         }
     }
 
-    /// Se o iPhone deixou escrito que acabou, como o programa da Apple também confirma.
+    /// Se o iPhone deixou escrito que acabou, como o programa da Apple também confirma, e veio o que diz que
+    /// ficheiros há e como se abrem.
     fn is_finished(&self) -> bool {
-        let status = self.kept.get(&format!("{}/Status.plist", self.udid));
+        let kept = |name: &str| self.kept.get(&format!("{}/{name}", self.udid));
+        let status = kept("Status.plist");
         let status = status.and_then(|status| plist::from_bytes::<Dictionary>(status).ok());
-        status.is_some_and(|status| {
+        let finished = status.is_some_and(|status| {
             status.get("SnapshotState").and_then(Value::as_string) == Some("finished")
-        })
+        });
+        finished && self.listed && kept("Manifest.plist").is_some()
     }
 
-    /// Envia os que ficaram na memória. O que descreve o backup vai no fim, e só se ele acabou.
+    /// Envia os que ficaram na memória, e diz quais faltam. O que descreve o backup vai no fim, e só se ele acabou.
     fn send_kept(&mut self, info: &str, finished: bool) -> Result<(), Stopped> {
+        for name in &std::mem::take(&mut self.lost) {
+            // Este nome é o do nosso, e só o nosso o pode ter.
+            let name = if name == BACKUP_INFO {
+                "Snapshot/Info.plist"
+            } else {
+                name
+            };
+            if !(self.sink)(BackupPiece::File(name)) || !(self.sink)(BackupPiece::End(false)) {
+                return Err(Stopped);
+            }
+        }
         let mut kept: Vec<_> = std::mem::take(&mut self.kept).into_iter().collect();
         kept.sort_by_key(|(path, _)| (path == info, path.clone()));
         for (path, content) in &kept {

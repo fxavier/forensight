@@ -2,13 +2,21 @@
 
 #![forbid(unsafe_code)]
 
-use std::{collections::BTreeMap, fs, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use protocol::{BACKUP_INFO, BackupPiece, DeviceFailure, ReasonCode};
 use provider_ios::{Found, Iphone, PairingKey, Patience, Stopped};
 use test_iphone::{FakeIphone, UDID};
 
 const SMS: &str = "3d/3d0d7e5fb2ce288813306e4d4636395e047a3d28";
+/// O primeiro a chegar.
+const SMALL: &str = "00/0000000000000000000000000000000000000000";
 const PHOTO: &str = "ab/ab00000000000000000000000000000000000000";
 
 fn key(seed: u8) -> PairingKey {
@@ -18,6 +26,7 @@ fn key(seed: u8) -> PairingKey {
 fn phone() -> tempfile::TempDir {
     let folder = tempfile::tempdir().unwrap();
     for (name, content) in [
+        (SMALL, vec![4; 5]),
         (SMS, vec![1; 700_000]),
         (PHOTO, vec![2; 5]),
         ("ab/ab11111111111111111111111111111111111111", Vec::new()),
@@ -90,6 +99,7 @@ fn a_whole_backup_arrives_with_its_final_names() {
     let empty = "ab/ab11111111111111111111111111111111111111";
     // Pela ordem do `BTreeMap`: as maiúsculas antes das minúsculas.
     let expected = [
+        SMALL,
         SMS,
         BACKUP_INFO,
         "Manifest.db",
@@ -164,6 +174,47 @@ fn a_backup_that_does_not_end_well_says_so() {
     assert_eq!(received.1, None);
     assert_eq!(received.0[SMS], (vec![1; 350_000], false));
     assert!(received.0[PHOTO].1);
+}
+
+/// ACQ-003: sem o que diz que ficheiros há e como se abrem, não há backup; e o que faltar fica dito.
+#[test]
+fn a_backup_without_its_lists_is_not_whole() {
+    let stopped = Some(ReasonCode::DeviceStopped);
+    for name in ["Manifest.db", "Manifest.plist"] {
+        let folder = phone();
+        fs::write(folder.path().join("unchecked"), "").unwrap();
+        fs::write(folder.path().join("cut"), name).unwrap();
+        let received = backup(&connect(folder.path(), &key(1)).unwrap());
+        assert_eq!(received.1, stopped, "{name} cut");
+        assert!(!received.0[name].1, "{name}");
+        assert!(!received.0.contains_key(BACKUP_INFO));
+
+        fs::remove_file(folder.path().join("cut")).unwrap();
+        fs::remove_file(folder.path().join("files").join(name)).unwrap();
+        let received = backup(&connect(folder.path(), &key(1)).unwrap());
+        assert_eq!(received.1, stopped, "{name} never sent");
+        assert!(!received.0.contains_key(BACKUP_INFO));
+    }
+    // Um que não faz falta para abrir o resto.
+    let folder = phone();
+    fs::write(folder.path().join("files/Other.plist"), "other").unwrap();
+    fs::write(folder.path().join("unchecked"), "").unwrap();
+    fs::write(folder.path().join("cut"), "Other.plist").unwrap();
+    let received = backup(&connect(folder.path(), &key(1)).unwrap());
+    assert_eq!(received.1, None);
+    assert_eq!(received.0["Other.plist"], (Vec::new(), false));
+}
+
+/// Um telefone que responde sempre depressa também se pode cancelar.
+#[test]
+fn a_phone_that_never_stops_asking_can_be_stopped() {
+    let folder = phone();
+    fs::write(folder.path().join("chatty"), "20").unwrap();
+    let phone = connect(folder.path(), &key(1)).unwrap();
+    let started = Instant::now();
+    let stopped = phone.backup(1 << 40, &mut |_| started.elapsed() < Duration::from_secs(1));
+    assert_eq!(stopped, Err(Stopped));
+    assert!(started.elapsed() < Duration::from_secs(10));
 }
 
 #[test]

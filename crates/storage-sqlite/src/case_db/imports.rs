@@ -747,7 +747,12 @@ pub(super) mod tests {
 
     pub(in super::super) fn evidence(item: &'static str, sealed: bool) -> NewEvidence<'static> {
         NewEvidence {
-            object_id: if item == "i1" { "o1" } else { "o2" },
+            object_id: match item {
+                "i1" => "o1",
+                "i3" => "o3",
+                "i4" => "o4",
+                _ => "o2",
+            },
             session_id: "s",
             plan_item_id: item,
             key_version: 1,

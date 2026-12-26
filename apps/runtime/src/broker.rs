@@ -20,13 +20,14 @@ use protocol::{
     BeginPackageRequest, BeginPackageResponse, CHECKPOINT_LAST, CHECKPOINT_SIGN,
     CancelIngestRequest, CommitObjectRequest, DEVICE_PART, DEVICE_SCAN, ErrorCode, Event,
     EventKind, FramingError, HEARTBEAT, HELLO, HelloRequest, HelloResponse, INGEST_CANCEL,
-    INGEST_PLAN_PART, INGEST_START, Id, JOURNAL_PENDING, JOURNAL_RESUME, LastCheckpointRequest,
-    LastCheckpointResponse, Lookup, MEDIA_PREVIEW, MEDIA_READ, MediaReadRequest, Message,
-    MessageType, OBJECT_COMMIT, OBJECT_VERIFY, Outcome, PACKAGE_BEGIN, PACKAGE_PART, PACKAGE_WRITE,
-    PARSE_START, Payload, PendingRequest, PreviewRequest, ProtocolVersion, Request, Response,
-    ResponseCache, ResumeRequest, ScanPartRequest, ScanRequest, SignCheckpointResponse,
-    SignedPosition, StartIngestRequest, StartParseRequest, Timestamp, VAULT_LOCK, VerifyRequest,
-    WritePackageRequest, carries_secrets, from_payload, read_line, to_payload, write_message,
+    INGEST_PLAN_PART, INGEST_REFUSE, INGEST_START, Id, JOURNAL_PENDING, JOURNAL_RESUME,
+    LastCheckpointRequest, LastCheckpointResponse, Lookup, MEDIA_PREVIEW, MEDIA_READ,
+    MediaReadRequest, Message, MessageType, OBJECT_COMMIT, OBJECT_VERIFY, Outcome, PACKAGE_BEGIN,
+    PACKAGE_PART, PACKAGE_WRITE, PARSE_START, Payload, PendingRequest, PreviewRequest,
+    ProtocolVersion, Request, Response, ResponseCache, ResumeRequest, ScanPartRequest, ScanRequest,
+    SignCheckpointResponse, SignedPosition, StartIngestRequest, StartParseRequest, Timestamp,
+    VAULT_LOCK, VerifyRequest, WritePackageRequest, carries_secrets, from_payload, read_line,
+    to_payload, write_message,
 };
 use vault::Vault;
 
@@ -163,6 +164,10 @@ fn answer(
             .map(|()| Payload::new()),
         INGEST_CANCEL => parse(payload).map(|CancelIngestRequest { session_id }| {
             ingests.cancel(session_id);
+            Payload::new()
+        }),
+        INGEST_REFUSE => parse(payload).map(|CancelIngestRequest { session_id }| {
+            ingests.refuse(session_id);
             Payload::new()
         }),
         OBJECT_COMMIT => parse(payload)

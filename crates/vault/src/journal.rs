@@ -571,6 +571,18 @@ impl Batch {
         self.remove(object_id)
     }
 
+    /// Desiste do lote inteiro, também dos objetos que já se guardaram. O que não sair fica no journal como
+    /// incompleto.
+    ///
+    /// # Errors
+    /// Se o journal não se puder escrever.
+    pub fn give_up(mut self) -> Result<(), VaultError> {
+        for (entry, _) in std::mem::take(&mut self.kept) {
+            let _ = self.remove(entry.object_id);
+        }
+        self.settle()
+    }
+
     fn remove(&mut self, object_id: Id) -> Result<(), VaultError> {
         let removed = remove(&staging_path(&self.case, object_id));
         if removed.is_err() {
@@ -595,11 +607,7 @@ impl Batch {
     ) -> Result<Sealed, VaultError> {
         let step = self.vault.step;
         if let Err(error) = self.make_durable() {
-            for (entry, _) in std::mem::take(&mut self.kept) {
-                // O que não sair fica no journal como incompleto.
-                let _ = self.remove(entry.object_id);
-            }
-            self.settle()?;
+            self.give_up()?;
             return Err(error);
         }
         if self.kept.is_empty() {
