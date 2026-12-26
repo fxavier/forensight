@@ -1433,6 +1433,7 @@ export const messages = {
       playerFailures.get(code ?? "") ?? "Não foi possível abrir este ficheiro.",
     onlySound:
       "Só se ouve o som: este ficheiro não tem imagem, ou este computador não a consegue mostrar. Para o ver noutro programa, exporte-o num pacote de evidência.",
+    noPicture: "Sem imagem para mostrar.",
     notPlayed:
       "Este computador não consegue tocar este ficheiro, ou deixou de o conseguir ler. Para o ver noutro programa, exporte-o num pacote de evidência.",
   },

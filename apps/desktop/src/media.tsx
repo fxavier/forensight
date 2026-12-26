@@ -136,7 +136,7 @@ function Converted(props: {
           onLarge(!large);
         }}
       >
-        <img src={`data:image/jpeg;base64,${jpeg}`} alt="" />
+        <img src={`data:image/jpeg;base64,${jpeg}`} alt="" draggable={false} />
       </button>
       <figcaption>
         <small>{text.size(width, height)}</small>
@@ -179,10 +179,11 @@ export function Player({ objectId, name, audio }: { objectId: string; name: stri
             setBlind(event.currentTarget.videoWidth === 0);
           }}
           onError={() => {
+            setClosed(true);
             setOpened({ failure: text.notPlayed });
           }}
         />
-        {blind && !audio && <p role="alert">{text.onlySound}</p>}
+        {blind && (audio ? <p>{text.noPicture}</p> : <p role="alert">{text.onlySound}</p>)}
         <button
           type="button"
           aria-label={`${text.close}: ${name}`}

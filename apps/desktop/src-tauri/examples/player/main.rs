@@ -10,9 +10,9 @@
 mod media;
 
 use std::{
-    fs,
+    env, fs,
     path::{Path, PathBuf},
-    process::ExitCode,
+    process::{Command, ExitCode, Stdio},
     thread,
     time::Duration,
 };
@@ -22,6 +22,9 @@ use tauri::Manager;
 
 /// Vai dentro do vídeo: se aparecer no disco, a janela guardou-o.
 const MARK: &[u8] = b"FORENSIGHT-VIEW-002-MARCA";
+/// O que a janela diz a quem a abriu.
+const FOLDER: &str = "pasta: ";
+const DOWNLOAD: &str = "transferência: ";
 const PART: usize = 512 * 1024;
 
 /// O mesmo vídeo, com o índice depois de 3 MiB: quem o toca tem de saltar para lá.
@@ -57,7 +60,8 @@ fn sound() -> Vec<u8> {
 struct Disk {
     marked: Vec<PathBuf>,
     read: u32,
-    unread: u32,
+    /// Com os nomes, para se saber o que ficou preso.
+    unread: Vec<PathBuf>,
 }
 
 impl Disk {
@@ -75,13 +79,14 @@ impl Disk {
                         self.marked.push(path);
                     }
                 }
-                Err(_) => self.unread += 1,
+                Err(_) => self.unread.push(path),
             }
         }
     }
 }
 
-fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+/// A janela, até a página dizer o que conseguiu.
+fn window() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let (video, sound) = (video(), sound());
     let mut context = tauri::generate_context!();
     context.config_mut().identifier = "mz.forensight.player".to_owned();
@@ -130,29 +135,53 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             Ok(())
         })
         .build(context)?;
+    // Quem procura é o outro processo, depois de este acabar.
     let paths = app.path();
-    let folders = [paths.app_local_data_dir()?, paths.app_cache_dir()?];
     let download = paths.download_dir()?.join("forensight-view-002.txt");
+    println!("{FOLDER}{}", paths.app_local_data_dir()?.display());
+    println!("{FOLDER}{}", paths.app_cache_dir()?.display());
+    println!("{DOWNLOAD}{}", download.display());
     // Uma que tenha ficado de outra vez não conta.
     let _ = fs::remove_file(&download);
     let code = app.run_return(|_, _| ());
+    Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
+}
 
-    // A janela só larga os seus ficheiros algum tempo depois de fechar.
+/// Abre a janela noutro processo, e procura no disco quando ele já largou os seus ficheiros.
+fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    if env::args().nth(1).as_deref() == Some("janela") {
+        return window();
+    }
+    let mut child = Command::new(env::current_exe()?);
+    let output = child.arg("janela").stderr(Stdio::inherit()).output()?;
+    let said = String::from_utf8_lossy(&output.stdout);
+    println!("{said}");
+    let folders: Vec<_> = said
+        .lines()
+        .filter_map(|line| line.strip_prefix(FOLDER))
+        .collect();
+    let download = said.lines().find_map(|line| line.strip_prefix(DOWNLOAD));
+    let downloaded = Path::new(download.ok_or("the window did not start")?).exists();
+
+    // Os processos do WebView2 acabam um pouco depois.
     let mut disk = Disk::default();
-    for _ in 0..20 {
+    for _ in 0..30 {
         disk = Disk::default();
-        folders.iter().for_each(|folder| disk.look(folder));
-        if disk.unread == 0 {
+        folders
+            .iter()
+            .for_each(|folder| disk.look(Path::new(folder)));
+        if disk.unread.is_empty() {
             break;
         }
         thread::sleep(Duration::from_secs(1));
     }
-    let downloaded = download.exists();
     println!("no disco: {disk:?}; descarregado: {downloaded}");
     // No macOS, uma janela privada pode não criar pasta nenhuma. Em Windows, sem ficheiros é porque não se procurou.
-    let looked = disk.unread == 0 && (disk.read > 0 || !cfg!(windows));
-    if !looked || downloaded || !disk.marked.is_empty() {
-        return Ok(ExitCode::FAILURE);
-    }
-    Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)))
+    let looked = disk.unread.is_empty() && (disk.read > 0 || !cfg!(windows));
+    let good = output.status.success() && looked && !downloaded && disk.marked.is_empty();
+    Ok(if good {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
