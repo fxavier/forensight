@@ -637,6 +637,57 @@ fn a_folder_with_an_unreadable_file_is_partial_and_nothing_is_omitted() {
     assert!(files(&lab.case_folder().join("staging")).is_empty());
 }
 
+/// Mais ficheiros do que cabem num lote, e alguns que falham no meio dele: cada um tem o seu resultado e o conteúdo
+/// certo.
+#[test]
+fn many_small_files_are_sealed_and_the_ones_that_fail_do_not_take_the_others() {
+    let lab = Lab::new();
+    let content = |number: usize| format!("conteudo {number}").into_bytes();
+    let paths: Vec<_> = (0..150)
+        .map(|number| lab.source(&format!("{number:03}"), &content(number)))
+        .collect();
+    let plan = lab.plan(paths[0].parent().unwrap());
+    for changed in [0, 40, 63, 64, 149] {
+        fs::write(&paths[changed], b"mudou depois da escolha").unwrap();
+    }
+    fs::remove_file(&paths[41]).unwrap();
+    lab.start(&plan).unwrap();
+    lab.wait();
+
+    let import = lab.evidence().remove(0);
+    assert_eq!(import.status, ImportStatus::Partial);
+    assert_eq!(
+        (import.total, import.acquired, import.failed),
+        (150, 144, 6)
+    );
+    let failed: Vec<_> = import.items[..6]
+        .iter()
+        .map(|item| (&item.path[item.path.len() - 3..], item.outcome.as_str()))
+        .collect();
+    let mut expected = ["000", "040", "041", "063", "064", "149"].map(|name| (name, "FAILED"));
+    expected[2].1 = "NOT_AVAILABLE";
+    let mut found = failed;
+    found.sort_unstable();
+    assert_eq!(found, expected);
+    for item in &import.items[6..] {
+        let number = item.path[item.path.len() - 3..].parse().unwrap();
+        let evidence = item.evidence.as_ref().unwrap();
+        assert_eq!(evidence.sha256.as_deref(), Some(&*sha256(&content(number))));
+    }
+    assert_eq!(files(&lab.case_folder().join("objects")).len(), 144);
+    for folder in ["staging", "journal"] {
+        assert!(
+            files(&lab.case_folder().join(folder)).is_empty(),
+            "{folder}"
+        );
+    }
+    assert_eq!(lab.custody().broken, None);
+    lab.verify(None);
+    lab.wait();
+    let (all, incidents) = lab.last_verification();
+    assert_eq!((all.checked, all.failed, incidents), (144, 0, 0));
+}
+
 /// Cancelar a meio: o que está selado fica, o que se estava a ler não, e o resto nem se tenta.
 #[test]
 fn cancelling_keeps_the_sealed_files_and_discards_the_one_being_read() {

@@ -18,17 +18,18 @@ use std::{
 
 use protocol::{
     Ack, BeginPackageRequest, ErrorCode, Event, EventKind, EventWindow, ExpectedObject, FrameKind,
-    IMPORT_PROVIDER, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PROGRESS,
+    IMPORT_PROVIDER, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECTS_READY, INGEST_PROGRESS,
     ITEM_READ, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemRead, MAX_PLAN,
-    Message, MessageType, OBJECT_VERIFIED, ObjectReady, ObjectVerified, OpenedBackup, OpenedCopy,
-    Outcome, PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, PackageFailure, PackageFinished,
-    PackagePartRequest, ParseFinished, ParseOutput, ParseSource, ParseStop, Parser, PendingObject,
-    PendingObjects, PlanItem, PlanPartRequest, ProtocolVersion, ReasonCode, Request, ResumeRequest,
-    Sha256, Sha256Hex, StartIngestRequest, StartParseRequest, StartParseResponse, Timestamp,
-    VerifyFailure, VerifyRequest, from_payload, read_frame, to_payload, write_frame,
+    Message, MessageType, OBJECT_VERIFIED, ObjectReady, ObjectVerified, ObjectsReady, OpenedBackup,
+    OpenedCopy, Outcome, PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, PackageFailure,
+    PackageFinished, PackagePartRequest, ParseFinished, ParseOutput, ParseSource, ParseStop,
+    Parser, PendingObject, PendingObjects, PlanItem, PlanPartRequest, ProtocolVersion, ReasonCode,
+    Request, ResumeRequest, Sha256, Sha256Hex, StartIngestRequest, StartParseRequest,
+    StartParseResponse, Timestamp, VerifyFailure, VerifyRequest, from_payload, read_frame,
+    to_payload, write_frame,
 };
 use serde::Serialize;
-use vault::{Digest, Entry, Pending, State, Vault, VaultError};
+use vault::{Batch, Digest, Entry, Pending, State, Vault, VaultError};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -40,6 +41,10 @@ use crate::{
 
 /// Intervalo mínimo entre dois sinais de progresso.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+/// O que se sela de cada vez: até tantos ficheiros, ou tantos bytes. Um ficheiro maior vai sozinho. É também o que se
+/// pode ter de ler outra vez depois de uma interrupção.
+const BATCH_ITEMS: usize = 64;
+const BATCH_BYTES: u64 = 16 * 1024 * 1024;
 /// Objetos por apurar em cada resposta, para que ela caiba numa mensagem.
 const PENDING_PAGE: usize = 1000;
 
@@ -403,8 +408,8 @@ impl<W: Write + Send + 'static> Ingests<W> {
         Ok(())
     }
 
-    pub(crate) fn commit(&self, case_id: Id, object_id: Id) -> Result<(), ErrorCode> {
-        self.vault.commit(case_id, object_id).map_err(|error| {
+    pub(crate) fn commit(&self, case_id: Id, objects: &[Id]) -> Result<(), ErrorCode> {
+        self.vault.commit(case_id, objects).map_err(|error| {
             report(&error);
             ErrorCode::StorageUnavailable
         })
@@ -440,17 +445,16 @@ impl<W: Write> Events<W> {
         send(&self.output, &event).ok()
     }
 
-    fn object_ready(&self, entry: &Entry, digest: &Digest) -> Option<()> {
-        self.emit(
-            INGEST_OBJECT_READY,
-            &ObjectReady {
-                session_id: entry.session_id,
-                plan_item_id: entry.plan_item_id,
-                object_id: entry.object_id,
-                sha256: Sha256Hex::from_digest(&digest.sha256),
-                size_bytes: digest.size,
-            },
-        )
+    fn objects_ready(&self, sealed: &[(Entry, Digest)]) -> Option<()> {
+        let objects = sealed.iter().map(|(entry, digest)| ObjectReady {
+            session_id: entry.session_id,
+            plan_item_id: entry.plan_item_id,
+            object_id: entry.object_id,
+            sha256: Sha256Hex::from_digest(&digest.sha256),
+            size_bytes: digest.size,
+        });
+        let objects = objects.collect();
+        self.emit(INGEST_OBJECTS_READY, &ObjectsReady { objects })
     }
 
     fn item_failed(&self, entry: &Entry, reason_code: ReasonCode) -> Option<()> {
@@ -519,34 +523,49 @@ fn import(
     // Primeiro o que o plano já recusa: assim o motivo fica no caso, mesmo que se pare a seguir.
     let (rejected, readable): (Vec<_>, Vec<_>) =
         plan.items.iter().partition(|item| item.rejected.is_some());
-    for item in rejected.into_iter().chain(readable) {
-        // O que falta fica por tentar, e é assim que a aplicação o tem.
-        if item.rejected.is_none() && cancelled.load(Ordering::Acquire) {
-            break;
+    for item in rejected {
+        if let Some(reason_code) = item.rejected {
+            events.item_failed(&new_entry(plan, item), reason_code)?;
         }
-        let entry = Entry {
-            case_id: plan.case_id,
-            session_id: plan.session_id,
-            plan_item_id: item.plan_item_id,
-            object_id: Id::random(),
-        };
+    }
+    let mut left = readable.as_slice();
+    // O que falta fica por tentar, e é assim que a aplicação o tem.
+    while !left.is_empty() && !cancelled.load(Ordering::Acquire) {
+        let (batch, rest) = left.split_at(batch_length(left));
+        left = rest;
+        let items = batch.iter().map(|item| (*item, new_entry(plan, item)));
         let mut job = Job {
             vault,
             vault_key,
             cancelled,
             meter: &mut meter,
         };
-        let result = item
-            .rejected
-            .map_or_else(|| job.import_item(item, entry, &mut worker), Err);
-        before = before.saturating_add(work(item));
+        job.import_batch(&items.collect::<Vec<_>>(), &mut worker)?;
+        let done = batch.iter().map(|item| work(item));
+        before = done.fold(before, u64::saturating_add);
         meter.set(before);
-        match result {
-            Ok(digest) => events.object_ready(&entry, &digest)?,
-            Err(reason_code) => events.item_failed(&entry, reason_code)?,
-        }
     }
     Some(())
+}
+
+fn new_entry(plan: &ImportPlan, item: &PlanItem) -> Entry {
+    Entry {
+        case_id: plan.case_id,
+        session_id: plan.session_id,
+        plan_item_id: item.plan_item_id,
+        object_id: Id::random(),
+    }
+}
+
+/// Quantos destes itens se selam de uma vez. Pelo menos um.
+fn batch_length(items: &[&PlanItem]) -> usize {
+    let mut bytes: u64 = 0;
+    let fits = |item: &&&PlanItem| {
+        bytes = bytes.saturating_add(item.size_bytes);
+        bytes <= BATCH_BYTES
+    };
+    let count = items.iter().take(BATCH_ITEMS).take_while(fits).count();
+    count.max(1).min(items.len())
 }
 
 /// Um objeto que não se consiga ler agora fica como está, para outra vez.
@@ -572,9 +591,10 @@ fn resume(
         },
         last: Instant::now(),
     };
+    // Um a um: um que a aplicação não consiga registar não prende os outros.
     for (entry, state) in entries {
         match vault.resume((entry, state), vault_key, &mut |bytes| meter.add(bytes)) {
-            Ok(Pending::Ready(digest)) => events.object_ready(&entry, &digest)?,
+            Ok(Pending::Ready(digest)) => events.objects_ready(&[(entry, digest)])?,
             Ok(Pending::Quarantined) => {
                 events.item_failed(&entry, ReasonCode::IntegrityCheckFailed)?;
             }
@@ -885,19 +905,61 @@ struct Job<'a, 'b, W> {
 }
 
 impl<W: Write> Job<'_, '_, W> {
-    fn import_item(
+    /// Lê e sela estes itens de uma vez. `None` se a aplicação já não ouve.
+    fn import_batch(
         &mut self,
+        items: &[(&PlanItem, Entry)],
+        slot: &mut Option<Worker>,
+    ) -> Option<()> {
+        let events = self.meter.events;
+        let failed = |entries: &[Entry], error| {
+            let reason_code = storage(error);
+            let mut entries = entries.iter();
+            entries.try_for_each(|entry| events.item_failed(entry, reason_code))
+        };
+        let entries: Vec<_> = items.iter().map(|(_, entry)| *entry).collect();
+        let mut batch = match self.vault.begin(entries.clone()) {
+            Ok(batch) => batch,
+            Err(error) => return failed(&entries, error),
+        };
+        let mut kept = Vec::with_capacity(items.len());
+        for (item, entry) in items {
+            if self.cancelled.load(Ordering::Acquire) {
+                break;
+            }
+            match self.read_item(&mut batch, item, *entry, slot) {
+                Ok(()) => kept.push(*entry),
+                Err(reason_code) => events.item_failed(entry, reason_code)?,
+            }
+        }
+        // Estes estão completos: acaba-se de os selar, mesmo que alguém cancele.
+        let sealed = batch.seal(self.vault_key, &mut |bytes| self.meter.add(bytes));
+        let sealed = match sealed {
+            Ok(sealed) => sealed,
+            Err(error) => return failed(&kept, error),
+        };
+        let mut ready = Vec::with_capacity(sealed.len());
+        for (entry, result) in sealed {
+            match result {
+                Ok(digest) => ready.push((entry, digest)),
+                Err(error) => failed(&[entry], error)?,
+            }
+        }
+        if ready.is_empty() {
+            return Some(());
+        }
+        events.objects_ready(&ready)
+    }
+
+    /// Lê um ficheiro para o cofre. Se falhar, não fica nada dele no lote.
+    fn read_item(
+        &mut self,
+        batch: &mut Batch,
         item: &PlanItem,
         entry: Entry,
         slot: &mut Option<Worker>,
-    ) -> Result<Digest, ReasonCode> {
-        let Self {
-            vault,
-            vault_key,
-            cancelled,
-            meter,
-        } = self;
-        let mut staged = vault.stage(entry, vault_key).map_err(storage)?;
+    ) -> Result<(), ReasonCode> {
+        let mut staged = batch.stage(entry, self.vault_key).map_err(storage)?;
         // Só volta ao seu lugar se responder como deve: depois de uma falha, os bytes que ainda
         // viessem pertenceriam a este ficheiro.
         let received = slot
@@ -907,26 +969,22 @@ impl<W: Write> Job<'_, '_, W> {
                 // ponytail: só se dá por isso ao receber um bloco. Um disco que deixe de responder
                 // prende o cancelamento; matar o worker de outra thread resolveria.
                 let failure = worker.read(item, &mut |bytes| {
-                    if cancelled.load(Ordering::Acquire) {
+                    if self.cancelled.load(Ordering::Acquire) {
                         return Err(ReasonCode::Cancelled);
                     }
-                    meter.add(bytes.len() as u64);
+                    self.meter.add(bytes.len() as u64);
                     staged.write(bytes).map_err(storage)
                 })?;
                 *slot = Some(worker);
                 failure.map_or(Ok(()), Err)
             });
         if let Err(reason) = received {
-            if let Err(error) = staged.discard() {
+            if let Err(error) = batch.discard(staged) {
                 report(&error);
             }
             return Err(reason);
         }
-        // A partir daqui o ficheiro está completo: acaba-se de o selar, mesmo que alguém cancele.
-        let sealed = staged.seal(vault_key, &mut |bytes| {
-            meter.add(bytes);
-        });
-        sealed.map_err(storage)
+        batch.keep(staged).map_err(storage)
     }
 }
 
@@ -1105,6 +1163,25 @@ mod tests {
         assert!(sent >= 1 && sent as u128 <= most, "{sent} de {most}");
     }
 
+    #[test]
+    fn a_batch_is_limited_by_files_and_by_bytes_and_never_empty() {
+        let item = |size_bytes| {
+            serde_json::from_value::<PlanItem>(serde_json::json!({
+                "planItemId": Id::random(), "path": "/a", "sizeBytes": size_bytes,
+                "modifiedAtMs": null, "groupId": null, "rejected": null}))
+            .unwrap()
+        };
+        let length = |sizes: &[u64]| {
+            let items: Vec<_> = sizes.iter().map(|size| item(*size)).collect();
+            batch_length(&items.iter().collect::<Vec<_>>())
+        };
+        assert_eq!(length(&[0; 200]), BATCH_ITEMS);
+        assert_eq!(length(&[1, 2, 3]), 3);
+        assert_eq!(length(&[BATCH_BYTES - 1, 1, 1]), 2);
+        assert_eq!(length(&[u64::MAX, u64::MAX]), 1);
+        assert_eq!(length(&[1, BATCH_BYTES, 1]), 1);
+    }
+
     /// Um plano pode dizer que não lê um ficheiro que existe: o seu nome não o identifica. O motivo
     /// chega à aplicação mesmo que se cancele antes de tudo.
     #[test]
@@ -1208,9 +1285,12 @@ mod tests {
                     plan_item_id: Id::random(),
                     object_id: Id::random(),
                 };
-                let mut staged = vault.stage(entry, &[7; 32]).unwrap();
+                let mut batch = vault.begin(vec![entry]).unwrap();
+                let mut staged = batch.stage(entry, &[7; 32]).unwrap();
                 staged.write(content.as_bytes()).unwrap();
-                let digest = staged.seal(&[7; 32], &mut |_| {}).unwrap();
+                batch.keep(staged).unwrap();
+                let mut sealed = batch.seal(&[7; 32], &mut |_| {}).unwrap();
+                let digest = sealed.remove(0).1.unwrap();
                 ExpectedObject {
                     object_id: entry.object_id,
                     sha256: Sha256Hex::from_digest(&digest.sha256),

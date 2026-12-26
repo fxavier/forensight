@@ -9,12 +9,12 @@ use domain_acquisition::{ImportDetails, SessionStatus};
 use domain_custody::canonical;
 use protocol::{
     CancelIngestRequest, CommitObjectRequest, Event, ExecutionGrant, IMPORT_PROVIDER,
-    INGEST_CANCEL, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECT_READY, INGEST_PLAN_PART,
+    INGEST_CANCEL, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECTS_READY, INGEST_PLAN_PART,
     INGEST_PROGRESS, INGEST_START, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished,
     JOURNAL_PENDING, JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT, OBJECT_VERIFIED, ObjectReady,
-    PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, Payload, PendingObjects, PendingRequest,
-    PlanItem, PlanPartRequest, PlanVersion, ProviderId, ReasonCode, ResumeRequest, Sha256,
-    StartIngestRequest, Timestamp, from_payload,
+    ObjectsReady, PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, Payload, PendingObjects,
+    PendingRequest, PlanItem, PlanPartRequest, PlanVersion, ProviderId, ReasonCode, ResumeRequest,
+    Sha256, StartIngestRequest, Timestamp, from_payload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -461,11 +461,10 @@ impl Core {
             return Ok(());
         };
         match kind {
-            INGEST_OBJECT_READY => {
-                let ready: ObjectReady = parse(payload)?;
-                if running.expects(ready.session_id) {
-                    self.seal(running, &ready)?;
-                }
+            INGEST_OBJECTS_READY => {
+                let ObjectsReady { mut objects } = parse(payload)?;
+                objects.retain(|ready| running.expects(ready.session_id));
+                self.seal(running, &objects)?;
             }
             INGEST_ITEM_FINISHED => {
                 let item: ItemFinished = parse(payload)?;
@@ -516,28 +515,41 @@ impl Core {
         Ok(())
     }
 
-    fn seal(&self, running: &mut Running, ready: &ObjectReady) -> Result<(), CommandError> {
-        let [session, item, object] =
-            [ready.session_id, ready.plan_item_id, ready.object_id].map(String::from);
-        let evidence = NewEvidence {
-            object_id: &object,
-            session_id: &session,
-            plan_item_id: &item,
-            key_version: running.key_version,
-            sealed: Some((ready.sha256.as_str(), ready.size_bytes)),
+    /// Regista de uma vez os objetos de um lote, cada um com o seu evento. Esperar pelo disco por cada um demoraria
+    /// tanto como selá-los um a um.
+    fn seal(&self, running: &mut Running, ready: &[ObjectReady]) -> Result<(), CommandError> {
+        if ready.is_empty() {
+            return Ok(());
+        }
+        let ids = |ready: &ObjectReady| {
+            [ready.session_id, ready.plan_item_id, ready.object_id].map(String::from)
         };
-        let detail = json!({
-            "sessionId": session,
-            "planItemId": item,
-            "objectId": object,
-            "sha256": ready.sha256,
-            "sizeBytes": ready.size_bytes,
-            "keyVersion": running.key_version,
-        });
-        let detail = recovered(running, detail);
-        let change = ImportChange::Sealed(evidence);
-        self.record(running, None, action::EVIDENCE_SEALED, &change, detail)?;
-        self.commit(running.case_id, ready.object_id);
+        let ids: Vec<_> = ready.iter().map(ids).collect();
+        let mut changes = Vec::with_capacity(ready.len());
+        for (ready, [session, item, object]) in ready.iter().zip(&ids) {
+            let detail = json!({
+                "sessionId": session,
+                "planItemId": item,
+                "objectId": object,
+                "sha256": ready.sha256,
+                "sizeBytes": ready.size_bytes,
+                "keyVersion": running.key_version,
+            });
+            let detail = recovered(running, detail);
+            let event = self.custody_event(running, None, action::EVIDENCE_SEALED, detail)?;
+            let evidence = NewEvidence {
+                object_id: object,
+                session_id: session,
+                plan_item_id: item,
+                key_version: running.key_version,
+                sealed: Some((ready.sha256.as_str(), ready.size_bytes)),
+            };
+            changes.push((ImportChange::Sealed(evidence), event));
+        }
+        let recorded = running.file.change_imports(&changes);
+        recorded.map_err(change_error)?;
+        let objects = ready.iter().map(|ready| ready.object_id).collect();
+        self.commit(running.case_id, objects);
         Ok(())
     }
 
@@ -571,15 +583,18 @@ impl Core {
         };
         self.record(running, None, action::IMPORT_ITEM_FAILED, &change, detail)?;
         if let Some(object) = item.quarantined_object_id {
-            self.commit(running.case_id, object);
+            self.commit(running.case_id, vec![object]);
         }
         Ok(())
     }
 
-    /// Diz ao broker que o resultado já está no caso. Se falhar, o journal fica aberto e apura-se
-    /// depois: o objeto já está registado.
-    fn commit(&self, case_id: Id, object_id: Id) -> bool {
-        let request = CommitObjectRequest { case_id, object_id };
+    /// Diz ao broker que o resultado destes já está no caso. Se falhar, o journal fica aberto e apura-se
+    /// depois: os objetos já estão registados.
+    fn commit(&self, case_id: Id, object_ids: Vec<Id>) -> bool {
+        let request = CommitObjectRequest {
+            case_id,
+            object_ids,
+        };
         let done = ask(&*self.broker, OBJECT_COMMIT, &request).map(|_: Payload| ());
         done.map_err(|error| report("object not committed", &error.into()))
             .is_ok()
@@ -697,7 +712,7 @@ impl Core {
                         continue;
                     }
                 }
-                closed |= self.commit(running.case_id, object.object_id);
+                closed |= self.commit(running.case_id, vec![object.object_id]);
             }
             if !pending.more {
                 break;

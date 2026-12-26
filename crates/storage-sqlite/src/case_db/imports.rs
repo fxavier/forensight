@@ -192,6 +192,78 @@ pub struct EvidenceRecord {
     pub incident: Option<IncidentRecord>,
 }
 
+fn apply(
+    transaction: &Transaction<'_>,
+    change: &ImportChange<'_>,
+    event: &CustodyEvent,
+) -> Result<(), StorageError> {
+    match change {
+        ImportChange::Confirmed(import) => confirm(transaction, import, event),
+        ImportChange::Started { session_id } => {
+            one(transaction.execute(
+                "UPDATE ingest_session SET status = 'RUNNING', started_at = ?2
+                     WHERE id = ?1 AND status = 'READY'",
+                [session_id, event.occurred_at.as_str()],
+            )?)?;
+            one(transaction.execute(
+                "UPDATE plan_clearance SET grant_consumed_at = ?2
+                     WHERE plan_hash = (SELECT plan_hash FROM plan WHERE session_id = ?1)",
+                [session_id, event.occurred_at.as_str()],
+            )?)
+        }
+        ImportChange::Cancelling { session_id } => one(transaction.execute(
+            "UPDATE ingest_session SET status = 'CANCELLING'
+                 WHERE id = ?1 AND status = 'RUNNING'",
+            [session_id],
+        )?),
+        ImportChange::Sealed(evidence) => {
+            finish_item(transaction, evidence.plan_item_id, "ACQUIRED", None)?;
+            add_evidence(transaction, evidence, event)
+        }
+        ImportChange::ItemFailed {
+            plan_item_id,
+            outcome,
+            reason_code,
+            quarantined,
+        } => {
+            finish_item(transaction, plan_item_id, outcome, Some(reason_code))?;
+            match quarantined {
+                Some(evidence) => add_evidence(transaction, evidence, event),
+                None => Ok(()),
+            }
+        }
+        ImportChange::Finished { session_id, status } => one(transaction.execute(
+            "UPDATE ingest_session SET status = ?2, finished_at = ?3
+                 WHERE id = ?1 AND status IN ('READY', 'RUNNING', 'CANCELLING')",
+            [session_id, status, event.occurred_at.as_str()],
+        )?),
+        ImportChange::Reconciled { session_id, status } => one(transaction.execute(
+            "UPDATE ingest_session SET status = ?2, finished_at = ?3
+                 WHERE id = ?1 AND status IN ('INTERRUPTED', 'FAILED')",
+            [session_id, status, event.occurred_at.as_str()],
+        )?),
+        ImportChange::Voided { session_id, reason } => one(transaction.execute(
+            "UPDATE ingest_session
+                 SET voided_by = ?2, voided_by_name = ?3, voided_at = ?4, void_reason = ?5
+                 WHERE id = ?1 AND voided_at IS NULL
+                   AND status NOT IN ('READY', 'RUNNING', 'CANCELLING')",
+            params![
+                session_id,
+                event.actor_id,
+                event.actor_name,
+                event.occurred_at,
+                reason
+            ],
+        )?),
+        ImportChange::Restored { session_id } => one(transaction.execute(
+            "UPDATE ingest_session SET voided_by = NULL, voided_by_name = NULL,
+                   voided_at = NULL, void_reason = NULL
+                 WHERE id = ?1 AND voided_at IS NOT NULL",
+            [session_id],
+        )?),
+    }
+}
+
 impl CaseDb {
     /// Muda uma importação e regista o evento.
     ///
@@ -203,70 +275,24 @@ impl CaseDb {
         change: &ImportChange<'_>,
         event: &CustodyEvent,
     ) -> Result<(), StorageError> {
-        self.write(event, |transaction| match change {
-            ImportChange::Confirmed(import) => confirm(transaction, import, event),
-            ImportChange::Started { session_id } => {
-                one(transaction.execute(
-                    "UPDATE ingest_session SET status = 'RUNNING', started_at = ?2
-                     WHERE id = ?1 AND status = 'READY'",
-                    [session_id, event.occurred_at.as_str()],
-                )?)?;
-                one(transaction.execute(
-                    "UPDATE plan_clearance SET grant_consumed_at = ?2
-                     WHERE plan_hash = (SELECT plan_hash FROM plan WHERE session_id = ?1)",
-                    [session_id, event.occurred_at.as_str()],
-                )?)
+        self.write(event, |transaction| apply(transaction, change, event))
+    }
+
+    /// Várias mudanças numa só escrita, cada uma com o seu evento. Ou ficam todas, ou nenhuma.
+    ///
+    /// # Errors
+    /// Os de [`Self::change_import`].
+    pub fn change_imports(
+        &mut self,
+        changes: &[(ImportChange<'_>, CustodyEvent)],
+    ) -> Result<(), StorageError> {
+        let chain = &self.chain;
+        crate::ledger::write(&mut self.connection, |transaction| {
+            for (change, event) in changes {
+                apply(transaction, change, event)?;
+                super::append(transaction, chain, event)?;
             }
-            ImportChange::Cancelling { session_id } => one(transaction.execute(
-                "UPDATE ingest_session SET status = 'CANCELLING'
-                 WHERE id = ?1 AND status = 'RUNNING'",
-                [session_id],
-            )?),
-            ImportChange::Sealed(evidence) => {
-                finish_item(transaction, evidence.plan_item_id, "ACQUIRED", None)?;
-                add_evidence(transaction, evidence, event)
-            }
-            ImportChange::ItemFailed {
-                plan_item_id,
-                outcome,
-                reason_code,
-                quarantined,
-            } => {
-                finish_item(transaction, plan_item_id, outcome, Some(reason_code))?;
-                match quarantined {
-                    Some(evidence) => add_evidence(transaction, evidence, event),
-                    None => Ok(()),
-                }
-            }
-            ImportChange::Finished { session_id, status } => one(transaction.execute(
-                "UPDATE ingest_session SET status = ?2, finished_at = ?3
-                 WHERE id = ?1 AND status IN ('READY', 'RUNNING', 'CANCELLING')",
-                [session_id, status, event.occurred_at.as_str()],
-            )?),
-            ImportChange::Reconciled { session_id, status } => one(transaction.execute(
-                "UPDATE ingest_session SET status = ?2, finished_at = ?3
-                 WHERE id = ?1 AND status IN ('INTERRUPTED', 'FAILED')",
-                [session_id, status, event.occurred_at.as_str()],
-            )?),
-            ImportChange::Voided { session_id, reason } => one(transaction.execute(
-                "UPDATE ingest_session
-                 SET voided_by = ?2, voided_by_name = ?3, voided_at = ?4, void_reason = ?5
-                 WHERE id = ?1 AND voided_at IS NULL
-                   AND status NOT IN ('READY', 'RUNNING', 'CANCELLING')",
-                params![
-                    session_id,
-                    event.actor_id,
-                    event.actor_name,
-                    event.occurred_at,
-                    reason
-                ],
-            )?),
-            ImportChange::Restored { session_id } => one(transaction.execute(
-                "UPDATE ingest_session SET voided_by = NULL, voided_by_name = NULL,
-                   voided_at = NULL, void_reason = NULL
-                 WHERE id = ?1 AND voided_at IS NOT NULL",
-                [session_id],
-            )?),
+            Ok(())
         })
     }
 
