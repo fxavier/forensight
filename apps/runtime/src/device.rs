@@ -15,11 +15,12 @@ use std::{
 };
 
 use protocol::{
-    BACKUP_INFO, BackupPiece, BackupRequest, DEVICE_BACKUP, DEVICE_LIST, DEVICE_OPEN,
-    DeviceBackedUp, DeviceFailure, DeviceInfo, DeviceListed, DeviceOpened, DeviceRef, ErrorCode,
-    FoundItem, FrameKind, FramingError, ITEM_READ, Id, ItemRead, MAX_SCAN, Message, MessageType,
-    OpenDeviceRequest, Outcome, Payload, PlanItem, ReasonCode, Request, SCAN_PART, ScanPart,
-    Secret, from_payload, read_frame, to_payload, write_frame,
+    BACKUP_INFO, BackupPiece, BackupRequest, ChangePasswordRequest, DEVICE_BACKUP, DEVICE_LIST,
+    DEVICE_OPEN, DEVICE_PASSWORD, DeviceBackedUp, DeviceFailure, DeviceInfo, DeviceListed,
+    DeviceOpened, DeviceRef, ErrorCode, FoundItem, FrameKind, FramingError, ITEM_READ, Id,
+    ItemRead, MAX_SCAN, Message, MessageType, OpenDeviceRequest, Outcome, PasswordChange,
+    PasswordChanged, Payload, PlanItem, ReasonCode, Request, SCAN_PART, ScanPart, Secret,
+    from_payload, read_frame, to_payload, write_frame,
 };
 use provider_android::{AdbKey, Fault, ListStop, Phone, Pipe, ReadStop};
 use provider_ios::{Found, Iphone, PairingKey};
@@ -58,7 +59,13 @@ pub fn device<P: Pipe>(
     android: impl FnMut() -> Result<P, DeviceFailure>,
     iphones: impl FnMut() -> Result<Vec<Found>, DeviceFailure>,
 ) -> ExitCode {
-    let Some(requests) = requests(&[DEVICE_OPEN, DEVICE_LIST, DEVICE_BACKUP, ITEM_READ]) else {
+    let Some(requests) = requests(&[
+        DEVICE_OPEN,
+        DEVICE_LIST,
+        DEVICE_BACKUP,
+        DEVICE_PASSWORD,
+        ITEM_READ,
+    ]) else {
         return ExitCode::FAILURE;
     };
     let mut held = Held {
@@ -143,6 +150,10 @@ where
             DEVICE_BACKUP => {
                 let failure = self.backup(&from_payload(payload).ok()?)?;
                 answer(request, &DeviceBackedUp { failure })
+            }
+            DEVICE_PASSWORD => {
+                let change = self.password(&from_payload(payload).ok()?);
+                answer(request, &PasswordChanged { change })
             }
             _ => {
                 let failure = self.read(&from_payload(payload).ok()?)?;
@@ -230,6 +241,14 @@ where
         };
         let mut sink = |piece: BackupPiece<'_>| data(&piece.encode()).is_ok();
         phone.backup(request.free_bytes, &mut sink).ok()
+    }
+
+    fn password(&self, request: &ChangePasswordRequest) -> PasswordChange {
+        let Some(Connected::Iphone(phone)) = &self.phone else {
+            return PasswordChange::Unknown;
+        };
+        let password = request.password.expose();
+        phone.change_password(password, request.set, &mut || data(&[]).is_ok())
     }
 
     fn list(&mut self) -> Option<Option<DeviceFailure>> {
@@ -332,6 +351,23 @@ impl Worker {
                 _ => None,
             };
         }
+    }
+
+    /// Põe ou tira a palavra-passe do backup. `waiting` como em [`Self::open_phone`].
+    pub(crate) fn change_password(
+        &mut self,
+        password: &Secret,
+        set: bool,
+        waiting: &mut dyn FnMut() -> Option<()>,
+    ) -> PasswordChange {
+        let request = ChangePasswordRequest {
+            password: password.clone(),
+            set,
+        };
+        let answer = to_payload(&request).ok();
+        let answer = answer.and_then(|it| self.ask(DEVICE_PASSWORD, it, &mut |_| waiting()));
+        let changed = answer.and_then(|answer| from_payload(answer).ok());
+        changed.map_or(PasswordChange::Unknown, |PasswordChanged { change }| change)
     }
 
     /// Liga-se ao telefone. `waiting` é chamada enquanto se espera, e devolve `None` para desistir.

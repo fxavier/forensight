@@ -22,6 +22,8 @@ pub struct NewImport<'a> {
     pub items: &'a [(String, String)],
     pub grant_hash: &'a str,
     pub expires_at: &'a str,
+    /// A palavra-passe temporária que se vai pôr no iPhone.
+    pub backup_password: Option<&'a str>,
 }
 
 /// Um objeto do cofre e o item do plano de que veio.
@@ -50,6 +52,11 @@ pub enum ImportChange<'a> {
     Found {
         session_id: &'a str,
         items: &'a [(String, String)],
+    },
+    /// O que aconteceu à palavra-passe temporária.
+    BackupPassword {
+        session_id: &'a str,
+        state: &'a str,
     },
     Sealed(NewEvidence<'a>),
     /// Um item que não foi adquirido, com o objeto em quarentena se o houver.
@@ -133,6 +140,8 @@ pub struct ImportRecord {
     /// Imagens de que falta ler a data, o local e a câmara.
     pub unread_images: u64,
     pub voided: Option<VoidRecord>,
+    /// A palavra-passe temporária do backup, e o que lhe aconteceu.
+    pub backup_password: Option<(String, String)>,
 }
 
 /// Um item de uma importação, com tudo o que se sabe dele.
@@ -224,6 +233,10 @@ fn apply(
             [session_id],
         )?),
         ImportChange::Found { session_id, items } => found(transaction, session_id, items),
+        ImportChange::BackupPassword { session_id, state } => one(transaction.execute(
+            "UPDATE backup_password SET state = ?2 WHERE session_id = ?1",
+            [session_id, state],
+        )?),
         ImportChange::Sealed(evidence) => {
             finish_item(transaction, evidence.plan_item_id, "ACQUIRED", None)?;
             add_evidence(transaction, evidence, event)
@@ -302,6 +315,36 @@ impl CaseDb {
             }
             Ok(())
         })
+    }
+
+    /// A palavra-passe temporária com que saiu o backup deste objeto, se houve uma.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn temporary_password(&self, object_id: &str) -> Result<Option<String>, StorageError> {
+        let found = self.connection.query_row(
+            "SELECT password FROM backup_password JOIN evidence_object USING (session_id)
+             WHERE evidence_object.id = ?1 AND backup_password.state <> 'NOT_SET'",
+            [object_id],
+            |row| row.get(0),
+        );
+        Ok(found.optional()?)
+    }
+
+    /// A palavra-passe temporária posta no iPhone desta importação, e o que lhe aconteceu.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn backup_password(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<(String, String)>, StorageError> {
+        let found = self.connection.query_row(
+            "SELECT password, state FROM backup_password WHERE session_id = ?1",
+            [session_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        );
+        Ok(found.optional()?)
     }
 
     /// # Errors
@@ -550,6 +593,7 @@ impl CaseDb {
                     copies: Vec::new(),
                     key_files: Vec::new(),
                     unread_images: 0,
+                    backup_password: None,
                     voided: match row.get(10)? {
                         Some(voided_by) => Some(VoidRecord {
                             voided_by,
@@ -564,6 +608,8 @@ impl CaseDb {
         for record in &mut records {
             record.counts = self.import_counts(&record.session_id)?;
             record.items = self.import_items(&record.session_id, 0, items)?;
+            // Também se foi anulada: pode ter ficado no telefone.
+            record.backup_password = self.backup_password(&record.session_id)?;
             // Só para quem as mostra: com muitos ficheiros, custa.
             if record.voided.is_none() && items > 0 {
                 record.backups = self.backup_sources(&record.session_id)?;
@@ -629,6 +675,12 @@ fn confirm(
             import.grant_hash,
         ],
     )?;
+    if let Some(password) = import.backup_password {
+        transaction.execute(
+            "INSERT INTO backup_password (session_id, password) VALUES (?1, ?2)",
+            [import.session_id, password],
+        )?;
+    }
     Ok(())
 }
 
@@ -742,6 +794,7 @@ pub(super) mod tests {
             items,
             grant_hash: "sha256:g",
             expires_at: "t",
+            backup_password: None,
         })
     }
 
@@ -895,6 +948,40 @@ pub(super) mod tests {
             assert!(db.connection.execute_batch(change).is_err(), "{change}");
         }
         assert_eq!(db.imports(9).unwrap(), before);
+    }
+
+    /// Fica no caso com a confirmação, e nunca se perde nem se troca.
+    #[test]
+    fn a_backup_password_is_kept_before_it_is_used() {
+        let (_folder, mut db) = database();
+        let items = items();
+        let ImportChange::Confirmed(mut new) = import(&items) else {
+            panic!("not a confirmation");
+        };
+        new.backup_password = Some("abcd-ef01");
+        db.change_import(&ImportChange::Confirmed(new), &event("2"))
+            .unwrap();
+        let stored = |db: &CaseDb| db.imports(0).unwrap().remove(0).backup_password;
+        let is = |state: &str| Some(("abcd-ef01".to_owned(), state.to_owned()));
+        assert_eq!(stored(&db), is("PREPARED"));
+        let sealed = ImportChange::Sealed(evidence("i1", true));
+        db.change_import(&sealed, &event("3")).unwrap();
+        for (at, state, opens) in [("4", "SET", true), ("5", "NOT_SET", false)] {
+            let change = ImportChange::BackupPassword {
+                session_id: "s",
+                state,
+            };
+            db.change_import(&change, &event(at)).unwrap();
+            assert_eq!(stored(&db), is(state));
+            assert_eq!(db.temporary_password("o1").unwrap().is_some(), opens);
+        }
+        for wrong in [
+            "DELETE FROM backup_password",
+            "UPDATE backup_password SET password = 'x'",
+            "UPDATE backup_password SET state = 'x'",
+        ] {
+            assert!(db.connection.execute_batch(wrong).is_err(), "{wrong}");
+        }
     }
 
     #[test]

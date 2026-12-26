@@ -313,7 +313,9 @@ fn start_ingest(
         Ok(ingests.devices.source(key, reference))
     });
     let phone = phone.transpose()?;
-    ingests.start(correlation_id, request.grant.grant_id, plan, phone, key)?;
+    let grant_id = request.grant.grant_id;
+    let password = request.backup_password;
+    ingests.start(correlation_id, grant_id, plan, phone, password, key)?;
     Ok(Payload::new())
 }
 

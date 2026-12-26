@@ -277,6 +277,10 @@ const custodyActions = new Map([
   ["IMPORT_CANCEL_REQUESTED", "Pedido para cancelar a importação"],
   ["EVIDENCE_SEALED", "Evidência selada, SHA-256"],
   ["IMPORT_ITEMS_FOUND", "Ficheiros que chegaram do telefone, por selar"],
+  ["BACKUP_PASSWORD_SET", "Palavra-passe temporária do backup posta no iPhone"],
+  ["BACKUP_PASSWORD_NOT_SET", "Palavra-passe temporária do backup não posta: o iPhone ficou sem ela"],
+  ["BACKUP_PASSWORD_REMOVED", "Palavra-passe temporária do backup tirada do iPhone"],
+  ["BACKUP_PASSWORD_LEFT", "Palavra-passe temporária do backup por tirar: pode ter ficado no iPhone"],
   ["IMPORT_ITEM_FAILED", "Ficheiro não importado"],
   ["IMPORT_FINISHED", "Importação terminada"],
   ["IMPORT_INTERRUPTED", "Importação interrompida"],
@@ -311,6 +315,11 @@ const reasons = new Map([
   ["DEVICE_UNAVAILABLE", "o telefone desligou-se ou deixou de responder"],
   ["DEVICE_STOPPED", "o iPhone parou o backup antes do fim, ou alguém o recusou no ecrã dele"],
   ["DEVICE_LOCKED", "o iPhone bloqueou-se antes de acabar"],
+  [
+    "BACKUP_LIST_MISSING",
+    "o iPhone acabou, mas não enviou inteira a lista dos ficheiros. Sem ela o backup não se abre. Um iPhone com iOS 9 ou anterior tem outra lista, que esta versão não sabe ler",
+  ],
+  ["PASSWORD_NOT_SET", "não se conseguiu pôr a palavra-passe temporária, e o backup não foi pedido"],
   ["TOO_MANY_FILES", "o iPhone enviou mais ficheiros do que se aceitam"],
   [
     "INVALID_PATH",
@@ -971,7 +980,16 @@ export const messages = {
     iphoneSize: ({ usedBytes }: IphoneView) =>
       `${usedBytes === null ? "" : `O telefone tem ${about(usedBytes)} ocupados, e o backup pode chegar perto disso. `}Pode demorar horas. Só se sabe que ficheiros há à medida que chegam, e cada um é selado logo.`,
     iphoneCode:
-      "Ao começar, o iPhone pode pedir o código dele no ecrã. Sem isso, o backup não começa: fique ao pé dele.",
+      "Ao começar, o iPhone pode pedir o código dele no ecrã. Sem isso, o backup não começa: fique ao pé dele. E mantenha-o desbloqueado até ao fim: se se bloquear, o backup pode parar.",
+    temporaryPassword: "Pôr uma palavra-passe temporária, para saírem também as chamadas",
+    temporaryHint:
+      "Com uma palavra-passe, a Apple inclui no backup o registo de chamadas, as palavras-passe guardadas e os dados de saúde. O programa gera uma, guarda-a neste caso, põe-na no iPhone e tira-a no fim. É uma alteração no telefone, e fica na custódia. O iPhone pode pedir o código dele para a pôr e para a tirar: fique ao pé dele também no fim.",
+    temporaryAccepted:
+      "Vai pôr-se no iPhone uma palavra-passe do backup temporária, gerada pelo programa, e tirá-la no fim. O iPhone pode pedir o código dele nas duas vezes: fique ao pé dele também no fim.",
+    temporaryShown: "Palavra-passe temporária do backup",
+    temporaryUsed: "Abre-se com a palavra-passe temporária, que já está neste caso.",
+    temporaryLeft:
+      "A palavra-passe temporária pode ter ficado no iPhone. Para a tirar, ligue o iPhone a um computador e abra-o no Finder, na aplicação «Dispositivos Apple» ou no iTunes; em Cópias de segurança, desligue «Encriptar cópia de segurança local» e escreva a palavra-passe que está acima. Se a opção já estiver desligada, não há nada a tirar.",
     iphoneLimits:
       "Sai o que a Apple põe num backup. O programa não instala nada, nem muda nem apaga os dados que lá estão. O iPhone guarda que confia neste computador. As fotografias que só estão no iCloud, o correio e os ficheiros que as aplicações excluem do backup não saem. O que já foi apagado procura-se depois, ao analisar as bases de dados.",
     sizeLater:

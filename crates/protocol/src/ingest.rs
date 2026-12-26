@@ -13,6 +13,7 @@ use sha2::{Digest as _, Sha256 as Hasher};
 use crate::{
     device::DevicePlan,
     grant::ExecutionGrant,
+    session::Secret,
     values::{Id, ProviderId, Sha256, Sha256Hex},
 };
 
@@ -44,6 +45,8 @@ pub const INGEST_OBJECTS_READY: &str = "ingest.objects_ready";
 /// Evento: ficheiros de que só se soube ao recebê-los, como os de um backup de iPhone. O broker só os sela
 /// depois de a aplicação confirmar o evento, com eles já no caso.
 pub const INGEST_ITEMS_FOUND: &str = "ingest.items_found";
+/// Evento: pôs-se ou tirou-se a palavra-passe temporária do backup de um iPhone.
+pub const INGEST_PASSWORD: &str = "ingest.password";
 /// Evento: um item acabou sem dar um objeto selado.
 pub const INGEST_ITEM_FINISHED: &str = "ingest.item_finished";
 /// Evento: um objeto foi relido, e como estava. Um por cada objeto a que se chegou.
@@ -130,6 +133,45 @@ pub struct StartIngestRequest {
     pub case_key_version: u32,
     /// Cópia do utilizador da sessão.
     pub wrapped_key: String,
+    /// A palavra-passe temporária do backup, se o plano a pede. Já está guardada no caso.
+    #[serde(
+        default,
+        deserialize_with = "crate::values::not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub backup_password: Option<Secret>,
+}
+
+/// O que aconteceu à palavra-passe temporária do backup de um iPhone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackupPasswordChanged {
+    pub session_id: Id,
+    pub state: BackupPassword,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BackupPassword {
+    Set,
+    /// O iPhone recusou-a, e ficou como estava.
+    NotSet,
+    Removed,
+    /// Não se conseguiu tirar, ou não se sabe se saiu.
+    Left,
+}
+
+impl BackupPassword {
+    /// O texto do contrato, o mesmo do JSON.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Set => "SET",
+            Self::NotSet => "NOT_SET",
+            Self::Removed => "REMOVED",
+            Self::Left => "LEFT",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -325,6 +367,10 @@ pub enum ReasonCode {
     DeviceLocked,
     /// O iPhone enviou mais ficheiros do que se aceita.
     TooManyFiles,
+    /// O iPhone acabou, mas não veio, ou não veio inteira, a lista dos ficheiros.
+    BackupListMissing,
+    /// Não se conseguiu pôr a palavra-passe temporária, e não se pediu o backup.
+    PasswordNotSet,
     /// O worker acabou antes de responder, ou não cumpriu o contrato.
     WorkerFailed,
 }
@@ -349,6 +395,8 @@ impl ReasonCode {
             Self::DeviceStopped => "DEVICE_STOPPED",
             Self::DeviceLocked => "DEVICE_LOCKED",
             Self::TooManyFiles => "TOO_MANY_FILES",
+            Self::BackupListMissing => "BACKUP_LIST_MISSING",
+            Self::PasswordNotSet => "PASSWORD_NOT_SET",
             Self::WorkerFailed => "WORKER_FAILED",
         }
     }
@@ -445,9 +493,15 @@ mod tests {
             R::DeviceStopped,
             R::DeviceLocked,
             R::TooManyFiles,
+            R::BackupListMissing,
+            R::PasswordNotSet,
             R::WorkerFailed,
         ] {
             assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_str());
+        }
+        use BackupPassword as P;
+        for state in [P::Set, P::NotSet, P::Removed, P::Left] {
+            assert_eq!(serde_json::to_value(state).unwrap(), state.as_str());
         }
         use VerifyFailure as V;
         for failure in [V::Altered, V::Missing, V::Unreadable] {

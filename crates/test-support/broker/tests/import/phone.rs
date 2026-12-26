@@ -58,6 +58,7 @@ impl Lab {
             purpose: String::new(),
             authorization_reference: String::new(),
             areas: areas.to_vec(),
+            temporary_password: false,
         });
         match self.app.dispatch(prepare).unwrap() {
             Reply::ImportPlan(plan) => plan,

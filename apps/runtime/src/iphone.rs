@@ -10,9 +10,9 @@ use std::{
 };
 
 use protocol::{
-    BACKUP_INFO, BackupPiece, BackupRequest, DEVICE_BACKUP, DeviceBackedUp, FoundFile,
-    INGEST_ITEMS_FOUND, Id, ImportPlan, IphoneInfo, ItemsFound, ReasonCode, from_payload,
-    to_payload,
+    BACKUP_INFO, BackupPassword, BackupPiece, BackupRequest, DEVICE_BACKUP, DeviceBackedUp,
+    FILE_COST, FoundFile, INGEST_ITEMS_FOUND, Id, ImportPlan, IphoneInfo, ItemsFound,
+    PasswordChange, ReasonCode, Secret, from_payload, to_payload,
 };
 use vault::{Batch, Entry, Staged};
 
@@ -25,9 +25,8 @@ use crate::{
 pub(crate) const WHOLE: u64 = 10_000;
 /// Espaço que fica para o resto: o caso cresce com o que entra nele.
 const RESERVED: u64 = 1024 * 1024 * 1024;
-/// Um iPhone cheio tem à volta de cem mil. Cada um dá uma linha no caso e outras no journal, mesmo vazio.
+/// Um iPhone cheio tem à volta de cem mil.
 const MAX_FILES: u32 = 500_000;
-const FILE_COST: u64 = 4096;
 /// Um nome dentro da pasta de um backup.
 const MAX_NAME: usize = 255;
 
@@ -45,10 +44,15 @@ impl From<ReasonCode> for Stop {
 }
 
 /// `None` se a aplicação já não ouve.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "é tudo o que uma extração precisa"
+)]
 pub(crate) fn import<W: Write>(
     plan: &ImportPlan,
     iphone: &IphoneInfo,
     source: &Source,
+    password: Option<&Secret>,
     vault: &vault::Vault,
     vault_key: &VaultKey,
     meter: &mut Meter<'_, W>,
@@ -67,6 +71,30 @@ pub(crate) fn import<W: Write>(
         Err(error) => return failed(storage(error)),
     };
     let request = to_payload(&BackupRequest { free_bytes }).ok()?;
+    if let Some(password) = password {
+        let stopped = || cancelled.load(Ordering::Acquire);
+        let change = if stopped() {
+            PasswordChange::Refused
+        } else {
+            worker.change_password(password, true, &mut || (!stopped()).then_some(()))
+        };
+        let state = match change {
+            PasswordChange::Done => BackupPassword::Set,
+            PasswordChange::Refused => BackupPassword::NotSet,
+            // Pode tê-la posto.
+            PasswordChange::Unknown => {
+                drop(worker);
+                let state = take_off(source, password);
+                failed(not_set(&stopped))?;
+                return events.password(plan.session_id, state);
+            }
+        };
+        let told = events.password(plan.session_id, state);
+        if state == BackupPassword::NotSet {
+            told?;
+            return failed(not_set(&stopped));
+        }
+    }
     let mut backup = Backup {
         iphone,
         parent,
@@ -89,12 +117,39 @@ pub(crate) fn import<W: Write>(
     // O que já veio inteiro aproveita-se, também quando se pára.
     let answer = answer.and_then(|answer| from_payload(answer).ok());
     let reason = match (stop, answer) {
-        (Some(Stop::Gone), _) => return None,
-        (Some(Stop::Because(reason)), _) => Some(reason),
-        (None, Some(DeviceBackedUp { failure })) => failure.map(told),
-        (None, None) => Some(ReasonCode::WorkerFailed),
+        (Some(Stop::Gone), _) => Err(()),
+        (Some(Stop::Because(reason)), _) => Ok(Some(reason)),
+        (None, Some(DeviceBackedUp { failure })) => Ok(failure.map(told)),
+        (None, None) => Ok(Some(ReasonCode::WorkerFailed)),
     };
-    backup.finish(reason)
+    let sealed = reason.ok().and_then(|reason| backup.finish(reason));
+    let Some(password) = password else {
+        return sealed;
+    };
+    // Aconteça o que acontecer ao backup, também se foi cancelado ou se a aplicação já não ouve.
+    drop(worker);
+    let state = take_off(source, password);
+    sealed?;
+    events.password(plan.session_id, state)
+}
+
+fn not_set(stopped: &dyn Fn() -> bool) -> ReasonCode {
+    if stopped() {
+        ReasonCode::Cancelled
+    } else {
+        ReasonCode::PasswordNotSet
+    }
+}
+
+/// Tira a palavra-passe temporária, com uma ligação nova: a outra pode ter ficado a meio. Um cancelamento já não pára
+/// isto.
+fn take_off(source: &Source, password: &Secret) -> BackupPassword {
+    let worker = source.connect(&AtomicBool::new(false)).ok();
+    let change = worker.map(|mut it| it.change_password(password, false, &mut || Some(())));
+    match change {
+        Some(PasswordChange::Done) => BackupPassword::Removed,
+        _ => BackupPassword::Left,
+    }
 }
 
 /// Só pode falar do telefone: do cofre e da integridade sabe o broker.
@@ -103,6 +158,7 @@ const fn told(reason: ReasonCode) -> ReasonCode {
         ReasonCode::DeviceUnavailable
         | ReasonCode::DeviceStopped
         | ReasonCode::DeviceLocked
+        | ReasonCode::BackupListMissing
         | ReasonCode::StorageFull => reason,
         _ => ReasonCode::WorkerFailed,
     }

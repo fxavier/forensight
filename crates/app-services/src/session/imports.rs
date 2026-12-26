@@ -8,14 +8,15 @@ use std::collections::HashSet;
 use domain_acquisition::{ImportDetails, SessionStatus};
 use domain_custody::canonical;
 use protocol::{
-    ANDROID_PROVIDER, CancelIngestRequest, CommitObjectRequest, DeviceArea, Event, ExecutionGrant,
-    IMPORT_PROVIDER, INGEST_CANCEL, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_ITEMS_FOUND,
-    INGEST_OBJECTS_READY, INGEST_PLAN_PART, INGEST_PROGRESS, INGEST_REFUSE, INGEST_START,
-    IOS_PROVIDER, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemsFound,
-    JOURNAL_PENDING, JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT, OBJECT_VERIFIED, ObjectReady,
-    ObjectsReady, PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, Payload, PendingObjects,
-    PendingRequest, PlanItem, PlanPartRequest, PlanVersion, ProviderId, ReasonCode, ResumeRequest,
-    Sha256, StartIngestRequest, Timestamp, from_payload,
+    ANDROID_PROVIDER, BackupPassword, BackupPasswordChanged, CancelIngestRequest,
+    CommitObjectRequest, DeviceArea, Event, ExecutionGrant, IMPORT_PROVIDER, INGEST_CANCEL,
+    INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_ITEMS_FOUND, INGEST_OBJECTS_READY,
+    INGEST_PASSWORD, INGEST_PLAN_PART, INGEST_PROGRESS, INGEST_REFUSE, INGEST_START, IOS_PROVIDER,
+    Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemsFound, JOURNAL_PENDING,
+    JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT, OBJECT_VERIFIED, ObjectReady, ObjectsReady,
+    PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, Payload, PendingObjects, PendingRequest,
+    PlanItem, PlanPartRequest, PlanVersion, ProviderId, ReasonCode, ResumeRequest, Secret, Sha256,
+    StartIngestRequest, Timestamp, from_payload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -38,9 +39,10 @@ use super::{
 use crate::{
     broker::RequestError,
     command::{
-        Activity, ActivityKind, BackupSource, CommandError, CommandErrorCode, EvidenceView,
-        ImportItemView, ImportItemsInput, ImportPlanView, ImportSource, ImportView,
-        PrepareImportInput, RejectedItem, StartImportInput, VoidView,
+        Activity, ActivityKind, BackupPasswordState, BackupPasswordView, BackupSource,
+        CommandError, CommandErrorCode, EvidenceView, ImportItemView, ImportItemsInput,
+        ImportPlanView, ImportSource, ImportView, PrepareImportInput, RejectedItem,
+        StartImportInput, VoidView,
     },
     keys::ask,
 };
@@ -207,9 +209,17 @@ impl Core {
         if (provider == ANDROID_PROVIDER) == input.areas.is_empty() {
             return Err(CommandErrorCode::InvalidImportDetails.into());
         }
+        // Uma que alguém já tenha posto nunca se muda, nem quando não se sabe se há.
+        let iphone = source.device.as_ref();
+        let iphone = iphone.and_then(|device| device.info.iphone.as_ref());
+        let none_yet = iphone.is_some_and(|iphone| iphone.encrypts_backup == Some(false));
+        if input.temporary_password && !none_yet {
+            return Err(CommandErrorCode::InvalidImportDetails.into());
+        }
         let (items, device) = match &source.device {
             Some(device) => {
-                let (items, plan) = device::choose(device, &source.items, &input.areas);
+                let (items, mut plan) = device::choose(device, &source.items, &input.areas);
+                plan.temporary_password = input.temporary_password;
                 (items, Some(plan))
             }
             None => (source.items.clone(), None),
@@ -250,6 +260,7 @@ impl Core {
         });
         let view = ImportPlanView {
             plan_hash: hash.as_str().to_owned(),
+            temporary_password: input.temporary_password,
             path: plan.source_path.clone(),
             files,
             size_bytes,
@@ -329,12 +340,18 @@ impl Core {
             },
             file: case.file,
         };
-        self.confirm(&mut running, &draft, &grant_hash, &expires_at)?;
+        let device = draft.plan.device.as_ref();
+        let password = device.is_some_and(|plan| plan.temporary_password);
+        let password = password.then(temporary_password);
+        // Fica no caso antes de o telefone a ter.
+        let stored = password.as_ref();
+        self.confirm(&mut running, &draft, &grant_hash, &expires_at, stored)?;
 
         let request = StartIngestRequest {
             grant,
             case_key_version: case.copy.key_version,
             wrapped_key: case.copy.wrapped_key,
+            backup_password: password,
         };
         let session_id = String::from(running.session_id);
         let started = self
@@ -346,6 +363,10 @@ impl Core {
                 RequestError::Refused(_) | RequestError::Malformed => SessionStatus::Failed,
                 RequestError::Unavailable | RequestError::TimedOut => SessionStatus::Interrupted,
             };
+            if status == SessionStatus::Failed && request.backup_password.is_some() {
+                // O broker nem começou.
+                self.password_changed(&mut running, BackupPassword::NotSet);
+            }
             if error == RequestError::TimedOut {
                 // Pode tê-la começado: só um processo novo garante que não continua às escondidas.
                 self.broker.replace();
@@ -445,6 +466,7 @@ impl Core {
         draft: &Draft,
         grant_hash: &Sha256,
         expires_at: &str,
+        password: Option<&Secret>,
     ) -> Result<(), CommandError> {
         let plan = &draft.plan;
         let items = plan
@@ -480,6 +502,7 @@ impl Core {
             items: &items,
             grant_hash: grant_hash.as_str(),
             expires_at,
+            backup_password: password.map(Secret::expose),
         });
         self.record(running, None, action::IMPORT_CONFIRMED, &change, detail)
     }
@@ -519,6 +542,12 @@ impl Core {
                     let request = CancelIngestRequest { session_id };
                     let _: Payload = ask(&*self.broker, INGEST_REFUSE, &request)?;
                     return Err(error);
+                }
+            }
+            INGEST_PASSWORD => {
+                let changed: BackupPasswordChanged = parse(payload)?;
+                if running.expects(changed.session_id) {
+                    self.password_changed(running, changed.state);
                 }
             }
             INGEST_ITEM_FINISHED => {
@@ -643,6 +672,25 @@ impl Core {
             items: &items,
         };
         self.record(running, None, action::IMPORT_ITEMS_FOUND, &change, detail)
+    }
+
+    /// Se não se conseguir registar, fica como estava: que pode ter ficado no telefone.
+    fn password_changed(&self, running: &mut Running, state: BackupPassword) {
+        let session = String::from(running.session_id);
+        let action = match state {
+            BackupPassword::Set => action::BACKUP_PASSWORD_SET,
+            BackupPassword::NotSet => action::BACKUP_PASSWORD_NOT_SET,
+            BackupPassword::Removed => action::BACKUP_PASSWORD_REMOVED,
+            BackupPassword::Left => action::BACKUP_PASSWORD_LEFT,
+        };
+        let change = ImportChange::BackupPassword {
+            session_id: &session,
+            state: state.as_str(),
+        };
+        let detail = json!({"sessionId": session});
+        if let Err(error) = self.record(running, None, action, &change, detail) {
+            report("backup password not recorded", &error);
+        }
     }
 
     fn item_failed(&self, running: &mut Running, item: &ItemFinished) -> Result<(), CommandError> {
@@ -1064,6 +1112,18 @@ pub(super) fn status(text: &str, is_current: bool) -> Result<SessionStatus, Comm
     }
 }
 
+/// Fácil de copiar do ecrã para o telefone, com 64 bits ao acaso.
+fn temporary_password() -> Secret {
+    let id = String::from(Id::random());
+    // Sem os algarismos que num UUID são sempre os mesmos.
+    let random: Vec<_> = id.split('-').collect();
+    let (first, last) = (random.first(), random.last());
+    let digits = format!("{}{}", first.unwrap_or(&""), last.unwrap_or(&""));
+    let digits: Vec<_> = digits.chars().take(16).collect();
+    let groups: Vec<String> = digits.chunks(4).map(|four| four.iter().collect()).collect();
+    Secret::from(groups.join("-"))
+}
+
 fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandError> {
     let ImportCounts {
         acquired,
@@ -1094,6 +1154,17 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
             by: mark.voided_by,
             at: mark.voided_at,
             reason: mark.reason,
+        }),
+        backup_password: import.backup_password.map(|(password, state)| {
+            let state = match state.as_str() {
+                "REMOVED" | "NOT_SET" => BackupPasswordState::Off,
+                _ if is_current => BackupPasswordState::On,
+                _ => BackupPasswordState::MaybeOn,
+            };
+            BackupPasswordView {
+                password: Secret::from(password),
+                state,
+            }
         }),
     })
 }

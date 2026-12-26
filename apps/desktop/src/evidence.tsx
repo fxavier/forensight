@@ -117,10 +117,12 @@ const deviceFacts = (device: DeviceView): [string, string][] => [
 ];
 
 /** O que é preciso saber antes de pedir um backup a um iPhone. */
-function IphoneNotes({ iphone }: { iphone: IphoneView }) {
+function IphoneNotes({ iphone, password }: { iphone: IphoneView; password: boolean }) {
   return (
     <>
-      <p role={iphone.encryptsBackup === false ? undefined : "alert"}>{text.iphonePassword(iphone)}</p>
+      <p role={iphone.encryptsBackup === false ? undefined : "alert"}>
+        {password ? text.temporaryAccepted : text.iphonePassword(iphone)}
+      </p>
       <p>{text.iphoneSize(iphone)}</p>
       <p>{text.iphoneCode}</p>
     </>
@@ -147,6 +149,8 @@ export function ImportSourceForm(props: {
   const [busy, setBusy] = useState<"FILES" | "DEVICE" | null>(null);
   /** As partes do telefone que ficam nele. */
   const [left, setLeft] = useState<DeviceArea[]>([]);
+  /** Aceitou-se pôr no iPhone uma palavra-passe temporária. Nunca por omissão. */
+  const [password, setPassword] = useState(false);
 
   const cancel = (
     <button
@@ -222,7 +226,7 @@ export function ImportSourceForm(props: {
         {plan.device && (
           <>
             {plan.device.iphone ? (
-              <IphoneNotes iphone={plan.device.iphone} />
+              <IphoneNotes iphone={plan.device.iphone} password={plan.temporaryPassword} />
             ) : (
               <p>{text.sizeLater}</p>
             )}
@@ -284,6 +288,7 @@ export function ImportSourceForm(props: {
               purpose: value("purpose"),
               authorizationReference: value("authorizationReference"),
               areas,
+              temporaryPassword: password && source.device?.iphone?.encryptsBackup === false,
             },
             setPlan,
           );
@@ -294,7 +299,15 @@ export function ImportSourceForm(props: {
             <Facts facts={deviceFacts(source.device)} />
             {source.device.iphone ? (
               <>
-                <IphoneNotes iphone={source.device.iphone} />
+                <IphoneNotes iphone={source.device.iphone} password={false} />
+                {source.device.iphone.encryptsBackup === false && (
+                  <>
+                    <Checkbox checked={password} onChange={setPassword}>
+                      {text.temporaryPassword}
+                    </Checkbox>
+                    <p>{text.temporaryHint}</p>
+                  </>
+                )}
                 <p>{text.iphoneLimits}</p>
               </>
             ) : (
@@ -345,6 +358,7 @@ export function ImportSourceForm(props: {
     if (busy) return;
     setError(null);
     setLeft([]);
+    setPassword(false);
     setBusy(what);
     const failure = await select();
     setBusy(null);
@@ -514,8 +528,14 @@ export function EvidenceList(props: {
               [text.operator, item.operator],
               [text.purpose, item.purpose ?? text.notGiven],
               [text.reference, item.authorizationReference ?? text.notGiven],
+              ...(item.backupPassword
+                ? ([[text.temporaryShown, item.backupPassword.password]] as [string, string][])
+                : []),
             ]}
           />
+          {item.backupPassword?.state === "MAYBE_ON" && (
+            <p role="alert">{text.temporaryLeft}</p>
+          )}
           {!active && props.onAnalyse && item.unreadImages > 0 && (
             <>
               <button
@@ -543,12 +563,16 @@ export function EvidenceList(props: {
                 }}
               >
                 <p className="free">{text.backupHint(path)}</p>
-                <TextField
-                  name="password"
-                  label={text.backupPassword}
-                  hint={text.backupPasswordHint}
-                  password="off"
-                />
+                {item.backupPassword ? (
+                  <p>{text.temporaryUsed}</p>
+                ) : (
+                  <TextField
+                    name="password"
+                    label={text.backupPassword}
+                    hint={text.backupPasswordHint}
+                    password="off"
+                  />
+                )}
               </CredentialsForm>
             ))}
           {!active && props.onAnalyse && item.copies.length > 0 && (

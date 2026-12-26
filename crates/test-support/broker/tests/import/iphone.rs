@@ -1,6 +1,9 @@
 //! Extrair um iPhone falso por backup, do cabo que não existe até às mensagens (ADR-026).
 
-use app_services::{ImportItemView, JobStatus, JobView};
+use app_services::{
+    BackupPasswordState::{MaybeOn, Off},
+    ImportItemView, JobStatus, JobView,
+};
 use protocol::DeviceArea;
 use test_iphone::UDID;
 
@@ -38,15 +41,20 @@ impl Lab {
     }
 
     pub(super) fn plan_iphone(&self) -> ImportPlanView {
+        self.plan_iphone_with(false).unwrap()
+    }
+
+    /// O plano, com ou sem uma palavra-passe temporária.
+    fn plan_iphone_with(&self, password: bool) -> Result<ImportPlanView, CommandErrorCode> {
         let (source, _) = self.select_device().unwrap();
-        self.prepare_iphone(&source.selection_id, Vec::new())
-            .unwrap()
+        self.prepare_iphone(&source.selection_id, Vec::new(), password)
     }
 
     fn prepare_iphone(
         &self,
         selection_id: &str,
         areas: Vec<DeviceArea>,
+        temporary_password: bool,
     ) -> Result<ImportPlanView, CommandErrorCode> {
         let prepare = Command::PrepareImport(PrepareImportInput {
             case_id: self.case_id.clone(),
@@ -55,6 +63,7 @@ impl Lab {
             purpose: String::new(),
             authorization_reference: String::new(),
             areas,
+            temporary_password,
         });
         match self.app.dispatch(prepare) {
             Ok(Reply::ImportPlan(plan)) => Ok(plan),
@@ -125,7 +134,7 @@ fn an_iphone_is_extracted_opened_and_exported() {
         assert_eq!(iphone.encrypts_backup, Some(encrypted));
         assert!(seen.areas.is_empty());
         // De um iPhone não se escolhem partes.
-        let parts = lab.prepare_iphone(&source.selection_id, DeviceArea::ALL.to_vec());
+        let parts = lab.prepare_iphone(&source.selection_id, DeviceArea::ALL.to_vec(), false);
         assert_eq!(parts.unwrap_err(), CommandErrorCode::InvalidImportDetails);
 
         let done = lab.extract(&lab.plan_iphone());
@@ -243,6 +252,96 @@ fn only_the_iphone_of_the_plan_is_extracted() {
     assert_eq!((done.acquired, done.status), (0, ImportStatus::Failed));
     let reason = done.items[0].reason_code.as_deref();
     assert_eq!(reason, Some("DEVICE_UNAVAILABLE"));
+}
+
+/// ADR-026: a palavra-passe temporária sai do telefone aconteça o que acontecer ao backup, e o que não se conseguir tirar
+/// fica à vista.
+#[test]
+fn a_temporary_password_does_not_stay_in_the_phone() {
+    let lab = Lab::new();
+    let (phone, _) = lab.plug_iphone(false);
+    let encrypted = phone.join("encrypted");
+    for (file, content, status, history, action, state) in [
+        (
+            "",
+            "",
+            ImportStatus::Completed,
+            "set backup off",
+            "REMOVED",
+            Off,
+        ),
+        (
+            "end",
+            "-1",
+            ImportStatus::Partial,
+            "set backup off",
+            "REMOVED",
+            Off,
+        ),
+        ("never", "", ImportStatus::Failed, "", "NOT_SET", Off),
+        ("mute", "", ImportStatus::Failed, "set off", "REMOVED", Off),
+        (
+            "keep",
+            "",
+            ImportStatus::Completed,
+            "set backup",
+            "LEFT",
+            MaybeOn,
+        ),
+    ] {
+        let plan = lab.plan_iphone_with(true).unwrap();
+        assert!(plan.temporary_password);
+        if !file.is_empty() {
+            fs::write(phone.join(file), content).unwrap();
+        }
+        // Outro processo, para o telefone voltar a ler como se há de portar.
+        let done = lab.extract(&plan);
+        assert_eq!(done.status, status, "{file}");
+        let asked = fs::read_to_string(phone.join("history")).unwrap_or_default();
+        assert_eq!(asked.replace('\n', " "), history, "{file}");
+        let shown = done.backup_password.unwrap();
+        assert_eq!(shown.state, state, "{file}");
+        assert_eq!(encrypted.exists(), state == MaybeOn, "{file}");
+        if encrypted.exists() {
+            let left = fs::read_to_string(&encrypted).unwrap();
+            assert_eq!(shown.password.expose(), left);
+        }
+        let last = format!("BACKUP_PASSWORD_{action}");
+        let actions = lab.actions();
+        let changed = actions
+            .iter()
+            .filter(|it| it.starts_with("BACKUP_PASSWORD"));
+        assert!(
+            changed.clone().any(|it| **it == last),
+            "{file}: {actions:?}"
+        );
+        for name in [file, "history"] {
+            let _ = fs::remove_file(phone.join(name));
+        }
+        lab.enter("eva", &phrase("eva"));
+    }
+    // Agora tem uma, e nem se propõe mudá-la.
+    let refused = lab.plan_iphone_with(true);
+    assert_eq!(refused.err(), Some(CommandErrorCode::InvalidImportDetails));
+    fs::remove_file(&encrypted).unwrap();
+
+    // Cancelar pára o backup, e não o que falta fazer ao telefone.
+    fs::write(phone.join("files/zz"), vec![9; 60 << 20]).unwrap();
+    let plan = lab.plan_iphone_with(true).unwrap();
+    lab.start(&plan).unwrap();
+    wait_until("the backup", || {
+        phone.join("history").exists() && {
+            fs::read_to_string(phone.join("history"))
+                .unwrap()
+                .ends_with("backup")
+        }
+    });
+    lab.run(Command::CancelImport(lab.input())).unwrap();
+    lab.wait();
+    let done = lab.evidence().remove(0);
+    assert_eq!(done.status, ImportStatus::Cancelled);
+    assert_eq!(done.backup_password.unwrap().state, Off);
+    assert!(!encrypted.exists());
 }
 
 /// Cancelar fecha a extração, e o que já estava inteiro fica.

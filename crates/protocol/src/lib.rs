@@ -35,11 +35,11 @@ pub use checkpoint::{
     SignCheckpointRequest, SignCheckpointResponse, SignedPosition,
 };
 pub use device::{
-    ANDROID_PROVIDER, BACKUP_INFO, BackupPiece, BackupRequest, DEVICE_BACKUP, DEVICE_LIST,
-    DEVICE_OPEN, DEVICE_PART, DEVICE_SCAN, DeviceArea, DeviceBackedUp, DeviceFailure, DeviceInfo,
-    DeviceListed, DeviceOpened, DevicePlan, FoundItem, IOS_PROVIDER, IphoneInfo, MAX_ANSWER,
-    MAX_SCAN, OmittedArea, OpenDeviceRequest, SCAN_PART, ScanPart, ScanPartRequest, ScanRequest,
-    is_query,
+    ANDROID_PROVIDER, BACKUP_INFO, BackupPiece, BackupRequest, ChangePasswordRequest,
+    DEVICE_BACKUP, DEVICE_LIST, DEVICE_OPEN, DEVICE_PART, DEVICE_PASSWORD, DEVICE_SCAN, DeviceArea,
+    DeviceBackedUp, DeviceFailure, DeviceInfo, DeviceListed, DeviceOpened, DevicePlan, FILE_COST,
+    FoundItem, IOS_PROVIDER, IphoneInfo, MAX_ANSWER, MAX_SCAN, OmittedArea, OpenDeviceRequest,
+    PasswordChange, PasswordChanged, SCAN_PART, ScanPart, ScanPartRequest, ScanRequest, is_query,
 };
 pub use envelope::{
     Ack, AckKind, DecodeError, ErrorCode, ErrorDetail, Event, EventKind, Failure, HEARTBEAT, HELLO,
@@ -52,8 +52,9 @@ pub use framing::{
 };
 pub use grant::ExecutionGrant;
 pub use ingest::{
-    CancelIngestRequest, CommitObjectRequest, ExpectedObject, FoundFile, IMPORT_PROVIDER,
-    INGEST_CANCEL, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_ITEMS_FOUND, INGEST_OBJECTS_READY,
+    BackupPassword, BackupPasswordChanged, CancelIngestRequest, CommitObjectRequest,
+    ExpectedObject, FoundFile, IMPORT_PROVIDER, INGEST_CANCEL, INGEST_FINISHED,
+    INGEST_ITEM_FINISHED, INGEST_ITEMS_FOUND, INGEST_OBJECTS_READY, INGEST_PASSWORD,
     INGEST_PLAN_PART, INGEST_PROGRESS, INGEST_REFUSE, INGEST_START, ITEM_READ, ImportPlan,
     IngestFinished, IngestProgress, ItemFinished, ItemRead, ItemsFound, JOURNAL_PENDING,
     JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT, OBJECT_VERIFIED, OBJECT_VERIFY, ObjectReady,

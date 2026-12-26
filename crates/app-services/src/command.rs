@@ -351,6 +351,8 @@ pub struct PrepareImportInput {
     /// As partes do telefone que se extraem. Vazio nas outras importações.
     #[cfg_attr(test, ts(type = "Array<DeviceArea>"))]
     pub areas: Vec<DeviceArea>,
+    /// Pôr no iPhone, só durante o backup, uma palavra-passe gerada pelo programa. Só num que não tenha nenhuma.
+    pub temporary_password: bool,
 }
 
 /// A confirmação: vale só para o plano com este hash.
@@ -1160,6 +1162,8 @@ pub struct DeviceAreaView {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ImportPlanView {
     pub plan_hash: String,
+    /// Aceitou-se pôr no iPhone uma palavra-passe temporária.
+    pub temporary_password: bool,
     pub path: String,
     /// Ficheiros que se vão tentar ler.
     pub files: u32,
@@ -1218,6 +1222,31 @@ pub struct ImportView {
     /// Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
     /// aconteceu.
     pub voided: Option<VoidView>,
+    /// Só se se aceitou pôr uma no iPhone.
+    pub backup_password: Option<BackupPasswordView>,
+}
+
+/// A palavra-passe temporária do backup de um iPhone. Mostra-se para se poder tirar do telefone, se lá ficou, e para abrir
+/// o backup com outro programa.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BackupPasswordView {
+    #[cfg_attr(test, ts(type = "string"))]
+    pub password: Secret,
+    pub state: BackupPasswordState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum BackupPasswordState {
+    /// Tirou-se, ou nunca chegou a ser posta.
+    Off,
+    /// Está posta: a extração ainda corre.
+    On,
+    /// Pode ter ficado no telefone.
+    MaybeOn,
 }
 
 /// Um backup ou uma cópia que se pode abrir com `StartProcessing`.

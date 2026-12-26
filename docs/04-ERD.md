@@ -100,6 +100,7 @@ erDiagram
   PLAN ||--|{ PLAN_ITEM : contains
   PLAN ||--o{ PLAN_CLEARANCE : cleared_by
   INGEST_SESSION ||--o{ CLOCK_READING : measures
+  INGEST_SESSION ||--o| BACKUP_PASSWORD : sets
   INGEST_SESSION ||--o{ DEVICE_INTERACTION : logs
   INGEST_SESSION ||--o{ EVIDENCE_OBJECT : produces
   PLAN_ITEM |o--o{ EVIDENCE_OBJECT : yields
@@ -185,6 +186,11 @@ erDiagram
     string descriptor_json
     string outcome
     string reason_code
+  }
+  BACKUP_PASSWORD {
+    string session_id PK,FK
+    string password
+    string state
   }
   PLAN_CLEARANCE {
     string id PK

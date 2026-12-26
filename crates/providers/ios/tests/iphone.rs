@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use protocol::{BACKUP_INFO, BackupPiece, DeviceFailure, ReasonCode};
+use protocol::{BACKUP_INFO, BackupPiece, DeviceFailure, PasswordChange, ReasonCode};
 use provider_ios::{Found, Iphone, PairingKey, Patience, Stopped};
 use test_iphone::{FakeIphone, UDID};
 
@@ -179,20 +179,20 @@ fn a_backup_that_does_not_end_well_says_so() {
 /// ACQ-003: sem o que diz que ficheiros há e como se abrem, não há backup; e o que faltar fica dito.
 #[test]
 fn a_backup_without_its_lists_is_not_whole() {
-    let stopped = Some(ReasonCode::DeviceStopped);
+    let missing = Some(ReasonCode::BackupListMissing);
     for name in ["Manifest.db", "Manifest.plist"] {
         let folder = phone();
         fs::write(folder.path().join("unchecked"), "").unwrap();
         fs::write(folder.path().join("cut"), name).unwrap();
         let received = backup(&connect(folder.path(), &key(1)).unwrap());
-        assert_eq!(received.1, stopped, "{name} cut");
+        assert_eq!(received.1, missing, "{name} cut");
         assert!(!received.0[name].1, "{name}");
         assert!(!received.0.contains_key(BACKUP_INFO));
 
         fs::remove_file(folder.path().join("cut")).unwrap();
         fs::remove_file(folder.path().join("files").join(name)).unwrap();
         let received = backup(&connect(folder.path(), &key(1)).unwrap());
-        assert_eq!(received.1, stopped, "{name} never sent");
+        assert_eq!(received.1, missing, "{name} never sent");
         assert!(!received.0.contains_key(BACKUP_INFO));
     }
     // Um que não faz falta para abrir o resto.
@@ -234,6 +234,49 @@ fn a_cable_pulled_anywhere_is_a_failure_and_never_hangs() {
         whole = received.0.values().filter(|(_, whole)| *whole).count();
     }
     assert!(whole > 1, "{whole}");
+}
+
+/// ADR-026: só se põe num iPhone que não tenha nenhuma, e só sai a que se pôs.
+#[test]
+fn a_password_is_only_set_where_there_was_none() {
+    use PasswordChange as Change;
+    let folder = phone();
+    let connected = || connect(folder.path(), &key(1)).unwrap();
+    let encrypted = folder.path().join("encrypted");
+    let alive = &mut || true;
+
+    let phone = connected();
+    assert_eq!(phone.change_password("nossa", true, alive), Change::Done);
+    assert_eq!(fs::read_to_string(&encrypted).unwrap(), "nossa");
+    assert_eq!(backup(&phone).1, None);
+    assert_eq!(
+        phone.change_password("outra", false, alive),
+        Change::Refused
+    );
+    assert!(encrypted.exists());
+    assert_eq!(phone.change_password("nossa", false, alive), Change::Done);
+    assert!(!encrypted.exists());
+
+    fs::write(folder.path().join("never"), "").unwrap();
+    let refused = connected().change_password("nossa", true, alive);
+    assert_eq!(refused, Change::Refused);
+    fs::remove_file(folder.path().join("never")).unwrap();
+
+    // A de quem usa o telefone nem se tenta mudar.
+    fs::write(&encrypted, "de quem o usa").unwrap();
+    let phone = connected();
+    assert_eq!(phone.change_password("nossa", true, alive), Change::Refused);
+    assert_eq!(
+        phone.change_password("nossa", false, alive),
+        Change::Refused
+    );
+    assert_eq!(fs::read_to_string(&encrypted).unwrap(), "de quem o usa");
+    fs::remove_file(&encrypted).unwrap();
+
+    // Sem resposta, não se diz nem que sim nem que não.
+    fs::write(folder.path().join("mute"), "wait").unwrap();
+    let silent = connected().change_password("nossa", true, alive);
+    assert_eq!(silent, Change::Unknown);
 }
 
 #[test]

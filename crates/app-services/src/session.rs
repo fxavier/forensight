@@ -86,6 +86,11 @@ mod action {
     pub const IMPORT_CANCEL_REQUESTED: &str = "IMPORT_CANCEL_REQUESTED";
     pub const EVIDENCE_SEALED: &str = "EVIDENCE_SEALED";
     pub const IMPORT_ITEMS_FOUND: &str = "IMPORT_ITEMS_FOUND";
+    /// O que aconteceu à palavra-passe temporária do backup de um iPhone.
+    pub const BACKUP_PASSWORD_SET: &str = "BACKUP_PASSWORD_SET";
+    pub const BACKUP_PASSWORD_NOT_SET: &str = "BACKUP_PASSWORD_NOT_SET";
+    pub const BACKUP_PASSWORD_REMOVED: &str = "BACKUP_PASSWORD_REMOVED";
+    pub const BACKUP_PASSWORD_LEFT: &str = "BACKUP_PASSWORD_LEFT";
     pub const IMPORT_ITEM_FAILED: &str = "IMPORT_ITEM_FAILED";
     pub const IMPORT_FINISHED: &str = "IMPORT_FINISHED";
     pub const IMPORT_INTERRUPTED: &str = "IMPORT_INTERRUPTED";
