@@ -43,6 +43,8 @@ pub(crate) struct Order {
     pub request: Request,
     pub preview: PreviewRequest,
     pub key: Zeroizing<[u8; 32]>,
+    /// O prazo da aplicação já conta desde aqui, e não desde que chega a vez.
+    pub received: Instant,
 }
 
 /// As imagens de uma sessão, uma de cada vez, numa thread que responde quando acaba: entretanto, o broker
@@ -117,7 +119,7 @@ impl Converter {
             case_id: order.preview.case_id,
             key: &order.key,
         };
-        let converted = self.convert(&vault, &order.preview.source);
+        let converted = self.convert(&vault, &order.preview.source, order.received);
         // A sessão em que se pediu acabou: já não há a quem mostrar.
         if self.cancelled.load(Ordering::Acquire) {
             return Err(ErrorCode::NotAuthenticated);
@@ -133,15 +135,15 @@ impl Converter {
         &mut self,
         vault: &CaseVault<'_>,
         source: &ParseSource,
+        received: Instant,
     ) -> Result<PreviewImage, PreviewFailure> {
-        let started = Instant::now();
+        let left = || PATIENCE.saturating_sub(received.elapsed());
         let open = self.open.take().filter(|(case, _)| *case == vault.case_id);
         let again = open.is_some();
-        let result = self.once(vault, source, open.map(|(_, worker)| worker), PATIENCE);
+        let result = self.once(vault, source, open.map(|(_, worker)| worker), left());
         // O que estava aberto pode ter morrido entretanto, sem culpa desta imagem.
         if again && result == Err(PreviewFailure::Failed) {
-            let left = PATIENCE.saturating_sub(started.elapsed());
-            return self.once(vault, source, None, left);
+            return self.once(vault, source, None, left());
         }
         result
     }

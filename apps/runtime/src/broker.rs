@@ -12,7 +12,7 @@ use std::{
     process::ExitCode,
     sync::{Arc, Mutex, PoisonError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use platform_keystore::KeyStore;
@@ -24,9 +24,8 @@ use protocol::{
     MEDIA_PREVIEW, Message, MessageType, OBJECT_COMMIT, OBJECT_VERIFY, Outcome, PACKAGE_BEGIN,
     PACKAGE_PART, PACKAGE_WRITE, PARSE_START, Payload, PendingRequest, PreviewRequest,
     ProtocolVersion, Request, Response, ResponseCache, ResumeRequest, SignCheckpointResponse,
-    SignedPosition, StartIngestRequest, StartParseRequest, Timestamp, VAULT_LOCK, VAULT_UNLOCK,
-    VerifyRequest, WritePackageRequest, carries_secrets, from_payload, read_line, to_payload,
-    write_message,
+    SignedPosition, StartIngestRequest, StartParseRequest, Timestamp, VAULT_LOCK, VerifyRequest,
+    WritePackageRequest, carries_secrets, from_payload, read_line, to_payload, write_message,
 };
 use vault::Vault;
 
@@ -229,7 +228,8 @@ fn answer(
             })
             .map(|()| Payload::new()),
         other => {
-            if matches!(other, VAULT_LOCK | VAULT_UNLOCK) {
+            // `vault.unlock` não: é também como se volta a autenticar a mesma sessão, com imagens a carregar.
+            if other == VAULT_LOCK {
                 ingests.close_previews();
             }
             identities.answer(other, payload)
@@ -255,6 +255,7 @@ fn preview(
         request: request.clone(),
         preview,
         key,
+        received: Instant::now(),
     })
 }
 

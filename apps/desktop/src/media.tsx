@@ -68,6 +68,7 @@ export function Picture({ objectId, name }: { objectId: string; name: string }) 
 function Near(picture: { objectId: string; name: string }) {
   const place = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState(false);
+  const [large, setLarge] = useState(false);
   useEffect(() => {
     const watch = new IntersectionObserver(
       (entries) => {
@@ -82,15 +83,20 @@ function Near(picture: { objectId: string; name: string }) {
   }, []);
   return (
     <div ref={place} className="place">
-      {near && <Converted {...picture} />}
+      {near && <Converted {...picture} large={large} onLarge={setLarge} />}
     </div>
   );
 }
 
-function Converted({ objectId, name }: { objectId: string; name: string }) {
+function Converted(props: {
+  objectId: string;
+  name: string;
+  large: boolean;
+  onLarge: (large: boolean) => void;
+}) {
+  const { objectId, name, large, onLarge } = props;
   const { load } = use(Context);
   const [found, setFound] = useState<PreviewView | string | null>(null);
-  const [large, setLarge] = useState(false);
   const loading = useRef(load);
   useEffect(() => {
     let wanted = true;
@@ -113,7 +119,7 @@ function Converted({ objectId, name }: { objectId: string; name: string }) {
         aria-pressed={large}
         aria-label={`${large ? text.smaller : text.larger}: ${name}`}
         onClick={() => {
-          setLarge(!large);
+          onLarge(!large);
         }}
       >
         <img src={`data:image/jpeg;base64,${jpeg}`} alt="" />

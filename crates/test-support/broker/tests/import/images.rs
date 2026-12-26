@@ -365,7 +365,17 @@ fn a_slow_image_stops_nothing_and_ends_with_the_session() {
     // Com o processo já aberto, só se conta a conversão.
     assert!(lab.preview(photo).unwrap().image.is_some());
     let started = Instant::now();
-    assert!(lab.preview(slow.clone()).unwrap().image.is_some());
+    // Voltar a autenticar-se, como para exportar, não a estraga.
+    thread::scope(|scope| {
+        let preview = scope.spawn(|| lab.preview(slow.clone()).unwrap());
+        thread::sleep(Duration::from_millis(200));
+        lab.run(Command::Reauthenticate(app_services::ReauthenticateInput {
+            password: phrase("rui").into(),
+        }))
+        .unwrap();
+        assert!(!preview.is_finished());
+        assert!(preview.join().unwrap().image.is_some());
+    });
     let whole = started.elapsed();
 
     thread::scope(|scope| {
