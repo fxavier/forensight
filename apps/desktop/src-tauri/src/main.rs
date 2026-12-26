@@ -16,11 +16,11 @@ use app_services::{
     CaseInput, CheckpointInput, Command, CommandError, CommandErrorCode, CompareInput,
     ConversationInput, ConversationsInput, CreateCaseInput, CreateUserInput, CustodyInput,
     Dispatcher, ExportPackageInput, ImagesInput, ImportInput, ImportItemsInput, JobInput,
-    LoginInput, PrepareImportInput, PreviewExportInput, ReadImagesInput, ReauthenticateInput,
-    RecoverCaseInput, ReopenCaseInput, Reply, RestoreCaseMemberInput, RowsInput, SearchInput,
-    SelectSourceInput, SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput,
-    StartProcessingInput, TestRecoveryKeyInput, Timeouts, UserInput, VerifyEvidenceInput,
-    VerifyUserKeyInput, VoidImportInput,
+    LoginInput, MediaInput, PrepareImportInput, PreviewExportInput, ReadImagesInput,
+    ReauthenticateInput, RecoverCaseInput, ReopenCaseInput, Reply, RestoreCaseMemberInput,
+    RowsInput, SearchInput, SelectSourceInput, SetCaseMemberInput, SetPasswordInput,
+    SetUserRoleInput, StartImportInput, StartProcessingInput, TestRecoveryKeyInput, Timeouts,
+    UserInput, VerifyEvidenceInput, VerifyUserKeyInput, VoidImportInput,
 };
 use components::{Refusal, confirm};
 use tauri::{Manager, RunEvent, State, WebviewWindow};
@@ -368,6 +368,11 @@ fn preview_export(dispatcher: State<'_, Dispatcher>, input: PreviewExportInput) 
     dispatcher.dispatch(Command::PreviewExport(input))
 }
 
+#[tauri::command(async)]
+fn preview_media(dispatcher: State<'_, Dispatcher>, input: MediaInput) -> Answer {
+    dispatcher.dispatch(Command::PreviewMedia(input))
+}
+
 /// Escreve o relatório, ou começa o pacote, na pasta que a pessoa escolher. `None` se fechar o diálogo sem escolher.
 #[tauri::command]
 async fn export_package(
@@ -469,6 +474,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             bookmark,
             compare_artifacts,
             list_images,
+            preview_media,
             list_backup_files,
             create_checkpoint,
             anchor_checkpoint,
@@ -572,6 +578,7 @@ mod tests {
                 "allow-get-conversation",
                 "allow-compare-artifacts",
                 "allow-list-images",
+                "allow-preview-media",
                 "allow-list-backup-files",
                 "allow-create-checkpoint",
                 "allow-anchor-checkpoint",
@@ -601,7 +608,7 @@ mod tests {
         assert_eq!(
             csp,
             "default-src 'none'; script-src 'self'; style-src 'self'; \
-             connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'"
+             img-src data:; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'"
         );
         assert!(app.security.capabilities.is_empty());
         assert!(!app.with_global_tauri);

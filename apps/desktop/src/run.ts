@@ -49,6 +49,8 @@ import type {
   StartProcessingInput,
   UserInput,
   LoginInput,
+  MediaInput,
+  PreviewView,
   ReadImagesInput,
   ReauthenticateInput,
   RecoveryKeyCreated,
@@ -120,6 +122,7 @@ export interface Commands {
   get_conversation: [ConversationInput, ArtifactView[]];
   compare_artifacts: [CompareInput, ComparisonView];
   list_images: [ImagesInput, ImageView[]];
+  preview_media: [MediaInput, PreviewView];
   list_backup_files: [BackupFilesInput, BackupFilesView];
   create_checkpoint: [CaseInput, null];
   anchor_checkpoint: [AnchorCheckpointInput, null];

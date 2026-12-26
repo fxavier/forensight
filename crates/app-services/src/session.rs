@@ -122,6 +122,7 @@ mod checkpoints;
 mod exports;
 mod images;
 mod imports;
+mod media;
 mod packages;
 mod records;
 mod recovery;
@@ -311,7 +312,10 @@ impl Core {
         };
         let mut work = lock(&self.work);
         self.lock_if_idle(&mut work);
-        if let Some(session) = &mut lock(&self.view).session {
+        // As imagens pede-as o ecrã sozinho, umas a seguir às outras: não provam que haja alguém.
+        if !matches!(command, Command::PreviewMedia(_))
+            && let Some(session) = &mut lock(&self.view).session
+        {
             session.last_activity = self.clock.now();
         }
         command.check(self.session_state())?;
@@ -414,6 +418,20 @@ impl Core {
             }
             Command::ListImages(input) => {
                 return Ok(Reply::Images(self.job_images(&mut work, &input)?));
+            }
+            Command::PreviewMedia(input) => {
+                let user_id = self.session()?.user_id;
+                let request = self.media_request(&mut work, &input)?;
+                // Uma imagem demorada não pode parar os outros comandos.
+                drop(work);
+                let preview = self.preview_media(&request);
+                // Entretanto pode ter-se bloqueado, ou ter entrado outra pessoa.
+                if !matches!(self.session_state(), SessionState::Active(_))
+                    || self.session()?.user_id != user_id
+                {
+                    return Err(CommandErrorCode::SessionLocked.into());
+                }
+                return Ok(Reply::Preview(preview?));
             }
             Command::CreateCheckpoint(input) => {
                 self.create_checkpoint(&mut work, &input.case_id)?;

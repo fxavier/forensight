@@ -445,6 +445,18 @@ fn the_images_of_an_encrypted_backup_are_read_together() {
             .all(|name| name.starts_with("CameraRollDomain/Media/DCIM/"))
     );
     assert_eq!((names.len(), lab.evidence()[0].unread_images), (4, 0));
+    // Vêem-se também as de um backup cifrado.
+    for image in &images {
+        let heic = image.format.as_deref() == Some("HEIF");
+        let seen = lab.preview(image.object_id.clone()).unwrap();
+        assert_eq!(
+            seen.image.is_none(),
+            heic,
+            "{:?} {:?}",
+            image.format,
+            seen.failure
+        );
+    }
 }
 
 /// Medição, e não verificação: `FORENSIGHT_LARGE_FILE` é a pasta de um backup grande sem cifra. Basta ter

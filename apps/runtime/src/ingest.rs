@@ -37,6 +37,7 @@ use crate::{
     broker::{Output, send},
     package::{Draft, Package},
     parse,
+    preview::{Order, Previews},
 };
 
 /// Intervalo mínimo entre dois sinais de progresso.
@@ -71,6 +72,7 @@ pub(crate) struct Ingests<W> {
     package: Option<Draft>,
     /// A sessão do último pacote a que se acrescentaram objetos.
     writing: Option<Id>,
+    previews: Option<Previews>,
 }
 
 /// Quanto se espera, ao acabar o processo, para que um pacote a meio se apague. Menos do que a
@@ -107,7 +109,24 @@ impl<W: Write + Send + 'static> Ingests<W> {
             current: None,
             package: None,
             writing: None,
+            previews: None,
         }
+    }
+
+    /// Converte uma imagem selada, a par do que estiver a correr. A resposta vai mais tarde.
+    pub(crate) fn preview(&mut self, order: Order) -> Result<(), ErrorCode> {
+        let previews = match self.previews.take() {
+            Some(previews) => previews,
+            None => Previews::start(Arc::clone(&self.output), self.vault.clone())?,
+        };
+        previews.convert(order)?;
+        self.previews = Some(previews);
+        Ok(())
+    }
+
+    /// A sessão mudou: pára o que estiver a meio, e não fica nenhum processo que tenha visto conteúdo dela.
+    pub(crate) fn close_previews(&mut self) {
+        self.previews = None;
     }
 
     /// Os ficheiros dos casos.

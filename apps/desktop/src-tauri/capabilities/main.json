@@ -50,6 +50,7 @@
     "allow-get-conversation",
     "allow-compare-artifacts",
     "allow-list-images",
+    "allow-preview-media",
     "allow-list-backup-files",
     "allow-create-checkpoint",
     "allow-anchor-checkpoint",

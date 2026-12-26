@@ -36,7 +36,8 @@ forensight/
 │   │   ├── parser-api/           # guest binding; the only unsafe outside platform/
 │   │   ├── sqlite/
 │   │   ├── structured-text/      # JSON, XML, plist
-│   │   └── exif/
+│   │   ├── exif/
+│   │   └── image/
 │   ├── wasm-host/                # Wasmtime embedding and limits
 │   ├── test-support/             # never shipped
 │   │   └── broker/               # the real broker over a fake key store

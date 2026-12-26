@@ -154,8 +154,24 @@ function button(text: string) {
 const calls = (command: string) =>
   invoke.mock.calls.filter(([name]) => name === command).length;
 
+/** O jsdom não desenha: são os testes que dizem o que está perto de se ver. */
+const watched = new Map<Element, (near: boolean) => void>();
+class Observer {
+  constructor(private readonly report: IntersectionObserverCallback) {}
+  observe(element: Element) {
+    watched.set(element, (isIntersecting) => {
+      this.report([{ isIntersecting } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+    });
+  }
+  disconnect() {
+    watched.clear();
+  }
+}
+
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("IntersectionObserver", Observer);
+  watched.clear();
   vi.useFakeTimers();
   locked = false;
   role = "ADMIN";
@@ -337,6 +353,13 @@ beforeEach(async () => {
       return Promise.resolve(marked ? mark : null);
     }
     if (command === "list_images") return Promise.resolve(images);
+    if (command === "preview_media") {
+      const { objectId } = (args as { input: { objectId: string } }).input;
+      const image = { width: 4000, height: 3000, jpeg: "/9j/AAAA" };
+      return Promise.resolve(
+        objectId === "bad" ? { image: null, failure: "UNKNOWN_FORMAT" } : { image, failure: null },
+      );
+    }
     if (command === "list_backup_files") return Promise.resolve(backupFiles);
     if (command === "select_import_source") {
       return Promise.resolve(
@@ -2058,6 +2081,73 @@ it("shows messages and calls, and says what it could not take from the rows", as
     "99 (identificador do WhatsApp, e não um número de telefone), 841",
   );
   expect(seen()).toContain("Não se sabe se teve vídeo");
+});
+
+it("shows pictures only when asked, one at a time, and says why one is missing", async () => {
+  parsed = {
+    images: null,
+    job: analysis(),
+    tables: [],
+    warnings: [],
+    artifacts: { messages: 5, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0, contacts: 0, lostContacts: 0 },
+    backup: null,
+    artifactNotes: [],
+  };
+  jobs = [parsed.job];
+  const media = (objectId: string | null, kind = "IMAGE"): MediaView => ({
+    kind,
+    path: "x/a.jpg",
+    name: null,
+    caption: null,
+    mime: null,
+    size: null,
+    recovered: false,
+    state: objectId === null ? "MISSING" : "PRESENT",
+    objectId,
+    file: objectId,
+    confirmed: true,
+  });
+  artifacts = [
+    message({ id: 1, media: media("o1"), more: [media("bad")] }),
+    message({ id: 2, media: media(null) }),
+    message({ id: 3, media: media("v1", "VIDEO") }),
+  ];
+  await openCase("REVIEWER");
+  await press("Ver resultados");
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('button[aria-label="Mensagens: na base"]')?.click();
+    await Promise.resolve();
+  });
+  const asked = () =>
+    vi.mocked(invoke).mock.calls.filter(([command]) => command === "preview_media").map(([, args]) => args);
+  // Podem ser chocantes: só a pedido.
+  expect(asked()).toEqual([]);
+  expect(document.querySelector("img")).toBeNull();
+  await press("Mostrar as imagens");
+  const scroll = (near: boolean) =>
+    act(async () => {
+      for (const report of watched.values()) report(near);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  // Nem todas de uma vez: só as que estão perto de se ver.
+  expect(watched.size).toBe(2);
+  expect(asked()).toEqual([]);
+  await scroll(true);
+  expect(asked()).toEqual([
+    { input: { caseId: "c1", objectId: "o1" } },
+    { input: { caseId: "c1", objectId: "bad" } },
+  ]);
+  const pictures = () => [...document.querySelectorAll("img")].map((image) => image.src);
+  expect(pictures()).toEqual(["data:image/jpeg;base64,/9j/AAAA"]);
+  expect(document.body.textContent).toContain("O original tem 4000 × 3000 pontos");
+  expect(document.body.textContent).toContain("O HEIC do iPhone ainda não se mostra");
+  // Ao longe, larga-se.
+  await scroll(false);
+  expect(pictures()).toEqual([]);
+  await scroll(true);
+  expect(pictures()).toHaveLength(1);
+  await press("Esconder as imagens");
+  expect(pictures()).toEqual([]);
 });
 
 it("shows a conversation in order, with the deleted ones apart", async () => {

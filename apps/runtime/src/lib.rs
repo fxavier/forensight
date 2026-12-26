@@ -11,6 +11,7 @@ mod identity;
 mod ingest;
 mod package;
 mod parse;
+mod preview;
 
 pub use acquire::acquire;
 pub use broker::run;
