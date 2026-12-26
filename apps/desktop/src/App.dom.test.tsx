@@ -1191,9 +1191,10 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
     clockMs: 1_790_000_060_000,
     workstationClockMs: 1_790_000_000_000,
     areas: [
-      { area: "RECORDS", files: 7, sizeBytes: 0, chosen: true },
-      { area: "WHATSAPP", files: 5, sizeBytes: 5000, chosen: true },
-      { area: "MEDIA", files: 0, sizeBytes: 0, chosen: true },
+      { area: "RECORDS", files: 7, sizeBytes: 0, rejected: 0, chosen: true },
+      { area: "WHATSAPP", files: 5, sizeBytes: 5000, rejected: 0, chosen: true },
+      { area: "MEDIA", files: 0, sizeBytes: 0, rejected: 0, chosen: true },
+      { area: "OTHER", files: 0, sizeBytes: 0, rejected: 3, chosen: true },
     ],
   };
   await press("Extrair de um telefone Android");
@@ -1203,7 +1204,7 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
   }
   // Tudo escolhido, e o que não existe não se oferece.
   const boxes = () => [...formOf("Rever o plano").querySelectorAll<HTMLInputElement>("[type=checkbox]")];
-  expect(boxes().map((box) => box.checked)).toEqual([true, true]);
+  expect(boxes().map((box) => box.checked)).toEqual([true, true, true]);
   const tick = (index: number) =>
     act(() => {
       boxes()[index]?.click();
@@ -1211,6 +1212,7 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
     });
   await tick(0);
   await tick(1);
+  await tick(2);
   await press("Rever o plano");
   expect(calls("prepare_import")).toBe(0);
   expect(document.body.textContent).toContain("Escolha pelo menos uma parte");
@@ -1230,6 +1232,7 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
   const left = document.querySelector("form [role=alert]")?.textContent;
   expect(left).toContain("Escolheu deixar no telefone");
   expect(left).toContain("WhatsApp");
+  expect(left).toContain("itens que o telefone não deixa ler: 3");
   expect(left).not.toContain("chamadas");
 });
 

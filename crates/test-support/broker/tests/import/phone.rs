@@ -90,6 +90,10 @@ fn a_phone_is_extracted_analysed_and_exported() {
     );
     assert_eq!(seen.clock_ms, Some(1_700_000_000_000));
 
+    // Já está ligado, mas as horas voltam a ver-se.
+    let (_, again) = lab.select_device().unwrap();
+    assert_eq!(again.clock_ms, Some(1_700_000_010_000));
+
     let plan = lab.plan_device(&ALL);
     let done = lab.extract(&plan);
     let named = |name: &str| {
@@ -248,4 +252,44 @@ fn another_phone_on_the_same_cable_is_refused() {
         };
         assert_eq!((done.acquired, done.status), expected);
     }
+}
+
+/// O relatório diz que foi uma extração, de que telefone, e o que ficou nele por escolha.
+#[test]
+fn the_report_says_which_phone_and_what_stayed_in_it() {
+    let lab = Lab::new();
+    lab.plug();
+    let done = lab.extract(&lab.plan_device(&[DeviceArea::Records]));
+    lab.enter("rui", &phrase("rui"));
+    let input = ExportPackageInput {
+        case_id: lab.case_id.clone(),
+        kind: ExportKind::Report,
+        session_ids: vec![done.session_id],
+        custody_seq: lab.custody().total.into(),
+        marks: 0,
+        clear: false,
+    };
+    let exported = Command::ExportPackage(input, lab.folder.clone());
+    let Ok(Reply::Exported(exported)) = lab.app.dispatch(exported) else {
+        panic!("not exported");
+    };
+    let text = fs::read_to_string(lab.folder.join(&exported.file)).unwrap();
+    assert!(text.contains(r#""sourceType":"ACQUISITION""#), "{text}");
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let events = report["custody"]["events"].as_array().unwrap().iter();
+    let mut confirmed = events.filter(|event| event["payload"]["action"] == "IMPORT_CONFIRMED");
+    // A mesma forma que o PDF lê.
+    let plan = &confirmed.next().unwrap()["payload"]["detail"]["device"];
+    assert_eq!(plan["device"]["serial"], "SERIE123");
+    assert!(plan["workstationClockMs"].is_i64());
+    let left = plan["omitted"].as_array().unwrap().iter();
+    let left: Vec<_> = left
+        .map(|left| {
+            (
+                left["area"].as_str().unwrap(),
+                left["files"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(left, [("WHATSAPP", 1), ("MEDIA", 1)]);
 }

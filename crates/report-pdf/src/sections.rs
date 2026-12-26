@@ -478,18 +478,29 @@ fn origin(
     if one.live && one.origin != "LIVE" {
         parts.push(label(labels::ORIGINS, &one.origin).to_owned());
     }
-    parts.push(format!(
-        "página {}, byte {}",
-        one.place.page, one.place.offset
-    ));
+    // O que não é uma base de dados não tem páginas.
+    let paged = one.place.page > 0;
+    if paged {
+        parts.push(format!(
+            "página {}, byte {}",
+            one.place.page, one.place.offset
+        ));
+    }
     if let (Some(version), Some(offset)) = (&one.place.version, one.place.version_offset) {
         let file = label(labels::VERSION_FILES, version);
         parts.push(format!("na versão que começa no byte {offset} {file}"));
     }
     if one.truncated {
-        parts.push("falta uma parte da linha".to_owned());
+        let doubt = if paged {
+            "falta uma parte da linha"
+        } else {
+            "na resposta do telefone, esta linha pode ser falsa ou ter um bocado de outra"
+        };
+        parts.push(doubt.to_owned());
     }
-    small(page, "De onde veio:", &format!("{}.", parts.join("; ")));
+    if !parts.is_empty() {
+        small(page, "De onde veio:", &format!("{}.", parts.join("; ")));
+    }
     if let Some(row) = &one.place.row_number {
         small(page, "Número da linha:", row);
     }
@@ -595,10 +606,14 @@ fn telephone(page: &mut Layout, plan: &Value) {
     field(page, "Relógios ao ligar:", &clocks);
     for left in plan["omitted"].as_array().into_iter().flatten() {
         let area = label(labels::AREAS, left["area"].as_str().unwrap_or_default());
-        let count = left["files"].as_u64().unwrap_or_default();
-        let text = match left["area"].as_str() {
-            Some("RECORDS") => area.to_owned(),
-            _ => format!("{area} ({})", files(count)),
+        let count = |name: &str| left.get(name).and_then(Value::as_u64).unwrap_or_default();
+        let text = match (left["area"].as_str(), count("rejected")) {
+            (Some("RECORDS"), _) => area.to_owned(),
+            (_, 0) => format!("{area} ({})", files(count("files"))),
+            (_, refused) => format!(
+                "{area} ({}; itens que o telefone não deixou ler: {refused})",
+                files(count("files"))
+            ),
         };
         field(page, "Ficou no telefone, por escolha:", &text);
     }

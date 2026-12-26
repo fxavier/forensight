@@ -97,7 +97,7 @@ impl<P: Pipe> Phone<P> {
     ) -> Result<Self, Fault> {
         let mut adb = Adb::connect(pipe, key, patience, alive)?;
         let properties = short(&mut adb, "getprop")?;
-        let clock = short(&mut adb, "date +%s")?;
+        let clock_ms = clock(&mut adb)?;
         let property = |names: &[&str]| {
             let found = names.iter().find_map(|name| {
                 properties.lines().find_map(|line| {
@@ -113,11 +113,7 @@ impl<P: Pipe> Phone<P> {
             android_version: property(&["ro.build.version.release"]),
             security_patch: property(&["ro.build.version.security_patch"]),
             serial: property(&["ro.serialno", "ro.boot.serialno"]),
-            clock_ms: clock
-                .trim()
-                .parse()
-                .ok()
-                .and_then(|seconds: i64| seconds.checked_mul(1000)),
+            clock_ms,
         };
         Ok(Self {
             adb,
@@ -130,9 +126,11 @@ impl<P: Pipe> Phone<P> {
         &self.info
     }
 
-    /// Se ainda responde.
+    /// Se ainda responde. Volta a ver as horas: as de quando se ligou já passaram.
     pub fn answers(&mut self) -> bool {
-        self.attributes(VOLUMES).is_ok()
+        self.serving = false;
+        let clock = clock(&mut self.adb);
+        clock.map(|clock| self.info.clock_ms = clock).is_ok()
     }
 
     /// Tudo o que há para ler. O que não se consegue ver também sai, com o motivo.
@@ -375,6 +373,12 @@ fn begin(
     }
     sink(start)?;
     Ok(true)
+}
+
+/// As horas do telefone, se as disser.
+fn clock<P: Pipe>(adb: &mut Adb<P>) -> Result<Option<i64>, Fault> {
+    let seconds = short(adb, "date +%s")?.trim().parse::<i64>().ok();
+    Ok(seconds.and_then(|seconds| seconds.checked_mul(1000)))
 }
 
 /// Uma resposta curta, em texto.

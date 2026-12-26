@@ -191,7 +191,10 @@ impl People {
         }
         if help == Help::Reachable {
             let id = integer(at(values, columns, 1));
-            if let (Some(id), true) = (id, reaches(at(values, columns, 0))) {
+            // Sem o número, a linha não mostra ninguém.
+            let reaches =
+                reaches(at(values, columns, 0)) && string(at(values, columns, 3)).is_some();
+            if let (Some(id), true) = (id, reaches) {
                 self.shown.borrow_mut().insert(id);
             }
             return;
@@ -450,12 +453,19 @@ mod tests {
                 row(2, 1, "phone_v2", "Ana", "84 123 4567"),
                 row(3, 1, "email_v2", "Ana", "ana@exemplo.mz"),
                 row(4, 2, "name", "Só nome", "Só nome"),
+                row(5, 3, "name", "Rui", "Rui"),
+                (
+                    6,
+                    vec![Int(6), Int(3), kind("phone_v2"), t("Rui"), Null],
+                    false,
+                ),
             ],
         )]);
         let expected = [
             (Some("Ana"), Some("84 123 4567"), false),
             (Some("Ana"), Some("ana@exemplo.mz"), false),
             (Some("Só nome"), None, false),
+            (Some("Rui"), None, false),
         ];
         assert_eq!(seen(&found), expected);
     }

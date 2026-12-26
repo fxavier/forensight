@@ -133,8 +133,10 @@ fn what_cannot_be_read_is_listed_with_the_reason() {
         ("/fechada/", ReasonCode::PermissionDenied),
     ];
     assert_eq!(refused, expected);
-    // E o telefone continua a responder.
+    // E o telefone continua a responder, com as horas de agora e não as de quando se ligou.
     assert!(phone.answers());
+    assert_eq!(phone.info().clock_ms, Some(1_700_000_010_000));
+    assert_eq!(list(&mut phone).unwrap(), found);
 }
 
 #[test]

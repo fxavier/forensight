@@ -83,7 +83,10 @@ const fn refusal(failure: DeviceFailure) -> CommandErrorCode {
     }
 }
 
-fn source(text: &str, workstation_clock_ms: Option<i64>) -> Result<Source, CommandError> {
+pub(super) fn source(
+    text: &str,
+    workstation_clock_ms: Option<i64>,
+) -> Result<Source, CommandError> {
     let lost = CommandErrorCode::DeviceLost;
     let mut lines = text.lines();
     let info = lines.next().ok_or(lost)?;
@@ -113,41 +116,59 @@ fn source(text: &str, workstation_clock_ms: Option<i64>) -> Result<Source, Comma
     })
 }
 
-/// O que se escolheu, e o que fica no telefone. Uma pasta que não se conseguiu abrir podia ter de tudo:
-/// fica sempre que se escolhe alguma parte com ficheiros.
+/// Se entra no plano. Uma pasta que não se conseguiu abrir podia ter de tudo: entra sempre que se escolhe
+/// alguma parte com ficheiros.
+fn is_chosen(item: &PlanItem, areas: &[DeviceArea]) -> bool {
+    areas.contains(&DeviceArea::of(&item.path))
+        || item.rejected.is_some()
+            && item.path.ends_with('/')
+            && areas.iter().any(|area| *area != DeviceArea::Records)
+}
+
+/// O que se escolheu, e o que fica no telefone.
 pub(super) fn choose(
     device: &Device,
     items: &[PlanItem],
     areas: &[DeviceArea],
 ) -> (Vec<PlanItem>, DevicePlan) {
-    let files = areas.iter().any(|area| *area != DeviceArea::Records);
-    let chosen = |item: &&PlanItem| {
-        areas.contains(&DeviceArea::of(&item.path))
-            || files && item.rejected.is_some() && item.path.ends_with('/')
-    };
-    let omitted = totals(items)
+    let (chosen, left): (Vec<_>, Vec<_>) = items.iter().partition(|item| is_chosen(item, areas));
+    let omitted = totals(left)
         .into_iter()
-        .filter(|(area, (files, _))| !areas.contains(area) && *files > 0)
-        .map(|(area, (files, size_bytes))| OmittedArea {
+        .filter(|(_, found)| found.files + found.rejected > 0)
+        .map(|(area, found)| OmittedArea {
             area,
-            files,
-            size_bytes,
+            files: found.files,
+            size_bytes: found.size_bytes,
+            rejected: found.rejected,
         });
     let plan = DevicePlan {
         device: device.info.clone(),
         workstation_clock_ms: device.workstation_clock_ms,
         omitted: omitted.collect(),
     };
-    (items.iter().filter(chosen).cloned().collect(), plan)
+    (chosen.into_iter().cloned().collect(), plan)
 }
 
-/// Quantos ficheiros se podem ler em cada parte, e quantos bytes têm.
-fn totals(items: &[PlanItem]) -> BTreeMap<DeviceArea, (u64, u64)> {
-    let mut totals: BTreeMap<_, (u64, u64)> = DeviceArea::ALL.map(|area| (area, (0, 0))).into();
-    for item in items.iter().filter(|item| item.rejected.is_none()) {
-        let (files, bytes) = totals.entry(DeviceArea::of(&item.path)).or_default();
-        *files += 1;
-        *bytes = bytes.saturating_add(item.size_bytes);
+#[derive(Default)]
+struct Total {
+    /// Os que se podem ler, e quantos bytes têm.
+    files: u64,
+    size_bytes: u64,
+    rejected: u64,
+}
+
+/// O que há em cada parte.
+fn totals<'a>(items: impl IntoIterator<Item = &'a PlanItem>) -> BTreeMap<DeviceArea, Total> {
+    let mut totals: BTreeMap<_, Total> =
+        DeviceArea::ALL.map(|area| (area, Total::default())).into();
+    for item in items {
+        let total = totals.entry(DeviceArea::of(&item.path)).or_default();
+        if item.rejected.is_some() {
+            total.rejected += 1;
+        } else {
+            total.files += 1;
+            total.size_bytes = total.size_bytes.saturating_add(item.size_bytes);
+        }
     }
     totals
 }
@@ -155,7 +176,11 @@ fn totals(items: &[PlanItem]) -> BTreeMap<DeviceArea, (u64, u64)> {
 /// O telefone, para o ecrã. `areas` são as partes escolhidas.
 pub(super) fn view(device: &Device, items: &[PlanItem], areas: &[DeviceArea]) -> DeviceView {
     let info = device.info.clone();
-    let totals = totals(items).into_iter();
+    // O que entra no plano com outra parte não fica no telefone.
+    let shown = items
+        .iter()
+        .filter(|item| areas.contains(&DeviceArea::of(&item.path)) || !is_chosen(item, areas));
+    let totals = totals(shown).into_iter();
     DeviceView {
         manufacturer: info.manufacturer,
         model: info.model,
@@ -165,10 +190,11 @@ pub(super) fn view(device: &Device, items: &[PlanItem], areas: &[DeviceArea]) ->
         clock_ms: info.clock_ms,
         workstation_clock_ms: device.workstation_clock_ms,
         areas: totals
-            .map(|(area, (files, size_bytes))| DeviceAreaView {
+            .map(|(area, found)| DeviceAreaView {
                 area,
-                files,
-                size_bytes,
+                files: found.files,
+                size_bytes: found.size_bytes,
+                rejected: found.rejected,
                 chosen: areas.contains(&area),
             })
             .collect(),

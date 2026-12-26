@@ -186,6 +186,8 @@ pub struct OmittedArea {
     pub area: DeviceArea,
     pub files: u64,
     pub size_bytes: u64,
+    /// Ficheiros e pastas que o telefone não deixa ler. Uma pasta pode ter de tudo lá dentro.
+    pub rejected: u64,
 }
 
 /// As partes de um telefone que se escolhem.

@@ -209,12 +209,12 @@ export function ImportSourceForm(props: {
           <>
             <p>{text.sizeLater}</p>
             <p>{text.keepConnected}</p>
-            {plan.device.areas.some(({ chosen, files }) => !chosen && files > 0) && (
+            {plan.device.areas.some(({ chosen, files, rejected }) => !chosen && files + rejected > 0) && (
               <div role="alert">
                 <p>{text.leftBehind}</p>
                 <ul className="free">
                   {plan.device.areas
-                    .filter(({ chosen, files }) => !chosen && files > 0)
+                    .filter(({ chosen, files, rejected }) => !chosen && files + rejected > 0)
                     .map((item) => (
                       <li key={item.area}>{text.areaOf(item)}</li>
                     ))}
@@ -248,7 +248,7 @@ export function ImportSourceForm(props: {
   }
 
   if (source) {
-    const found = source.device?.areas.filter(({ files }) => files > 0) ?? [];
+    const found = source.device?.areas.filter(({ files, rejected }) => files + rejected > 0) ?? [];
     const areas = found.map(({ area }) => area).filter((area) => !left.includes(area));
     return (
       <CredentialsForm

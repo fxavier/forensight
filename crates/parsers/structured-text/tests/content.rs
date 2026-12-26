@@ -14,6 +14,8 @@ struct Read {
     /// O número da linha e os valores.
     rows: Vec<(Option<i64>, Vec<Owned>)>,
     warnings: Vec<(&'static str, u64)>,
+    /// Quais das linhas não se garantem.
+    doubtful: Vec<usize>,
 }
 
 fn read(answer: &str) -> Read {
@@ -28,7 +30,15 @@ fn read_bytes(data: &[u8]) -> Read {
     let mut read = Read::default();
     for block in blocks {
         let decoded = decoder.decode(&block, |_, event| match event {
-            Event::Row { rowid, values, .. } => read.rows.push((rowid, values)),
+            Event::Row {
+                rowid,
+                values,
+                truncated,
+                ..
+            } => {
+                read.doubtful.extend(truncated.then_some(read.rows.len()));
+                read.rows.push((rowid, values));
+            }
             Event::Warn { kind, detail, .. } => read.warnings.push((kind.code(), detail)),
             Event::Table | Event::End(_) => {}
         });
@@ -118,11 +128,12 @@ fn what_the_phone_could_not_say_is_announced() {
 #[test]
 fn a_message_that_imitates_another_row_is_announced() {
     let forged = format!("isco\n{}fim", row(1, 666, "falsa"));
-    let real = row(1, 2, "verdadeira");
-    let read = read(&format!("{}{real}0\n2\n", row(0, 1, &forged)));
-    // A que ficou sem o fim também.
+    let real = row(1, 2, "verdadeira") + &row(2, 3, "outra");
+    let read = read(&format!("{}{real}0\n3\n", row(0, 1, &forged)));
+    // A que ficou sem o fim também, e só elas: cada uma leva a marca.
     let both = [("CONTENT_AMBIGUOUS", 0), ("CONTENT_AMBIGUOUS", 1)];
     assert_eq!(read.warnings, both);
+    assert_eq!((read.rows.len(), read.doubtful), (3, vec![0, 1]));
     // O que não é um número onde devia ser também.
     let odd = row(0, 1, "x").replace("date_sent=0", "date_sent=ontem");
     let odd = self::read(&format!("{odd}0\n1\n"));
@@ -137,6 +148,7 @@ fn a_forged_last_row_does_not_match_the_count() {
     let forged = forged.trim_end();
     let all = read(&format!("{}0\n1\n", row(0, 1, forged)));
     assert_eq!(all.warnings, [("CONTENT_AMBIGUOUS", 1)]);
+    assert_eq!(all.doubtful, [1]);
     let missing = read(&format!("{}0\n2\n", row(0, 1, "x")));
     assert_eq!(missing.warnings, [("CONTENT_INCOMPLETE", 0)]);
 }

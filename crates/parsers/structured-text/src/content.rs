@@ -110,8 +110,6 @@ struct Output<'s, S: Sink> {
     sink: &'s mut S,
     summary: Summary,
     ambiguous: u64,
-    /// A última linha de que se avisou: uma vez chega.
-    warned: Option<u64>,
 }
 
 impl<S: Sink> Output<'_, S> {
@@ -121,10 +119,6 @@ impl<S: Sink> Output<'_, S> {
     }
 
     fn ambiguous(&mut self, row: u64) {
-        if self.warned >= Some(row) {
-            return;
-        }
-        self.warned = Some(row);
         self.ambiguous += 1;
         match self.ambiguous {
             ..=MAX_WARNINGS => self.warn(Warn::ContentAmbiguous, row),
@@ -161,7 +155,6 @@ pub(crate) fn read(source: &(impl ReadAt + ?Sized), sink: &mut impl Sink) {
         sink,
         summary: Summary::default(),
         ambiguous: 0,
-        warned: None,
     };
     match columns {
         Some(columns) => rows(&mut window, columns, &mut output),
@@ -207,6 +200,8 @@ fn rows<S: ReadAt + ?Sized>(
         return;
     }
     let mut number: u64 = 0;
+    // A última linha que se leu: só com a seguinte se sabe se está inteira.
+    let mut before: Option<(Vec<u8>, bool)> = None;
     if !window.left().starts_with(b"Row: 0 ") {
         output.warn(Warn::ContentBroken, 0);
         return;
@@ -221,6 +216,9 @@ fn rows<S: ReadAt + ?Sized>(
             }
             None => {
                 if !window.at_end() {
+                    if let Some((row, doubtful)) = before {
+                        one(&row, number - 1, doubtful, columns, output);
+                    }
                     // Não se lê mais, ou a linha é grande demais: daqui para a frente não se sabe nada.
                     output.warn(Warn::ContentBroken, number);
                     return;
@@ -228,27 +226,28 @@ fn rows<S: ReadAt + ?Sized>(
                 (window.take(usize::MAX), true)
             }
         };
+        let mut doubtful = false;
         if last {
             let (body, rows) = trailer(row, output);
             row = body;
             // Contadas à parte, sem texto que as imite.
             match rows {
-                Some(rows) if rows < number + 1 => output.ambiguous(number),
+                Some(rows) if rows < number + 1 => doubtful = true,
                 Some(rows) if rows > number + 1 => output.warn(Warn::ContentIncomplete, 0),
                 _ => {}
             }
         }
-        if imitates(&row, first) {
-            // A anterior pode ter ficado sem o fim.
-            if let Some(before) = number.checked_sub(1) {
-                output.ambiguous(before);
-            }
-            output.ambiguous(number);
+        let imitates = imitates(&row, first);
+        if let Some((row, doubtful)) = before.take() {
+            // Pode ter ficado sem o fim, que está nesta.
+            one(&row, number - 1, doubtful || imitates, columns, output);
         }
-        one(&row, number, columns, output);
+        doubtful |= imitates;
         if last {
+            one(&row, number, doubtful, columns, output);
             return;
         }
+        before = Some((row, doubtful));
         number += 1;
     }
 }
@@ -299,11 +298,18 @@ fn imitates(row: &[u8], first: &str) -> bool {
     false
 }
 
-fn one(row: &[u8], number: u64, columns: &[String], output: &mut Output<'_, impl Sink>) {
+/// Uma linha. `doubtful` se pode ser falsa, ou ter um bocado de outra.
+fn one(
+    row: &[u8],
+    number: u64,
+    doubtful: bool,
+    columns: &[String],
+    output: &mut Output<'_, impl Sink>,
+) {
     let start = format!("Row: {number} ");
     let mut rest = row.strip_prefix(start.as_bytes()).unwrap_or(row);
     let mut values = Vec::with_capacity(columns.len());
-    let mut understood = true;
+    let mut understood = !doubtful;
     for (place, column) in columns.iter().enumerate() {
         let Some(value) = rest.strip_prefix(format!("{column}=").as_bytes()) else {
             // O resto desta linha não se percebe, mas não se inventa.
@@ -353,7 +359,8 @@ fn one(row: &[u8], number: u64, columns: &[String], output: &mut Output<'_, impl
         rowid,
         page: 0,
         offset: 0,
-        truncated: false,
+        // Não se garante que esteja inteira.
+        truncated: !understood,
         version: None,
     };
     output.summary.rows += 1;

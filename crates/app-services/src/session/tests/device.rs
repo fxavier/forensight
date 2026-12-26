@@ -71,6 +71,8 @@ fn a_phone_is_extracted_by_the_parts_that_were_chosen() {
     assert!(seen.workstation_clock_ms.is_some());
     let counts: Vec<_> = seen.areas.iter().map(|area| area.files).collect();
     assert_eq!(counts, [1, 1, 1, 0]);
+    // O que o telefone não deixa ler também se vê.
+    assert_eq!(seen.areas[3].rejected, 1);
 
     // Nada escolhido, ou só o que não existe, não é uma importação.
     let refused = |areas: &[DeviceArea]| app.code(prepare(&id, &source, areas));
@@ -99,8 +101,10 @@ fn a_phone_is_extracted_by_the_parts_that_were_chosen() {
         area: DeviceArea::Media,
         files: 1,
         size_bytes: 10,
+        rejected: 0,
     };
     assert_eq!(device.omitted, [left]);
+    assert_eq!(view.device.unwrap().areas[3].rejected, 0);
     // O que se confirma é tudo o que o broker recebe.
     assert_eq!(to_canonical(&plan).unwrap(), jcs);
     assert_eq!(
@@ -112,6 +116,36 @@ fn a_phone_is_extracted_by_the_parts_that_were_chosen() {
     let shown: Vec<_> = shown.collect();
     let telephone = "Telemóvel (samsung SM-A515F, R58)".to_owned();
     assert!(shown.contains(&telephone), "{shown:?}");
+}
+
+/// O que não se escolheu conta-se todo, mesmo o que o telefone não deixou ler.
+#[test]
+fn what_stays_in_the_phone_includes_what_it_refused() {
+    let source = crate::session::device::source(&phone(), Some(5)).unwrap();
+    let device = source.device.unwrap();
+    let choose = |areas: &[DeviceArea]| {
+        let (items, plan) = crate::session::device::choose(&device, &source.items, areas);
+        // O ecrã diz o mesmo do que não se escolheu.
+        let shown = crate::session::device::view(&device, &source.items, areas).areas;
+        for left in &plan.omitted {
+            let mut same = shown.iter().filter(|shown| shown.area == left.area);
+            let same = same.next().map(|one| (one.files, one.rejected, one.chosen));
+            assert_eq!(same, Some((left.files, left.rejected, false)));
+        }
+        let left = plan.omitted.into_iter();
+        let left = left.map(|left| (left.area, left.files, left.rejected));
+        (
+            items.len(),
+            plan.workstation_clock_ms,
+            left.collect::<Vec<_>>(),
+        )
+    };
+    let (media, other) = (DeviceArea::Media, DeviceArea::Other);
+    let whatsapp = (DeviceArea::Whatsapp, 1, 0);
+    let left = vec![whatsapp, (media, 1, 0), (other, 0, 1)];
+    assert_eq!(choose(&[DeviceArea::Records]), (1, Some(5), left));
+    let left = vec![(DeviceArea::Records, 1, 0), whatsapp];
+    assert_eq!(choose(&[media]), (2, Some(5), left));
 }
 
 /// O que vem do telefone não é de confiança, e quem pediu pode já não estar.

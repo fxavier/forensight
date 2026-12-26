@@ -522,7 +522,7 @@ const problems = new Map([
   ["XML_BROKEN", "Não é um ficheiro XML, ou está estragado a partir de certo sítio. O que se mostra é o que se leu antes disso"],
   ["TEXT_ENCODING", "Não se percebe como o ficheiro escreve as letras: algumas, como as que têm acentos, podem aparecer trocadas"],
   ["CONTENT_BROKEN", "A resposta do telefone não se percebe, no todo ou a partir de certo sítio. O que se mostra é o que se leu antes disso"],
-  ["CONTENT_AMBIGUOUS", "Um texto imita o princípio de outra linha, ou um valor não é o que devia ser: nessas linhas, um campo pode ter um bocado de outro. Confirme-as no próprio telefone"],
+  ["CONTENT_AMBIGUOUS", "Um texto imita o princípio de outra linha, ou um valor não é o que devia ser: essas linhas podem ser falsas, ou ter um bocado de outra, e cada uma está marcada. Confirme-as no próprio telefone"],
   ["CONTENT_INCOMPLETE", "O telefone deu também erros, ou a resposta chegou cortada: pode faltar alguma coisa"],
   ["EXTRA_VALUES", "Uma linha tem mais valores do que a tabela tem colunas, e os que sobram não se mostram"],
 ]);
@@ -909,7 +909,7 @@ export const messages = {
       "No telefone, abra Definições › Acerca do telefone › Informações do software e toque sete vezes em «Número de compilação». O caminho pode mudar com a marca.",
       "Volte às Definições, abra «Opções de programador» e ligue «Depuração USB».",
       "Ligue o telefone a este computador com um cabo que passe dados, e mantenha-o desbloqueado.",
-      "No fim, volte a desligar a «Depuração USB».",
+      "No fim, nas «Opções de programador», escolha «Revogar autorizações de depuração USB» e volte a desligar a «Depuração USB». Sem isso, o telefone continua a confiar neste computador.",
     ],
     device: "Telefone",
     android: "Sistema",
@@ -938,13 +938,13 @@ export const messages = {
         .join("; ");
     },
     areas: "O que se extrai",
-    areaOf: ({ area, files: count, sizeBytes }: DeviceAreaView) =>
+    areaOf: ({ area, files: count, sizeBytes, rejected }: DeviceAreaView) =>
       area === "RECORDS"
         ? areaNames[area]
-        : `${areaNames[area]} (${files(count)}, ${about(sizeBytes)})`,
+        : `${areaNames[area]} (${files(count)}, ${about(sizeBytes)}${rejected === 0 ? "" : `; itens que o telefone não deixa ler: ${number.format(rejected)}`})`,
     noArea: "Escolha pelo menos uma parte do telefone.",
     deviceLimits:
-      "Sai o que o Android deixa ler por esta ligação. O programa só pede leituras: não instala, não muda nem apaga nada. As mensagens e chamadas já apagadas e a pasta privada do WhatsApp não saem assim. As cópias cifradas do WhatsApp saem, e abrem-se depois com a chave dele. Das MMS saem os dados, mas ainda não se mostram como mensagens nem trazem as fotografias. Outros perfis do telefone, como o perfil de trabalho ou o das aplicações duplicadas, também não saem.",
+      "Sai o que o Android deixa ler por esta ligação. O programa só pede leituras: não instala, não muda nem apaga nada do que lá está. O telefone guarda que aceitou este computador, se marcou «Permitir sempre». As mensagens e chamadas já apagadas e a pasta privada do WhatsApp não saem assim. As cópias cifradas do WhatsApp saem, e abrem-se depois com a chave dele. Das MMS saem os dados, mas ainda não se mostram como mensagens nem trazem as fotografias. Outros perfis do telefone, como o perfil de trabalho ou o das aplicações duplicadas, também não saem.",
     sizeLater:
       "O tamanho das mensagens, das chamadas e dos contactos só se sabe depois de lidos, e não está contado aqui.",
     keepConnected: "Até ao fim, mantenha o telefone ligado ao cabo e com bateria.",
@@ -1315,6 +1315,9 @@ export const messages = {
     artifactNote: ({ code, subject, count }: ArtifactNoteView) => {
       switch (code) {
         case "UNKNOWN_LAYOUT":
+          if (subject.startsWith("content://mms")) {
+            return "O telefone respondeu com dados de mensagens MMS, que ainda não se mostram como mensagens. As linhas estão nas tabelas, mais abaixo.";
+          }
           return `A tabela «${subject}» é de uma versão que ainda não se conhece. O que ela tem não se mostra aqui como mensagens, chamadas ou contactos, mas as linhas estão nas tabelas, mais abaixo.`;
         case "MMS_NOT_SHOWN":
           return `Há ${number.format(count)} linhas de mensagens MMS, que ainda não se mostram aqui. Estão na tabela «pdu», mais abaixo.`;
@@ -1511,8 +1514,12 @@ export const messages = {
     noNumber: "sem número",
     value: (position: number) => `Valor ${String(position)}`,
     more: (left: number) => `Mostrar mais (faltam ${number.format(left)})`,
-    originOf: (row: Pick<RowView, "origin" | "stillLive" | "truncated" | "version">) => {
-      const cut = row.truncated ? " Falta uma parte." : "";
+    originOf: (row: Pick<RowView, "origin" | "page" | "stillLive" | "truncated" | "version">) => {
+      const cut = !row.truncated
+        ? ""
+        : row.page === 0
+          ? " Atenção: esta linha pode ser falsa, ou ter um bocado de outra. Confirme-a no próprio telefone."
+          : " Falta uma parte.";
       const known: Record<string, string> = {
         LIVE: "Na base",
         WAL_ONLY: "Na base, só nas alterações mais recentes",

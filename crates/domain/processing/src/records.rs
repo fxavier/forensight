@@ -474,6 +474,11 @@ fn phone_plan(tables: &[Table<'_>]) -> Plan {
                 plan.unknown.push(index);
                 continue;
             }
+            // Destas respostas só saem as linhas: ainda não se juntam em mensagens.
+            "content://mms" | "content://mms/part" => {
+                plan.unknown.push(index);
+                continue;
+            }
             name if same(name, "pdu") && mms => Format::AndroidMms,
             name if mms && (same(name, "addr") || same(name, "part")) => {
                 let (help, (wanted, optional)) = if same(name, "addr") {

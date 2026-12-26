@@ -272,7 +272,10 @@ impl FakePhone {
     }
 
     fn open(&mut self, channel: u32, service: &str) {
-        self.asked.lock().unwrap().push(service.to_owned());
+        let mut asked = self.asked.lock().unwrap();
+        let before = asked.iter().filter(|asked| *asked == service).count();
+        asked.push(service.to_owned());
+        drop(asked);
         self.queue.clear();
         (self.waiting, self.ends, self.sync) = (false, false, None);
         if service == "sync:" {
@@ -290,6 +293,11 @@ impl FakePhone {
                 && !answer.ends_with(b"forensight-end 20\n")
             {
                 answer.extend(b"forensight-end 0\n");
+            }
+            if command == "date +%s" {
+                // Um relógio anda: cada vez que se pergunta passaram dez segundos.
+                let seconds: usize = str::from_utf8(&answer).unwrap().trim().parse().unwrap();
+                answer = format!("{}\n", seconds + 10 * before).into_bytes();
             }
             self.queue.extend(answer);
             self.ends = true;
