@@ -81,6 +81,12 @@ pub fn reason(text: &str) -> Option<String> {
     visible_text(text, 500)
 }
 
+/// Uma nota de quem examina: 1 a 2000 caracteres visíveis.
+#[must_use]
+pub fn note(text: &str) -> Option<String> {
+    visible_text(text, 2000)
+}
+
 /// Onde se guardou um checkpoint: 1 a 500 caracteres visíveis.
 #[must_use]
 pub fn location(text: &str) -> Option<String> {

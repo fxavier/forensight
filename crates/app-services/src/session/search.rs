@@ -164,6 +164,12 @@ impl Core {
         let mut person =
             (!input.person.trim().is_empty()).then(|| Person::new(input.person.trim()));
         let kinds: &[&str] = match input.kind {
+            None if input.marked => &[
+                Kind::Message.as_str(),
+                Kind::Call.as_str(),
+                Kind::Member.as_str(),
+                Kind::Contact.as_str(),
+            ],
             None => &[Kind::Message.as_str(), Kind::Call.as_str()],
             Some(ref kind) => &[artifacts::kind(*kind)],
         };
@@ -177,11 +183,19 @@ impl Core {
             _ => HashMap::new(),
         };
 
+        let marked = if input.marked {
+            Some(file.bookmarks().map_err(change_error)?)
+        } else {
+            None
+        };
         // A data, o `id` e a análise de cada um.
         let mut matched = Vec::new();
         for (index, place) in places.iter().enumerate() {
             let record = &place.record;
-            tell_what_is_missing(file, place, input, &person, &mut view)?;
+            // O que se marcou sabe-se todo.
+            if !input.marked {
+                tell_what_is_missing(file, place, input, &person, &mut view)?;
+            }
             if !place.wanted {
                 continue;
             }
@@ -194,7 +208,10 @@ impl Core {
                     input.from_ms.is_none_or(|from| time >= from)
                         && input.until_ms.is_none_or(|until| time < until)
                 });
-                if !inside {
+                let marked = marked
+                    .as_ref()
+                    .is_none_or(|marked| marked.contains_key(&found.id));
+                if !inside || !marked {
                     return;
                 }
                 let is_theirs = person.as_ref().is_none_or(|person| person.matches(&found));
@@ -319,7 +336,10 @@ fn places(
             }
             continue;
         }
-        same.insert(record.object_id.clone(), places.len());
+        // O que se marcou numa análise continua lá, mesmo que haja outra mais completa.
+        if !input.marked {
+            same.insert(record.object_id.clone(), places.len());
+        }
         places.push(place(file, record, input)?);
     }
     Ok(places)

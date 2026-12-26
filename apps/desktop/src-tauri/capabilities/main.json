@@ -46,6 +46,7 @@
     "allow-list-artifacts",
     "allow-list-conversations",
     "allow-search-artifacts",
+    "allow-bookmark",
     "allow-get-conversation",
     "allow-compare-artifacts",
     "allow-list-images",

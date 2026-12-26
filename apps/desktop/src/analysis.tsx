@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 
+import { Bookmark } from "./bookmark";
 import { ChoiceField, CredentialsForm, TextField } from "./form";
 import { COMPANION, Progress } from "./evidence";
 import type {
@@ -319,6 +320,7 @@ export function Artifacts(props: {
                       <small className="free">{text.fromBase(origins.get(item.id))}</small>
                     </>
                   )}
+                  <Bookmark item={item} />
                 </td>
               </tr>
             ))}
@@ -402,6 +404,7 @@ function Talk(props: {
                 </p>
               </details>
             )}
+            <Bookmark item={item} />
           </li>
         ))}
       </ol>

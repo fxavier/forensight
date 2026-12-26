@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type {
   ArtifactView,
+  BookmarkInput,
   FoundView,
   SearchView,
   ComparisonView,
@@ -223,7 +224,7 @@ beforeEach(async () => {
     },
   ];
   invoke.mockReset();
-  invoke.mockImplementation((command) => {
+  invoke.mockImplementation((command, args) => {
     if (command === "get_app_status") {
       return offline
         ? Promise.reject(new Error("offline"))
@@ -327,6 +328,11 @@ beforeEach(async () => {
     if (command === "get_conversation") return Promise.resolve(artifacts);
     if (command === "compare_artifacts") return Promise.resolve(copies);
     if (command === "search_artifacts") return Promise.resolve(searched);
+    if (command === "bookmark") {
+      const { marked, note } = (args as { input: BookmarkInput }).input;
+      const mark = { note: note || null, by: "Ana (ana)", at: "2026-12-26T10:00:00Z" };
+      return Promise.resolve(marked ? mark : null);
+    }
     if (command === "list_images") return Promise.resolve(images);
     if (command === "list_backup_files") return Promise.resolve(backupFiles);
     if (command === "select_import_source") {
@@ -1868,6 +1874,7 @@ const message = (changes: Partial<ArtifactView> = {}): ArtifactView => ({
   truncated: false,
   version: null,
   stillLive: null,
+  bookmark: null,
   ...changes,
 });
 
@@ -2193,6 +2200,7 @@ it("searches the whole case and says when, from where and what it left out", asy
     sessionId: null,
     kind: null,
     lost: false,
+    marked: false,
     skip: 0,
   };
   expect(invoke).toHaveBeenCalledWith("search_artifacts", { input });
@@ -2231,6 +2239,38 @@ it("searches the whole case and says when, from where and what it left out", asy
   searched = { ...searched, total: 61 };
   await press("Mostrar mais (faltam 59)");
   expect(seen()).toContain("Procure outra vez");
+});
+
+it("marks what is found, with a note, and only for those who may", async () => {
+  jobs = [analysis()];
+  const mark = { note: "antiga", by: "Rui (rui)", at: "2026-12-26T09:00:00Z" };
+  const one = { path: "/a.db", application: null, timePrecision: null };
+  searched = { ...nothing, total: 1, found: [{ ...one, artifact: message({ bookmark: mark }) }] };
+  await openCase("REVIEWER");
+  await press("Procurar");
+  const seen = () => document.body.textContent;
+  expect(seen()).toContain("Marcado. antiga");
+  expect(seen()).not.toContain("Mudar a nota");
+
+  await openCase("EXAMINER");
+  fill("Procurar", "text", "x");
+  const marks = formOf("Procurar").querySelector<HTMLSelectElement>("select[name=marks]");
+  if (!marks) throw new Error("no filter");
+  marks.value = "MARKED";
+  await press("Procurar");
+  expect(seen()).toContain("Só os marcados, com «x»");
+  await press("Mudar a nota");
+  expect(formOf("Guardar").querySelector("input")?.value).toBe("antiga");
+  fill("Guardar", "note", "nova");
+  await press("Guardar");
+  expect(invoke).toHaveBeenCalledWith("bookmark", {
+    input: { caseId: "c1", artifactId: 1, marked: true, note: "nova" },
+  });
+  expect(seen()).toContain("Marcado. nova");
+  expect(seen()).toContain("Por Ana (ana)");
+  await press("Tirar a marca");
+  expect(seen()).not.toContain("Marcado.");
+  expect(seen()).toContain("Marcar");
 });
 
 it("compares two copies without promising that what is missing was deleted", async () => {

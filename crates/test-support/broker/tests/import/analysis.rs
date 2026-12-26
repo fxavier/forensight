@@ -1,10 +1,10 @@
 //! Analisar evidência selada, com o parser no seu processo.
 
 use app_services::{
-    ArtifactKind, ArtifactView, ArtifactsInput, BesideState, CompareInput, ConversationInput,
-    ConversationsInput, ConversationsView, JobInput, JobStatus, JobView, MediaState, ParsedView,
-    RowView, RowsInput, SearchInput, SearchView, StartProcessingInput, TimePrecision,
-    VoidImportInput,
+    ArtifactKind, ArtifactView, ArtifactsInput, BesideState, BookmarkInput, CompareInput,
+    ConversationInput, ConversationsInput, ConversationsView, JobInput, JobStatus, JobView,
+    MediaState, ParsedView, RowView, RowsInput, SearchInput, SearchView, StartProcessingInput,
+    TimePrecision, VoidImportInput,
 };
 use rusqlite::Connection;
 
@@ -385,6 +385,7 @@ fn a_search_finds_what_is_in_every_analysis_and_says_what_it_left_out() {
         session_id: None,
         kind: None,
         lost: false,
+        marked: false,
         skip: 0,
     };
     let search = |input| match lab.app.dispatch(Command::SearchArtifacts(input)) {
@@ -466,8 +467,49 @@ fn a_search_finds_what_is_in_every_analysis_and_says_what_it_left_out() {
     });
     assert_eq!(contacts.total, 1);
 
-    // A mesma base analisada outra vez não repete as mensagens.
+    // Marcar não muda a evidência nem a análise, e a última versão é a que conta.
+    let mark = |id: i64, marked: bool, note: &str| {
+        lab.app.dispatch(Command::Bookmark(BookmarkInput {
+            case_id: lab.case_id.clone(),
+            artifact_id: id,
+            marked,
+            note: note.to_owned(),
+        }))
+    };
+    let id = timeline.found[2].artifact.id;
+    let custody = lab.custody().total;
+    assert!(matches!(
+        mark(id, true, "ver"),
+        Ok(Reply::Bookmark(Some(_)))
+    ));
+    assert!(mark(id, true, " ver com calma ").is_ok());
+    assert!(mark(timeline.found[1].artifact.id, true, "").is_ok());
+    assert!(matches!(
+        mark(timeline.found[1].artifact.id, false, ""),
+        Ok(Reply::Bookmark(None))
+    ));
+    assert!(mark(contacts.found[0].artifact.id, true, "").is_ok());
+    let code = |answer: Result<Reply, app_services::CommandError>| answer.unwrap_err().code;
+    assert_eq!(
+        code(mark(id, true, &"a".repeat(2001))),
+        CommandErrorCode::InvalidNote
+    );
+    assert_eq!(code(mark(999_999, true, "")), CommandErrorCode::CaseChanged);
+    assert_eq!(lab.custody().total, custody);
+
+    // A mesma base analisada outra vez não repete as mensagens, e o que se marcou não se perde.
     lab.analysed("mmssms.db");
+    let marked = search(SearchInput {
+        marked: true,
+        ..all()
+    });
+    assert_eq!((marked.total, marked.repeated), (2, 0));
+    let found = marked.found[0].artifact.bookmark.as_ref().unwrap();
+    assert_eq!(
+        (marked.found[0].artifact.id, found.note.as_deref()),
+        (id, Some("ver com calma"))
+    );
+    assert!(found.by.contains("rui"));
     let again = search(all());
     assert_eq!((again.total, again.repeated), (4, 1));
     let session = lab.evidence()[0].session_id.clone();
@@ -530,6 +572,8 @@ fn a_search_finds_what_is_in_every_analysis_and_says_what_it_left_out() {
         (found.total, found.repeated, found.partial.len()),
         (1, 1, 1)
     );
+    let voided = found.found[0].artifact.id;
+    assert!(mark(voided, true, "").is_ok());
     let found = of("+258859999999");
     assert_eq!((found.total, found.anonymous), (0, 1));
 
@@ -545,6 +589,14 @@ fn a_search_finds_what_is_in_every_analysis_and_says_what_it_left_out() {
         (found.total, found.partial.len(), found.repeated),
         (0, 0, 0)
     );
+    // Nem o que lá se marcou, e já não se pode marcar.
+    let marked = search(SearchInput {
+        marked: true,
+        ..all()
+    });
+    assert_eq!(marked.total, 2);
+    let refused = mark(voided, true, "");
+    assert_eq!(code(refused), CommandErrorCode::CaseChanged);
 }
 
 /// O Android escreve o nome de uma chamada depois dela. A linha de antes, que fica no `-wal`, não a faz passar por
@@ -1315,6 +1367,7 @@ fn measure_a_large_database() {
             session_id: None,
             kind: None,
             lost: false,
+            marked: false,
             skip: 0,
         };
         let started = Instant::now();

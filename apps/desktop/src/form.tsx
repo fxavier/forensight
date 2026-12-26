@@ -23,6 +23,8 @@ export function TextField(props: {
   /** `off` para a de outra coisa, que ninguém deve sugerir nem guardar. */
   password?: "current-password" | "new-password" | "off";
   type?: "date";
+  /** O que já lá está. */
+  value?: string;
   autoFocus?: boolean;
 }) {
   const id = useId();
@@ -34,6 +36,7 @@ export function TextField(props: {
         name={props.name}
         type={props.password ? "password" : (props.type ?? "text")}
         autoComplete={props.password ?? "off"}
+        defaultValue={props.value}
         autoCapitalize="none"
         spellCheck={false}
         autoFocus={props.autoFocus}

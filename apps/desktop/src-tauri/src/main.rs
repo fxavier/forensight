@@ -12,15 +12,15 @@ use std::{
 };
 
 use app_services::{
-    AnchorCheckpointInput, ArtifactsInput, BackupFilesInput, BootstrapInput, Broker, CaseInput,
-    CheckpointInput, Command, CommandError, CommandErrorCode, CompareInput, ConversationInput,
-    ConversationsInput, CreateCaseInput, CreateUserInput, CustodyInput, Dispatcher,
-    ExportPackageInput, ImagesInput, ImportInput, ImportItemsInput, JobInput, LoginInput,
-    PrepareImportInput, PreviewExportInput, ReadImagesInput, ReauthenticateInput, RecoverCaseInput,
-    ReopenCaseInput, Reply, RestoreCaseMemberInput, RowsInput, SearchInput, SelectSourceInput,
-    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput, StartProcessingInput,
-    TestRecoveryKeyInput, Timeouts, UserInput, VerifyEvidenceInput, VerifyUserKeyInput,
-    VoidImportInput,
+    AnchorCheckpointInput, ArtifactsInput, BackupFilesInput, BookmarkInput, BootstrapInput, Broker,
+    CaseInput, CheckpointInput, Command, CommandError, CommandErrorCode, CompareInput,
+    ConversationInput, ConversationsInput, CreateCaseInput, CreateUserInput, CustodyInput,
+    Dispatcher, ExportPackageInput, ImagesInput, ImportInput, ImportItemsInput, JobInput,
+    LoginInput, PrepareImportInput, PreviewExportInput, ReadImagesInput, ReauthenticateInput,
+    RecoverCaseInput, ReopenCaseInput, Reply, RestoreCaseMemberInput, RowsInput, SearchInput,
+    SelectSourceInput, SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput,
+    StartProcessingInput, TestRecoveryKeyInput, Timeouts, UserInput, VerifyEvidenceInput,
+    VerifyUserKeyInput, VoidImportInput,
 };
 use components::{Refusal, confirm};
 use tauri::{Manager, RunEvent, State, WebviewWindow};
@@ -298,6 +298,11 @@ fn list_conversations(dispatcher: State<'_, Dispatcher>, input: ConversationsInp
 }
 
 #[tauri::command(async)]
+fn bookmark(dispatcher: State<'_, Dispatcher>, input: BookmarkInput) -> Answer {
+    dispatcher.dispatch(Command::Bookmark(input))
+}
+
+#[tauri::command(async)]
 fn search_artifacts(dispatcher: State<'_, Dispatcher>, input: SearchInput) -> Answer {
     dispatcher.dispatch(Command::SearchArtifacts(input))
 }
@@ -461,6 +466,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             list_conversations,
             get_conversation,
             search_artifacts,
+            bookmark,
             compare_artifacts,
             list_images,
             list_backup_files,
@@ -562,6 +568,7 @@ mod tests {
                 "allow-list-artifacts",
                 "allow-list-conversations",
                 "allow-search-artifacts",
+                "allow-bookmark",
                 "allow-get-conversation",
                 "allow-compare-artifacts",
                 "allow-list-images",

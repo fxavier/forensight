@@ -71,6 +71,7 @@ export function SearchPanel({ caseId, imports, run }: {
         sessionId: value("import") || null,
         kind: (value("what") || null) as ArtifactKind | null,
         lost: false,
+        marked: value("marks") === "MARKED",
         skip: 0,
       },
       null,
@@ -114,6 +115,13 @@ export function SearchPanel({ caseId, imports, run }: {
           choose={text.talks}
           hint={text.kindHint}
           options={Object.entries(messages.analysis.kinds).map(([id, label]) => ({ id, label }))}
+        />
+        <ChoiceField
+          name="marks"
+          label={text.marks}
+          choose={text.allMarks}
+          hint={text.marksHint}
+          options={[{ id: "MARKED", label: text.onlyMarks }]}
         />
         <ChoiceField
           name="import"

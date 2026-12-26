@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-bookmark"
+description = "Enables the bookmark command without any pre-configured scope."
+commands.allow = ["bookmark"]
+
+[[permission]]
+identifier = "deny-bookmark"
+description = "Denies the bookmark command without any pre-configured scope."
+commands.deny = ["bookmark"]

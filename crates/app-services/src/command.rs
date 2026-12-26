@@ -58,6 +58,7 @@ pub enum Command {
     CompareArtifacts(CompareInput),
     ListConversations(ConversationsInput),
     SearchArtifacts(SearchInput),
+    Bookmark(BookmarkInput),
     GetConversation(ConversationInput),
     ListBackupFiles(BackupFilesInput),
     ListImages(ImagesInput),
@@ -426,6 +427,7 @@ impl Command {
             | Self::CancelExport(_)
             | Self::StartProcessing(_)
             | Self::ReadImages(_)
+            | Self::Bookmark(_)
             | Self::CancelJob(_) => only(&[Role::Examiner, Role::LabManager])?,
             // A pertença ao caso é verificada a seguir, pela cópia da chave.
             Self::GetCase(_)
@@ -490,6 +492,7 @@ pub enum Reply {
     Artifacts(Vec<ArtifactView>),
     Conversations(ConversationsView),
     Search(SearchView),
+    Bookmark(Option<BookmarkView>),
     Comparison(ComparisonView),
     BackupFiles(BackupFilesView),
     Images(Vec<ImageView>),
@@ -1275,8 +1278,23 @@ pub struct SearchInput {
     pub kind: Option<ArtifactKind>,
     /// As que não estão vivas na base, em vez das que estão. Nunca vêm juntas.
     pub lost: bool,
+    /// Só os registos marcados, de qualquer tipo se `kind` for `null`.
+    pub marked: bool,
     /// Quantas já se têm.
     pub skip: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BookmarkInput {
+    pub case_id: String,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub artifact_id: i64,
+    /// Falso para lhe tirar a marca.
+    pub marked: bool,
+    /// Vazia se não tiver nenhuma.
+    pub note: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1656,6 +1674,17 @@ pub enum MediaState {
     Ambiguous,
 }
 
+/// A marca que alguém pôs num registo. Não faz parte da evidência.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BookmarkView {
+    pub note: Option<String>,
+    pub by: String,
+    /// RFC 3339, em UTC.
+    pub at: String,
+}
+
 /// Uma mensagem, uma chamada ou uma pessoa de um grupo. `null` é sempre «não se sabe».
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1715,6 +1744,7 @@ pub struct ArtifactView {
     pub truncated: bool,
     pub version: Option<VersionView>,
     pub still_live: Option<bool>,
+    pub bookmark: Option<BookmarkView>,
 }
 
 /// A unidade em que a base conta a data. Não diz se quem a escreveu a sabia com esse rigor.
@@ -1953,6 +1983,7 @@ pub enum CommandErrorCode {
     CaseChanged,
     /// Falta o motivo, ou não serve.
     InvalidReason,
+    InvalidNote,
     /// É o único responsável de laboratório que consegue abrir algum caso.
     LastManager,
     /// Um administrador não pode ter a chave de nenhum caso.
