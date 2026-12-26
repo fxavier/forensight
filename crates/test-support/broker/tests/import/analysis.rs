@@ -574,6 +574,17 @@ fn a_search_finds_what_is_in_every_analysis_and_says_what_it_left_out() {
     );
     let voided = found.found[0].artifact.id;
     assert!(mark(voided, true, "").is_ok());
+    // Entre os marcados também se diz que não se sabe de quem são todos.
+    let marked = |person: &str| {
+        search(SearchInput {
+            person: person.to_owned(),
+            session_id: Some(part.clone()),
+            marked: true,
+            ..all()
+        })
+    };
+    assert_eq!((marked("").total, marked("").partial.len()), (1, 0));
+    assert_eq!((marked("rosa").total, marked("rosa").partial.len()), (0, 1));
     let found = of("+258859999999");
     assert_eq!((found.total, found.anonymous), (0, 1));
 

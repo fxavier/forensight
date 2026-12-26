@@ -33,6 +33,9 @@ export function Bookmarking(props: {
   );
 }
 
+/** Muda sempre que se põe ou se tira uma marca. */
+export const useMarks = () => use(Context).changed;
+
 /** A marca de um registo e a nota que tem, e como as mudar. */
 export function Bookmark({ item }: { item: ArtifactView }) {
   const { changed, change } = use(Context);

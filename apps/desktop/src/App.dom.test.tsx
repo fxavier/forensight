@@ -2268,9 +2268,35 @@ it("marks what is found, with a note, and only for those who may", async () => {
   });
   expect(seen()).toContain("Marcado. nova");
   expect(seen()).toContain("Por Ana (ana)");
+
+  // Cada um com o seu tipo, e a lista começa de novo se as marcas mudarem.
+  searched = {
+    ...nothing,
+    total: 5,
+    found: [
+      { ...one, artifact: message({ bookmark: mark }) },
+      { ...one, artifact: message({ id: 2, kind: "CONTACT", chatName: "Aninha", text: null }) },
+      { ...one, artifact: message({ id: 3, kind: "MEMBER", chatName: "Obra", state: "ADMIN" }) },
+    ],
+  };
+  await press("Procurar");
+  const rows = [...document.querySelectorAll("[role=group] tbody tr")].map(
+    (row) => row.textContent,
+  );
+  expect(rows[0]).toContain("Mensagem: ");
+  expect(rows[1]).toContain("Aninha");
+  expect(rows[1]).toContain("Contacto: ");
+  expect(rows[2]).toContain("Obra");
+  expect(rows[2]).toContain("Pessoa de um grupo: administrador");
+  expect(rows.slice(1).join()).not.toContain("Mensagem");
+  const asked = () =>
+    vi.mocked(invoke).mock.calls.filter(([command]) => command === "search_artifacts").at(-1)?.[1];
   await press("Tirar a marca");
-  expect(seen()).not.toContain("Marcado.");
-  expect(seen()).toContain("Marcar");
+  await press("Mostrar mais (faltam 2)");
+  expect(asked()).toMatchObject({ input: { marked: true, skip: 0 } });
+  expect(seen()).toContain("a lista voltou ao princípio");
+  await press("Mostrar mais (faltam 2)");
+  expect(asked()).toMatchObject({ input: { skip: 3 } });
 });
 
 it("compares two copies without promising that what is missing was deleted", async () => {

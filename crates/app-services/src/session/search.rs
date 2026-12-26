@@ -192,8 +192,8 @@ impl Core {
         let mut matched = Vec::new();
         for (index, place) in places.iter().enumerate() {
             let record = &place.record;
-            // O que se marcou sabe-se todo.
-            if !input.marked {
+            // O que se marcou sabe-se todo, mas não de quem é.
+            if !input.marked || person.is_some() {
                 tell_what_is_missing(file, place, input, &person, &mut view)?;
             }
             if !place.wanted {
@@ -298,10 +298,17 @@ fn tell_what_is_missing(
             // De uma versão do programa que não conhecia tudo o que esta conhece, nem o dizia.
             || !has(artifacts::CONTACTS)?
             || person.is_some() && has("GROUP_CALL_PEOPLE")?);
-    if partial || without_names {
-        view.partial.push(shown_path(&place.record));
+    let paths = if partial || without_names {
+        &mut view.partial
     } else if place.wanted && (analyses::has_gaps(file, id)? || has("ROWS_WITHOUT_TABLE")?) {
-        view.gaps.push(shown_path(&place.record));
+        &mut view.gaps
+    } else {
+        return Ok(());
+    };
+    let path = shown_path(&place.record);
+    // Nas marcas, a mesma base pode ter várias análises.
+    if !input.marked || !paths.contains(&path) {
+        paths.push(path);
     }
     Ok(())
 }
