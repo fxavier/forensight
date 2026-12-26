@@ -123,6 +123,7 @@ mod exports;
 mod images;
 mod imports;
 mod media;
+pub use media::media_type;
 mod packages;
 mod records;
 mod recovery;
@@ -312,8 +313,8 @@ impl Core {
         };
         let mut work = lock(&self.work);
         self.lock_if_idle(&mut work);
-        // As imagens pede-as o ecrã sozinho, umas a seguir às outras: não provam que haja alguém.
-        if !matches!(command, Command::PreviewMedia(_))
+        // As imagens, e os pedaços do que está a tocar, pede-os o ecrã sozinho: não provam que haja alguém.
+        if !matches!(command, Command::PreviewMedia(_) | Command::ReadMedia(..))
             && let Some(session) = &mut lock(&self.view).session
         {
             session.last_activity = self.clock.now();
@@ -420,18 +421,16 @@ impl Core {
                 return Ok(Reply::Images(self.job_images(&mut work, &input)?));
             }
             Command::PreviewMedia(input) => {
-                let user_id = self.session()?.user_id;
-                let request = self.media_request(&mut work, &input)?;
-                // Uma imagem demorada não pode parar os outros comandos.
-                drop(work);
-                let preview = self.preview_media(&request);
-                // Entretanto pode ter-se bloqueado, ou ter entrado outra pessoa.
-                if !matches!(self.session_state(), SessionState::Active(_))
-                    || self.session()?.user_id != user_id
-                {
-                    return Err(CommandErrorCode::SessionLocked.into());
-                }
-                return Ok(Reply::Preview(preview?));
+                let seen = self.media(work, &input, |request| self.preview_media(request))?;
+                return Ok(Reply::Preview(seen));
+            }
+            Command::OpenMedia(input) => {
+                let opened = self.media(work, &input, |request| self.open_media(request))?;
+                return Ok(Reply::OpenedMedia(opened));
+            }
+            Command::ReadMedia(input, offset) => {
+                let read = |request: &_| self.read_media(request, offset);
+                return Ok(Reply::MediaPart(self.media(work, &input, read)?));
             }
             Command::CreateCheckpoint(input) => {
                 self.create_checkpoint(&mut work, &input.case_id)?;

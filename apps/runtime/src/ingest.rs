@@ -20,13 +20,13 @@ use protocol::{
     Ack, BeginPackageRequest, ErrorCode, Event, EventKind, EventWindow, ExpectedObject, FrameKind,
     IMPORT_PROVIDER, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECTS_READY, INGEST_PROGRESS,
     ITEM_READ, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemRead, MAX_PLAN,
-    Message, MessageType, OBJECT_VERIFIED, ObjectReady, ObjectVerified, ObjectsReady, OpenedBackup,
-    OpenedCopy, Outcome, PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, PackageFailure,
-    PackageFinished, PackagePartRequest, ParseFinished, ParseOutput, ParseSource, ParseStop,
-    Parser, PendingObject, PendingObjects, PlanItem, PlanPartRequest, ProtocolVersion, ReasonCode,
-    Request, ResumeRequest, Sha256, Sha256Hex, StartIngestRequest, StartParseRequest,
-    StartParseResponse, Timestamp, VerifyFailure, VerifyRequest, from_payload, read_frame,
-    to_payload, write_frame,
+    MediaPart, MediaReadRequest, MediaReadResponse, Message, MessageType, OBJECT_VERIFIED,
+    ObjectReady, ObjectVerified, ObjectsReady, OpenedBackup, OpenedCopy, Outcome, PACKAGE_FINISHED,
+    PARSE_FINISHED, PARSE_OUTPUT, PackageFailure, PackageFinished, PackagePartRequest,
+    ParseFinished, ParseOutput, ParseSource, ParseStop, Parser, PendingObject, PendingObjects,
+    PlanItem, PlanPartRequest, ProtocolVersion, ReasonCode, Request, ResumeRequest, SEGMENT,
+    Sha256, Sha256Hex, StartIngestRequest, StartParseRequest, StartParseResponse, Timestamp,
+    VerifyFailure, VerifyRequest, from_payload, read_frame, to_payload, write_frame,
 };
 use serde::Serialize;
 use vault::{Batch, Digest, Entry, Pending, State, Vault, VaultError};
@@ -127,6 +127,25 @@ impl<W: Write + Send + 'static> Ingests<W> {
     /// A sessão mudou: pára o que estiver a meio, e não fica nenhum processo que tenha visto conteúdo dela.
     pub(crate) fn close_previews(&mut self) {
         self.previews = None;
+    }
+
+    /// Um pedaço de um ficheiro selado, decifrado. É curto: não precisa de esperar noutra thread.
+    pub(crate) fn read(&self, request: &MediaReadRequest, key: &VaultKey) -> MediaReadResponse {
+        let vault = CaseVault {
+            vault: &self.vault,
+            case_id: request.file.case_id,
+            key,
+        };
+        match read_part(&vault, &request.file.source, request.offset) {
+            Ok(part) => MediaReadResponse {
+                part: Some(part),
+                failure: None,
+            },
+            Err(stop) => MediaReadResponse {
+                part: None,
+                failure: Some(stop.into()),
+            },
+        }
     }
 
     /// Os ficheiros dos casos.
@@ -440,6 +459,26 @@ impl<W: Write + Send + 'static> Ingests<W> {
             .get(&ack.correlation_id)
             .is_some_and(|window| window.acknowledge(ack.sequence).is_ok())
     }
+}
+
+fn read_part(
+    vault: &CaseVault<'_>,
+    source: &ParseSource,
+    offset: u64,
+) -> Result<MediaPart, ParseStop> {
+    let mut input = vault.open(source)?;
+    let size = input.size();
+    if offset >= size {
+        return Ok(MediaPart::new(size, &[]));
+    }
+    let index = u32::try_from(offset / SEGMENT).map_err(|_| ParseStop::Altered)?;
+    let segment = input.segment(index).map_err(parse::lost)?;
+    let from = usize::try_from(offset % SEGMENT).map_err(|_| ParseStop::Altered)?;
+    // Vazio aqui, quem lê pensava que tinha chegado ao fim.
+    let part = segment.get(from..).filter(|part| !part.is_empty());
+    let part = part.ok_or(ParseStop::Altered)?;
+    let part = part.get(..MediaPart::MAX).unwrap_or(part);
+    Ok(MediaPart::new(size, part))
 }
 
 /// Eventos de uma importação, numerados e com contrapressão.

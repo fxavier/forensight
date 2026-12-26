@@ -381,6 +381,15 @@ const pictureFailures = new Map([
   ["KEY_MISSING", "Este ficheiro é de um backup cifrado, e não há chave que o abra."],
 ]);
 
+/** O mesmo, para o que se abre tal como veio. */
+const playerFailures = new Map([
+  ...pictureFailures,
+  [
+    "UNKNOWN_FORMAT",
+    "Este ficheiro não é um vídeo nem um áudio de um formato conhecido. Para o ver, exporte-o num pacote de evidência.",
+  ],
+]);
+
 /** De que versão antiga da base veio uma linha recuperada. */
 const versions = new Map([
   ["BASE_REPLACED", "de uma parte da base que as alterações mais recentes substituíram"],
@@ -1415,6 +1424,18 @@ export const messages = {
     size: (width: number, height: number) => `Cópia. O original tem ${String(width)} × ${String(height)} pontos.`,
     failure: (code: string | null) =>
       pictureFailures.get(code ?? "") ?? "Não foi possível converter esta imagem.",
+    openVideo: "Abrir o vídeo",
+    openAudio: "Abrir o áudio",
+    close: "Fechar",
+    openWarning:
+      "Abre o ficheiro original dentro do programa, o que é menos seguro do que ver uma imagem: um ficheiro feito para isso pode atacar o programa.",
+    openFailure: (code: string | null) =>
+      playerFailures.get(code ?? "") ?? "Não foi possível abrir este ficheiro.",
+    onlySound:
+      "Só se ouve o som: este ficheiro não tem imagem, ou este computador não a consegue mostrar. Para o ver noutro programa, exporte-o num pacote de evidência.",
+    noPicture: "Sem imagem para mostrar.",
+    notPlayed:
+      "Este computador não consegue tocar este ficheiro, ou deixou de o conseguir ler. Para o ver noutro programa, exporte-o num pacote de evidência.",
   },
   bookmarks: {
     marked: "Marcado.",

@@ -4,6 +4,8 @@
 // Sem consola em Windows; em debug fica, para ver os erros.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod media;
+
 use std::{
     env, io,
     path::{Path, PathBuf},
@@ -373,6 +375,11 @@ fn preview_media(dispatcher: State<'_, Dispatcher>, input: MediaInput) -> Answer
     dispatcher.dispatch(Command::PreviewMedia(input))
 }
 
+#[tauri::command(async)]
+fn open_media(dispatcher: State<'_, Dispatcher>, input: MediaInput) -> Answer {
+    dispatcher.dispatch(Command::OpenMedia(input))
+}
+
 /// Escreve o relatório, ou começa o pacote, na pasta que a pessoa escolher. `None` se fechar o diálogo sem escolher.
 #[tauri::command]
 async fn export_package(
@@ -427,6 +434,19 @@ fn context() -> tauri::Context {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = tauri::Builder::default()
+        .register_asynchronous_uri_scheme_protocol(media::SCHEME, |context, request, responder| {
+            let app = context.app_handle().clone();
+            // Espera pelo broker: fora da thread que desenha a janela.
+            tauri::async_runtime::spawn_blocking(move || {
+                responder.respond(media::answer(&request, |input, offset| {
+                    let command = Command::ReadMedia(input, offset);
+                    match app.try_state::<Dispatcher>()?.dispatch(command) {
+                        Ok(Reply::MediaPart(part)) => Some(part),
+                        _ => None,
+                    }
+                }));
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             get_app_status,
             bootstrap,
@@ -475,6 +495,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             compare_artifacts,
             list_images,
             preview_media,
+            open_media,
             list_backup_files,
             create_checkpoint,
             anchor_checkpoint,
@@ -488,6 +509,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             export_package,
             cancel_export
         ])
+        .setup(|app| {
+            // Feita aqui, e não pela configuração, que não sabe recusar descargas.
+            for window in &app.config().app.windows {
+                media::window(app, window)?.build()?;
+            }
+            Ok(())
+        })
         .build(context())?;
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
     let folder = app.path().app_local_data_dir()?;
@@ -579,6 +607,7 @@ mod tests {
                 "allow-compare-artifacts",
                 "allow-list-images",
                 "allow-preview-media",
+                "allow-open-media",
                 "allow-list-backup-files",
                 "allow-create-checkpoint",
                 "allow-anchor-checkpoint",
@@ -608,7 +637,8 @@ mod tests {
         assert_eq!(
             csp,
             "default-src 'none'; script-src 'self'; style-src 'self'; \
-             img-src data:; connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'"
+             img-src data:; media-src forensight-media: http://forensight-media.localhost; \
+             connect-src ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'"
         );
         assert!(app.security.capabilities.is_empty());
         assert!(!app.with_global_tauri);
@@ -617,6 +647,8 @@ mod tests {
         assert!(!app.windows.is_empty());
         for window in &app.windows {
             assert!(window.incognito && !window.general_autofill_enabled);
+            // Quem a cria é `media::window`, que recusa descargas.
+            assert!(!window.create);
             // A exceção é o servidor de `tauri dev`, que a CSP fecha no produto.
             // Sem isto, o WebView2 liga-se à Microsoft. Substitui os argumentos do wry, por isso repete-os.
             let arguments = window

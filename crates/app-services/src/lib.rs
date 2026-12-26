@@ -23,10 +23,10 @@ pub use command::{
     ExportPreview, Exported, ExportedPdf, FoundView, ImageCountsView, ImageView, ImagesInput,
     ImportInput, ImportItemView, ImportItemsInput, ImportPlanView, ImportSource, ImportStatus,
     ImportView, IncidentView, JobInput, JobStatus, JobView, KeyStatus, KeyVerification, KnownName,
-    LoginInput, MediaInput, MediaState, MediaView, MemberAccess, ParsedView, PasswordIssued,
-    PlaceView, PrepareImportInput, PreviewExportInput, PreviewPicture, PreviewView,
-    ReadImagesInput, ReauthenticateInput, RecoverCaseInput, RecoverableCase, RecoverableCases,
-    RecoveryKeyCreated, RecoveryKeyStatus, RejectedItem, ReopenCaseInput, Reply,
+    LoginInput, MediaInput, MediaPart, MediaState, MediaView, MemberAccess, OpenedMedia,
+    ParsedView, PasswordIssued, PlaceView, PrepareImportInput, PreviewExportInput, PreviewPicture,
+    PreviewView, ReadImagesInput, ReauthenticateInput, RecoverCaseInput, RecoverableCase,
+    RecoverableCases, RecoveryKeyCreated, RecoveryKeyStatus, RejectedItem, ReopenCaseInput, Reply,
     RestoreCaseMemberInput, RowView, RowsInput, SavedCheckpoint, SearchInput, SearchView,
     SelectSourceInput, SessionStatus, SetCaseMemberInput, SetPasswordInput, SetUserRoleInput,
     SignedStanding, StartImportInput, StartProcessingInput, StorageState, TableView,
@@ -36,3 +36,4 @@ pub use command::{
 };
 pub use dispatcher::Dispatcher;
 pub use domain_identity::Role;
+pub use session::media_type;

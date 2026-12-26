@@ -58,7 +58,7 @@ Case actions also require case membership. Commands for later releases are added
 | `restore_case_member` | ✓ | ✓ | ✓ | ✓ | – |
 | `select_import_source`, `prepare_import`, `start_import`, `cancel_import` | ✓ | – | ✓ | – | – |
 | `void_import`, `restore_voided_import` | – | – | ✓ | – | – |
-| `get_case`, `list_evidence`, `list_import_items`, `get_evidence`, `verify_evidence`, `cancel_verification`, `list_jobs`, `get_job`, `list_job_rows`, `list_artifacts`, `compare_artifacts`, `list_conversations`, `search_artifacts`, `get_conversation`, `list_images`, `preview_media`, `list_backup_files`, `list_custody`, `verify_custody` | ✓ | ✓ | ✓ | ✓ | – |
+| `get_case`, `list_evidence`, `list_import_items`, `get_evidence`, `verify_evidence`, `cancel_verification`, `list_jobs`, `get_job`, `list_job_rows`, `list_artifacts`, `compare_artifacts`, `list_conversations`, `search_artifacts`, `get_conversation`, `list_images`, `preview_media`, `open_media`, `read_media`, `list_backup_files`, `list_custody`, `verify_custody` | ✓ | ✓ | ✓ | ✓ | – |
 | `start_processing`, `read_images`, `cancel_job`, `bookmark` | – | ✓ | ✓ | – | – |
 | `create_checkpoint`, `anchor_checkpoint`, `save_checkpoint` | ✓ | ✓ | ✓ | – | – |
 | `preview_export`, `export_package` (`REPORT`) | ✓ | ✓ | ✓ | – | – |
@@ -140,6 +140,7 @@ Neither vault nor disk encryption protects data while a session is unlocked on a
 - Platform sandboxes (AppContainer, seccomp/Landlock, macOS sandbox) are a second layer, added in 0.4.
 - Tauri: minimal capabilities, strict CSP, no remote content, no arbitrary navigation.
 - The window shows images only from `data:`, and only copies that the broker encoded from pixels; an original image never reaches it (ADR-025).
+- A video or an audio does reach the window as it came, only after the person opens it and with a warning (ADR-025). It is served through the `forensight-media` scheme, which the CSP opens for `media-src` and nothing else, always with one of a fixed list of video and audio types, chosen by the first bytes and not by the name. Each part is a `read_media` command of the host, with its own check of session, role, member and voided import, so locking stops it. The window refuses every download, so the menu of the player cannot save the file without the export permission and the custody. What is on the screen can still be printed or captured, as any screen can. A malicious file that takes over the window reaches what the person reaches in the open session, and no keys.
 - Child processes: absolute paths, fixed arguments, sanitized environment, verified binaries.
 
 ## 7. Storage

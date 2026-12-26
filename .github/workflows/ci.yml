@@ -137,6 +137,10 @@ jobs:
       - name: Keystore do Windows
         if: runner.os == 'Windows'
         run: cargo test -p platform-keystore --locked -- --ignored
+      # VIEW-002: o WebView2 verdadeiro, com a CSP do produto e ficheiros feitos para isto.
+      - name: Vídeo e áudio na janela
+        if: runner.os == 'Windows'
+        run: cargo run --locked -p forensight-desktop --example player --features tauri/custom-protocol
       - run: cargo build --workspace --release --locked
       - name: Aplicação sem instalador
         run: npm run tauri -- build --no-bundle

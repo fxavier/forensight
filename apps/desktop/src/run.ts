@@ -50,6 +50,7 @@ import type {
   UserInput,
   LoginInput,
   MediaInput,
+  OpenedMedia,
   PreviewView,
   ReadImagesInput,
   ReauthenticateInput,
@@ -123,6 +124,7 @@ export interface Commands {
   compare_artifacts: [CompareInput, ComparisonView];
   list_images: [ImagesInput, ImageView[]];
   preview_media: [MediaInput, PreviewView];
+  open_media: [MediaInput, OpenedMedia];
   list_backup_files: [BackupFilesInput, BackupFilesView];
   create_checkpoint: [CaseInput, null];
   anchor_checkpoint: [AnchorCheckpointInput, null];

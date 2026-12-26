@@ -51,6 +51,7 @@
     "allow-compare-artifacts",
     "allow-list-images",
     "allow-preview-media",
+    "allow-open-media",
     "allow-list-backup-files",
     "allow-create-checkpoint",
     "allow-anchor-checkpoint",

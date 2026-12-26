@@ -50,6 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "compare_artifacts",
         "list_images",
         "preview_media",
+        "open_media",
         "list_backup_files",
         "create_checkpoint",
         "anchor_checkpoint",

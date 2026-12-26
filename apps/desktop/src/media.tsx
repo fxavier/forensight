@@ -1,6 +1,7 @@
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { createContext, type ReactNode, use, useEffect, useRef, useState } from "react";
 
-import type { PreviewView } from "./generated";
+import type { OpenedMedia, PreviewView } from "./generated";
 import { messages } from "./messages";
 import type { Run } from "./run";
 
@@ -12,12 +13,15 @@ interface Pictures {
   show: (shown: boolean) => void;
   /** Uma de cada vez: a seguinte espera pela anterior. */
   load: (objectId: string, wanted: () => boolean) => Promise<PreviewView | string | null>;
+  /** O endereço de um vídeo ou de um áudio que se pode tocar, ou porque não. */
+  open: (objectId: string) => Promise<{ source: string } | { failure: string }>;
 }
 
 const Context = createContext<Pictures>({
   shown: false,
   show: () => undefined,
   load: () => Promise.resolve(null),
+  open: () => Promise.resolve({ failure: text.openFailure(null) }),
 });
 
 /** As imagens do caso, convertidas num processo à parte. O ficheiro original nunca chega aqui. */
@@ -36,7 +40,17 @@ export function Viewing({ caseId, run, children }: { caseId: string; run: Run; c
     last.current = next;
     return next;
   };
-  return <Context value={{ shown, show, load }}>{children}</Context>;
+  const open: Pictures["open"] = async (objectId) => {
+    let opened: OpenedMedia | null = null as OpenedMedia | null;
+    const failure = await run("open_media", { caseId, objectId }, (view) => {
+      opened = view;
+    });
+    if (failure !== null) return { failure };
+    const format = opened?.format ?? null;
+    if (format === null) return { failure: text.openFailure(opened?.failure ?? null) };
+    return { source: convertFileSrc(`${caseId}.${objectId}.${format}`, "forensight-media") };
+  };
+  return <Context value={{ shown, show, load, open }}>{children}</Context>;
 }
 
 /** Liga e desliga todas as imagens. */
@@ -122,11 +136,93 @@ function Converted(props: {
           onLarge(!large);
         }}
       >
-        <img src={`data:image/jpeg;base64,${jpeg}`} alt="" />
+        <img src={`data:image/jpeg;base64,${jpeg}`} alt="" draggable={false} />
       </button>
       <figcaption>
         <small>{text.size(width, height)}</small>
       </figcaption>
     </figure>
+  );
+}
+
+/** Uma função fixa, para só correr quando o elemento aparece. */
+const focus = (element: HTMLElement | null) => {
+  element?.focus();
+};
+
+/**
+ * Um vídeo ou um áudio, que só se abre quando a pessoa carrega: aqui, a janela recebe o ficheiro original.
+ * `audio` é o que diz a mensagem, e pode não ser verdade: toca-se sempre como vídeo, para não esconder a imagem.
+ */
+export function Player({ objectId, name, audio }: { objectId: string; name: string; audio: boolean }) {
+  const { open } = use(Context);
+  const [opened, setOpened] = useState<{ source: string } | { failure: string } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [blind, setBlind] = useState(false);
+  const [closed, setClosed] = useState(false);
+
+  if (opened !== null && "source" in opened) {
+    return (
+      <div>
+        <video
+          ref={focus}
+          className={blind ? "player sound" : "player"}
+          src={opened.source}
+          aria-label={name}
+          controls
+          controlsList="nodownload"
+          autoPlay
+          onContextMenu={(event) => {
+            event.preventDefault();
+          }}
+          onLoadedMetadata={(event) => {
+            setBlind(event.currentTarget.videoWidth === 0);
+          }}
+          onError={() => {
+            setClosed(true);
+            setOpened({ failure: text.notPlayed });
+          }}
+        />
+        {blind && (audio ? <p>{text.noPicture}</p> : <p role="alert">{text.onlySound}</p>)}
+        <button
+          type="button"
+          aria-label={`${text.close}: ${name}`}
+          onClick={() => {
+            setClosed(true);
+            setOpened(null);
+          }}
+        >
+          {text.close}
+        </button>
+      </div>
+    );
+  }
+  const label = audio ? text.openAudio : text.openVideo;
+  return (
+    <div>
+      <button
+        type="button"
+        ref={closed ? focus : undefined}
+        aria-label={`${label}: ${name}`}
+        disabled={busy}
+        onClick={() => {
+          setBusy(true);
+          setBlind(false);
+          void open(objectId).then((result) => {
+            setOpened(result);
+            setBusy(false);
+          });
+        }}
+      >
+        {label}
+      </button>
+      {opened === null ? (
+        <p>
+          <small>{text.openWarning}</small>
+        </p>
+      ) : (
+        <p role="alert">{opened.failure}</p>
+      )}
+    </div>
   );
 }

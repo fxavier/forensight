@@ -56,6 +56,7 @@ pub fn carries_secrets(message_type: &str) -> bool {
             | crate::PARSE_START
             // Não são segredos, mas são conteúdo do telefone, e muito.
             | crate::MEDIA_PREVIEW
+            | crate::MEDIA_READ
     )
 }
 

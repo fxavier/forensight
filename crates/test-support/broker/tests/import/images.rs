@@ -65,6 +65,88 @@ impl Lab {
     }
 }
 
+impl Lab {
+    pub(super) fn media(&self, object_id: &str) -> MediaInput {
+        MediaInput {
+            case_id: self.case_id.clone(),
+            object_id: object_id.to_owned(),
+        }
+    }
+
+    fn open_media(&self, object_id: &str) -> (Option<String>, Option<String>) {
+        match self
+            .app
+            .dispatch(Command::OpenMedia(self.media(object_id)))
+            .unwrap()
+        {
+            Reply::OpenedMedia(opened) => (opened.format, opened.failure),
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    /// O ficheiro todo, como quem o toca o vai buscar.
+    pub(super) fn played(&self, object_id: &str) -> Result<Vec<u8>, CommandErrorCode> {
+        let mut content = Vec::new();
+        loop {
+            let read = Command::ReadMedia(self.media(object_id), content.len() as u64);
+            match self.app.dispatch(read) {
+                Ok(Reply::MediaPart(part)) if part.bytes.is_empty() => {
+                    assert_eq!(part.size, content.len() as u64);
+                    return Ok(content);
+                }
+                Ok(Reply::MediaPart(part)) => content.extend(part.bytes),
+                Ok(other) => panic!("unexpected {other:?}"),
+                Err(error) => return Err(error.code),
+            }
+        }
+    }
+}
+
+/// VIEW-002: a janela recebe um vídeo tal como foi selado, aos pedaços, enquanto a sessão e a importação valem.
+#[test]
+fn a_video_is_read_in_parts_while_the_session_lasts() {
+    let lab = Lab::new();
+    let video: Vec<u8> = b"\0\0\0\x18ftypmp42\0\0\0\0"
+        .iter()
+        .copied()
+        .chain((0..2_500_000_u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8))
+        .collect();
+    lab.source("video.mp4", &video);
+    lab.source("mudado.mp4", &video);
+    lab.source("falso.mp4", b"<html><script>x()</script>");
+    lab.source("vazio.mp4", b"");
+    lab.import_all();
+    let id = lab.sealed("video.mp4");
+    alter(&lab.object(&lab.sealed("mudado.mp4")));
+    let before = (files_with_hash(&lab), lab.custody().total);
+    assert_eq!(lab.open_media(&id), (Some("mp4".to_owned()), None));
+    assert!(lab.played(&id).unwrap() == video);
+    for name in ["falso.mp4", "vazio.mp4"] {
+        let unknown = (None, Some("UNKNOWN_FORMAT".to_owned()));
+        assert_eq!(lab.open_media(&lab.sealed(name)), unknown, "{name}");
+    }
+    // O meio foi alterado: o princípio ainda se lê, mas o ficheiro não se toca até ao fim.
+    let altered = lab.played(&lab.sealed("mudado.mp4"));
+    assert_eq!(altered, Err(CommandErrorCode::NothingToAnalyse));
+    assert_eq!((files_with_hash(&lab), lab.custody().total), before);
+
+    // Quem não é do caso, com a sessão bloqueada, ou com a importação anulada: nada.
+    lab.enter("ana", &phrase("ana"));
+    assert_eq!(lab.played(&id), Err(CommandErrorCode::Forbidden));
+    lab.enter("rui", &phrase("rui"));
+    let session_id = lab.evidence().remove(0).session_id;
+    lab.run(Command::Lock).unwrap();
+    assert_eq!(lab.played(&id), Err(CommandErrorCode::SessionLocked));
+    lab.enter("rui", &phrase("rui"));
+    lab.run(Command::VoidImport(VoidImportInput {
+        case_id: lab.case_id.clone(),
+        session_id,
+        reason: "Engano".to_owned(),
+    }))
+    .unwrap();
+    assert_eq!(lab.played(&id), Err(CommandErrorCode::NothingToAnalyse));
+}
+
 /// Muda um byte no meio de um objeto selado.
 fn alter(path: &Path) {
     let mut bytes = fs::read(path).unwrap();

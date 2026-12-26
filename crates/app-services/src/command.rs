@@ -63,6 +63,9 @@ pub enum Command {
     ListBackupFiles(BackupFilesInput),
     ListImages(ImagesInput),
     PreviewMedia(MediaInput),
+    OpenMedia(MediaInput),
+    /// Um pedaço do ficheiro, a partir deste byte. Só o pede o host, para o que a janela está a tocar.
+    ReadMedia(MediaInput, u64),
     CreateCheckpoint(CaseInput),
     AnchorCheckpoint(AnchorCheckpointInput),
     /// A pasta vem do diálogo nativo, aberto pelo host, e nunca da interface.
@@ -451,6 +454,8 @@ impl Command {
             | Self::ListBackupFiles(_)
             | Self::ListImages(_)
             | Self::PreviewMedia(_)
+            | Self::OpenMedia(_)
+            | Self::ReadMedia(..)
             | Self::VerifyCustody(..)
             | Self::RestoreCaseMember(_) => only(&[
                 Role::Operator,
@@ -502,6 +507,8 @@ pub enum Reply {
     BackupFiles(BackupFilesView),
     Images(Vec<ImageView>),
     Preview(PreviewView),
+    OpenedMedia(OpenedMedia),
+    MediaPart(MediaPart),
     SavedCheckpoint(SavedCheckpoint),
     CustodyComparison(CustodyComparison),
     ExportPreview(ExportPreview),
@@ -1371,6 +1378,25 @@ pub struct PreviewPicture {
     pub height: u32,
     /// Em base64.
     pub jpeg: String,
+}
+
+/// Um vídeo ou um áudio que a janela pode tentar tocar, ou porque não.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct OpenedMedia {
+    /// O formato, pelo conteúdo e não pelo nome. É um dos que [`media_type`](crate::media_type) conhece.
+    pub format: Option<String>,
+    /// Um `PreviewFailure` do broker.
+    pub failure: Option<String>,
+}
+
+/// Um pedaço de um ficheiro, tal como veio. Nunca responde a um comando da janela.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MediaPart {
+    /// O tamanho do ficheiro todo.
+    pub size: u64,
+    pub bytes: Vec<u8>,
 }
 
 /// O que está na base de uma cópia e falta na de outra.

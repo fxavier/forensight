@@ -22,7 +22,7 @@ import type {
   RowView,
   TableView,
 } from "./generated";
-import { Picture, PicturesSwitch } from "./media";
+import { Picture, PicturesSwitch, Player } from "./media";
 import { messages } from "./messages";
 import type { Run } from "./run";
 
@@ -112,6 +112,11 @@ const kinds: ArtifactKind[] = ["MESSAGE", "CALL", "MEMBER", "CONTACT"];
 const isPicture = ({ kind, mime }: MediaView) =>
   kind === "IMAGE" || kind === "STICKER" || (mime?.startsWith("image/") ?? false);
 
+/** O mesmo para o que se toca. O GIF do WhatsApp é um vídeo. */
+const isAudio = ({ kind, mime }: MediaView) => kind === "AUDIO" || (mime?.startsWith("audio/") ?? false);
+const isPlayable = (media: MediaView) =>
+  isAudio(media) || media.kind === "VIDEO" || media.kind === "GIF" || (media.mime?.startsWith("video/") ?? false);
+
 const hasPictures = (found: ArtifactView[]) =>
   found.some(({ media, more }) =>
     [media, ...more].some((one) => one !== null && one.objectId !== null && isPicture(one)),
@@ -131,6 +136,14 @@ function Media({ media }: { media: MediaView }) {
       </p>
       {media.objectId !== null && isPicture(media) && (
         <Picture objectId={media.objectId} name={text.mediaOf(media)} />
+      )}
+      {media.objectId !== null && !isPicture(media) && isPlayable(media) && (
+        <Player
+          key={media.objectId}
+          objectId={media.objectId}
+          name={text.mediaOf(media)}
+          audio={isAudio(media)}
+        />
       )}
     </>
   );
