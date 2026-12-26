@@ -1102,6 +1102,24 @@ export type ImagesInput = { caseId: string, jobId: string,
  */
 skip: number, };
 
+export type MediaInput = { caseId: string, objectId: string, };
+
+export type PreviewPicture = { 
+/**
+ * As medidas do original.
+ */
+width: number, height: number, 
+/**
+ * Em base64.
+ */
+jpeg: string, };
+
+export type PreviewView = { image: PreviewPicture | null, 
+/**
+ * Um `PreviewFailure` do broker.
+ */
+failure: string | null, };
+
 export type ImageView = { objectId: string, path: string, 
 /**
  * O nome que tinha no telefone, se é de um backup de iPhone já aberto.

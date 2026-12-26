@@ -617,7 +617,7 @@ fn current(work: &Work) -> Option<String> {
     running.map(|running| String::from(running.session_id))
 }
 
-fn parse_source(object: &SourceObject) -> Result<ParseSource, CommandError> {
+pub(super) fn parse_source(object: &SourceObject) -> Result<ParseSource, CommandError> {
     // Uma linha que não se consegue ler foi alterada na base.
     let object_id = Id::try_from(object.object_id.clone());
     Ok(ParseSource {

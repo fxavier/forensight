@@ -36,6 +36,8 @@ pub enum Parser {
     Xml,
     /// O EXIF de muitas imagens de uma vez. A que não se conseguir ler não pára as outras.
     Exif,
+    /// Converte uma imagem em pontos de cor. Só serve a [`MEDIA_PREVIEW`](crate::MEDIA_PREVIEW).
+    Image,
 }
 
 impl Parser {
@@ -48,6 +50,7 @@ impl Parser {
             Self::Json => "json",
             Self::Xml => "xml",
             Self::Exif => "exif",
+            Self::Image => "image",
         }
     }
 }
@@ -279,8 +282,8 @@ mod tests {
 
     #[test]
     fn the_name_of_a_parser_is_the_one_in_the_contract() {
-        use Parser::{Exif, Json, Plist, Sqlite, Xml};
-        for parser in [Sqlite, Plist, Json, Xml, Exif] {
+        use Parser::{Exif, Image, Json, Plist, Sqlite, Xml};
+        for parser in [Sqlite, Plist, Json, Xml, Exif, Image] {
             assert_eq!(serde_json::to_value(parser).unwrap(), parser.as_str());
         }
     }

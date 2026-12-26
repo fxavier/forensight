@@ -33,6 +33,8 @@ pub const SQLITE: &[u8] = include_bytes!(env!("PARSER_SQLITE"));
 pub const STRUCTURED_TEXT: &[u8] = include_bytes!(env!("PARSER_STRUCTURED_TEXT"));
 /// O leitor do EXIF das imagens.
 pub const EXIF: &[u8] = include_bytes!(env!("PARSER_EXIF"));
+/// O conversor de imagens.
+pub const IMAGE: &[u8] = include_bytes!(env!("PARSER_IMAGE"));
 
 const TICK: Duration = Duration::from_millis(10);
 /// Mais do que qualquer parser usa. Só serve para que um módulo não peça tabelas sem fim.
@@ -86,6 +88,18 @@ impl Limits {
             instructions: bytes.saturating_mul(20_000).saturating_add(100_000_000_000),
             time: Duration::from_secs(600_u64.saturating_add(bytes >> 17)),
             output: bytes.saturating_mul(4).saturating_add(256 << 20),
+        }
+    }
+
+    /// Converter uma imagem. Aqui há quem espere: o tempo é curto, e a memória é a dos pontos de cor, que
+    /// não se sabe pelo tamanho do ficheiro. As instruções chegam para uma fotografia de 108 milhões de pontos.
+    #[must_use]
+    pub const fn for_image() -> Self {
+        Self {
+            memory: 512 << 20,
+            instructions: 200_000_000_000,
+            time: Duration::from_secs(20),
+            output: 16 << 20,
         }
     }
 }
@@ -163,26 +177,48 @@ impl ResourceLimiter for State {
 /// # Errors
 /// Se o módulo não chegar ao fim.
 pub fn run(module: &[u8], sources: Sources, limits: Limits, output: Output) -> Result<(), Stop> {
-    counted(module, sources, limits, output, &mut 0)
+    Compiled::new(module)?.run(sources, limits, output)
+}
+
+/// Um módulo pronto a correr mais do que uma vez: compilá-lo demora mais do que converter uma imagem.
+pub struct Compiled {
+    engine: Engine,
+    module: Module,
+}
+
+impl Compiled {
+    /// # Errors
+    /// Se não for um módulo.
+    pub fn new(module: &[u8]) -> Result<Self, Stop> {
+        let mut config = Config::new();
+        config
+            .consume_fuel(true)
+            .epoch_interruption(true)
+            .max_wasm_stack(1 << 20);
+        let engine = Engine::new(&config).map_err(|_| Stop::Crashed)?;
+        let module = Module::new(&engine, module).map_err(|_| Stop::Crashed)?;
+        Ok(Self { engine, module })
+    }
+
+    /// Como [`run`]. Cada vez tem memória nova: nada passa de uma para a outra.
+    ///
+    /// # Errors
+    /// Se o módulo não chegar ao fim.
+    pub fn run(&self, sources: Sources, limits: Limits, output: Output) -> Result<(), Stop> {
+        counted(self, sources, limits, output, &mut 0)
+    }
 }
 
 /// O mesmo, e diz as instruções que sobraram.
 fn counted(
-    module: &[u8],
+    Compiled { engine, module }: &Compiled,
     sources: Sources,
     limits: Limits,
     output: Output,
     left: &mut u64,
 ) -> Result<(), Stop> {
-    let mut config = Config::new();
-    config
-        .consume_fuel(true)
-        .epoch_interruption(true)
-        .max_wasm_stack(1 << 20);
     let crashed = |_| Stop::Crashed;
-    let engine = Engine::new(&config).map_err(crashed)?;
-    let module = Module::new(&engine, module).map_err(crashed)?;
-    let mut linker = Linker::new(&engine);
+    let mut linker = Linker::new(engine);
     link(&mut linker).map_err(crashed)?;
 
     let waiting = Arc::new(AtomicBool::new(false));
@@ -194,15 +230,16 @@ fn counted(
         stop: None,
         waiting: Arc::clone(&waiting),
     };
-    let mut store = Store::new(&engine, state);
+    let mut store = Store::new(engine, state);
     store.limiter(|state| state);
     store.set_fuel(limits.instructions).map_err(crashed)?;
     let ticks = limits.time.as_millis() / TICK.as_millis();
     store.set_epoch_deadline(u64::try_from(ticks).unwrap_or(u64::MAX).max(1));
-    start_clock(&engine, waiting)?;
+    start_clock(engine.clone(), &waiting)?;
+    drop(waiting);
 
     let result = linker
-        .instantiate(&mut store, &module)
+        .instantiate(&mut store, module)
         .and_then(|instance| instance.get_typed_func::<(i32, i32), i32>(&mut store, "main"))
         .and_then(|main| main.call(&mut store, (0, 0)));
     *left = store.get_fuel().unwrap_or(0);
@@ -222,14 +259,14 @@ fn counted(
     }
 }
 
-/// O relógio que interrompe o módulo. Pára enquanto o host trabalha por ele, e acaba com o motor.
-fn start_clock(engine: &Engine, waiting: Arc<AtomicBool>) -> Result<(), Stop> {
-    let engine = engine.weak();
+/// O relógio que interrompe o módulo. Pára enquanto o host trabalha por ele, e acaba com quem tem `waiting`.
+fn start_clock(engine: Engine, waiting: &Arc<AtomicBool>) -> Result<(), Stop> {
+    let waiting = Arc::downgrade(waiting);
     let clock = thread::Builder::new().name("parser clock".to_owned());
     let clock = clock.spawn(move || {
         loop {
             thread::sleep(TICK);
-            let Some(engine) = engine.upgrade() else {
+            let Some(waiting) = waiting.upgrade() else {
                 return;
             };
             if !waiting.load(Ordering::Relaxed) {
@@ -471,6 +508,28 @@ mod tests {
         );
     }
 
+    /// Um processo converte muitas imagens: a segunda não vê o que a primeira deixou, nem o que gastou.
+    #[test]
+    fn a_compiled_module_starts_afresh_each_time() {
+        let module = wat::parse_str(
+            r#"(module (import "fs" "emit" (func $emit (param i32 i32)))
+                (memory (export "memory") 1)
+                (func (export "main") (param i32 i32) (result i32)
+                  (i32.store8 (i32.const 0) (i32.add (i32.load8_u (i32.const 0)) (i32.const 1)))
+                  (call $emit (i32.const 0) (i32.const 1)) (i32.const 0)))"#,
+        );
+        let module = Compiled::new(&module.unwrap()).unwrap();
+        let limits = Limits {
+            instructions: 20,
+            output: 1,
+            ..SMALL
+        };
+        for _ in 0..3 {
+            let first = |block: &[u8]| block == [1];
+            assert_eq!(module.run(Vec::new(), limits, Box::new(first)), Ok(()));
+        }
+    }
+
     #[test]
     fn a_module_that_asks_for_anything_else_does_not_start() {
         for module in [
@@ -490,7 +549,7 @@ mod tests {
 
     #[test]
     fn the_product_modules_import_only_the_three_functions() {
-        for module in [SQLITE, STRUCTURED_TEXT, EXIF] {
+        for module in [SQLITE, STRUCTURED_TEXT, EXIF, IMAGE] {
             let module = Module::new(&Engine::default(), module).unwrap();
             let mut imports: Vec<_> = module
                 .imports()
@@ -502,6 +561,42 @@ mod tests {
         // Sem nenhuma fonte não há nada a dizer.
         let limits = Limits::for_input(0);
         assert_eq!(run(SQLITE, Vec::new(), limits, Box::new(|_| false)), Ok(()));
+    }
+
+    /// Medição, e não verificação: `FORENSIGHT_IMAGES` é uma pasta com imagens.
+    #[test]
+    #[ignore = "precisa de imagens"]
+    fn measure_images() {
+        use std::time::Instant;
+
+        let folder = std::env::var_os("FORENSIGHT_IMAGES").unwrap();
+        let started = Instant::now();
+        let module = Compiled::new(IMAGE).unwrap();
+        println!("compilar: {:?}", started.elapsed());
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let bytes: &'static [u8] = std::fs::read(&path).unwrap().leak();
+            let written = Arc::new(Mutex::new(Vec::new()));
+            let copy = Arc::clone(&written);
+            let output = move |block: &[u8]| {
+                copy.lock().unwrap().extend_from_slice(block);
+                true
+            };
+            let (started, mut left) = (Instant::now(), 0);
+            let limits = Limits::for_image();
+            let source: Sources = vec![Some(Box::new(Bytes(bytes)))];
+            let result = counted(&module, source, limits, Box::new(output), &mut left);
+            let written = written.lock().unwrap();
+            println!(
+                "{}: {result:?}, {} bytes, {:?}, {} instruções, saída {} {:?}",
+                path.display(),
+                bytes.len(),
+                started.elapsed(),
+                limits.instructions - left,
+                written.len(),
+                &written[..written.len().min(16)]
+            );
+        }
     }
 
     /// Medição, e não verificação: `FORENSIGHT_DATABASES` é uma pasta com bases SQLite, cada uma com o
@@ -549,7 +644,7 @@ mod tests {
             let mut left = 0;
             let started = Instant::now();
             let result = counted(
-                SQLITE,
+                &Compiled::new(SQLITE).unwrap(),
                 std::iter::once(Some(database))
                     .chain(beside.map(|file| file.map(|(file, _)| file)))
                     .collect(),

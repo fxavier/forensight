@@ -22,7 +22,7 @@ use protocol::{
     Sha256Hex, from_payload, read_frame, to_payload, write_frame,
 };
 use vault::VaultError;
-use wasm_host::{Limits, ReadFailure, Source, Sources, Stop};
+use wasm_host::{Compiled, Limits, ReadFailure, Source, Sources, Stop};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -41,6 +41,7 @@ const fn module(parser: Parser) -> &'static [u8] {
         Parser::Sqlite => wasm_host::SQLITE,
         Parser::Plist | Parser::Json | Parser::Xml => wasm_host::STRUCTURED_TEXT,
         Parser::Exif => wasm_host::EXIF,
+        Parser::Image => wasm_host::IMAGE,
     }
 }
 
@@ -49,13 +50,17 @@ pub(crate) fn module_hash(parser: Parser) -> Sha256Hex {
 }
 
 /// Tudo o que um worker pode enviar, com folga para a marca de cada frame.
-fn limits(sizes: &[Option<u64>]) -> Limits {
+fn limits(parser: Parser, sizes: &[Option<u64>]) -> Limits {
+    if parser == Parser::Image {
+        return Limits::for_image();
+    }
     Limits::for_input(sizes.iter().flatten().copied().fold(0, u64::saturating_add))
 }
 
 // ---- Worker ----
 
-/// Atende um só pedido do broker, pelo stdin e pelo stdout.
+/// Atende os pedidos do broker, pelo stdin e pelo stdout, até ele fechar o canal. Só para as imagens é que
+/// ele faz mais do que um.
 pub fn parse() -> ExitCode {
     let (sender, frames) = mpsc::channel();
     // Noutra thread: se o broker morrer enquanto o parser trabalha, o canal fecha-se e isto acaba.
@@ -71,10 +76,8 @@ pub fn parse() -> ExitCode {
     if reader.is_err() {
         return ExitCode::FAILURE;
     }
-    match work(frames, io::stdout()) {
-        Some(()) => ExitCode::SUCCESS,
-        None => ExitCode::FAILURE,
-    }
+    work(frames, io::stdout());
+    ExitCode::FAILURE
 }
 
 /// O canal com o broker, usado pelas fontes e pela saída, uma de cada vez.
@@ -158,8 +161,28 @@ impl<W: Write> Source for Remote<W> {
     }
 }
 
-fn work(frames: mpsc::Receiver<Frame>, output: impl Write + Send + 'static) -> Option<()> {
-    let first = frames.recv().ok()?;
+/// Só acaba se o broker não cumprir o contrato: quando ele fecha o canal, acaba o processo.
+fn work(frames: mpsc::Receiver<Frame>, output: impl Write + Send + 'static) {
+    let channel = Arc::new(Mutex::new(Channel {
+        frames,
+        output,
+        cache: HashMap::new(),
+        turn: 0,
+    }));
+    let mut compiled = None;
+    while serve(&channel, &mut compiled).is_some() {}
+}
+
+fn serve(
+    channel: &Arc<Mutex<Channel<impl Write + Send + 'static>>>,
+    compiled: &mut Option<(Parser, Compiled)>,
+) -> Option<()> {
+    let first = {
+        let mut channel = channel.lock().unwrap_or_else(PoisonError::into_inner);
+        // Os segmentos eram dos ficheiros do pedido anterior.
+        channel.cache.clear();
+        channel.frames.recv().ok()?
+    };
     let Ok(Message::Request(request)) = Message::decode(&first.payload) else {
         return None;
     };
@@ -167,22 +190,16 @@ fn work(frames: mpsc::Receiver<Frame>, output: impl Write + Send + 'static) -> O
         return None;
     }
     let run: RunParseRequest = from_payload(request.payload.clone()).ok()?;
-    let channel = Arc::new(Mutex::new(Channel {
-        frames,
-        output,
-        cache: HashMap::new(),
-        turn: 0,
-    }));
     // O módulo que lê texto sabe o que o ficheiro é pelo lugar em que vem.
     let place = match run.parser {
         Parser::Json => 1,
         Parser::Xml => 2,
-        Parser::Sqlite | Parser::Plist | Parser::Exif => 0,
+        Parser::Sqlite | Parser::Plist | Parser::Exif | Parser::Image => 0,
     };
     let given = run.sizes.iter().enumerate().map(|(source, size)| {
         size.map(|size| -> Box<dyn Source + Send> {
             Box::new(Remote {
-                channel: Arc::clone(&channel),
+                channel: Arc::clone(channel),
                 source,
                 size,
             })
@@ -192,17 +209,16 @@ fn work(frames: mpsc::Receiver<Frame>, output: impl Write + Send + 'static) -> O
         .take(place)
         .chain(given)
         .collect();
-    let blocks = Arc::clone(&channel);
+    let blocks = Arc::clone(channel);
     let send = move |block: &[u8]| {
         let mut channel = blocks.lock().unwrap_or_else(PoisonError::into_inner);
         channel.send(block).is_some()
     };
-    let ran = wasm_host::run(
-        module(run.parser),
-        sources,
-        limits(&run.sizes),
-        Box::new(send),
-    );
+    if compiled.as_ref().is_none_or(|(of, _)| *of != run.parser) {
+        *compiled = Some((run.parser, Compiled::new(module(run.parser)).ok()?));
+    }
+    let (_, module) = compiled.as_ref()?;
+    let ran = module.run(sources, limits(run.parser, &run.sizes), Box::new(send));
     let stop = match ran {
         Ok(()) => None,
         Err(Stop::Crashed) => Some(ParseStop::Crashed),
@@ -270,14 +286,35 @@ pub(crate) fn analyse_with(
     let Ok(mut worker) = Worker::start("parse") else {
         return Some(ParseStop::WorkerFailed);
     };
+    // O limite é do worker, e não conta as esperas. Isto só acaba com um que já não o cumpra.
+    let patience = limits(parser, sizes).time.saturating_mul(4);
+    supervise(
+        &mut worker,
+        parser,
+        sizes,
+        patience,
+        cancelled,
+        output,
+        segment,
+    )
+}
+
+/// Um pedido a um worker, que morre se for cancelado ou se demorar mais do que `patience`.
+pub(crate) fn supervise(
+    worker: &mut Worker,
+    parser: Parser,
+    sizes: &[Option<u64>],
+    patience: Duration,
+    cancelled: &AtomicBool,
+    output: &mut dyn FnMut(bool, &[u8]) -> Option<()>,
+    segment: &mut Segments<'_>,
+) -> Option<ParseStop> {
     let Worker {
         child,
         input,
         output: frames,
-    } = &mut worker;
+    } = worker;
     let done = AtomicBool::new(false);
-    // O limite é do worker, e não conta as esperas. Isto só acaba com um que já não o cumpra.
-    let patience = limits(sizes).time.saturating_mul(4);
     let expired = AtomicBool::new(false);
     let result = thread::scope(|scope| {
         // Um parser num ciclo não envia nada: só se pára por fora.
@@ -285,11 +322,15 @@ pub(crate) fn analyse_with(
         let watching = watch.spawn_scoped(scope, || {
             kill_when(child, cancelled, &done, patience, &expired);
         });
-        let result = match watching {
+        let result = match &watching {
             Ok(_) => converse(parser, sizes, input, frames, output, segment),
             Err(_) => Err(ParseStop::WorkerFailed),
         };
         done.store(true, Ordering::Release);
+        // Para não esperar pelo resto da vez dele: são centenas de imagens.
+        if let Ok(watching) = &watching {
+            watching.thread().unpark();
+        }
         result
     });
     match result {
@@ -319,7 +360,7 @@ fn kill_when(
             let _ = child.kill();
             return;
         }
-        thread::sleep(POLL);
+        thread::park_timeout(POLL);
         waited += POLL;
     }
 }
@@ -333,7 +374,7 @@ fn converse(
     segment: &mut Segments<'_>,
 ) -> Result<Option<ParseStop>, ParseStop> {
     let failed = ParseStop::WorkerFailed;
-    let mut allowed = limits(sizes).output;
+    let mut allowed = limits(parser, sizes).output;
     let sizes = sizes.to_vec();
     let run = request(
         PARSE_RUN,
@@ -489,7 +530,7 @@ mod tests {
         let part = frame(FrameKind::Data, &vec![1; OUTPUT_PART + 1]);
         let (result, passed) = heard(Forever(part, 0));
         assert_eq!(result, Err(ParseStop::WorkerFailed));
-        assert_eq!(passed, limits(&[]).output);
+        assert_eq!(passed, limits(Parser::Sqlite, &[]).output);
     }
 
     /// Um worker que deixou de obedecer não ocupa o broker para sempre.

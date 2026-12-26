@@ -8,6 +8,8 @@ publish.workspace = true
 domain-custody = { path = "../../crates/domain/custody" }
 getrandom = "0.4.4"
 hex = "0.4.3"
+# Só para escrever o JPEG de uma cópia: quem lê os ficheiros é o módulo WebAssembly.
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 keys = { path = "../../crates/keys" }
 # As cópias do WhatsApp vêm comprimidas. Só Rust, sem `unsafe`, e já vinha com o Tauri.
 miniz_oxide = "0.9.1"

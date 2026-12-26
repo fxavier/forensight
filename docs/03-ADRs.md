@@ -316,3 +316,30 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 **Consequências.**
 - Um computador novo precisa de uma licença nova para esse identificador.
 - Quem apagar os dados da aplicação recomeça os 30 dias, e perde as contas. Quem controlar o computador consegue contornar a licença: protege contra o descuido, não contra a fraude.
+
+## ADR-025 — Ver imagens, vídeos e áudio
+
+**Status:** Proposed (2026-12-26). A opção foi escolhida por Xavier; falta aceitar o texto.
+
+**Contexto.** A DF-012 pede as conversas com as imagens, os vídeos e o áudio à vista. Esses ficheiros são hostis (ADR-011): um deles pode ser feito para atacar quem o abre. A janela não tem chaves do cofre (ADR-014), mas mostra o caso aberto e pode pedir comandos em nome da pessoa.
+
+**Decisão.**
+- **As imagens nunca chegam à janela como vieram.** Um módulo WebAssembly, num processo sem chaves, converte-as em pontos de cor. O broker confirma as medidas e faz com eles um JPEG novo, reduzido, que é o que se mostra. Não leva nenhum byte do original, nem metadados.
+- O processo que converte serve para várias imagens do mesmo caso, uma de cada vez, porque compilar o módulo demora mais do que converter. Cada imagem tem memória nova. O processo acaba quando se pede uma imagem de outro caso, quando a sessão se bloqueia ou termina, e depois de qualquer falha.
+- **Os vídeos e o áudio abrem na janela, tal como vieram, e só quando a pessoa carrega,** com um aviso de que isso é menos seguro. Não há como os converter com o mesmo isolamento.
+- Nada fica no disco em claro: decifra-se só para a memória.
+- As imagens começam escondidas, e mostram-se a pedido. Só se convertem as que estão perto de se ver. Pedi-las não conta como atividade: não adia o bloqueio automático.
+- Ver não é um evento de custódia, tal como abrir uma conversa: não muda a evidência nem a tira do cofre.
+
+**Alternativas.**
+- Abrir tudo na janela: muito mais simples, mas qualquer imagem recebida pelo telefone passaria a poder atacar a janela só por se abrir a conversa.
+- Não mostrar vídeo nem áudio: mais seguro, mas obrigava a exportar cada um para o ver noutro programa, sem isolamento nenhum.
+- Converter o vídeo e o áudio: não se conhece um leitor em Rust que cubra os formatos dos telefones.
+
+**Consequências.**
+- Mostram-se JPEG, PNG, WebP, GIF e BMP. O HEIC do iPhone precisa de outro leitor, e por agora diz-se que não se mostra.
+- Uma fotografia de 108 milhões de pontos converte-se, mas não se for um JPEG progressivo, que precisa de mais memória do que se dá: então diz-se que é grande de mais.
+- Um ficheiro que conseguisse fugir ao Wasmtime, dentro do processo sem chaves, podia falsificar no ecrã as imagens seguintes do mesmo caso, até o processo acabar. Um processo por imagem não o permitia, mas cada uma demoraria mais um a dois segundos. A evidência selada, a verificação e o que se exporta não passam por ele.
+- A cópia serve para ver, e não para medir nem comparar: é reduzida e comprimida outra vez.
+- O vídeo e o áudio alteram a regra de `06-INTEGRATION-CONTRACTS.md` de que o conteúdo da evidência não passa por mensagens JSON: vão, aos pedaços e só a pedido, do broker para a aplicação.
+- Um ficheiro de vídeo ou de áudio malicioso pode atacar a janela. O que ele alcança é o que a pessoa alcança com a sessão aberta, e não as chaves.

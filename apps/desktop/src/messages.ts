@@ -368,6 +368,19 @@ const mediaKinds = new Map([
   ["OTHER", "Ficheiro"],
 ]);
 
+const pictureFailures = new Map([
+  [
+    "UNKNOWN_FORMAT",
+    "Este ficheiro não é de um formato que o programa mostre: mostra JPEG, PNG, WebP, GIF e BMP. O HEIC do iPhone ainda não se mostra. Para o ver, exporte-o num pacote de evidência.",
+  ],
+  ["DAMAGED", "A imagem está estragada ou incompleta, e não se conseguiu converter."],
+  ["TOO_LARGE", "A imagem precisa de mais memória ou de mais tempo do que se dá a cada uma."],
+  ["ALTERED", "O ficheiro no cofre já não é o que foi selado, e por isso não se mostra. Verifique a evidência."],
+  ["MISSING", "O ficheiro não está no cofre. Verifique a evidência."],
+  ["UNREADABLE", "O disco não deixou ler o ficheiro. Verifique a evidência."],
+  ["KEY_MISSING", "Este ficheiro é de um backup cifrado, e não há chave que o abra."],
+]);
+
 /** De que versão antiga da base veio uma linha recuperada. */
 const versions = new Map([
   ["BASE_REPLACED", "de uma parte da base que as alterações mais recentes substituíram"],
@@ -1391,6 +1404,17 @@ export const messages = {
       const application = messages.search.applications[found.application ?? ""];
       return application === undefined ? found.path : `${application}: ${found.path}`;
     },
+  },
+  media: {
+    show: "Mostrar as imagens",
+    hide: "Esconder as imagens",
+    hint: "São cópias feitas para o ecrã, num processo isolado, e só ficam na memória. De uma imagem animada vê-se só o princípio. A evidência é o ficheiro original, que não muda.",
+    loading: "A converter a imagem…",
+    larger: "Ver maior",
+    smaller: "Ver mais pequena",
+    size: (width: number, height: number) => `Cópia. O original tem ${String(width)} × ${String(height)} pontos.`,
+    failure: (code: string | null) =>
+      pictureFailures.get(code ?? "") ?? "Não foi possível converter esta imagem.",
   },
   bookmarks: {
     marked: "Marcado.",

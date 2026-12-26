@@ -62,6 +62,7 @@ pub enum Command {
     GetConversation(ConversationInput),
     ListBackupFiles(BackupFilesInput),
     ListImages(ImagesInput),
+    PreviewMedia(MediaInput),
     CreateCheckpoint(CaseInput),
     AnchorCheckpoint(AnchorCheckpointInput),
     /// A pasta vem do diálogo nativo, aberto pelo host, e nunca da interface.
@@ -449,6 +450,7 @@ impl Command {
             | Self::GetConversation(_)
             | Self::ListBackupFiles(_)
             | Self::ListImages(_)
+            | Self::PreviewMedia(_)
             | Self::VerifyCustody(..)
             | Self::RestoreCaseMember(_) => only(&[
                 Role::Operator,
@@ -499,6 +501,7 @@ pub enum Reply {
     Comparison(ComparisonView),
     BackupFiles(BackupFilesView),
     Images(Vec<ImageView>),
+    Preview(PreviewView),
     SavedCheckpoint(SavedCheckpoint),
     CustodyComparison(CustodyComparison),
     ExportPreview(ExportPreview),
@@ -1338,6 +1341,36 @@ pub struct ConversationInput {
     pub lost: bool,
     /// Quantas já se têm.
     pub skip: u32,
+}
+
+/// Um ficheiro selado, para o ver.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct MediaInput {
+    pub case_id: String,
+    pub object_id: String,
+}
+
+/// Uma cópia reduzida de uma imagem, ou porque não há uma.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PreviewView {
+    pub image: Option<PreviewPicture>,
+    /// Um `PreviewFailure` do broker.
+    pub failure: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PreviewPicture {
+    /// As medidas do original.
+    pub width: u32,
+    pub height: u32,
+    /// Em base64.
+    pub jpeg: String,
 }
 
 /// O que está na base de uma cópia e falta na de outra.

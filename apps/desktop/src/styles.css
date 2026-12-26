@@ -134,6 +134,37 @@ dd,
   overflow-x: auto;
 }
 
+figure {
+  margin: 0.5rem 0;
+}
+
+/* O lugar de uma imagem, que ela só ocupa enquanto está perto de se ver: sem ele, a página saltava. */
+.place {
+  min-height: 19rem;
+}
+
+.picture {
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+.picture img {
+  display: block;
+  max-width: min(100%, 16rem);
+  max-height: 16rem;
+}
+
+.picture[aria-pressed="true"] {
+  cursor: zoom-out;
+}
+
+.picture[aria-pressed="true"] img {
+  max-width: 100%;
+  max-height: none;
+}
+
 /* Uma conversa: o que saiu do telefone à direita, como no telefone. */
 .talk {
   width: 100%;

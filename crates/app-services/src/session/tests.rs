@@ -25,9 +25,9 @@ use crate::command::{
     AnchorCheckpointInput, ArtifactKind, ArtifactsInput, BackupFilesInput, BookmarkInput,
     CaseCreated, CaseInput, CheckpointInput, CompareInput, ConversationInput, ConversationsInput,
     CreateCaseInput, CustodyInput, ExportKind, ExportPackageInput, ImagesInput, ImportInput,
-    ImportItemsInput, JobInput, PrepareImportInput, PreviewExportInput, ReadImagesInput,
-    RecoverCaseInput, ReopenCaseInput, RestoreCaseMemberInput, RowsInput, SearchInput,
-    SetCaseMemberInput, StartImportInput, StartProcessingInput, VerifyEvidenceInput,
+    ImportItemsInput, JobInput, MediaInput, PrepareImportInput, PreviewExportInput,
+    ReadImagesInput, RecoverCaseInput, ReopenCaseInput, RestoreCaseMemberInput, RowsInput,
+    SearchInput, SetCaseMemberInput, StartImportInput, StartProcessingInput, VerifyEvidenceInput,
 };
 
 mod analyses;
@@ -867,7 +867,11 @@ fn every_command() -> Vec<Command> {
             job_id: "x".to_owned(),
             skip: 0,
         })),
-        Command::ListImages(_) => Some(Command::CreateCheckpoint(case("x"))),
+        Command::ListImages(_) => Some(Command::PreviewMedia(MediaInput {
+            case_id: "x".to_owned(),
+            object_id: "x".to_owned(),
+        })),
+        Command::PreviewMedia(_) => Some(Command::CreateCheckpoint(case("x"))),
         Command::CreateCheckpoint(_) => Some(Command::AnchorCheckpoint(AnchorCheckpointInput {
             case_id: "x".to_owned(),
             checkpoint_id: "x".to_owned(),
@@ -949,7 +953,7 @@ fn each_state_only_runs_its_commands() {
     // set_case_member, close_case, reopen_case, archive_case, reset_user, restore_case_member,
     // select_import_source, prepare_import, start_import, list_evidence, list_import_items,
     // cancel_import, verify_evidence, cancel_verification, start_processing, read_images, cancel_job, list_jobs,
-    // get_job, list_job_rows, list_artifacts, compare_artifacts, list_conversations, search_artifacts, bookmark, get_conversation, list_backup_files, list_images, create_checkpoint, anchor_checkpoint, save_checkpoint, verify_custody, void_import, restore_voided_import,
+    // get_job, list_job_rows, list_artifacts, compare_artifacts, list_conversations, search_artifacts, bookmark, get_conversation, list_backup_files, list_images, preview_media, create_checkpoint, anchor_checkpoint, save_checkpoint, verify_custody, void_import, restore_voided_import,
     // list_recoverable_cases, recover_case_access, preview_export, export_package, cancel_export.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
@@ -1013,6 +1017,7 @@ fn each_state_only_runs_its_commands() {
             no,
             no,
             no,
+            no,
             no
         ]
     );
@@ -1022,7 +1027,7 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
         ]
     );
     let no = Some(SessionActive);
@@ -1036,7 +1041,7 @@ fn each_state_only_runs_its_commands() {
             never, None, never, never, never, never, never, never, never, missing, never, never,
             never, never, never, never, never, never, never, never, never, never, never, never,
             never, never, never, never, never, never, never, never, never, never, never, never,
-            never, never, never, never, never, never, never, never
+            never, never, never, never, never, never, never, never, never
         ]
     );
     let own = Some(VerifierNotAllowed);
@@ -1075,6 +1080,7 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             never,
+            absent,
             absent,
             absent,
             absent,
@@ -1155,6 +1161,7 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             absent,
+            absent,
             Some(CommandErrorCode::InvalidCheckpoint),
             absent,
             absent,
@@ -1171,7 +1178,7 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
         ]
     );
 }
@@ -1515,10 +1522,17 @@ fn ten_minutes_without_commands_lock_the_session() {
     app.core.dispatch(bootstrap("rui")).unwrap_err();
     app.advance(INACTIVITY.checked_sub(Duration::from_secs(1)).unwrap());
     app.core.dispatch(Command::GetAppStatus).unwrap();
+    let preview = MediaInput {
+        case_id: "x".to_owned(),
+        object_id: "x".to_owned(),
+    };
+    app.core
+        .dispatch(Command::PreviewMedia(preview))
+        .unwrap_err();
     app.core.tick();
     assert!(!app.core.status().session.unwrap().locked);
 
-    // Consultar o estado não é.
+    // Consultar o estado não é, nem o ecrã a pedir as imagens que faltam.
     app.advance(Duration::from_secs(1));
     app.core.tick();
     assert!(app.core.status().session.unwrap().locked);

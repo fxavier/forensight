@@ -2,8 +2,8 @@
 //! (IMG-001, TXT-001).
 
 use app_services::{
-    ImageCountsView, ImageView, ImagesInput, JobStatus, JobView, ParsedView, ReadImagesInput,
-    StartProcessingInput, VoidImportInput,
+    ImageCountsView, ImageView, ImagesInput, JobStatus, JobView, MediaInput, ParsedView,
+    PreviewView, ReadImagesInput, StartProcessingInput, VoidImportInput,
 };
 
 use super::*;
@@ -47,6 +47,20 @@ impl Lab {
                 Ok(Reply::Images(page)) => all.extend(page),
                 other => panic!("unexpected {other:?}"),
             }
+        }
+    }
+}
+
+impl Lab {
+    pub(super) fn preview(&self, object_id: String) -> Result<PreviewView, CommandErrorCode> {
+        let input = MediaInput {
+            case_id: self.case_id.clone(),
+            object_id,
+        };
+        match self.app.dispatch(Command::PreviewMedia(input)) {
+            Ok(Reply::Preview(view)) => Ok(view),
+            Ok(other) => panic!("unexpected {other:?}"),
+            Err(error) => Err(error.code),
         }
     }
 }
@@ -175,6 +189,8 @@ fn the_images_of_an_import_say_when_where_and_with_what() {
     }))
     .unwrap();
     assert_eq!(lab.images(&view.job), []);
+    let voided = lab.preview(lab.sealed("foto.JPG"));
+    assert_eq!(voided, Err(CommandErrorCode::NothingToAnalyse));
     assert_eq!(lab.evidence()[0].unread_images, 0);
     let nothing = lab.read_images(&session_id);
     assert_eq!(nothing, Err(CommandErrorCode::NothingToAnalyse));
@@ -273,4 +289,160 @@ fn measure_many_images() {
             println!("lista {skip} em {:?}", started.elapsed());
         }
     }
+}
+
+/// VIEW-001: vê-se uma cópia, e do que não se consegue ver diz-se porquê. A evidência e a custódia não mudam.
+#[test]
+fn a_sealed_image_is_seen_through_a_copy() {
+    let lab = Lab::new();
+    let files: [(&str, &[u8]); 7] = [
+        ("foto.jpg", JPEG),
+        ("foto.webp", WEBP),
+        ("foto.png", fixture!("photo.png")),
+        ("foto.heic", HEIC),
+        ("falsa.jpg", b"<svg onload='x()'/>"),
+        ("vazia.jpg", b""),
+        ("mudada.jpg", JPEG),
+    ];
+    for (name, content) in files {
+        lab.source(name, content);
+    }
+    lab.import_all();
+    alter(&lab.object(&lab.sealed("mudada.jpg")));
+    let before = (files_with_hash(&lab), lab.custody().total);
+    for (name, failure) in [
+        ("foto.jpg", None),
+        ("foto.heic", Some("UNKNOWN_FORMAT")),
+        ("foto.webp", None),
+        ("falsa.jpg", Some("UNKNOWN_FORMAT")),
+        ("vazia.jpg", Some("UNKNOWN_FORMAT")),
+        ("mudada.jpg", Some("ALTERED")),
+        ("foto.png", None),
+    ] {
+        let view = lab.preview(lab.sealed(name)).unwrap();
+        assert_eq!(view.failure.as_deref(), failure, "{name}");
+        assert_eq!(view.image.is_some(), failure.is_none(), "{name}");
+        if let Some(image) = view.image {
+            // Um JPEG, qualquer que fosse o formato, e nunca o próprio ficheiro.
+            assert!(image.jpeg.starts_with("/9j/"), "{name}");
+            assert!(image.width > 0 && image.height > 0, "{name}");
+        }
+    }
+    // Nada ficou no disco, em claro ou não.
+    assert_eq!((files_with_hash(&lab), lab.custody().total), before);
+
+    // Com a sessão bloqueada não se vê nada; depois de entrar, volta a ver-se.
+    let photo = lab.sealed("foto.jpg");
+    lab.run(Command::Lock).unwrap();
+    let locked = lab.preview(photo.clone());
+    assert_eq!(locked, Err(CommandErrorCode::SessionLocked));
+    lab.enter("rui", &phrase("rui"));
+    assert!(lab.preview(photo.clone()).unwrap().image.is_some());
+    assert_eq!(
+        lab.preview("nada".to_owned()),
+        Err(CommandErrorCode::NothingToAnalyse)
+    );
+}
+
+/// VIEW-001: enquanto uma imagem demora, os outros comandos continuam. Bloquear pára-a, e ela já não se vê.
+#[test]
+fn a_slow_image_stops_nothing_and_ends_with_the_session() {
+    let lab = Lab::new();
+    let mut slow = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut slow)
+        .encode(
+            &vec![90; 12_000 * 12_000],
+            12_000,
+            12_000,
+            image::ExtendedColorType::L8,
+        )
+        .unwrap();
+    lab.source("grande.jpg", &slow);
+    lab.source("foto.jpg", JPEG);
+    lab.import_all();
+    let (photo, slow) = (lab.sealed("foto.jpg"), lab.sealed("grande.jpg"));
+
+    // Com o processo já aberto, só se conta a conversão.
+    assert!(lab.preview(photo).unwrap().image.is_some());
+    let started = Instant::now();
+    // Voltar a autenticar-se, como para exportar, não a estraga.
+    thread::scope(|scope| {
+        let preview = scope.spawn(|| lab.preview(slow.clone()).unwrap());
+        thread::sleep(Duration::from_millis(200));
+        lab.run(Command::Reauthenticate(app_services::ReauthenticateInput {
+            password: phrase("rui").into(),
+        }))
+        .unwrap();
+        assert!(!preview.is_finished());
+        assert!(preview.join().unwrap().image.is_some());
+    });
+    let whole = started.elapsed();
+
+    thread::scope(|scope| {
+        let preview = scope.spawn(|| lab.preview(slow));
+        thread::sleep(whole / 8);
+        lab.evidence();
+        assert!(!preview.is_finished(), "the case waited for the image");
+        let started = Instant::now();
+        lab.run(Command::Lock).unwrap();
+        let locking = started.elapsed();
+        assert!(locking < whole / 2, "{locking:?} of {whole:?}");
+        let answer = preview.join().unwrap();
+        assert_eq!(answer, Err(CommandErrorCode::SessionLocked));
+    });
+}
+
+/// VIEW-001: o processo que leu os ficheiros de um caso serve só para ele, e não passa da sessão.
+#[cfg(unix)]
+#[test]
+fn a_converter_serves_one_case_and_one_session() {
+    let mut lab = Lab::new();
+    let converters = |lab: &Lab| {
+        let broker = lab.app.broker().pid().unwrap().to_string();
+        let mut children = std::process::Command::new("pgrep");
+        let found = children.args(["-P", &broker]).output().unwrap().stdout;
+        String::from_utf8(found).unwrap().trim().to_owned()
+    };
+    lab.source("foto.jpg", JPEG);
+    lab.import_all();
+    let photo = lab.sealed("foto.jpg");
+    let seen = |lab: &Lab, photo: &str| {
+        assert!(lab.preview(photo.to_owned()).unwrap().image.is_some());
+        let open = converters(lab);
+        open.parse::<u32>().unwrap()
+    };
+    lab.enter("rui", &phrase("rui"));
+    let first = seen(&lab, &photo);
+    assert_eq!(seen(&lab, &photo), first);
+
+    let Ok(Reply::Users(users)) = lab.app.dispatch(Command::ListUsers) else {
+        panic!("no users");
+    };
+    let eva = users.into_iter().find(|user| user.username == "eva");
+    let create = Command::CreateCase(app_services::CreateCaseInput {
+        reference: "Outro".to_owned(),
+        title: "Outro".to_owned(),
+        classification: "Interno".to_owned(),
+        process_number: String::new(),
+        second_member_id: eva.unwrap().id,
+    });
+    let Ok(Reply::CaseCreated(other)) = lab.app.dispatch(create) else {
+        panic!("no case");
+    };
+    let one = std::mem::replace(&mut lab.case_id, other.id);
+    lab.import_all();
+    lab.enter("rui", &phrase("rui"));
+    let before = seen(&lab, &lab.sealed("foto.jpg"));
+    lab.case_id = one;
+    assert_ne!(seen(&lab, &photo), before);
+
+    lab.run(Command::Lock).unwrap();
+    assert_eq!(converters(&lab), "");
+}
+
+/// O que há na pasta da aplicação, exceto a `app.db`, que regista as entradas.
+fn files_with_hash(lab: &Lab) -> Vec<(PathBuf, String)> {
+    let all = super::files(&lab.case_folder()).into_iter();
+    all.map(|path| (path.clone(), sha256(&fs::read(path).unwrap())))
+        .collect()
 }

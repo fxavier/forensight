@@ -22,6 +22,7 @@ import type {
   RowView,
   TableView,
 } from "./generated";
+import { Picture, PicturesSwitch } from "./media";
 import { messages } from "./messages";
 import type { Run } from "./run";
 
@@ -107,6 +108,15 @@ function Rows(props: { shown: Shown; onMore: () => void }) {
 
 const kinds: ArtifactKind[] = ["MESSAGE", "CALL", "MEMBER", "CONTACT"];
 
+/** Se é uma imagem, pelo que a mensagem diz. O conversor vê depois o que o ficheiro é. */
+const isPicture = ({ kind, mime }: MediaView) =>
+  kind === "IMAGE" || kind === "STICKER" || (mime?.startsWith("image/") ?? false);
+
+const hasPictures = (found: ArtifactView[]) =>
+  found.some(({ media, more }) =>
+    [media, ...more].some((one) => one !== null && one.objectId !== null && isPicture(one)),
+  );
+
 /** O ficheiro de uma mensagem, e se está no caso. */
 function Media({ media }: { media: MediaView }) {
   return (
@@ -119,6 +129,9 @@ function Media({ media }: { media: MediaView }) {
           {media.recovered && ` ${text.mediaRecovered}`}
         </small>
       </p>
+      {media.objectId !== null && isPicture(media) && (
+        <Picture objectId={media.objectId} name={text.mediaOf(media)} />
+      )}
     </>
   );
 }
@@ -230,6 +243,7 @@ export function Artifacts(props: {
     <>
       <h6>{label}</h6>
       {hint !== null && <p>{hint}</p>}
+      {hasPictures(found) && <PicturesSwitch />}
       <div className="scroll" tabIndex={0} role="group" aria-label={label}>
         <table>
           <thead>
@@ -364,6 +378,7 @@ function Talk(props: {
       </h6>
       <p>{text.talkHint}</p>
       {lost && <p>{text.lostArtifactsHint}</p>}
+      {hasPictures(found) && <PicturesSwitch />}
       {left > 0 && (
         <button type="button" onClick={props.onMore}>
           {text.earlier(left)}
@@ -901,6 +916,7 @@ function Images(props: { caseId: string; jobId: string; counts: ImageCountsView;
       <p>{text.imageCounts(counts)}</p>
       <p>{text.imagesHint}</p>
       {error !== null && <p role="alert">{error}</p>}
+      {images.length > 0 && <PicturesSwitch />}
       {images.length > 0 && (
         <div className="scroll" tabIndex={0} role="group" aria-label={text.images}>
           <table>
@@ -920,6 +936,7 @@ function Images(props: { caseId: string; jobId: string; counts: ImageCountsView;
                     {image.original ?? image.path}
                     <br />
                     <small>{text.imageNumber(image.number, image.format)}</small>
+                    <Picture objectId={image.objectId} name={image.original ?? image.path} />
                   </th>
                   <td className="free">
                     {image.takenMs !== null && (

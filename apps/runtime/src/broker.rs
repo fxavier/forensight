@@ -12,7 +12,7 @@ use std::{
     process::ExitCode,
     sync::{Arc, Mutex, PoisonError},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use platform_keystore::KeyStore;
@@ -21,11 +21,11 @@ use protocol::{
     CancelIngestRequest, CommitObjectRequest, ErrorCode, Event, EventKind, FramingError, HEARTBEAT,
     HELLO, HelloRequest, HelloResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START, Id,
     JOURNAL_PENDING, JOURNAL_RESUME, LastCheckpointRequest, LastCheckpointResponse, Lookup,
-    Message, MessageType, OBJECT_COMMIT, OBJECT_VERIFY, Outcome, PACKAGE_BEGIN, PACKAGE_PART,
-    PACKAGE_WRITE, PARSE_START, Payload, PendingRequest, ProtocolVersion, Request, Response,
-    ResponseCache, ResumeRequest, SignCheckpointResponse, SignedPosition, StartIngestRequest,
-    StartParseRequest, Timestamp, VerifyRequest, WritePackageRequest, carries_secrets,
-    from_payload, read_line, to_payload, write_message,
+    MEDIA_PREVIEW, Message, MessageType, OBJECT_COMMIT, OBJECT_VERIFY, Outcome, PACKAGE_BEGIN,
+    PACKAGE_PART, PACKAGE_WRITE, PARSE_START, Payload, PendingRequest, PreviewRequest,
+    ProtocolVersion, Request, Response, ResponseCache, ResumeRequest, SignCheckpointResponse,
+    SignedPosition, StartIngestRequest, StartParseRequest, Timestamp, VAULT_LOCK, VerifyRequest,
+    WritePackageRequest, carries_secrets, from_payload, read_line, to_payload, write_message,
 };
 use vault::Vault;
 
@@ -33,6 +33,7 @@ use crate::{
     checkpoint,
     identity::{Identities, parse, reply},
     ingest::Ingests,
+    preview::Order,
 };
 
 /// Intervalo entre sinais de vida (`docs/06-INTEGRATION-CONTRACTS.md`, secção 3).
@@ -122,7 +123,15 @@ fn serve(
             Lookup::New if carries_secrets(request.message_type.as_str()) => {
                 // Uma repetição volta a ser executada: nem o pedido nem a resposta ficam guardados.
                 let payload = mem::take(&mut request.payload);
-                answer(&mut identities, &mut ingests, &request, payload)
+                if request.message_type.as_str() == MEDIA_PREVIEW {
+                    // Demora: responde-se mais tarde, e entretanto atende-se o resto.
+                    match preview(&identities, &mut ingests, &request, payload) {
+                        Ok(()) => continue,
+                        Err(code) => request.fail(code),
+                    }
+                } else {
+                    answer(&mut identities, &mut ingests, &request, payload)
+                }
             }
             Lookup::New => {
                 let response = answer(
@@ -218,12 +227,36 @@ fn answer(
                 ingests.write_package(request.correlation_id, package_id)
             })
             .map(|()| Payload::new()),
-        other => identities.answer(other, payload),
+        other => {
+            // `vault.unlock` não: é também como se volta a autenticar a mesma sessão, com imagens a carregar.
+            if other == VAULT_LOCK {
+                ingests.close_previews();
+            }
+            identities.answer(other, payload)
+        }
     };
     match answer {
         Ok(payload) => request.respond(Outcome::Payload(payload)),
         Err(code) => request.fail(code),
     }
+}
+
+/// Põe uma imagem na fila. Quem responde é ela.
+fn preview(
+    identities: &Identities<impl KeyStore>,
+    ingests: &mut Ingests<impl Write + Send + 'static>,
+    request: &Request,
+    payload: Payload,
+) -> Result<(), ErrorCode> {
+    let preview: PreviewRequest = parse(payload)?;
+    let version = preview.case_key_version;
+    let key = identities.vault_key(preview.case_id, version, &preview.wrapped_key)?;
+    ingests.preview(Order {
+        request: request.clone(),
+        preview,
+        key,
+        received: Instant::now(),
+    })
 }
 
 fn last_position(vault: &Vault, case_id: Id) -> Result<Payload, ErrorCode> {

@@ -20,6 +20,7 @@ mod framing;
 mod grant;
 mod ingest;
 mod manifest;
+mod media;
 mod package;
 mod parse;
 mod session;
@@ -55,6 +56,7 @@ pub use manifest::{
     Acquisition, AcquisitionOutcome, EvidenceManifest, HashAlgorithm, HashOrigin, ManifestVersion,
     ObjectHash, SealedObject, Software, Source,
 };
+pub use media::{MEDIA_PREVIEW, PreviewFailure, PreviewImage, PreviewRequest, PreviewResponse};
 pub use package::{
     BeginPackageRequest, BeginPackageResponse, PACKAGE_BEGIN, PACKAGE_FINISHED, PACKAGE_PART,
     PACKAGE_WRITE, PackageFailure, PackageFile, PackageFinished, PackagePartRequest,
