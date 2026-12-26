@@ -11,7 +11,8 @@ A segunda não aprova nem reprova o transporte. Decide o que o produto pode prom
 
 ## Material
 
-- Samsung Galaxy A51, de teste, com a depuração USB ligada por quem o tem na mão.
+- Samsung Galaxy A51, **em uso e com dados pessoais do dono**, com a depuração USB ligada por ele. Só entra com a sua autorização, e com os limites da secção seguinte.
+- Um telemóvel sem dados de ninguém, com mensagens, chamadas e WhatsApp inventados, para tudo o que obrigue a ler conteúdo.
 - Windows 11 x64 em VirtualBox, com o USB do computador passado à máquina virtual. Não é um Windows real: o que lá passar fica por repetir num.
 - Biblioteca `adb_client`, versão exata, só com `usb`.
 - Faltam telemóveis de mais dois fabricantes (C9).
@@ -20,7 +21,8 @@ A segunda não aprova nem reprova o transporte. Decide o que o produto pode prom
 
 - O `adb` oficial só prepara: cria uma pasta de ficheiros sintéticos no armazenamento partilhado e apaga-a no fim. O spike só lê.
 - Não se instala nenhuma aplicação, não se faz root e não se muda nenhuma definição.
-- Dos dados que já lá estão contam-se os registos e veem-se nomes de pastas de aplicações, tamanhos e permissões. O conteúdo de mensagens, contactos, chamadas e fotografias não se lê, não se copia e não se escreve em nenhum registo.
+- **No telemóvel com dados pessoais:** só se leem os ficheiros sintéticos. Do resto pergunta-se apenas se se consegue abrir e quantos registos há. Não se listam nomes de ficheiros, não se lê nem copia nenhum conteúdo, e não se faz `adb backup` nem `bugreport`, que trazem dados pessoais.
+- **No telemóvel sem dados de ninguém:** o mapa completo, com a leitura do conteúdo inventado, `adb backup` e `bugreport`.
 
 ## Critérios
 
