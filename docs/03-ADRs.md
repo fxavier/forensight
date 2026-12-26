@@ -164,6 +164,7 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 **Decisão.** Falar ADB diretamente por USB em Rust, avaliando a crate [`adb_client`](https://github.com/cocool97/adb_client).
 **Alternativa.** Binário oficial com exceção documentada à regra de portas, se o spike falhar em drivers Windows ou fabricantes relevantes.
 **Consequências.** O produto assume a compatibilidade do protocolo. A chave ADB é própria e guardada pelo broker.
+**Evidência.** Spike 002, `spikes/002-adb-usb/`. Critérios congelados em 2026-12-26, antes do código, SHA-256 `7ab7863094cdcfd9b1ab21be32a6ea22d28622d63c64049695ba06a76db8d830`. Por executar.
 
 ## ADR-017 — Agente Android visível
 

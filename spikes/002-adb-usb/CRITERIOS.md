@@ -1,6 +1,6 @@
 # Spike 002 — critérios de aprovação
 
-**RASCUNHO, ainda por congelar.** Escrito antes de qualquer código. Ao congelar, o SHA-256 deste ficheiro fica registado no ADR-016. Depois disso não é editado: os desvios vão para `RESULTADOS.md`.
+**Escrito antes de qualquer código.** O SHA-256 deste ficheiro fica registado no ADR-016. Depois de congelado não é editado: os desvios vão para `RESULTADOS.md`.
 
 ## Perguntas
 
@@ -11,7 +11,7 @@ A segunda não aprova nem reprova o transporte. Decide o que o produto pode prom
 
 ## Material
 
-- Samsung Galaxy A51, **em uso e com dados pessoais do dono**, com a depuração USB ligada por ele. Só entra com a sua autorização, e com os limites da secção seguinte.
+- Samsung Galaxy A51, **em uso e com dados pessoais do dono**, com a depuração USB ligada por ele. O dono autorizou em 2026-12-26 que se teste com esses dados, sem apagar nada. Valem os limites da secção seguinte.
 - Um telemóvel sem dados de ninguém, com mensagens, chamadas e WhatsApp inventados, para tudo o que obrigue a ler conteúdo.
 - Windows 11 x64 em VirtualBox, com o USB do computador passado à máquina virtual. Não é um Windows real: o que lá passar fica por repetir num.
 - Biblioteca `adb_client`, versão exata, só com `usb`.
@@ -19,9 +19,9 @@ A segunda não aprova nem reprova o transporte. Decide o que o produto pode prom
 
 ## O que se faz ao telemóvel
 
-- O `adb` oficial só prepara: cria uma pasta de ficheiros sintéticos no armazenamento partilhado e apaga-a no fim. O spike só lê.
+- **Não se apaga, move nem altera nada.** O `adb` oficial só prepara: cria uma pasta nova de ficheiros sintéticos no armazenamento partilhado, e recusa se já existir. No fim é o dono que a apaga, se quiser. O spike só lê.
 - Não se instala nenhuma aplicação, não se faz root e não se muda nenhuma definição.
-- **No telemóvel com dados pessoais:** só se leem os ficheiros sintéticos. Do resto pergunta-se apenas se se consegue abrir e quantos registos há. Não se listam nomes de ficheiros, não se lê nem copia nenhum conteúdo, e não se faz `adb backup` nem `bugreport`, que trazem dados pessoais.
+- **No telemóvel com dados pessoais:** o programa pode ler os dados para provar que se conseguem ler, mas só na memória do computador. Mostra e regista apenas contagens, tamanhos, versões e se conseguiu ou não. Nunca mostra nem guarda conteúdo, nomes de ficheiros, números ou contactos. Não se faz `adb backup` nem `bugreport`, que escreviam esses dados no disco.
 - **No telemóvel sem dados de ninguém:** o mapa completo, com a leitura do conteúdo inventado, `adb backup` e `bugreport`.
 
 ## Critérios
