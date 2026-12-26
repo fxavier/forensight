@@ -360,6 +360,32 @@ fn a_temporary_password_does_not_stay_in_the_phone() {
     assert_eq!(done.status, ImportStatus::Cancelled);
     assert_eq!(done.backup_password.unwrap().state, Off);
     assert!(!encrypted.exists());
+
+    // Enquanto se insiste, alguém liga outro: a esse não se pede nada, nem que confie neste computador.
+    fs::remove_file(phone.join("history")).unwrap();
+    lab.enter("eva", &phrase("eva"));
+    let plan = lab.plan_iphone_with(true).unwrap();
+    let locks = phone.join("locks");
+    fs::write(&locks, "1000").unwrap();
+    lab.start(&plan).unwrap();
+    wait_until("the first attempt", || {
+        fs::read_to_string(&locks).is_ok_and(|left| left != "1000")
+    });
+    let away = lab.folder.join("away");
+    fs::rename(&phone, &away).unwrap();
+    thread::sleep(Duration::from_secs(2));
+    fs::create_dir(&phone).unwrap();
+    fs::write(phone.join("udid"), "00008030-FFFFFFFFFFFFFFFF").unwrap();
+    wait_until("the other phone to be seen", || phone.join("key").exists());
+    thread::sleep(Duration::from_secs(3));
+    assert!(!phone.join("trusted").exists());
+    fs::remove_dir_all(&phone).unwrap();
+    fs::remove_file(away.join("locks")).unwrap();
+    fs::rename(&away, &phone).unwrap();
+    lab.wait();
+    let done = lab.evidence().remove(0);
+    assert_eq!(done.backup_password.unwrap().state, Off);
+    assert!(!encrypted.exists());
 }
 
 /// Cancelar fecha a extração, e o que já estava inteiro fica.

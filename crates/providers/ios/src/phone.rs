@@ -55,7 +55,18 @@ impl Default for Patience {
 
 /// Um iPhone ligado por cabo.
 pub struct Found {
+    /// O que o serviço da Apple diz, antes de se falar com o telefone.
+    pub udid: String,
     pub provider: Arc<dyn IdeviceProvider>,
+}
+
+impl Found {
+    /// Se é este. O serviço da Apple pode dar o nome sem o traço.
+    #[must_use]
+    pub fn is(&self, udid: &str) -> bool {
+        let plain = |udid: &str| udid.replace('-', "").to_ascii_lowercase();
+        plain(&self.udid) == plain(udid)
+    }
 }
 
 /// Os iPhones que o serviço da Apple desta máquina vê por USB. Os que ele alcança pela rede não contam.
@@ -77,6 +88,7 @@ pub fn connected() -> Result<Vec<Found>, DeviceFailure> {
     Ok(found
         .filter(|phone| phone.connection_type == Connection::Usb)
         .map(|phone| Found {
+            udid: phone.udid.clone(),
             provider: Arc::new(phone.to_provider(address.clone(), LABEL)),
         })
         .collect())

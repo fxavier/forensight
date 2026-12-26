@@ -48,6 +48,7 @@ fn connect(folder: &Path, key: &PairingKey) -> Result<Iphone, DeviceFailure> {
         pause: Duration::from_millis(5),
     };
     let found = Found {
+        udid: UDID.into(),
         provider: Arc::new(phone),
     };
     Iphone::connect(found, key, patience, &mut || true)
@@ -139,6 +140,7 @@ fn nobody_answering_or_giving_up_ends_the_wait() {
     );
     let phone = FakeIphone::from_folder(folder.path()).unwrap().unwrap();
     let found = Found {
+        udid: UDID.into(),
         provider: Arc::new(phone),
     };
     let patience = Patience {

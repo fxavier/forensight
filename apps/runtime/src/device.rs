@@ -194,7 +194,13 @@ where
             self.phone = Some(Connected::Android(phone));
             return Ok(info);
         }
-        let plugged = self.find()?;
+        let plugged = match &request.udid {
+            None => self.find()?,
+            Some(udid) => {
+                let found = (self.iphones)()?.into_iter().find(|it| it.is(udid));
+                Plugged::Iphone(found.ok_or(DeviceFailure::NotFound)?)
+            }
+        };
         let keys = match self.seed.take() {
             Some(keys) if keys.seed == request.key => keys,
             _ => Keys {
@@ -406,12 +412,17 @@ pub(crate) struct Source {
 }
 
 impl Source {
-    /// Um worker ligado a este telefone.
-    pub(crate) fn connect(&self, cancelled: &AtomicBool) -> Result<Worker, ReasonCode> {
+    /// Um worker ligado a este telefone. Com `udid`, não fala com nenhum outro, nem para saber qual é.
+    pub(crate) fn connect(
+        &self,
+        udid: Option<&str>,
+        cancelled: &AtomicBool,
+    ) -> Result<Worker, ReasonCode> {
         let mut worker = take(&self.slot).map_or_else(|| Worker::start("device"), Ok)?;
         let request = OpenDeviceRequest {
             key: self.key.clone(),
             device_ref: Some(self.reference.clone()),
+            udid: udid.map(str::to_owned),
         };
         let stopped = || cancelled.load(Ordering::Acquire);
         match worker.open_phone(&request, &mut || (!stopped()).then_some(())) {
@@ -458,6 +469,7 @@ impl Scan {
         let request = OpenDeviceRequest {
             key,
             device_ref: None,
+            udid: None,
         };
         let device = worker.open_phone(&request, &mut || self.wanted())?;
         let mut line = serde_json::to_string(&device).map_err(|_| failed)?;

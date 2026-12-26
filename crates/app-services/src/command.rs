@@ -1243,7 +1243,7 @@ pub struct BackupPasswordView {
 pub enum BackupPasswordState {
     /// Tirou-se.
     Off,
-    /// Está posta: a extração ainda corre.
+    /// A extração ainda corre: está posta, ou vai ser.
     On,
     /// Pode ter ficado no telefone.
     MaybeOn,

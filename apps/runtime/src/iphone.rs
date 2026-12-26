@@ -73,7 +73,7 @@ pub(crate) fn import<W: Write>(
         let told = password.map(|_| events.password(plan.session_id, BackupPassword::NotSet));
         told.unwrap_or(Some(()))
     };
-    let mut worker = match source.connect(cancelled) {
+    let mut worker = match source.connect(None, cancelled) {
         Ok(worker) => worker,
         Err(reason) => return untouched(reason),
     };
@@ -95,7 +95,7 @@ pub(crate) fn import<W: Write>(
             // Pode tê-la posto.
             PasswordChange::Unknown => {
                 drop(worker);
-                let state = take_off(source, password);
+                let state = take_off(source, &iphone.udid, password);
                 failed(not_set(&stopped))?;
                 return events.password(plan.session_id, state);
             }
@@ -140,7 +140,7 @@ pub(crate) fn import<W: Write>(
     // Aconteça o que acontecer ao backup, também se foi cancelado. Se a aplicação se fechar, este processo acaba com ela,
     // e o caso diz que pode ter ficado.
     drop(worker);
-    let state = take_off(source, password);
+    let state = take_off(source, &iphone.udid, password);
     sealed?;
     events.password(plan.session_id, state)
 }
@@ -154,11 +154,12 @@ fn not_set(stopped: &dyn Fn() -> bool) -> ReasonCode {
 }
 
 /// Tira a palavra-passe temporária, com uma ligação nova: a outra pode ter ficado a meio. O iPhone pode estar bloqueado, ou
-/// sem cabo: insiste, para que alguém o desbloqueie ou volte a ligar. Um cancelamento já não pára isto.
-fn take_off(source: &Source, password: &Secret) -> BackupPassword {
+/// sem cabo: insiste, para que alguém o desbloqueie ou volte a ligar. Entretanto podem ter
+/// ligado outro telefone, a que não se pede nada. Um cancelamento já não pára isto.
+fn take_off(source: &Source, udid: &str, password: &Secret) -> BackupPassword {
     let started = Instant::now();
     loop {
-        let worker = source.connect(&AtomicBool::new(false)).ok();
+        let worker = source.connect(Some(udid), &AtomicBool::new(false)).ok();
         let change = worker.map(|mut it| it.change_password(password, false, &mut || Some(())));
         match change {
             Some(PasswordChange::Done) => return BackupPassword::Removed,

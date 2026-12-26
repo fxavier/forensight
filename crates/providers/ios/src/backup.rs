@@ -134,7 +134,9 @@ pub(crate) async fn change_password(
         session.write(&length(bytes.len())?).await?;
         session.write(&bytes).await?;
         let done = session.serve().await;
-        if session.answered {
+        // Bloqueado não é uma recusa: para a tirar, vale a pena voltar a tentar.
+        let locked = matches!(done, Err(Stop::Failed(ReasonCode::DeviceLocked)));
+        if session.answered && (set || !locked) {
             Ok(done.is_ok())
         } else {
             done.map(|()| true)

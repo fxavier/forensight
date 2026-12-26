@@ -1167,7 +1167,7 @@ impl<W: Write> Job<'_, '_, W> {
             .take()
             .map_or_else(
                 || match self.phone {
-                    Some(phone) => phone.connect(self.cancelled),
+                    Some(phone) => phone.connect(None, self.cancelled),
                     None => Worker::start("acquire"),
                 },
                 Ok,

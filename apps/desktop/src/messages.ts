@@ -987,7 +987,7 @@ export const messages = {
     temporaryAccepted:
       "Vai pôr-se no iPhone uma palavra-passe do backup temporária, gerada pelo programa, e tirá-la no fim. O iPhone pode pedir o código dele nas duas vezes: fique ao pé dele também no fim.",
     temporaryOn:
-      "O iPhone tem agora a palavra-passe temporária do backup. No fim, ou se cancelar, o programa tira-a: desbloqueie o iPhone, mantenha-o ligado ao cabo e escreva nele o código, se o pedir. Não feche a aplicação antes disso, ou a palavra-passe pode ficar no telefone.",
+      "O iPhone tem, ou vai ter, a palavra-passe temporária do backup. O programa tira-a no fim, ou se cancelar. O iPhone pode pedir o código dele para a pôr e para a tirar: escreva-o, e mantenha-o desbloqueado e ligado ao cabo. Não feche a aplicação antes disso, ou a palavra-passe pode ficar no telefone.",
     temporaryShown: "Palavra-passe temporária do backup",
     temporaryUsed: "Abre-se com a palavra-passe temporária, que já está neste caso.",
     temporaryLeft:

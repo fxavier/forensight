@@ -200,6 +200,9 @@ pub struct OpenDeviceRequest {
     pub key: Secret,
     /// O telefone que se espera.
     pub device_ref: Option<DeviceRef>,
+    /// Só este iPhone, a que já se ligou: a outro que lá esteja agora nem se fala.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub udid: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
