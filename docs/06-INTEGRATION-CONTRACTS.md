@@ -199,7 +199,7 @@ The journal is one append-only file per batch, `cases/<caseId>/journal/<objectId
 5. App writes the evidence rows as `SEALED` and one custody event per object, all in one transaction.
 6. App sends `object.commit`; the broker marks the objects `CLOSED`, and removes the journal when none is left.
 
-Only `CLOSED` and the removal of the journal do not wait for the disk: if a power cut loses either, reconciliation repeats the step. Waiting once for many files depends on the system handing them to the disk first without emptying its cache: `fsync` on macOS, `NtFlushBuffersFileEx` with `FLUSH_FLAGS_NO_SYNC` on Windows. On Linux, or if the volume refuses it, every file waits.
+Only `CLOSED` and the removal of the journal do not wait for the disk: if a power cut loses either, reconciliation repeats the step. Waiting once for many files depends on the system handing them to the disk first without emptying its cache: `fsync` on macOS, `NtFlushBuffersFileEx` with `FLUSH_FLAGS_NO_SYNC` on Windows. On Linux, or on a Windows volume that does not support it, every file waits.
 
 **Reconciliation** needs the case key, so it happens when a member opens the case (`get_case`) and no import is running, not at startup. Until then the import shows as `INTERRUPTED`. The app asks for `journal.pending` and compares it with `case.db`:
 
@@ -214,7 +214,7 @@ Only `CLOSED` and the removal of the journal do not wait for the disk: if a powe
 
 An interrupted session with nothing left to settle becomes `PARTIAL` if it has sealed objects, otherwise `FAILED`; never `COMPLETED`, even with every item sealed. A `FAILED` session that turns out to have a sealed object becomes `PARTIAL`. Custody records the person who opened the case, and `recovered: true` on each result. An object that cannot be read now is tried again only after the broker restarts; meanwhile its session stays `INTERRUPTED` and the screen says so.
 
-A batch cut before `HASHED` leaves every item of it that had no outcome yet as `INTERRUPTED`, including one the broker had not begun to read. After it, each object is settled on its own, one per event, so that one the app cannot record does not hold back the others.
+A batch cut before `HASHED` leaves every item of it that had no outcome yet as `INTERRUPTED`, including one the broker had not begun to read; custody then has the ID reserved for its object, of which there may be no bytes. After it, each object is settled on its own, one per event, so that one the app cannot record does not hold back the others.
 
 The app never deletes a sealed or incomplete object by itself. Only the broker removes what it was writing, when the read fails, is cancelled or does not fit on the disk, before any result is reported.
 

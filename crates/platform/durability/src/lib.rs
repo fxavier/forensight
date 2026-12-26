@@ -49,11 +49,15 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
 #[cfg(target_os = "macos")]
 pub fn hand_over(file: &fs::File) -> io::Result<()> {
     use std::os::fd::AsRawFd as _;
-    // SAFETY: o descritor é de um ficheiro aberto, emprestado durante a chamada.
-    if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+    loop {
+        // SAFETY: o descritor é de um ficheiro aberto, emprestado durante a chamada.
+        if unsafe { libc::fsync(file.as_raw_fd()) } == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
     }
 }
 

@@ -250,6 +250,10 @@ impl Vault {
                 // O journal e a mudança podem não ter chegado os dois ao disco.
                 if !paths.object.try_exists()? && paths.staging.try_exists()? {
                     paths.move_to_objects()?;
+                } else if paths.object.try_exists()? {
+                    // Quem o mudou pode ter morrido antes de esperar pela mudança.
+                    sync_parent(&paths.object)?;
+                    sync_parent(&paths.staging)?;
                 }
                 if state == State::Hashed {
                     (self.step)("PLACED");
