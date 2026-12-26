@@ -73,7 +73,7 @@ pub(crate) fn import<W: Write>(
         let told = password.map(|_| events.password(plan.session_id, BackupPassword::NotSet));
         told.unwrap_or(Some(()))
     };
-    let mut worker = match source.connect(None, cancelled) {
+    let mut worker = match source.connect(Some(&iphone.udid), cancelled) {
         Ok(worker) => worker,
         Err(reason) => return untouched(reason),
     };

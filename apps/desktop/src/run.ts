@@ -136,6 +136,7 @@ export interface Commands {
   verify_custody: [CaseInput, CustodyComparison | null];
   void_import: [VoidImportInput, null];
   restore_voided_import: [ImportInput, null];
+  remove_backup_password: [ImportInput, null];
   list_recoverable_cases: [undefined, RecoverableCases];
   recover_case_access: [RecoverCaseInput, null];
   preview_export: [PreviewExportInput, ExportPreview];

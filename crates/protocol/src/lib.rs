@@ -39,7 +39,8 @@ pub use device::{
     DEVICE_BACKUP, DEVICE_LIST, DEVICE_OPEN, DEVICE_PART, DEVICE_PASSWORD, DEVICE_SCAN, DeviceArea,
     DeviceBackedUp, DeviceFailure, DeviceInfo, DeviceListed, DeviceOpened, DevicePlan, FILE_COST,
     FoundItem, IOS_PROVIDER, IphoneInfo, MAX_ANSWER, MAX_SCAN, OmittedArea, OpenDeviceRequest,
-    PasswordChange, PasswordChanged, SCAN_PART, ScanPart, ScanPartRequest, ScanRequest, is_query,
+    PasswordChange, PasswordChanged, RemovePassword, SCAN_PART, ScanPart, ScanPartRequest,
+    ScanRequest, is_query,
 };
 pub use envelope::{
     Ack, AckKind, DecodeError, ErrorCode, ErrorDetail, Event, EventKind, Failure, HEARTBEAT, HELLO,

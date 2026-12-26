@@ -170,6 +170,18 @@ pub fn is_query(path: &str) -> bool {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScanRequest {
     pub scan_id: Id,
+    /// Em vez de ver o que há, tirar a este iPhone a palavra-passe que o programa lá pôs. O texto é só um
+    /// [`PasswordChanged`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove: Option<RemovePassword>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RemovePassword {
+    pub device_ref: DeviceRef,
+    pub udid: String,
+    pub password: Secret,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,7 +192,8 @@ pub struct ScanPartRequest {
     pub offset: usize,
 }
 
-/// Um pedaço de texto com um JSON por linha: primeiro o [`DeviceInfo`], depois cada [`FoundItem`].
+/// Um pedaço de texto com um JSON por linha: primeiro o [`DeviceInfo`], depois cada [`FoundItem`]. Ou o que diz
+/// [`ScanRequest::remove`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ScanPart {

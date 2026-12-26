@@ -332,6 +332,10 @@ impl Core {
             Command::SelectDevice => Some(self.scan_device()?),
             _ => None,
         };
+        let change = match &command {
+            Command::RemoveBackupPassword(input) => Some(self.take_password_off(&command, input)?),
+            _ => None,
+        };
         let checkpoint = match &command {
             Command::VerifyCustody(_, path) => {
                 self.check(&command)?;
@@ -515,6 +519,10 @@ impl Core {
                     ..
                 } = input;
                 self.mark_import(&mut work, &case_id, &session_id, Some(&reason))?;
+            }
+            Command::RemoveBackupPassword(input) => {
+                let change = change.ok_or(CommandErrorCode::InternalError)?;
+                self.password_taken_off(&mut work, &input, change)?;
             }
             Command::RestoreVoidedImport(input) => {
                 self.mark_import(&mut work, &input.case_id, &input.session_id, None)?;

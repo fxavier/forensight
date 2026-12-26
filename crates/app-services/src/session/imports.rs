@@ -1197,7 +1197,7 @@ fn item_view(item: ImportItemRecord) -> ImportItemView {
     }
 }
 
-fn internal<E>(_: E) -> CommandErrorCode {
+pub(super) fn internal<E>(_: E) -> CommandErrorCode {
     CommandErrorCode::InternalError
 }
 

@@ -45,7 +45,10 @@ impl Lab {
     }
 
     /// O plano, com ou sem uma palavra-passe temporária.
-    fn plan_iphone_with(&self, password: bool) -> Result<ImportPlanView, CommandErrorCode> {
+    pub(super) fn plan_iphone_with(
+        &self,
+        password: bool,
+    ) -> Result<ImportPlanView, CommandErrorCode> {
         let (source, _) = self.select_device().unwrap();
         self.prepare_iphone(&source.selection_id, Vec::new(), password)
     }
@@ -385,6 +388,49 @@ fn a_temporary_password_does_not_stay_in_the_phone() {
     lab.wait();
     let done = lab.evidence().remove(0);
     assert_eq!(done.backup_password.unwrap().state, Off);
+    assert!(!encrypted.exists());
+}
+
+/// O que ficou no iPhone, por a aplicação e o broker terem morrido a meio, tira-se depois. A outro não se pede nada.
+#[test]
+fn a_password_left_in_the_phone_is_removed_on_request() {
+    let mut lab = Lab::new();
+    let (phone, _) = lab.plug_iphone(false);
+    fs::write(lab.folder.join("with-password"), "").unwrap();
+    lab = lab.reopened_after(|lab| {
+        lab.kill_at("both STAGING", false);
+    });
+    lab.settle();
+    let session_id = lab.evidence()[0].session_id.clone();
+    let state = |lab: &Lab| lab.evidence()[0].backup_password.as_ref().unwrap().state;
+    assert_eq!(state(&lab), MaybeOn);
+    let encrypted = phone.join("encrypted");
+    assert!(encrypted.exists());
+    let remove = |lab: &Lab| {
+        let input = app_services::ImportInput {
+            case_id: lab.input().case_id,
+            session_id: session_id.clone(),
+        };
+        let done = lab.app.dispatch(Command::RemoveBackupPassword(input));
+        done.map(|_| ()).map_err(|error| error.code)
+    };
+
+    let away = lab.folder.join("away");
+    fs::rename(&phone, &away).unwrap();
+    fs::create_dir(&phone).unwrap();
+    fs::write(phone.join("udid"), "00008030-FFFFFFFFFFFFFFFF").unwrap();
+    assert_eq!(remove(&lab), Err(CommandErrorCode::IphoneNotFound));
+    assert!(phone.join("key").exists() && !phone.join("trusted").exists());
+    fs::remove_dir_all(&phone).unwrap();
+    fs::rename(&away, &phone).unwrap();
+
+    // Não a deixa tirar, e depois deixa.
+    fs::write(phone.join("keep"), "").unwrap();
+    assert_eq!(remove(&lab), Err(CommandErrorCode::PasswordNotRemoved));
+    assert_eq!(state(&lab), MaybeOn);
+    fs::remove_file(phone.join("keep")).unwrap();
+    assert_eq!(remove(&lab), Ok(()));
+    assert_eq!(state(&lab), Off);
     assert!(!encrypted.exists());
 }
 
