@@ -531,6 +531,12 @@ const number = new Intl.NumberFormat("pt-PT");
 const bytes = (size: number) =>
   size === 1 ? "1 byte" : `${number.format(size)} bytes`;
 
+/** Um tamanho para escolher, e não para conferir. */
+const about = (size: number) => {
+  const [unit, divisor] = size >= 1e9 ? ["GB", 1e9] : size >= 1e6 ? ["MB", 1e6] : ["kB", 1e3];
+  return `${number.format(Math.ceil((size / divisor) * 10) / 10)} ${unit}`;
+};
+
 const files = (count: number, one = "", many = "") =>
   [number.format(count), count === 1 ? "ficheiro" : "ficheiros", count === 1 ? one : many]
     .filter(Boolean)
@@ -935,7 +941,7 @@ export const messages = {
     areaOf: ({ area, files: count, sizeBytes }: DeviceAreaView) =>
       area === "RECORDS"
         ? areaNames[area]
-        : `${areaNames[area]} (${files(count)}, ${bytes(sizeBytes)})`,
+        : `${areaNames[area]} (${files(count)}, ${about(sizeBytes)})`,
     noArea: "Escolha pelo menos uma parte do telefone.",
     deviceLimits:
       "Sai o que o Android deixa ler por esta ligação. O programa só pede leituras: não instala, não muda nem apaga nada. As mensagens e chamadas já apagadas e a pasta privada do WhatsApp não saem assim. As cópias cifradas do WhatsApp saem, e abrem-se depois com a chave dele. Das MMS saem os dados, mas ainda não se mostram como mensagens nem trazem as fotografias.",

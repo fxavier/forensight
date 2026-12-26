@@ -453,6 +453,9 @@ mod tests {
         assert_eq!(Warn::severity("NEW_ONE"), Severity::MayMissLive);
         assert_eq!(Warn::from_number(0), None);
         assert_eq!(Warn::from_number(WARNINGS.len() as u8 + 1), None);
-        assert_eq!(WARNINGS.last().map(|last| last.0), Some(Warn::ContentIncomplete));
+        assert_eq!(
+            WARNINGS.last().map(|last| last.0),
+            Some(Warn::ContentIncomplete)
+        );
     }
 }
