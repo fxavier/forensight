@@ -3,6 +3,9 @@ import { useCallback, useEffect, useState } from "react";
 
 import type { AppStatus } from "./generated";
 import { LicencePanel } from "./licence";
+// `?inline`: a CSP só deixa carregar imagens em `data:`.
+import logoDark from "./logo-dark.png?inline";
+import logo from "./logo.png?inline";
 import { messages } from "./messages";
 import { type Run, run as runCommand } from "./run";
 import { BootstrapForm, LoginForm, SessionView } from "./session";
@@ -47,7 +50,12 @@ const canInstall = ({ session }: AppStatus) =>
 export function StatusView({ state, run }: { state: StatusState; run: Run }) {
   return (
     <main>
-      <h1>{messages.productName}</h1>
+      <h1>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcSet={logoDark} />
+          <img src={logo} alt={messages.productName} width={260} height={80} />
+        </picture>
+      </h1>
       {state.kind === "loading" && <p role="status">{messages.loading}</p>}
       {state.kind === "loaded" && (
         <>

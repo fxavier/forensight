@@ -49,7 +49,11 @@ describe("StatusView", () => {
     const html = view({});
 
     expect(html).toMatch(/<main[ >]/);
-    expect(html).toMatch(/<h1[^>]*>ForenSight<\/h1>/);
+    // O título é o logótipo: quem não o vê ouve o nome do produto.
+    expect(html).toMatch(/<h1>.*<img [^>]*alt="ForenSight".*<\/h1>/);
+    // A CSP não deixa carregar imagens de outro sítio.
+    expect(attribute(html, "src")).toMatch(/^data:image\/png;base64,/);
+    expect(attribute(html, "srcSet")).toMatch(/^data:image\/png;base64,/);
     expect(html).toContain("Versão 9.8.7");
   });
 
