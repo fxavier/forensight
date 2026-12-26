@@ -72,7 +72,7 @@ fn every_row_comes_out_with_its_whole_text() {
         "Olá",
         "",
         "duas\nlinhas\n",
-        "a, body=b, date=1",
+        "a, body=b, read=1",
         "Row: 1 _id=9",
         "4",
     ];
@@ -80,7 +80,7 @@ fn every_row_comes_out_with_its_whole_text() {
         .zip(bodies)
         .map(|(n, body)| row(n, 10 + i64::from(n), body))
         .collect();
-    let read = read(&format!("{rows}       0\n"));
+    let read = read(&format!("{rows}       0\n 6\n"));
     assert_eq!(read.table, "content://sms");
     assert_eq!(read.columns.len(), 8);
     let expected: Vec<_> = (10..)
@@ -93,7 +93,7 @@ fn every_row_comes_out_with_its_whole_text() {
 
 #[test]
 fn an_empty_answer_is_not_a_broken_one() {
-    let empty = read("No result found.\n0\n");
+    let empty = read("No result found.\n0\n1\n");
     assert_eq!((empty.rows.len(), empty.warnings), (0, vec![]));
     for broken in ["", "Error\n5\n", "Row: 1 _id=1\n0\n"] {
         assert_eq!(read(broken).warnings, [("CONTENT_BROKEN", 0)], "{broken}");
@@ -105,7 +105,7 @@ fn an_empty_answer_is_not_a_broken_one() {
 #[test]
 fn what_the_phone_could_not_say_is_announced() {
     let one = row(0, 1, "x");
-    let errors = read(&format!("{one}312\n"));
+    let errors = read(&format!("{one}312\n1\n"));
     assert_eq!(errors.warnings, [("CONTENT_INCOMPLETE", 312)]);
     assert_eq!(errors.rows, [values(1, "x")]);
     // Cortada: a última linha pode estar a meio.
@@ -119,17 +119,35 @@ fn what_the_phone_could_not_say_is_announced() {
 fn a_message_that_imitates_another_row_is_announced() {
     let forged = format!("isco\n{}fim", row(1, 666, "falsa"));
     let real = row(1, 2, "verdadeira");
-    let read = read(&format!("{}{real}0\n", row(0, 1, &forged)));
-    assert!(
-        read.warnings
-            .iter()
-            .any(|(code, _)| *code == "CONTENT_AMBIGUOUS")
-    );
+    let read = read(&format!("{}{real}0\n2\n", row(0, 1, &forged)));
+    // A que ficou sem o fim também.
+    let both = [("CONTENT_AMBIGUOUS", 0), ("CONTENT_AMBIGUOUS", 1)];
+    assert_eq!(read.warnings, both);
     // O que não é um número onde devia ser também.
     let odd = row(0, 1, "x").replace("date_sent=0", "date_sent=ontem");
-    let odd = self::read(&format!("{odd}0\n"));
+    let odd = self::read(&format!("{odd}0\n1\n"));
     assert_eq!(odd.warnings, [("CONTENT_AMBIGUOUS", 0)]);
     assert_eq!(odd.rows[0].1[4], text("ontem"));
+}
+
+/// Na última mensagem não há uma seguinte que denuncie a falsa: só a contagem.
+#[test]
+fn a_forged_last_row_does_not_match_the_count() {
+    let forged = format!("isco\n{}", row(1, 666, "falsa"));
+    let forged = forged.trim_end();
+    let all = read(&format!("{}0\n1\n", row(0, 1, forged)));
+    assert_eq!(all.warnings, [("CONTENT_AMBIGUOUS", 1)]);
+    let missing = read(&format!("{}0\n2\n", row(0, 1, "x")));
+    assert_eq!(missing.warnings, [("CONTENT_INCOMPLETE", 0)]);
+}
+
+/// Um número ou um nome também são texto livre, e podem trazer as colunas seguintes.
+#[test]
+fn a_text_that_imitates_the_next_columns_is_announced() {
+    let address = "+25884, date=5, date_sent=6, type=2, read=1, body=INVENTADO";
+    let one = row(0, 1, "real").replace("+258841234567", address);
+    let read = read(&format!("{one}0\n1\n"));
+    assert_eq!(read.warnings, [("CONTENT_AMBIGUOUS", 0)]);
 }
 
 /// Mais do que uma janela, com linhas que ficam entre duas.
@@ -137,7 +155,7 @@ fn a_message_that_imitates_another_row_is_announced() {
 fn a_long_answer_is_read_in_pieces() {
     let body = "ação ".repeat(60);
     let mut answer: String = (0..12_000).map(|n| row(n, i64::from(n), &body)).collect();
-    answer.push_str("0\n");
+    answer.push_str("0\n12000\n");
     assert!(answer.len() > 4 << 20);
     let started = std::time::Instant::now();
     let read = read(&answer);
@@ -152,7 +170,7 @@ fn a_damaged_answer_never_stops_the_parser() {
     let original: String = (0..5)
         .map(|n| row(n, n.into(), "olá, body=\nRow: "))
         .collect();
-    let original = format!("forensight-content 1 {SMS}\n{original}0\n").into_bytes();
+    let original = format!("forensight-content 1 {SMS}\n{original}0\n5\n").into_bytes();
     let mut state = 0x9e37_79b9_7f4a_7c15_u64;
     let mut below = |limit: usize| {
         state ^= state << 13;

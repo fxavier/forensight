@@ -186,13 +186,14 @@ impl<P: Pipe> Adb<P> {
             }
             entries.push(Entry { name, found });
         }
-        // Sem licença para a abrir, o telefone responde como se estivesse vazia. Pedi-la como se fosse um
-        // ficheiro distingue: uma que se abre só falha ao ler.
-        if !readable
-            && let Err(ReadStop::Item(ReasonCode::PermissionDenied)) =
-                self.receive_file(path, serving, &mut |_| Ok(()))
-        {
-            return Ok(Err(ReasonCode::PermissionDenied));
+        // Uma pasta que se abre traz sempre `.` e `..`. Uma que não se abre vem sem nada, sem dizer
+        // porquê; pedi-la como se fosse um ficheiro di-lo.
+        if !readable {
+            return match self.receive_file(path, serving, &mut |_| Ok(())) {
+                Err(ReadStop::Phone(fault)) => Err(fault),
+                Err(ReadStop::Item(reason)) => Ok(Err(reason)),
+                Ok(()) => Ok(Err(ReasonCode::SourceUnreadable)),
+            };
         }
         Ok(Ok(Some(entries)))
     }

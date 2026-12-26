@@ -110,6 +110,8 @@ struct Output<'s, S: Sink> {
     sink: &'s mut S,
     summary: Summary,
     ambiguous: u64,
+    /// A última linha de que se avisou: uma vez chega.
+    warned: Option<u64>,
 }
 
 impl<S: Sink> Output<'_, S> {
@@ -119,6 +121,10 @@ impl<S: Sink> Output<'_, S> {
     }
 
     fn ambiguous(&mut self, row: u64) {
+        if self.warned >= Some(row) {
+            return;
+        }
+        self.warned = Some(row);
         self.ambiguous += 1;
         match self.ambiguous {
             ..=MAX_WARNINGS => self.warn(Warn::ContentAmbiguous, row),
@@ -155,6 +161,7 @@ pub(crate) fn read(source: &(impl ReadAt + ?Sized), sink: &mut impl Sink) {
         sink,
         summary: Summary::default(),
         ambiguous: 0,
+        warned: None,
     };
     match columns {
         Some(columns) => rows(&mut window, columns, &mut output),
@@ -192,8 +199,11 @@ fn rows<S: ReadAt + ?Sized>(
     if window.left().starts_with(b"No result found.\n") {
         window.take(17);
         while window.grow() {}
-        let rest = window.take(usize::MAX);
-        errors(&rest, output);
+        // A mesma frase conta como uma linha.
+        let (_, rows) = trailer(window.take(usize::MAX), output);
+        if rows.is_some_and(|rows| rows > 1) {
+            output.warn(Warn::ContentIncomplete, 0);
+        }
         return;
     }
     let mut number: u64 = 0;
@@ -219,25 +229,20 @@ fn rows<S: ReadAt + ?Sized>(
             }
         };
         if last {
-            // A última linha do ficheiro é a contagem dos erros.
-            let body = row.strip_suffix(b"\n").unwrap_or(&row);
-            let split = body.iter().rposition(|byte| *byte == b'\n');
-            match split {
-                Some(at) => {
-                    let rest = row.split_off(at + 1);
-                    if errors(&rest, output) {
-                        row.truncate(at);
-                    } else {
-                        // Não há contagem: a linha é toda do valor.
-                        row.extend(rest);
-                    }
-                }
-                None => {
-                    errors(b"", output);
-                }
+            let (body, rows) = trailer(row, output);
+            row = body;
+            // Contadas à parte, sem texto que as imite.
+            match rows {
+                Some(rows) if rows < number + 1 => output.ambiguous(number),
+                Some(rows) if rows > number + 1 => output.warn(Warn::ContentIncomplete, 0),
+                _ => {}
             }
         }
         if imitates(&row, first) {
+            // A anterior pode ter ficado sem o fim.
+            if let Some(before) = number.checked_sub(1) {
+                output.ambiguous(before);
+            }
             output.ambiguous(number);
         }
         one(&row, number, columns, output);
@@ -248,14 +253,31 @@ fn rows<S: ReadAt + ?Sized>(
     }
 }
 
-/// A contagem do fim. Sem ela, a resposta foi cortada. Devolve se a havia.
-fn errors(rest: &[u8], output: &mut Output<'_, impl Sink>) -> bool {
-    let count = rest.strip_suffix(b"\n").map(<[u8]>::trim_ascii);
-    let count = count.and_then(|text| str::from_utf8(text).ok()?.parse::<u64>().ok());
-    if count != Some(0) {
-        output.warn(Warn::ContentIncomplete, count.unwrap_or_default());
+/// Separa as duas últimas linhas: os bytes de erros e as linhas que o telefone contou. Sem elas, a resposta
+/// foi cortada, e é toda do último valor.
+fn trailer(mut text: Vec<u8>, output: &mut Output<'_, impl Sink>) -> (Vec<u8>, Option<u64>) {
+    let counts = || {
+        let (text, rows) = last_number(text.strip_suffix(b"\n")?)?;
+        let (text, errors) = last_number(text)?;
+        Some((text.len(), errors, rows))
+    };
+    let Some((length, errors, rows)) = counts() else {
+        output.warn(Warn::ContentIncomplete, 0);
+        return (text, None);
+    };
+    if errors != 0 {
+        output.warn(Warn::ContentIncomplete, errors);
     }
-    count.is_some()
+    text.truncate(length);
+    (text, Some(rows))
+}
+
+/// O número da última linha, e o que está antes dela.
+fn last_number(text: &[u8]) -> Option<(&[u8], u64)> {
+    let at = text.iter().rposition(|byte| *byte == b'\n');
+    let line = text.get(at.map_or(0, |at| at + 1)..)?;
+    let number = str::from_utf8(line.trim_ascii()).ok()?.parse().ok()?;
+    Some((text.get(..at.unwrap_or_default())?, number))
 }
 
 /// Se dentro desta linha há o que parece o princípio de outra.
@@ -298,6 +320,9 @@ fn one(row: &[u8], number: u64, columns: &[String], output: &mut Output<'_, impl
                 continue;
             };
             rest = value.get(at + 2..).unwrap_or_default();
+            // Num texto livre pode estar escrito o que parece ser a coluna seguinte.
+            understood &=
+                NUMBERS.contains(&column.as_str()) || find(rest, separator.as_bytes()).is_none();
             value.get(..at).unwrap_or_default()
         } else {
             value

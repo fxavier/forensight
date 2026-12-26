@@ -40,9 +40,14 @@ const CONTENT: [(&str, &str); 5] = [
     ("content://mms/part", "_id:mid:ct:name:text"),
 ];
 const SHELL: [(&str, &str); 2] = [
-    ("shell://getprop", "getprop"),
-    ("shell://packages", "pm list packages -f -i"),
+    ("shell://getprop", "getprop; echo forensight-end $?"),
+    (
+        "shell://packages",
+        "pm list packages -f -i; echo forensight-end $?",
+    ),
 ];
+/// A última linha de uma resposta do segundo tipo, se o comando correu bem.
+const END: &[u8] = b"\nforensight-end 0\n";
 
 /// Porque a leitura de uma coisa parou.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,13 +157,18 @@ impl<P: Pipe> Phone<P> {
         match self.adb.list(VOLUMES, MAX_ITEMS, &mut self.serving)? {
             Ok(volumes) => {
                 for volume in volumes.ok_or(ListStop::TooMany)? {
-                    let own = matches!(volume.name.as_slice(), b"emulated" | b"self");
-                    let folder = volume.found.is_ok_and(|of| of.kind == Kind::Folder);
-                    if let Some(path) = inside(VOLUMES, &volume.name)
-                        && folder
-                        && !own
-                    {
-                        pending.push(path);
+                    if matches!(volume.name.as_slice(), b"emulated" | b"self") {
+                        continue;
+                    }
+                    let path = inside(VOLUMES, &volume.name).ok_or(ReasonCode::InvalidPath);
+                    match (path, volume.found) {
+                        (Ok(path), Ok(of)) if of.kind == Kind::Folder => pending.push(path),
+                        (path, found) => {
+                            let reason = found.err().unwrap_or(ReasonCode::SourceNotAFile);
+                            let reason = path.err().unwrap_or(reason);
+                            let name = String::from_utf8_lossy(&volume.name);
+                            listing.add(refused(format!("{VOLUMES}/{name}/"), reason))?;
+                        }
                     }
                 }
             }
@@ -166,7 +176,13 @@ impl<P: Pipe> Phone<P> {
         }
         pending.sort_unstable_by(|a, b| b.cmp(a));
         pending.push(SHARED.to_owned());
+        let mut visited = 0;
         while let Some(folder) = pending.pop() {
+            // Pastas sem ficheiros também contam: senão, uma árvore sem fim nunca acabava.
+            visited += 1;
+            if visited > MAX_ITEMS {
+                return Err(ListStop::TooMany);
+            }
             let left = MAX_ITEMS.saturating_sub(listing.found + pending.len());
             let entries = self.adb.list(&folder, left, &mut self.serving)?;
             let mut entries = match entries {
@@ -272,9 +288,11 @@ impl<P: Pipe> Phone<P> {
             (command.to_owned(), None)
         } else {
             let columns = find(&CONTENT).ok_or(ReadStop::Item(ReasonCode::InvalidPath))?;
-            // No fim, quantos bytes o telefone escreveu como erro: o texto deles não se separava do resto.
+            // No fim, quantos bytes o telefone escreveu como erro, porque o texto deles não se separava do
+            // resto, e quantas linhas há quando só se pedem números, que ninguém imita.
             let command = format!(
-                "{{ content query --uri {path} --projection {columns} 2>&1 1>&3 | wc -c; }} 3>&1"
+                "{{ content query --uri {path} --projection {columns} 2>&1 1>&3 | wc -c; \
+                 content query --uri {path} --projection _id 2>/dev/null | wc -l; }} 3>&1"
             );
             (
                 command,
@@ -287,11 +305,14 @@ impl<P: Pipe> Phone<P> {
         let mut total: u64 = 0;
         let mut start = Vec::new();
         let mut accepted = false;
+        let mut tail = Vec::new();
         while let Some(bytes) = self.adb.read()? {
             total = total.saturating_add(bytes.len() as u64);
             if total > MAX_ANSWER {
                 return Err(Fault::Lost.into());
             }
+            tail.extend(bytes.iter().skip(bytes.len().saturating_sub(TAIL)));
+            tail.drain(..tail.len().saturating_sub(TAIL));
             if accepted {
                 sink(&bytes)?;
                 continue;
@@ -308,8 +329,34 @@ impl<P: Pipe> Phone<P> {
         if !accepted && !begin(&start, header.as_deref(), sink)? {
             return Err(refused);
         }
-        Ok(())
+        // Sem o fim, veio cortada: não é uma resposta.
+        let whole = if header.is_some() {
+            counted(&tail)
+        } else {
+            tail.ends_with(END)
+        };
+        if whole {
+            Ok(())
+        } else {
+            Err(ReadStop::Item(ReasonCode::SourceUnreadable))
+        }
     }
+}
+
+/// Os últimos bytes de uma resposta, onde está o fim dela.
+const TAIL: usize = 64;
+
+/// Se acaba nas duas contagens.
+fn counted(tail: &[u8]) -> bool {
+    let mut lines = tail.rsplit(|byte| *byte == b'\n');
+    let number = |line: Option<&[u8]>| {
+        let line = line.unwrap_or_default().trim_ascii();
+        !line.is_empty() && line.iter().all(u8::is_ascii_digit)
+    };
+    lines.next() == Some(b"")
+        && number(lines.next())
+        && number(lines.next())
+        && lines.next().is_some()
 }
 
 /// Entrega o princípio de uma resposta, se o for. Sem licença, o telefone só escreve erros.

@@ -194,18 +194,99 @@ fn a_question_keeps_the_answer_as_it_came() {
     let rows = "Row: 0 _id=1, thread_id=1, address=+258840000000, date=1, date_sent=0, type=1, read=1, body=Olá\nlinha\n";
     fake.answer("content://sms", rows, 0);
     fake.answer("content://mms", "No result found.\n", 0);
+    let asked = fake.asked.clone();
     let mut phone = connect(fake).unwrap();
     let sms = read(&mut phone, &query("content://sms")).unwrap();
     let columns = "_id:thread_id:address:date:date_sent:type:read:body";
-    let expected = format!("forensight-content 1 content://sms {columns}\n{rows}0\n");
+    let expected = format!("forensight-content 1 content://sms {columns}\n{rows}0\n1\n");
     assert_eq!(String::from_utf8(sms).unwrap(), expected);
     let mms = String::from_utf8(read(&mut phone, &query("content://mms")).unwrap()).unwrap();
-    assert!(mms.ends_with("\nNo result found.\n0\n"));
+    assert!(mms.ends_with("\nNo result found.\n0\n1\n"));
     // Só com erros não há resposta: não é uma lista vazia.
     let refused = read(&mut phone, &query("content://call_log/calls"));
     assert_eq!(refused, Err(ReadStop::Item(ReasonCode::PermissionDenied)));
     let properties = read(&mut phone, &query("shell://getprop")).unwrap();
     assert!(properties.starts_with(b"[ro.build"));
+    // Tudo o que se correu no telefone, letra por letra.
+    let question = |uri: &str, columns: &str| {
+        format!(
+            "exec:{{ content query --uri {uri} --projection {columns} 2>&1 1>&3 | wc -c; \
+             content query --uri {uri} --projection _id 2>/dev/null | wc -l; }} 3>&1"
+        )
+    };
+    let commands = [
+        "exec:getprop".to_owned(),
+        "exec:date +%s".to_owned(),
+        question("content://sms", columns),
+        question(
+            "content://mms",
+            "_id:thread_id:date:msg_box:read:m_type:sub",
+        ),
+        question(
+            "content://call_log/calls",
+            "_id:number:date:duration:type:name",
+        ),
+        "exec:getprop; echo forensight-end $?".to_owned(),
+    ];
+    assert_eq!(*asked.lock().unwrap(), commands);
+}
+
+/// Uma resposta que não chegou ao fim não é uma resposta.
+#[test]
+fn a_cut_answer_is_not_kept_as_a_whole_one() {
+    let mut fake = FakePhone::default();
+    fake.answer("content://sms", "Row: 0 _id=1, body=x\n", 0);
+    let (_, answer) = fake.answers.last_mut().unwrap();
+    answer.truncate(answer.len() - 2);
+    let failed = b"cmd: Can't find service: package\nforensight-end 20\n";
+    let packages = ("pm list packages".to_owned(), failed.to_vec());
+    fake.answers.push(packages);
+    let mut phone = connect(fake).unwrap();
+    let unreadable = Err(ReadStop::Item(ReasonCode::SourceUnreadable));
+    for path in ["content://sms", "shell://packages"] {
+        assert_eq!(read(&mut phone, &query(path)), unreadable, "{path}");
+    }
+}
+
+/// Um armazenamento por montar, ou um cartão estragado, não é um telefone vazio.
+#[test]
+fn storage_that_does_not_open_is_said() {
+    let mut fake = FakePhone::default();
+    fake.nodes.remove(ROOT.as_bytes());
+    let mut put = |name: &[u8], node| {
+        fake.nodes.insert([b"/storage/", name].concat(), node);
+    };
+    put(b"1234-ABCD", Node::Link);
+    put(b"mau\xff", Node::Folder);
+    let found = list(&mut connect(fake).unwrap()).unwrap();
+    let found: Vec<_> = found[7..]
+        .iter()
+        .map(|item| (&*item.path, item.rejected.unwrap()))
+        .collect();
+    let expected = [
+        ("/storage/1234-ABCD/", ReasonCode::SourceNotAFile),
+        ("/storage/mau\u{fffd}/", ReasonCode::InvalidPath),
+        ("/storage/emulated/0/", ReasonCode::SourceNotFound),
+    ];
+    assert_eq!(found, expected);
+}
+
+/// Bytes que nunca acabam não prendem ninguém.
+#[test]
+fn a_phone_that_never_stops_talking_is_left() {
+    struct Dripping;
+    impl Pipe for Dripping {
+        fn read(&mut self, _: usize, _: Duration) -> io::Result<Vec<u8>> {
+            std::thread::sleep(Duration::from_millis(10));
+            Ok(vec![0])
+        }
+        fn write(&mut self, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let started = std::time::Instant::now();
+    assert_eq!(connect(Dripping).err(), Some(Fault::Lost));
+    assert!(started.elapsed() < Duration::from_secs(30));
 }
 
 #[test]

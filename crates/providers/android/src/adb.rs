@@ -150,13 +150,15 @@ impl<P: Pipe> Adb<P> {
         };
         // Outra conversa pode ter ficado a meio.
         let mut stale = 0;
+        let started = Instant::now();
         loop {
             let read = adb.pipe.read(MAX_PAYLOAD, TICK / 10)?.len();
             stale += read;
             if read == 0 {
                 break;
             }
-            if stale > MAX_STALE {
+            // Um telefone que nunca se cale não prende o programa.
+            if stale > MAX_STALE || started.elapsed() > patience.answer.min(TICK * 10) {
                 return Err(Fault::Lost);
             }
         }

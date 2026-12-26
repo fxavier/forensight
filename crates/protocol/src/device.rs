@@ -46,10 +46,18 @@ pub struct DeviceInfo {
 }
 
 impl DeviceInfo {
-    /// A referência do telefone numa autorização.
+    /// A referência do telefone numa autorização. O número de série sozinho não chega: há telefones baratos
+    /// que o repetem.
     #[must_use]
     pub fn reference(&self) -> DeviceRef {
-        DeviceRef::of(&Sha256::of(self.serial.as_bytes()))
+        let Self {
+            manufacturer,
+            model,
+            serial,
+            ..
+        } = self;
+        let who = format!("{manufacturer}\n{model}\n{serial}");
+        DeviceRef::of(&Sha256::of(who.as_bytes()))
     }
 }
 

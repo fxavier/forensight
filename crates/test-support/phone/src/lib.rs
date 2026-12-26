@@ -131,11 +131,13 @@ impl FakePhone {
         self.nodes.insert(path.into_bytes(), node);
     }
 
-    /// O que `content query` responde sobre este endereço, com o número de bytes de erro no fim.
+    /// O que `content query` responde sobre este endereço, com os bytes de erro e as linhas no fim.
     pub fn answer(&mut self, uri: &str, rows: &str, errors: usize) {
+        let count = rows.lines().filter(|line| line.starts_with("Row: "));
+        let count = count.count().max(1);
         self.answers.push((
             format!("{{ content query --uri {uri} --projection "),
-            format!("{rows}{errors}\n").into_bytes(),
+            format!("{rows}{errors}\n{count}\n").into_bytes(),
         ));
     }
 
@@ -283,7 +285,12 @@ impl FakePhone {
                 .rev()
                 .find(|(start, _)| command.starts_with(start.as_str()));
             // Sem resposta combinada, é um pedido que o telefone recusa: só há erros.
-            let answer = answer.map_or(b"57\n".to_vec(), |(_, answer)| answer.clone());
+            let mut answer = answer.map_or(b"57\n0\n".to_vec(), |(_, answer)| answer.clone());
+            if command.ends_with("; echo forensight-end $?")
+                && !answer.ends_with(b"forensight-end 20\n")
+            {
+                answer.extend(b"forensight-end 0\n");
+            }
             self.queue.extend(answer);
             self.ends = true;
         }

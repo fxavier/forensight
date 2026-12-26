@@ -133,7 +133,9 @@ impl<P: Pipe, F: FnMut() -> Result<P, DeviceFailure>> Held<P, F> {
                 Fault::NotAuthorised => DeviceFailure::NotAuthorised,
                 Fault::Lost | Fault::Stopped => DeviceFailure::Lost,
             })?;
-        if !expected(phone.info()) {
+        // Sem número de série não se sabe se voltou o mesmo.
+        let unknown = request.device_ref.is_some() && phone.info().serial.is_empty();
+        if unknown || !expected(phone.info()) {
             return Err(DeviceFailure::OtherDevice);
         }
         Ok(self.phone.insert(phone).info().clone())
@@ -341,8 +343,10 @@ impl Scan {
         if let Some(failure) = failure {
             return Err(failure);
         }
+        // Com o lugar na mão: quem o esvazia primeiro cancela.
+        let mut place = slot.lock().unwrap_or_else(PoisonError::into_inner);
         if self.wanted().is_some() {
-            *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(worker);
+            *place = Some(worker);
         }
         Ok(())
     }
