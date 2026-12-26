@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 
-import { ChoiceField, CredentialsForm, TextField, focus } from "./form";
+import { Checkbox, ChoiceField, CredentialsForm, TextField, focus } from "./form";
 import type {
   Activity,
   BackupSource,
   CaseView,
+  DeviceArea,
+  DeviceView,
   ImportPlanView,
   ImportSource,
   ImportView,
@@ -105,7 +107,15 @@ export function VerificationPanel(props: {
   );
 }
 
-/** Escolher um ficheiro ou uma pasta, descrevê-los, ver o plano e confirmá-lo. */
+/** O que o telefone diz de si, com os dois relógios. */
+const deviceFacts = (device: DeviceView): [string, string][] => [
+  [text.device, `${device.manufacturer} ${device.model}`.trim() || text.notGiven],
+  [text.android, text.androidOf(device)],
+  [text.serial, device.serial || text.notGiven],
+  [text.clock, text.clockOf(device)],
+];
+
+/** Escolher um ficheiro, uma pasta ou um telefone, descrevê-los, ver o plano e confirmá-lo. */
 export function ImportSourceForm(props: {
   caseId: string;
   /** O que está a correr, em qualquer caso. */
@@ -122,7 +132,9 @@ export function ImportSourceForm(props: {
   const [source, setSource] = useState<ImportSource | null>(null);
   const [plan, setPlan] = useState<ImportPlanView | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"FILES" | "DEVICE" | null>(null);
+  /** As partes do telefone que ficam nele. */
+  const [left, setLeft] = useState<DeviceArea[]>([]);
 
   const cancel = (
     <button
@@ -182,7 +194,7 @@ export function ImportSourceForm(props: {
         </p>
         <Facts
           facts={[
-            [text.path, plan.path],
+            ...(plan.device ? deviceFacts(plan.device) : ([[text.path, plan.path]] as [string, string][])),
             [
               text.content,
               `${text.files(plan.files)}, ${text.bytes(plan.sizeBytes)}`,
@@ -193,6 +205,24 @@ export function ImportSourceForm(props: {
             [text.planHash, plan.planHash],
           ]}
         />
+        {plan.device && (
+          <>
+            <p>{text.sizeLater}</p>
+            <p>{text.keepConnected}</p>
+            {plan.device.areas.some(({ chosen, files, rejected }) => !chosen && files + rejected > 0) && (
+              <div role="alert">
+                <p>{text.leftBehind}</p>
+                <ul className="free">
+                  {plan.device.areas
+                    .filter(({ chosen, files, rejected }) => !chosen && files + rejected > 0)
+                    .map((item) => (
+                      <li key={item.area}>{text.areaOf(item)}</li>
+                    ))}
+                </ul>
+              </div>
+            )}
+          </>
+        )}
         {plan.files > LARGE && <p role="alert">{text.planLarge}</p>}
         {plan.groups > 0 && <p>{text.groups(plan.groups)}</p>}
         {plan.rejected > 0 && (
@@ -218,12 +248,15 @@ export function ImportSourceForm(props: {
   }
 
   if (source) {
+    const found = source.device?.areas.filter(({ files, rejected }) => files + rejected > 0) ?? [];
+    const areas = found.map(({ area }) => area).filter((area) => !left.includes(area));
     return (
       <CredentialsForm
         title={text.describe}
         submit={text.review}
         onValues={(values) => {
           const value = (name: string) => values.get(name) ?? "";
+          if (source.device && areas.length === 0) return Promise.resolve(text.noArea);
           return run(
             "prepare_import",
             {
@@ -232,12 +265,38 @@ export function ImportSourceForm(props: {
               sourceDescription: value("sourceDescription"),
               purpose: value("purpose"),
               authorizationReference: value("authorizationReference"),
+              areas,
             },
             setPlan,
           );
         }}
       >
-        <p>{text.chosen(source.name, source.files, source.sizeBytes)}</p>
+        {source.device ? (
+          <>
+            <Facts facts={deviceFacts(source.device)} />
+            <fieldset>
+              <legend>{text.areas}</legend>
+              {found.map((item) => (
+                <Checkbox
+                  key={item.area}
+                  checked={!left.includes(item.area)}
+                  onChange={(checked) => {
+                    setLeft((before) =>
+                      checked
+                        ? before.filter((area) => area !== item.area)
+                        : [...before, item.area],
+                    );
+                  }}
+                >
+                  {text.areaOf(item)}
+                </Checkbox>
+              ))}
+            </fieldset>
+            <p>{text.deviceLimits}</p>
+          </>
+        ) : (
+          <p>{text.chosen(source.name, source.files, source.sizeBytes)}</p>
+        )}
         <TextField
           name="sourceDescription"
           label={text.source}
@@ -255,36 +314,58 @@ export function ImportSourceForm(props: {
     );
   }
 
-  const choose = async (folder: boolean) => {
+  const choose = async (what: "FILES" | "DEVICE", select: () => Promise<string | null>) => {
     if (busy) return;
     setError(null);
-    setBusy(true);
-    const failure = await run("select_import_source", { folder }, setSource);
-    setBusy(false);
+    setLeft([]);
+    setBusy(what);
+    const failure = await select();
+    setBusy(null);
     setError(failure);
   };
   return (
     <>
       {error !== null && <p role="alert">{error}</p>}
-      {busy && <p role="status">{text.choosing}</p>}
+      {busy && (
+        <p role="status">{busy === "DEVICE" ? text.connecting : text.choosing}</p>
+      )}
       {[false, true].map((folder) => (
         <button
           key={String(folder)}
           type="button"
-          aria-disabled={busy}
+          aria-disabled={busy !== null}
           onClick={() => {
-            void choose(folder);
+            void choose("FILES", () => run("select_import_source", { folder }, setSource));
           }}
         >
           {folder ? text.chooseFolder : text.choose}
         </button>
       ))}
+      <button
+        type="button"
+        aria-disabled={busy !== null}
+        onClick={() => {
+          void choose("DEVICE", () => run("select_device", undefined, setSource));
+        }}
+      >
+        {text.chooseDevice}
+      </button>
+      <details>
+        <summary>{text.deviceHelp}</summary>
+        <ol>
+          {text.deviceSteps.map((step) => (
+            <li key={step}>{step}</li>
+          ))}
+        </ol>
+      </details>
     </>
   );
 }
 
 /** São partes de uma base, e não se analisam sozinhos. O `-wal` vai com ela. */
 export const COMPANION = /-(wal|shm|journal)$/i;
+/** O que o telefone diz de si e das suas aplicações: é texto, sem mensagens nem chamadas. */
+const DESCRIPTION = /^shell:\/\//;
 
 const isRunning = ({ status }: ImportView) =>
   status === "RUNNING" || status === "CANCELLING";
@@ -482,7 +563,7 @@ export function EvidenceList(props: {
                         <br />
                       </>
                     )}
-                    {file.path}
+                    {text.query(file.path)}
                     <br />
                     <small>{text.bytes(file.sizeBytes)}</small>
                   </th>
@@ -513,7 +594,8 @@ export function EvidenceList(props: {
                       !active &&
                       !item.voided &&
                       props.onAnalyse &&
-                      !COMPANION.test(file.original ?? file.path) && (
+                      !COMPANION.test(file.original ?? file.path) &&
+                      !DESCRIPTION.test(file.path) && (
                         <button
                           type="button"
                           aria-label={`${messages.analysis.analyse} ${file.original ?? file.path}`}

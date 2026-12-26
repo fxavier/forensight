@@ -8,13 +8,13 @@ use std::collections::HashSet;
 use domain_acquisition::{ImportDetails, SessionStatus};
 use domain_custody::canonical;
 use protocol::{
-    CancelIngestRequest, CommitObjectRequest, Event, ExecutionGrant, IMPORT_PROVIDER,
-    INGEST_CANCEL, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECTS_READY, INGEST_PLAN_PART,
-    INGEST_PROGRESS, INGEST_START, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished,
-    JOURNAL_PENDING, JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT, OBJECT_VERIFIED, ObjectReady,
-    ObjectsReady, PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT, Payload, PendingObjects,
-    PendingRequest, PlanItem, PlanPartRequest, PlanVersion, ProviderId, ReasonCode, ResumeRequest,
-    Sha256, StartIngestRequest, Timestamp, from_payload,
+    ANDROID_PROVIDER, CancelIngestRequest, CommitObjectRequest, DeviceArea, Event, ExecutionGrant,
+    IMPORT_PROVIDER, INGEST_CANCEL, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECTS_READY,
+    INGEST_PLAN_PART, INGEST_PROGRESS, INGEST_START, Id, ImportPlan, IngestFinished,
+    IngestProgress, ItemFinished, JOURNAL_PENDING, JOURNAL_RESUME, MAX_PLAN, OBJECT_COMMIT,
+    OBJECT_VERIFIED, ObjectReady, ObjectsReady, PACKAGE_FINISHED, PARSE_FINISHED, PARSE_OUTPUT,
+    Payload, PendingObjects, PendingRequest, PlanItem, PlanPartRequest, PlanVersion, ProviderId,
+    ReasonCode, ResumeRequest, Sha256, StartIngestRequest, Timestamp, from_payload,
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -28,7 +28,7 @@ use super::{
     Core, Work, action,
     analyses::Analysis,
     cases::{change_error, custody_event, person},
-    lock,
+    device, lock,
     packages::Outgoing,
     report,
     scan::Source,
@@ -160,12 +160,15 @@ impl Core {
             user_id,
             source,
         };
-        let (files, size_bytes) = readable(&selection.source.items);
+        let items = &selection.source.items;
+        let (files, size_bytes) = readable(items);
+        let device = selection.source.device.as_ref();
         let source = ImportSource {
             selection_id: selection.id.clone(),
             name: selection.source.name.clone(),
             files,
             size_bytes,
+            device: device.map(|device| device::view(device, items, &DeviceArea::ALL)),
         };
         // Um plano feito com outra escolha deixa de poder ser confirmado.
         work.draft = None;
@@ -191,6 +194,23 @@ impl Core {
             .as_ref()
             .filter(|chosen| chosen.id == input.selection_id && chosen.user_id == user_id)
             .ok_or(CommandErrorCode::PlanChanged)?;
+        let source = &selection.source;
+        // Só um telefone se escolhe por partes.
+        if source.device.is_some() == input.areas.is_empty() {
+            return Err(CommandErrorCode::InvalidImportDetails.into());
+        }
+        let (items, device, provider) = match &source.device {
+            Some(device) => {
+                let (items, plan) = device::choose(device, &source.items, &input.areas);
+                (items, Some(plan), ANDROID_PROVIDER)
+            }
+            None => (source.items.clone(), None, IMPORT_PROVIDER),
+        };
+        if readable(&items).0 == 0 {
+            return Err(CommandErrorCode::SourceNotUsable.into());
+        }
+        let shown = source.device.as_ref();
+        let shown = shown.map(|device| device::view(device, &source.items, &input.areas));
         let db = self.db(&mut work.db)?;
         // Confirma que é membro; se o caso está aberto decide-se ao confirmar.
         self.open_case(db, &input.case_id)?;
@@ -198,13 +218,14 @@ impl Core {
             plan_version: PlanVersion::V1,
             case_id: parse_id(&input.case_id)?,
             session_id: new_id()?,
-            provider_id: ProviderId::try_from(IMPORT_PROVIDER.to_owned()).map_err(internal)?,
+            provider_id: ProviderId::try_from(provider.to_owned()).map_err(internal)?,
             provider_version: env!("CARGO_PKG_VERSION").to_owned(),
-            source_path: selection.source.path.clone(),
+            source_path: source.path.clone(),
             source_description: details.source_description,
             purpose: details.purpose,
             authorization_reference: details.authorization_reference,
-            items: selection.source.items.clone(),
+            device,
+            items,
         };
         let jcs = to_canonical(&plan)?;
         if jcs.len() > MAX_PLAN {
@@ -230,6 +251,7 @@ impl Core {
             source_description: plan.source_description.clone(),
             purpose: plan.purpose.clone(),
             authorization_reference: plan.authorization_reference.clone(),
+            device: shown,
         };
         work.draft = Some(Draft {
             user_id,
@@ -278,7 +300,11 @@ impl Core {
             case_id,
             plan_hash: draft.hash.clone(),
             provider_id: draft.plan.provider_id.clone(),
-            device_ref: None,
+            device_ref: draft
+                .plan
+                .device
+                .as_ref()
+                .map(|plan| plan.device.reference()),
             expires_at: Timestamp::try_from(expires_at.clone()).map_err(internal)?,
         };
         let grant_hash = Sha256::of(to_canonical(&grant)?.as_bytes());
@@ -416,7 +442,7 @@ impl Core {
             .iter()
             .map(|item| Ok((String::from(item.plan_item_id), to_canonical(item)?)))
             .collect::<Result<Vec<_>, CommandError>>()?;
-        let detail = json!({
+        let mut detail = json!({
             "sessionId": plan.session_id,
             "planHash": draft.hash,
             "grantHash": grant_hash,
@@ -427,6 +453,9 @@ impl Core {
             "purpose": plan.purpose,
             "authorizationReference": plan.authorization_reference,
         });
+        if let Some(device) = &plan.device {
+            detail["device"] = json!(device);
+        }
         let change = ImportChange::Confirmed(NewImport {
             session_id: &String::from(plan.session_id),
             plan_id: &Uuid::now_v7().to_string(),

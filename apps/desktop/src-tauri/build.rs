@@ -29,6 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "reset_user",
         "restore_case_member",
         "select_import_source",
+        "select_device",
         "prepare_import",
         "start_import",
         "cancel_import",

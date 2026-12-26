@@ -112,6 +112,33 @@ fn written(report: &Report) -> String {
     layout.plain()
 }
 
+/// De que telefone veio uma extração, e o que ficou nele.
+#[test]
+fn an_extraction_says_which_phone_and_what_was_left_in_it() {
+    let mut report = sample();
+    assert!(!written(&report).contains("Telefone:"));
+    let device = json!({"androidVersion": "13", "clockMs": 1_700_000_000_000_i64, "manufacturer": "samsung",
+        "model": "SM-A515F", "securityPatch": "2023-08-01", "serial": "R58"});
+    let omitted = json!([{"area": "RECORDS", "files": 7, "sizeBytes": 0},
+        {"area": "MEDIA", "files": 2, "sizeBytes": 10, "rejected": 0},
+        {"area": "OTHER", "files": 0, "sizeBytes": 0, "rejected": 3}]);
+    let mut event = report.custody.events[0].clone();
+    event.payload = json!({"action": "IMPORT_CONFIRMED", "detail": {"sessionId": "s1",
+        "device": {"device": device, "omitted": omitted, "workstationClockMs": null}}});
+    report.custody.events.push(event);
+    let all = written(&report);
+    for part in [
+        "samsung SM-A515F, número de série R58",
+        "telefone: 2023-11-14 22:13:20",
+        "computador: não se sabe",
+        "Mensagens SMS e MMS, chamadas, contactos e a descrição do telefone",
+        "Outras fotografias, vídeos e áudio (2 ficheiros)",
+        "Outros ficheiros (0 ficheiros; itens que não se podiam ler: 3)",
+    ] {
+        assert!(all.contains(part), "{part}: {all}");
+    }
+}
+
 /// PDF-001: o que se marcou está todo, com a origem, e o que foi recuperado fica à parte e diz que o foi.
 #[test]
 fn recovered_records_are_never_among_the_live_ones() {

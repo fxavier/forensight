@@ -6,6 +6,7 @@ use package_format::{
     ExcludedImport, Exclusion, Report, ReportAnalysis, ReportFile, ReportImport, ReportNote,
     ReportObject, ReportRecord,
 };
+use serde_json::Value;
 use time::{OffsetDateTime, macros::format_description};
 
 use crate::{
@@ -99,7 +100,7 @@ pub fn write(page: &mut Layout, report: &Report, file: &str, sha256: &str) {
         nothing(page, "Nenhuma.");
     }
     for (index, one) in report.imports.iter().enumerate() {
-        import(page, index + 1, one);
+        import(page, index + 1, one, device(report, &one.session_id));
     }
 
     heading(page, "5. Importações que ficaram de fora");
@@ -477,18 +478,29 @@ fn origin(
     if one.live && one.origin != "LIVE" {
         parts.push(label(labels::ORIGINS, &one.origin).to_owned());
     }
-    parts.push(format!(
-        "página {}, byte {}",
-        one.place.page, one.place.offset
-    ));
+    // O que não é uma base de dados não tem páginas.
+    let paged = one.place.page > 0;
+    if paged {
+        parts.push(format!(
+            "página {}, byte {}",
+            one.place.page, one.place.offset
+        ));
+    }
     if let (Some(version), Some(offset)) = (&one.place.version, one.place.version_offset) {
         let file = label(labels::VERSION_FILES, version);
         parts.push(format!("na versão que começa no byte {offset} {file}"));
     }
     if one.truncated {
-        parts.push("falta uma parte da linha".to_owned());
+        let doubt = if paged {
+            "falta uma parte da linha"
+        } else {
+            "na resposta do telefone, esta linha pode ser falsa ou ter um bocado de outra"
+        };
+        parts.push(doubt.to_owned());
     }
-    small(page, "De onde veio:", &format!("{}.", parts.join("; ")));
+    if !parts.is_empty() {
+        small(page, "De onde veio:", &format!("{}.", parts.join("; ")));
+    }
     if let Some(row) = &one.place.row_number {
         small(page, "Número da linha:", row);
     }
@@ -558,12 +570,64 @@ fn analysis(page: &mut Layout, number: usize, one: &ReportAnalysis, objects: &Ob
     page.space(6.0);
 }
 
-fn import(page: &mut Layout, number: usize, one: &ReportImport) {
+/// O telefone de uma extração, como a custódia o registou ao confirmar o plano.
+fn device<'a>(report: &'a Report, session_id: &str) -> Option<&'a Value> {
+    let mut events = report.custody.events.iter().map(|event| &event.payload);
+    events.find_map(|event| {
+        let detail = &event["detail"];
+        (event["action"] == "IMPORT_CONFIRMED" && detail["sessionId"] == session_id)
+            .then(|| detail.get("device"))
+            .flatten()
+    })
+}
+
+fn telephone(page: &mut Layout, plan: &Value) {
+    let device = &plan["device"];
+    let of = |name: &str| device[name].as_str().unwrap_or_default();
+    let name = format!("{} {}", of("manufacturer"), of("model"));
+    field(
+        page,
+        "Telefone:",
+        &format!("{name}, número de série {}", of("serial")),
+    );
+    let system = format!(
+        "Android {}, atualização de segurança de {}",
+        of("androidVersion"),
+        of("securityPatch")
+    );
+    field(page, "Sistema:", &system);
+    let clock = |value: &Value| value.as_i64().and_then(utc);
+    let clock = |value| clock(value).unwrap_or_else(|| "não se sabe".to_owned());
+    let clocks = format!(
+        "telefone: {}; computador: {}",
+        clock(&device["clockMs"]),
+        clock(&plan["workstationClockMs"])
+    );
+    field(page, "Relógios ao ligar:", &clocks);
+    for left in plan["omitted"].as_array().into_iter().flatten() {
+        let area = label(labels::AREAS, left["area"].as_str().unwrap_or_default());
+        let count = |name: &str| left.get(name).and_then(Value::as_u64).unwrap_or_default();
+        let text = match (left["area"].as_str(), count("rejected")) {
+            (Some("RECORDS"), _) => area.to_owned(),
+            (_, 0) => format!("{area} ({})", files(count("files"))),
+            (_, refused) => format!(
+                "{area} ({}; itens que não se podiam ler: {refused})",
+                files(count("files"))
+            ),
+        };
+        field(page, "Ficou no telefone, por escolha:", &text);
+    }
+}
+
+fn import(page: &mut Layout, number: usize, one: &ReportImport, device: Option<&Value>) {
     page.keep(75.0);
     let title = format!("4.{number}  Importação de {}", instant(&one.created_at));
     page.text(Style::Strong, Color::Black, &title);
     page.enter(None);
     field(page, "Origem:", &one.source_description);
+    if let Some(device) = device {
+        telephone(page, device);
+    }
     field(page, "Resultado:", label(labels::IMPORTS, &one.status));
     let acquired = format!(
         "{} de {} selados",

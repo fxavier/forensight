@@ -159,6 +159,9 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 - Rejeita todas as variantes adulteradas e explica porquê em português.
 
 ## DF-009 — Descoberta Android
+
+Feito em 2026-12-26, com a DF-010, antes de o spike 002 acabar: ver um telefone de cada vez, o que ele diz de si, os dois relógios e o que há em cada parte. Faltam a matriz de capacidades por modelo e a checklist de isolamento de rede.
+
 **Aceitação**
 - Descoberta não adquire nada; factos desconhecidos ficam `UNKNOWN`.
 - Checklist de isolamento de rede antes da ligação.
@@ -179,6 +182,14 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 - Resultado por item; interações e relógio registados.
 - Hash no dispositivo comparado quando disponível.
 - Sem bypass, exploit ou recolha oculta.
+
+Feito em 2026-12-26: extrair por USB os ficheiros do armazenamento partilhado e dos cartões, e as respostas do Android sobre SMS, MMS, chamadas, contactos, propriedades e pacotes, com escolha por partes, plano confirmado, e análise das SMS, das chamadas e dos contactos. Falta:
+- ler as MMS da resposta do telefone como mensagens, com os ficheiros delas;
+- o bugreport, a comparação com o hash feito no telefone, o registo de cada interação e o relógio no fim;
+- a aprovação por outra pessoa: por agora confirma quem extrai, como numa importação;
+- provar em Windows e em telefones de outros fabricantes (spike 002).
+
+Sem root, não saem as mensagens e chamadas já apagadas nem a pasta privada do WhatsApp.
 
 ## DF-011 — Análise
 

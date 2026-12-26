@@ -578,7 +578,9 @@ impl Core {
 /// Quem lê um ficheiro com este nome.
 fn parser(name: &str) -> Parser {
     let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".plist") {
+    if name.starts_with("content://") {
+        Parser::Content
+    } else if lower.ends_with(".plist") {
         Parser::Plist
     } else if lower.ends_with(".json") {
         Parser::Json

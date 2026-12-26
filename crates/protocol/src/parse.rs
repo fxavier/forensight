@@ -34,6 +34,8 @@ pub enum Parser {
     Plist,
     Json,
     Xml,
+    /// O que um Android respondeu a uma pergunta (`content://…`).
+    Content,
     /// O EXIF de muitas imagens de uma vez. A que não se conseguir ler não pára as outras.
     Exif,
     /// Converte uma imagem em pontos de cor. Só serve a [`MEDIA_PREVIEW`](crate::MEDIA_PREVIEW).
@@ -49,6 +51,7 @@ impl Parser {
             Self::Plist => "plist",
             Self::Json => "json",
             Self::Xml => "xml",
+            Self::Content => "content",
             Self::Exif => "exif",
             Self::Image => "image",
         }

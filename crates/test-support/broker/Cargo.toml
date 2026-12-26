@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 forensight-runtime = { path = "../../../apps/runtime" }
 platform-keystore = { path = "../../platform/keystore" }
+protocol = { path = "../../protocol" }
+test-phone = { path = "../phone" }
 zeroize = "1.9.2"
 
 [dev-dependencies]
@@ -25,7 +27,6 @@ forensight-verify = { path = "../../../apps/verify" }
 tempfile = "3.27.0"
 # Faz as bases que se analisam; as mesmas features do storage-sqlite, para compilar uma vez.
 rusqlite = { version = "0.44.0", default-features = false, features = ["fallible_uint", "bundled-sqlcipher-vendored-openssl"] }
-protocol = { path = "../../protocol" }
 wasm-host = { path = "../../wasm-host" }
 serde_json = "1.0.157"
 # Faz uma fotografia que demora a converter. As mesmas features do broker.

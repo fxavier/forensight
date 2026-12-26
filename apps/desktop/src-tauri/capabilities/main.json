@@ -30,6 +30,7 @@
     "allow-reset-user",
     "allow-restore-case-member",
     "allow-select-import-source",
+    "allow-select-device",
     "allow-prepare-import",
     "allow-start-import",
     "allow-cancel-import",

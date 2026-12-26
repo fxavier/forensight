@@ -5,17 +5,18 @@ use protocol::{
     BeginPackageRequest, BeginPackageResponse, CASE_CREATE_KEY, CASE_GRANT, CASE_OPEN,
     CHECKPOINT_LAST, CHECKPOINT_SIGN, CancelIngestRequest, CaseKeyRecipient, CheckPasswordRequest,
     CheckRecoveryKeyRequest, CommitObjectRequest, CreateCaseKeyRequest, CreateCaseKeyResponse,
-    CreateKeyRequest, CreateRecoveryKeyResponse, ErrorCode, GrantCaseRequest, GrantCaseResponse,
-    INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START, IssuePasswordRequest, IssuePasswordResponse,
-    JOURNAL_PENDING, JOURNAL_RESUME, LastCheckpointRequest, LastCheckpointResponse, OBJECT_COMMIT,
-    OBJECT_VERIFY, OpenCaseRequest, OpenCaseResponse, PACKAGE_BEGIN, PACKAGE_PART, PACKAGE_WRITE,
-    PARSE_START, PackagePartRequest, Payload, PendingObject, PendingObjects, PendingRequest,
-    PlanPartRequest, RECOVERY_CHECK_KEY, RECOVERY_CREATE_KEY, RECOVERY_OPEN_CASE,
-    RecoverCaseRequest, ResumeRequest, STORAGE_UNLOCK, Sha256Hex, SignCheckpointRequest,
-    SignCheckpointResponse, SignedPosition, StartIngestRequest, StartParseRequest,
-    StartParseResponse, StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD,
-    USER_CREATE_KEY, USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK,
-    VaultUnlockRequest, VerifyRequest, WritePackageRequest, from_payload, to_payload,
+    CreateKeyRequest, CreateRecoveryKeyResponse, DEVICE_PART, DEVICE_SCAN, DeviceFailure,
+    ErrorCode, GrantCaseRequest, GrantCaseResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START,
+    IssuePasswordRequest, IssuePasswordResponse, JOURNAL_PENDING, JOURNAL_RESUME,
+    LastCheckpointRequest, LastCheckpointResponse, OBJECT_COMMIT, OBJECT_VERIFY, OpenCaseRequest,
+    OpenCaseResponse, PACKAGE_BEGIN, PACKAGE_PART, PACKAGE_WRITE, PARSE_START, PackagePartRequest,
+    Payload, PendingObject, PendingObjects, PendingRequest, PlanPartRequest, RECOVERY_CHECK_KEY,
+    RECOVERY_CREATE_KEY, RECOVERY_OPEN_CASE, RecoverCaseRequest, ResumeRequest, STORAGE_UNLOCK,
+    ScanPart, ScanPartRequest, Sha256Hex, SignCheckpointRequest, SignCheckpointResponse,
+    SignedPosition, StartIngestRequest, StartParseRequest, StartParseResponse,
+    StorageUnlockRequest, StorageUnlockResponse, USER_CHECK_PASSWORD, USER_CREATE_KEY,
+    USER_ISSUE_PASSWORD, UserKey, VAULT_CHECK, VAULT_LOCK, VAULT_UNLOCK, VaultUnlockRequest,
+    VerifyRequest, WritePackageRequest, from_payload, to_payload,
 };
 use tempfile::TempDir;
 use time::OffsetDateTime;
@@ -33,6 +34,7 @@ use crate::command::{
 mod analyses;
 mod cases;
 mod checkpoints;
+mod device;
 mod exports;
 mod imports;
 mod licence;
@@ -84,6 +86,8 @@ struct FakeBroker {
     signed: Vec<SignCheckpointRequest>,
     /// Pacotes começados: o pedido, o que veio nas partes e a lista dos objetos.
     packages: Vec<(BeginPackageRequest, String, Option<String>)>,
+    /// O que o broker vê do telefone ligado. Sem nada, não há telefone.
+    phone: Option<String>,
     /// Falha de todos os pedidos deste tipo.
     failure: Option<(&'static str, RequestError)>,
     /// Corre durante cada pedido, com o broker ocupado.
@@ -412,6 +416,24 @@ impl Channel for Mutex<FakeBroker> {
                 assert!(payload.is_empty());
                 fake.vault_open = None;
                 Ok(Payload::new())
+            }
+            DEVICE_SCAN => Ok(Payload::new()),
+            DEVICE_PART => {
+                let ScanPartRequest { offset, .. } = from_payload(payload).unwrap();
+                let part = match &fake.phone {
+                    // Aos bocados. Se acabar numa mudança de linha, ainda falta alguma.
+                    Some(text) => ScanPart {
+                        text: text[offset..].chars().take(50).collect(),
+                        done: text.len() <= offset + 50 && !text.ends_with('\n'),
+                        failure: None,
+                    },
+                    None => ScanPart {
+                        text: String::new(),
+                        done: true,
+                        failure: Some(DeviceFailure::NotFound),
+                    },
+                };
+                Ok(to_payload(&part).unwrap())
             }
             other => panic!("unexpected request {other}"),
         }
@@ -766,12 +788,14 @@ fn every_command() -> Vec<Command> {
         Command::ArchiveCase(_) => Some(reset("x")),
         Command::ResetUser(_) => Some(restore("x", "x")),
         Command::RestoreCaseMember(_) => Some(Command::SelectImportSource("x".into())),
-        Command::SelectImportSource(_) => Some(Command::PrepareImport(PrepareImportInput {
+        Command::SelectImportSource(_) => Some(Command::SelectDevice),
+        Command::SelectDevice => Some(Command::PrepareImport(PrepareImportInput {
             case_id: "x".to_owned(),
             selection_id: "x".to_owned(),
             source_description: "x".to_owned(),
             purpose: String::new(),
             authorization_reference: String::new(),
+            areas: Vec::new(),
         })),
         Command::PrepareImport(_) => Some(Command::StartImport(StartImportInput {
             case_id: "x".to_owned(),
@@ -965,7 +989,7 @@ fn each_state_only_runs_its_commands() {
     // list_users, create_user, set_user_role, disable_user, verify_user_key, get_recovery_key,
     // create_recovery_key, test_recovery_key, list_cases, create_case, get_case, list_custody,
     // set_case_member, close_case, reopen_case, archive_case, reset_user, restore_case_member,
-    // select_import_source, prepare_import, start_import, list_evidence, list_import_items,
+    // select_import_source, select_device, prepare_import, start_import, list_evidence, list_import_items,
     // cancel_import, verify_evidence, cancel_verification, start_processing, read_images, cancel_job, list_jobs,
     // get_job, list_job_rows, list_artifacts, compare_artifacts, list_conversations, search_artifacts, bookmark, get_conversation, list_backup_files, list_images, preview_media, open_media, read_media, create_checkpoint, anchor_checkpoint, save_checkpoint, verify_custody, void_import, restore_voided_import,
     // list_recoverable_cases, recover_case_access, preview_export, export_package, cancel_export, install_licence.
@@ -1035,6 +1059,7 @@ fn each_state_only_runs_its_commands() {
             no,
             no,
             no,
+            no,
             no
         ]
     );
@@ -1044,7 +1069,7 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
         ]
     );
     let no = Some(SessionActive);
@@ -1078,6 +1103,7 @@ fn each_state_only_runs_its_commands() {
             never,
             never,
             missing,
+            never,
             never,
             never,
             never,
@@ -1151,6 +1177,7 @@ fn each_state_only_runs_its_commands() {
             never,
             never,
             never,
+            never,
             absent,
             absent,
             never,
@@ -1214,6 +1241,7 @@ fn each_state_only_runs_its_commands() {
             never,
             absent,
             Some(CommandErrorCode::SourceNotUsable),
+            Some(CommandErrorCode::DeviceNotFound),
             Some(CommandErrorCode::PlanChanged),
             absent,
             absent,
@@ -1258,7 +1286,7 @@ fn each_state_only_runs_its_commands() {
         [
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no
         ]
     );
 }

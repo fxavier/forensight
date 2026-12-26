@@ -20,6 +20,8 @@ import type {
   CommandError,
   CustodyComparison,
   CustodyView,
+  DeviceView,
+  PrepareImportInput,
   Exported,
   ExportPreview,
   ImportPlanView,
@@ -98,6 +100,7 @@ let exportPdf: Exported["pdf"] = null;
 let unresolved: number | null = 0;
 let signed = true;
 let exportPreview: ExportPreview;
+let phone: DeviceView | null;
 let root: Root;
 
 const status = (): AppStatus => ({
@@ -211,6 +214,7 @@ beforeEach(async () => {
   parsed = null;
   rows = [];
   chosen = true;
+  phone = null;
   exportCode = null;
   exportPdf = null;
   comparison = null;
@@ -375,8 +379,21 @@ beforeEach(async () => {
     if (command === "list_backup_files") return Promise.resolve(backupFiles);
     if (command === "select_import_source") {
       return Promise.resolve(
-        chosen ? { selectionId: "s1", name: "chat.db", files: 1, sizeBytes: 2048 } : null,
+        chosen
+          ? { selectionId: "s1", name: "chat.db", files: 1, sizeBytes: 2048, device: null }
+          : null,
       );
+    }
+    if (command === "select_device") {
+      return phone === null
+        ? Promise.reject(Object.assign(new Error(), { code: "DEVICE_NOT_AUTHORISED" }))
+        : Promise.resolve({
+            selectionId: "s2",
+            name: "samsung SM-A515F",
+            files: 12,
+            sizeBytes: 5000,
+            device: phone,
+          });
     }
     if (command === "prepare_import") {
       return Promise.resolve({
@@ -390,6 +407,13 @@ beforeEach(async () => {
         sourceDescription: "Telemóvel",
         purpose: null,
         authorizationReference: "12/B",
+        device: phone && {
+          ...phone,
+          areas: phone.areas.map((item) => ({
+            ...item,
+            chosen: (args as { input: PrepareImportInput }).input.areas.includes(item.area),
+          })),
+        },
       });
     }
     if (command === "start_import") {
@@ -1035,6 +1059,7 @@ it("imports a file only after its plan is confirmed", async () => {
       sourceDescription: "Telemóvel",
       purpose: "",
       authorizationReference: "12/B",
+      areas: [],
     },
   });
   expect(document.activeElement?.textContent).toContain("Confirme que é isto");
@@ -1150,6 +1175,89 @@ it("lets only the manager void an import, with a reason, and undo it", async () 
   unresolved = 0;
   await openCase("LAB_MANAGER");
   expect(document.body.textContent).toContain("Anular a importação");
+});
+
+it("extracts only the chosen parts of a phone, and says what stays in it", async () => {
+  await openCase("OPERATOR");
+  await press("Extrair de um telefone Android");
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("Permitir depuração USB");
+
+  phone = {
+    manufacturer: "samsung",
+    model: "SM-A515F",
+    androidVersion: "13",
+    securityPatch: "2023-08-01",
+    serial: "R58",
+    clockMs: 1_790_000_060_000,
+    workstationClockMs: 1_790_000_000_000,
+    areas: [
+      { area: "RECORDS", files: 7, sizeBytes: 0, rejected: 0, chosen: true },
+      { area: "WHATSAPP", files: 5, sizeBytes: 5000, rejected: 0, chosen: true },
+      { area: "MEDIA", files: 0, sizeBytes: 0, rejected: 0, chosen: true },
+      { area: "OTHER", files: 0, sizeBytes: 0, rejected: 3, chosen: true },
+    ],
+  };
+  await press("Extrair de um telefone Android");
+  const seen = document.body.textContent;
+  for (const fact of ["samsung SM-A515F", "Android 13", "R58", "diferença de 60 segundos"]) {
+    expect(seen).toContain(fact);
+  }
+  // Tudo escolhido, e o que não existe não se oferece.
+  const boxes = () => [...formOf("Rever o plano").querySelectorAll<HTMLInputElement>("[type=checkbox]")];
+  expect(boxes().map((box) => box.checked)).toEqual([true, true, true]);
+  const tick = (index: number) =>
+    act(() => {
+      boxes()[index]?.click();
+      return Promise.resolve();
+    });
+  await tick(0);
+  await tick(1);
+  await tick(2);
+  await press("Rever o plano");
+  expect(calls("prepare_import")).toBe(0);
+  expect(document.body.textContent).toContain("Escolha pelo menos uma parte");
+  await tick(0);
+  await press("Rever o plano");
+  expect(calls("prepare_import")).toBe(1);
+  expect(invoke).toHaveBeenCalledWith("prepare_import", {
+    input: {
+      caseId: "c1",
+      selectionId: "s2",
+      sourceDescription: "",
+      purpose: "",
+      authorizationReference: "",
+      areas: ["RECORDS"],
+    },
+  });
+  const left = document.querySelector("form [role=alert]")?.textContent;
+  expect(left).toContain("Escolheu deixar no telefone");
+  expect(left).toContain("WhatsApp");
+  expect(left).toContain("itens que não se podem ler: 3");
+  expect(left).not.toContain("chamadas");
+});
+
+it("offers to analyse what the phone answered, but not its description", async () => {
+  const object = {
+    objectId: "o1",
+    sha256: "ab",
+    acquiredAt: "2026-12-26T10:00:00Z",
+    quarantined: false,
+    incident: null,
+  };
+  const phoneItem = (path: string) =>
+    imported("COMPLETED", { path, outcome: "ACQUIRED", evidence: object }).items;
+  imports = [
+    {
+      ...imported("COMPLETED"),
+      items: [...phoneItem("content://sms"), ...phoneItem("shell://getprop")],
+    },
+  ];
+  await openCase("LAB_MANAGER");
+  const labels = [...document.querySelectorAll("button[aria-label^=Analisar]")];
+  expect(labels.map((item) => item.getAttribute("aria-label"))).toEqual([
+    "Analisar content://sms",
+  ]);
+  expect(document.body.textContent).toContain("Mensagens SMS (content://sms)");
 });
 
 it("lets go of a choice and does nothing when none is made", async () => {
@@ -2318,6 +2426,13 @@ it("shows a conversation in order, with the deleted ones apart", async () => {
   expect(invoke).toHaveBeenCalledWith("get_conversation", {
     input: { caseId: "c1", jobId: "j1", key: "=+258841234567", lost: false, skip: 3 },
   });
+
+  // A de um telefone que pode ser falsa diz-se logo, sem abrir nada.
+  artifacts = [message({ page: 0, truncated: true }), message({ page: 3, truncated: true })];
+  await open("Ana (+258841234567): na base");
+  const visible = [...document.querySelectorAll(".talk li")].map((item) => item.querySelector("details") === null);
+  expect(visible).toEqual([false, true]);
+  expect(items()[1]).toContain("pode ser falsa");
 
   artifacts = [message({ origin: "RECOVERED", stillLive: false, text: "apagada" })];
   await open("Ana (+258841234567): apagadas ou antigas");

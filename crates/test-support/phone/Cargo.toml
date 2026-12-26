@@ -1,0 +1,8 @@
+[package]
+name = "test-phone"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+provider-android = { path = "../../providers/android" }

@@ -1,4 +1,4 @@
-//! Broker e workers, num só executável com três modos.
+//! Broker e workers, num só executável com quatro modos.
 
 #![forbid(unsafe_code)]
 
@@ -18,9 +18,10 @@ fn main() -> ExitCode {
             forensight_runtime::run(NativeKeyStore::new(KEYSTORE_SERVICE), vault)
         }
         [mode] if mode == "acquire" => forensight_runtime::acquire(),
+        [mode] if mode == "device" => forensight_runtime::device(forensight_runtime::usb_phone),
         [mode] if mode == "parse" => forensight_runtime::parse(),
         _ => {
-            eprintln!("uso: forensight-runtime broker <pasta de dados> | acquire | parse");
+            eprintln!("uso: forensight-runtime broker <pasta de dados> | acquire | device | parse");
             ExitCode::from(2)
         }
     }

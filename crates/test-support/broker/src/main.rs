@@ -15,6 +15,8 @@ use std::{
 
 use forensight_runtime::Vault;
 use platform_keystore::{KeyStore, Secret, Unavailable};
+use protocol::DeviceFailure;
+use test_phone::FakePhone;
 use zeroize::Zeroizing;
 
 struct FileKeyStore(PathBuf);
@@ -91,6 +93,14 @@ fn kill(pid: &str) {
     eprintln!("test-broker: killed {pid}: {command:?}");
 }
 
+fn fake_phone() -> Result<FakePhone, DeviceFailure> {
+    let folder = env::current_exe().map(|path| path.with_file_name("phone"));
+    folder
+        .and_then(|folder| FakePhone::from_folder(&folder))
+        .map_err(|_| DeviceFailure::NoAccess)?
+        .ok_or(DeviceFailure::NotFound)
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<_> = env::args_os().skip(1).collect();
     // A aplicação só dá ao broker o modo: os testes dela copiam o executável para a sua pasta.
@@ -103,10 +113,12 @@ fn main() -> ExitCode {
             forensight_runtime::run(FileKeyStore(folder), vault)
         }
         ([mode], _) if mode == "acquire" => forensight_runtime::acquire(),
+        // Nunca o USB: num teste, só o telefone falso da pasta `phone`, ao lado do executável.
+        ([mode], _) if mode == "device" => forensight_runtime::device(fake_phone),
         ([mode], _) if mode == "parse" => forensight_runtime::parse(),
         _ => {
             eprintln!(
-                "usage: FORENSIGHT_TEST_KEYSTORE=<folder> test-broker broker <data folder> | acquire | parse"
+                "usage: FORENSIGHT_TEST_KEYSTORE=<folder> test-broker broker <data folder> | acquire | device | parse"
             );
             ExitCode::from(2)
         }

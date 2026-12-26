@@ -11,6 +11,8 @@ mod common;
 mod copy;
 #[path = "import/images.rs"]
 mod images;
+#[path = "import/phone.rs"]
+mod phone;
 
 use std::{
     fs,
@@ -215,6 +217,7 @@ impl Lab {
             source_description: "Telemóvel apreendido".to_owned(),
             purpose: String::new(),
             authorization_reference: "?? texto livre".to_owned(),
+            areas: Vec::new(),
         });
         match self.app.dispatch(prepare).unwrap() {
             Reply::ImportPlan(plan) => plan,

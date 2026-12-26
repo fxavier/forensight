@@ -25,7 +25,7 @@ import type {
   SessionStatus,
   UserSummary,
 } from "./generated";
-import { messages } from "./messages";
+import { hasRecords, messages } from "./messages";
 import type { Run } from "./run";
 
 const text = messages.cases;
@@ -827,7 +827,7 @@ export function CasesPanel({
                 run={run}
                 onCancelled={() => update(opened.view.id)}
               />
-              {opened.jobs.some((job) => job.parser === "sqlite" && job.status !== "RUNNING") && (
+              {opened.jobs.some((job) => hasRecords(job.parser) && job.status !== "RUNNING") && (
                 <SearchPanel caseId={opened.view.id} imports={opened.imports} run={run} />
               )}
               </Viewing>

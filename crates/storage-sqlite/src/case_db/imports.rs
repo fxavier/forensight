@@ -402,7 +402,8 @@ impl CaseDb {
                ORDER BY rank, position
                LIMIT ?3 OFFSET ?2)
              SELECT json_extract(descriptor_json, '$.path'),
-                    json_extract(descriptor_json, '$.sizeBytes'),
+                    -- Do que um telefone responde só se sabe o tamanho depois de selado.
+                    COALESCE(e.size_bytes, json_extract(descriptor_json, '$.sizeBytes')),
                     outcome,
                     -- Recusado ao planear, e parou-se antes de o dizer.
                     COALESCE(plan_item.reason_code, json_extract(descriptor_json, '$.rejected')),
@@ -565,7 +566,8 @@ fn confirm(
     one(transaction.execute(
         "INSERT INTO ingest_session (id, source_type, source_description, purpose,
            authorization_reference, operator_id, operator_name, status, created_at)
-         SELECT ?1, 'IMPORT', ?2, ?3, ?4, ?5, ?6, 'READY', ?7
+         SELECT ?1, CASE WHEN json_extract(?8, '$.device') IS NULL THEN 'IMPORT' ELSE 'ACQUISITION' END,
+           ?2, ?3, ?4, ?5, ?6, 'READY', ?7
          FROM case_info WHERE status = 'OPEN'",
         params![
             import.session_id,
@@ -575,6 +577,7 @@ fn confirm(
             event.actor_id,
             event.actor_name,
             event.occurred_at,
+            import.plan_jcs,
         ],
     )?)?;
     transaction.execute(

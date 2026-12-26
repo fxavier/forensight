@@ -17,16 +17,17 @@ use std::{
 };
 
 use protocol::{
-    Ack, BeginPackageRequest, ErrorCode, Event, EventKind, EventWindow, ExpectedObject, FrameKind,
-    IMPORT_PROVIDER, INGEST_FINISHED, INGEST_ITEM_FINISHED, INGEST_OBJECTS_READY, INGEST_PROGRESS,
-    ITEM_READ, Id, ImportPlan, IngestFinished, IngestProgress, ItemFinished, ItemRead, MAX_PLAN,
-    MediaPart, MediaReadRequest, MediaReadResponse, Message, MessageType, OBJECT_VERIFIED,
-    ObjectReady, ObjectVerified, ObjectsReady, OpenedBackup, OpenedCopy, Outcome, PACKAGE_FINISHED,
-    PARSE_FINISHED, PARSE_OUTPUT, PackageFailure, PackageFinished, PackagePartRequest,
-    ParseFinished, ParseOutput, ParseSource, ParseStop, Parser, PendingObject, PendingObjects,
-    PlanItem, PlanPartRequest, ProtocolVersion, ReasonCode, Request, ResumeRequest, SEGMENT,
-    Sha256, Sha256Hex, StartIngestRequest, StartParseRequest, StartParseResponse, Timestamp,
-    VerifyFailure, VerifyRequest, from_payload, read_frame, to_payload, write_frame,
+    ANDROID_PROVIDER, Ack, BeginPackageRequest, ErrorCode, Event, EventKind, EventWindow,
+    ExpectedObject, FrameKind, IMPORT_PROVIDER, INGEST_FINISHED, INGEST_ITEM_FINISHED,
+    INGEST_OBJECTS_READY, INGEST_PROGRESS, ITEM_READ, Id, ImportPlan, IngestFinished,
+    IngestProgress, ItemFinished, ItemRead, MAX_ANSWER, MAX_PLAN, MediaPart, MediaReadRequest,
+    MediaReadResponse, Message, MessageType, OBJECT_VERIFIED, ObjectReady, ObjectVerified,
+    ObjectsReady, OpenedBackup, OpenedCopy, Outcome, PACKAGE_FINISHED, PARSE_FINISHED,
+    PARSE_OUTPUT, PackageFailure, PackageFinished, PackagePartRequest, ParseFinished, ParseOutput,
+    ParseSource, ParseStop, Parser, PendingObject, PendingObjects, PlanItem, PlanPartRequest,
+    ProtocolVersion, ReasonCode, Request, ResumeRequest, SEGMENT, Sha256, Sha256Hex,
+    StartIngestRequest, StartParseRequest, StartParseResponse, Timestamp, VerifyFailure,
+    VerifyRequest, from_payload, is_query, read_frame, to_payload, write_frame,
 };
 use serde::Serialize;
 use vault::{Batch, Digest, Entry, Pending, State, Vault, VaultError};
@@ -35,6 +36,7 @@ use zeroize::Zeroizing;
 use crate::{
     backup::{CaseVault, Input},
     broker::{Output, send},
+    device::{Devices, Source},
     package::{Draft, Package},
     parse,
     preview::{Order, Previews},
@@ -73,6 +75,7 @@ pub(crate) struct Ingests<W> {
     /// A sessão do último pacote a que se acrescentaram objetos.
     writing: Option<Id>,
     previews: Option<Previews>,
+    pub(crate) devices: Devices,
 }
 
 /// Quanto se espera, ao acabar o processo, para que um pacote a meio se apague. Menos do que a
@@ -110,6 +113,7 @@ impl<W: Write + Send + 'static> Ingests<W> {
             package: None,
             writing: None,
             previews: None,
+            devices: Devices::default(),
         }
     }
 
@@ -209,8 +213,18 @@ impl<W: Write + Send + 'static> Ingests<W> {
         {
             return Err(ErrorCode::GrantInvalid);
         }
-        if plan.provider_id.as_str() != IMPORT_PROVIDER || grant.device_ref.is_some() {
+        // Ficheiros deste computador, ou um telefone, que tem de ser o do plano.
+        let device = plan.device.as_ref().map(|plan| plan.device.reference());
+        let provider = if device.is_some() {
+            ANDROID_PROVIDER
+        } else {
+            IMPORT_PROVIDER
+        };
+        if plan.provider_id.as_str() != provider {
             return Err(ErrorCode::UnsupportedMethod);
+        }
+        if grant.device_ref != device {
+            return Err(ErrorCode::GrantInvalid);
         }
         // A aplicação só começa uma de cada vez.
         if self.busy.load(Ordering::Acquire) {
@@ -225,6 +239,7 @@ impl<W: Write + Send + 'static> Ingests<W> {
         correlation_id: Id,
         grant_id: Id,
         plan: ImportPlan,
+        phone: Option<Source>,
         vault_key: VaultKey,
     ) -> Result<(), ErrorCode> {
         self.used.insert(grant_id);
@@ -232,7 +247,7 @@ impl<W: Write + Send + 'static> Ingests<W> {
         let vault = self.vault.clone();
         self.run(correlation_id, plan.session_id, move |events, cancelled| {
             // `None` se a aplicação já não ouve: o processo está a acabar.
-            let _ = import(&plan, &vault, &vault_key, events, cancelled);
+            let _ = import(&plan, phone.as_ref(), &vault, &vault_key, events, cancelled);
         })
     }
 
@@ -321,7 +336,7 @@ impl<W: Write + Send + 'static> Ingests<W> {
             (Parser::Sqlite, [Some(_), _, _], _, None)
                 | (Parser::Sqlite, [Some(_), None, None], None, Some(_))
                 | (
-                    Parser::Plist | Parser::Json | Parser::Xml,
+                    Parser::Plist | Parser::Json | Parser::Xml | Parser::Content,
                     [Some(_)],
                     None,
                     None
@@ -562,6 +577,7 @@ fn work(item: &PlanItem) -> u64 {
 
 fn import(
     plan: &ImportPlan,
+    phone: Option<&Source>,
     vault: &Vault,
     vault_key: &VaultKey,
     events: &Events<impl Write>,
@@ -597,8 +613,13 @@ fn import(
             vault_key,
             cancelled,
             meter: &mut meter,
+            phone,
+            lost: false,
         };
         job.import_batch(&items.collect::<Vec<_>>(), &mut worker)?;
+        if job.lost {
+            break;
+        }
         let done = batch.iter().map(|item| work(item));
         before = done.fold(before, u64::saturating_add);
         meter.set(before);
@@ -960,6 +981,10 @@ struct Job<'a, 'b, W> {
     vault_key: &'a VaultKey,
     cancelled: &'a AtomicBool,
     meter: &'a mut Meter<'b, W>,
+    /// De onde se lê, se não for deste computador.
+    phone: Option<&'a Source>,
+    /// O telefone desligou-se: o que falta fica por tentar.
+    lost: bool,
 }
 
 impl<W: Write> Job<'_, '_, W> {
@@ -982,12 +1007,15 @@ impl<W: Write> Job<'_, '_, W> {
         };
         let mut kept = Vec::with_capacity(items.len());
         for (item, entry) in items {
-            if self.cancelled.load(Ordering::Acquire) {
+            if self.lost || self.cancelled.load(Ordering::Acquire) {
                 break;
             }
             match self.read_item(&mut batch, item, *entry, slot) {
                 Ok(()) => kept.push(*entry),
-                Err(reason_code) => events.item_failed(entry, reason_code)?,
+                Err(reason_code) => {
+                    self.lost = reason_code == ReasonCode::DeviceUnavailable;
+                    events.item_failed(entry, reason_code)?;
+                }
             }
         }
         // Estes estão completos: acaba-se de os selar, mesmo que alguém cancele.
@@ -1022,7 +1050,13 @@ impl<W: Write> Job<'_, '_, W> {
         // viessem pertenceriam a este ficheiro.
         let received = slot
             .take()
-            .map_or_else(|| Worker::start("acquire"), Ok)
+            .map_or_else(
+                || match self.phone {
+                    Some(phone) => phone.connect(self.cancelled),
+                    None => Worker::start("acquire"),
+                },
+                Ok,
+            )
             .and_then(|mut worker| {
                 // ponytail: só se dá por isso ao receber um bloco. Um disco que deixe de responder
                 // prende o cancelamento; matar o worker de outra thread resolveria.
@@ -1055,7 +1089,7 @@ pub(crate) struct Worker {
 }
 
 impl Worker {
-    /// `mode` é o do executável: `acquire` ou `parse`.
+    /// `mode` é o do executável: `acquire`, `device` ou `parse`.
     pub(crate) fn start(mode: &str) -> Result<Self, ReasonCode> {
         let start = || -> io::Result<Option<Self>> {
             let mut command = Command::new(env::current_exe()?);
@@ -1101,7 +1135,9 @@ impl Worker {
         );
         let bytes = serde_json::to_vec(&request).map_err(|_| failed)?;
         write_frame(&mut self.input, FrameKind::Control, &bytes).map_err(|_| failed)?;
-        receive(&mut self.output, request.request_id, item.size_bytes, sink)
+        // O tamanho de uma resposta do telefone só se sabe no fim.
+        let size = (!is_query(&item.path)).then_some(item.size_bytes);
+        receive(&mut self.output, request.request_id, size, sink)
     }
 }
 
@@ -1109,7 +1145,7 @@ impl Worker {
 fn receive(
     output: &mut impl BufRead,
     request_id: Id,
-    size_bytes: u64,
+    size_bytes: Option<u64>,
     sink: &mut dyn FnMut(&[u8]) -> Result<(), ReasonCode>,
 ) -> Result<Option<ReasonCode>, ReasonCode> {
     let failed = ReasonCode::WorkerFailed;
@@ -1119,7 +1155,7 @@ fn receive(
         if frame.kind == FrameKind::Data {
             received = received.saturating_add(frame.payload.len() as u64);
             // Um worker comprometido não enche o disco com mais do que se confirmou.
-            if received > size_bytes {
+            if received > size_bytes.unwrap_or(MAX_ANSWER) {
                 return Err(failed);
             }
             sink(&frame.payload)?;
@@ -1136,14 +1172,15 @@ fn receive(
         }
         let ItemRead { failure } = from_payload(payload).map_err(|_| failed)?;
         return match failure {
-            None if received == size_bytes => Ok(None),
+            None if size_bytes.is_none_or(|size| received == size) => Ok(None),
             // Só pode falar do ficheiro: do cofre e da integridade sabe o broker.
             Some(
                 ReasonCode::SourceNotFound
                 | ReasonCode::SourceNotAFile
                 | ReasonCode::SourceChanged
                 | ReasonCode::SourceUnreadable
-                | ReasonCode::PermissionDenied,
+                | ReasonCode::PermissionDenied
+                | ReasonCode::DeviceUnavailable,
             ) => Ok(failure),
             _ => Err(failed),
         };
@@ -1260,7 +1297,7 @@ mod tests {
         let vault = Vault::new(folder.path().join("cases"));
         let key = Zeroizing::new([0; 32]);
         let events = events();
-        import(&plan, &vault, &key, &events, &AtomicBool::new(true)).unwrap();
+        import(&plan, None, &vault, &key, &events, &AtomicBool::new(true)).unwrap();
         let written = written(&events);
         assert_eq!(
             written.matches(INGEST_ITEM_FINISHED).count(),
@@ -1615,7 +1652,7 @@ mod tests {
             Id::random()
         };
         let mut stored = Vec::new();
-        let result = receive(&mut &output[..], id, 4, &mut |bytes| {
+        let result = receive(&mut &output[..], id, Some(4), &mut |bytes| {
             stored.extend_from_slice(bytes);
             Ok(())
         });

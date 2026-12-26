@@ -47,6 +47,25 @@ export function TextField(props: {
   );
 }
 
+export function Checkbox(props: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  children: ReactNode;
+}) {
+  return (
+    <label>
+      <input
+        type="checkbox"
+        checked={props.checked}
+        onChange={(event) => {
+          props.onChange(event.currentTarget.checked);
+        }}
+      />{" "}
+      {props.children}
+    </label>
+  );
+}
+
 /** Uma escolha, sem nada já escolhido: um descuido daria o caso à pessoa errada. */
 export function ChoiceField(props: {
   name: string;

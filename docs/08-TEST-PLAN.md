@@ -66,14 +66,14 @@ Wine results do not count as Windows certification. Windows 10 is not supported 
 - `PDF-002`: hostile text never stops the PDF, and a character that cannot be seen or drawn shows its code. Text from outside is never bold and its continuation lines are always further in, so it cannot pass for a line of the report.
 
 ### Device and acquisition
-- `DEVICE-001`: discovery never triggers acquisition.
+- `DEVICE-001`: discovery never triggers acquisition. Tested in `session/tests/device.rs`.
 - `DEVICE-002`: unknown capability stays `UNKNOWN`.
-- `ACQ-001`: blocked without an approved plan or outside its scope; changed plan invalidates approval.
-- `ACQ-002`: expired, repeated or mismatched grant rejected.
-- `ACQ-003`: disconnect yields `PARTIAL` or `FAILED` with an outcome per item.
-- `ACQ-004`: every command sent to the device appears in `DEVICE_INTERACTION`.
-- `ACQ-005`: device and host hashes compared; mismatch quarantines the object.
-- `TIME-001`: clock offset recorded at start and end, preserved and presented; raw value never overwritten.
+- `ACQ-001`: blocked without an approved plan or outside its scope; changed plan invalidates approval. The parts of a phone that were chosen, and what was left in it, are tested in `session/tests/device.rs`, and the whole way from the phone to the package in `import/phone.rs`, with a fake phone.
+- `ACQ-002`: expired, repeated or mismatched grant rejected. Another phone on the same cable is tested in `import/phone.rs`.
+- `ACQ-003`: disconnect yields `PARTIAL` or `FAILED` with an outcome per item. Tested in `import/phone.rs`, with the cable pulled out at several points.
+- `ACQ-004`: every command sent to the device appears in `DEVICE_INTERACTION`. Not done: the commands are fixed and listed in `06-INTEGRATION-CONTRACTS.md`, section 6, and each question to the system is an item of the plan, but listing and identifying are not recorded one by one.
+- `ACQ-005`: device and host hashes compared; mismatch quarantines the object. Not done: the hash is calculated only here.
+- `TIME-001`: clock offset recorded at start and end, preserved and presented; raw value never overwritten. Only the start is recorded, in the plan and in the report.
 
 ### Processing and search
 - `PROC-001`: each artifact references exact source object, location, parser version and module hash. Tested with the real processes in `crates/test-support/broker/tests/import/analysis.rs`.
@@ -146,6 +146,7 @@ Reference from spike 001: 60–80 MiB/s (warm cache) and 30 MiB of RAM on a synt
 | Item | Status |
 |---|---|
 | Spike 001 | Approved: all 11 criteria; Linux, macOS (Intel) and Windows Server x64 |
-| Windows 11: installer, USB, DPAPI | Installer tested in CI on Windows Server 2025 x64 and Windows 11 ARM64; complete workflow in CI on Windows Server 2025 x64, and by hand on a Windows 11 Pro 24H2 x64 virtual machine, with the real key store. USB not started |
-| Spike 002, ADB over USB | Not started |
+| Windows 11: installer, USB, DPAPI | Installer tested in CI on Windows Server 2025 x64 and Windows 11 ARM64; complete workflow in CI on Windows Server 2025 x64, and by hand on a Windows 11 Pro 24H2 x64 virtual machine, with the real key store. USB not tested on Windows |
+| Spike 002, ADB over USB | Started: macOS with a Samsung Galaxy A51 (Android 13). Windows and two other makers are missing |
+| Extraction of an Android phone | Tested with a fake phone, on the four systems of the CI. With a real one, only by hand |
 | Everything else in this document | Not implemented |

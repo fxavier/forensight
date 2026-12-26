@@ -68,7 +68,7 @@ activity: Activity | null,
  */
 licence: LicenceStatus | null, };
 
-export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "INVALID_NOTE" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "NOTHING_TO_VERIFY" | "NOTHING_TO_ANALYSE" | "NOT_A_BACKUP" | "CUSTODY_REGRESSED" | "CUSTODY_BROKEN" | "CHECKPOINTS_DAMAGED" | "INVALID_LOCATION" | "INVALID_CHECKPOINT" | "CHECKPOINT_OF_ANOTHER_CASE" | "FILE_NOT_SAVED" | "EXPORT_LEFT_BEHIND" | "TOO_MANY_OBJECTS" | "NOTHING_TO_EXPORT" | "EXPORT_CANCELLED" | "LICENCE_REQUIRED" | "INVALID_LICENCE" | "LICENCE_OF_ANOTHER_INSTALLATION" | "LICENCE_EXPIRED" | "LICENCE_SHORTER" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
+export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "INVALID_NOTE" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "DEVICE_NOT_FOUND" | "SEVERAL_DEVICES" | "DEVICE_NOT_AUTHORISED" | "DEVICE_BUSY" | "DEVICE_NO_ACCESS" | "DEVICE_LOST" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "NOTHING_TO_VERIFY" | "NOTHING_TO_ANALYSE" | "NOT_A_BACKUP" | "CUSTODY_REGRESSED" | "CUSTODY_BROKEN" | "CHECKPOINTS_DAMAGED" | "INVALID_LOCATION" | "INVALID_CHECKPOINT" | "CHECKPOINT_OF_ANOTHER_CASE" | "FILE_NOT_SAVED" | "EXPORT_LEFT_BEHIND" | "TOO_MANY_OBJECTS" | "NOTHING_TO_EXPORT" | "EXPORT_CANCELLED" | "LICENCE_REQUIRED" | "INVALID_LICENCE" | "LICENCE_OF_ANOTHER_INSTALLATION" | "LICENCE_EXPIRED" | "LICENCE_SHORTER" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
 
 export type CommandError = { code: CommandErrorCode, 
 /**
@@ -433,11 +433,34 @@ casesWithoutManager: Array<string>, };
 
 export type SelectSourceInput = { folder: boolean, };
 
+export type DeviceArea = "RECORDS" | "WHATSAPP" | "MEDIA" | "OTHER";
+
+export type DeviceAreaView = { area: DeviceArea, files: number, sizeBytes: number, 
+/**
+ * Ficheiros e pastas que não se podem ler. Num plano, os de uma parte por escolher são só os
+ * que não entram nele.
+ */
+rejected: number, 
+/**
+ * Se se vai extrair.
+ */
+chosen: boolean, };
+
+export type DeviceView = { manufacturer: string, model: string, androidVersion: string, securityPatch: string, serial: string, 
+/**
+ * O relógio do telefone, em milissegundos desde 1970.
+ */
+clockMs: number | null, 
+/**
+ * O deste computador, no mesmo momento.
+ */
+workstationClockMs: number | null, areas: Array<DeviceAreaView>, };
+
 export type ImportSource = { selectionId: string, name: string, 
 /**
  * Ficheiros que se podem importar.
  */
-files: number, sizeBytes: number, };
+files: number, sizeBytes: number, device: DeviceView | null, };
 
 export type PrepareImportInput = { caseId: string, 
 /**
@@ -451,7 +474,11 @@ purpose: string,
 /**
  * Texto livre, ou vazio.
  */
-authorizationReference: string, };
+authorizationReference: string, 
+/**
+ * As partes do telefone que se extraem. Vazio nas outras importações.
+ */
+areas: Array<DeviceArea>, };
 
 export type RejectedItem = { path: string, reasonCode: string, };
 
@@ -471,7 +498,7 @@ rejected: number,
 /**
  * Os primeiros desses. Os outros veem-se na lista de evidência.
  */
-rejectedItems: Array<RejectedItem>, sourceDescription: string, purpose: string | null, authorizationReference: string | null, };
+rejectedItems: Array<RejectedItem>, sourceDescription: string, purpose: string | null, authorizationReference: string | null, device: DeviceView | null, };
 
 export type StartImportInput = { caseId: string, planHash: string, };
 
