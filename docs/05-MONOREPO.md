@@ -9,7 +9,7 @@ forensight/
 │   │   ├── src/                  # UI, feature folders
 │   │   └── src-tauri/            # host: commands, lifecycle, broker client wiring
 │   │       └── capabilities/
-│   ├── runtime/                  # forensight-runtime: broker | acquire | parse
+│   ├── runtime/                  # forensight-runtime: broker | acquire | device | parse
 │   └── verify/                   # forensight-verify: standalone CLI
 ├── crates/
 │   ├── domain/                   # pure rules; no I/O, no Tauri, no SQLite
@@ -31,7 +31,7 @@ forensight/
 │   ├── components/               # signed component manifest and licence: check, and the tool that signs them
 │   ├── providers/
 │   │   ├── provider-api/
-│   │   └── android/
+│   │   └── android/              # ADB, spoken directly; only reads
 │   ├── parsers/                  # compiled to wasm32-unknown-unknown
 │   │   ├── parser-api/           # guest binding; the only unsafe outside platform/
 │   │   ├── sqlite/
@@ -40,7 +40,8 @@ forensight/
 │   │   └── image/
 │   ├── wasm-host/                # Wasmtime embedding and limits
 │   ├── test-support/             # never shipped
-│   │   └── broker/               # the real broker over a fake key store
+│   │   ├── broker/               # the real broker over a fake key store
+│   │   └── phone/                # a fake Android phone, at the other end of the cable
 │   └── platform/                 # unsafe allowed here and in parser-api
 │       ├── keystore/
 │       ├── usb/

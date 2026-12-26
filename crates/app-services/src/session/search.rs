@@ -332,7 +332,8 @@ fn places(
     // Da mais recente para a mais antiga.
     for record in file.analyses(None).map_err(change_error)? {
         let session = input.session_id.as_ref();
-        if record.parser_name != "sqlite" || session.is_some_and(|only| *only != record.session_id)
+        if !matches!(record.parser_name.as_str(), "sqlite" | "content")
+            || session.is_some_and(|only| *only != record.session_id)
         {
             continue;
         }

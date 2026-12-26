@@ -709,6 +709,14 @@ fn subject(detail: &Value) -> Option<String> {
     if let (Some(source), Some(reason)) = (text("sourceDescription"), text("reason")) {
         return Some(format!("{source}: {reason}"));
     }
+    // De que telefone veio.
+    if let (Some(source), Some(device)) =
+        (text("sourceDescription"), detail.pointer("/device/device"))
+    {
+        let of = |name: &str| device.get(name).and_then(Value::as_str).unwrap_or_default();
+        let (maker, model, serial) = (of("manufacturer"), of("model"), of("serial"));
+        return Some(format!("{source} ({maker} {model}, {serial})"));
+    }
     if let Some(file) = text("fileName") {
         // O de um pacote é o do manifesto, que cobre tudo o que ele tem.
         let hash = text("sha256").or_else(|| text("manifestSha256"));

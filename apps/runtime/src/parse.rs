@@ -39,7 +39,7 @@ const POLL: Duration = Duration::from_millis(50);
 const fn module(parser: Parser) -> &'static [u8] {
     match parser {
         Parser::Sqlite => wasm_host::SQLITE,
-        Parser::Plist | Parser::Json | Parser::Xml => wasm_host::STRUCTURED_TEXT,
+        Parser::Plist | Parser::Json | Parser::Xml | Parser::Content => wasm_host::STRUCTURED_TEXT,
         Parser::Exif => wasm_host::EXIF,
         Parser::Image => wasm_host::IMAGE,
     }
@@ -194,6 +194,7 @@ fn serve(
     let place = match run.parser {
         Parser::Json => 1,
         Parser::Xml => 2,
+        Parser::Content => 3,
         Parser::Sqlite | Parser::Plist | Parser::Exif | Parser::Image => 0,
     };
     let given = run.sizes.iter().enumerate().map(|(source, size)| {

@@ -1,0 +1,394 @@
+//! O que se tira de um telefone: o que ele diz de si, a lista do que se pode ler, e cada coisa.
+
+use protocol::{DeviceInfo, FoundItem, MAX_ANSWER, PlanItem, ReasonCode, is_query};
+
+use crate::{
+    adb::{Adb, Fault, Patience, Pipe},
+    files::{Attributes, Entry, Kind, MAX_PATH},
+    key::AdbKey,
+};
+
+/// Máximo de coisas a ler. O mesmo de uma importação.
+const MAX_ITEMS: usize = 500_000;
+/// Maior resposta com que o telefone se descreve.
+const MAX_DESCRIPTION: usize = 4 * 1024 * 1024;
+
+/// O armazenamento partilhado do dono do telefone.
+const SHARED: &str = "/storage/emulated/0";
+/// Onde aparecem também os cartões de memória.
+const VOLUMES: &str = "/storage";
+
+/// As perguntas que se fazem ao sistema, e com que colunas. **É tudo o que se corre no telefone**, além de
+/// `date` e `getprop`. A coluna de texto livre é sempre a última: só ela pode ter `, nome=` lá dentro.
+const CONTENT: [(&str, &str); 5] = [
+    (
+        "content://sms",
+        "_id:thread_id:address:date:date_sent:type:read:body",
+    ),
+    (
+        "content://call_log/calls",
+        "_id:number:date:duration:type:name",
+    ),
+    (
+        "content://com.android.contacts/data",
+        "_id:contact_id:mimetype:display_name:data1",
+    ),
+    (
+        "content://mms",
+        "_id:thread_id:date:msg_box:read:m_type:sub",
+    ),
+    ("content://mms/part", "_id:mid:ct:name:text"),
+];
+const SHELL: [(&str, &str); 2] = [
+    ("shell://getprop", "getprop"),
+    ("shell://packages", "pm list packages -f -i"),
+];
+
+/// Porque a leitura de uma coisa parou.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadStop {
+    /// Só esta: o telefone continua a responder.
+    Item(ReasonCode),
+    Phone(Fault),
+}
+
+impl From<Fault> for ReadStop {
+    fn from(fault: Fault) -> Self {
+        Self::Phone(fault)
+    }
+}
+
+/// Porque a lista parou.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListStop {
+    TooMany,
+    Phone(Fault),
+}
+
+impl From<Fault> for ListStop {
+    fn from(fault: Fault) -> Self {
+        Self::Phone(fault)
+    }
+}
+
+/// Um telefone ligado, que já aceitou este computador.
+pub struct Phone<P> {
+    adb: Adb<P>,
+    info: DeviceInfo,
+    /// O canal aberto é o do serviço de ficheiros.
+    serving: bool,
+}
+
+impl<P: Pipe> Phone<P> {
+    /// Liga-se e pergunta-lhe quem é. `alive` é chamada enquanto se espera.
+    ///
+    /// # Errors
+    /// Ver [`Fault`].
+    pub fn connect(
+        pipe: P,
+        key: &AdbKey,
+        patience: Patience,
+        alive: Box<dyn FnMut() -> bool>,
+    ) -> Result<Self, Fault> {
+        let mut adb = Adb::connect(pipe, key, patience, alive)?;
+        let properties = short(&mut adb, "getprop")?;
+        let clock = short(&mut adb, "date +%s")?;
+        let property = |names: &[&str]| {
+            let found = names.iter().find_map(|name| {
+                properties.lines().find_map(|line| {
+                    let value = line.strip_prefix(&format!("[{name}]: ["))?;
+                    value.trim_end().strip_suffix(']')
+                })
+            });
+            visible(found.unwrap_or_default())
+        };
+        let info = DeviceInfo {
+            manufacturer: property(&["ro.product.manufacturer"]),
+            model: property(&["ro.product.model"]),
+            android_version: property(&["ro.build.version.release"]),
+            security_patch: property(&["ro.build.version.security_patch"]),
+            serial: property(&["ro.serialno", "ro.boot.serialno"]),
+            clock_ms: clock
+                .trim()
+                .parse()
+                .ok()
+                .and_then(|seconds: i64| seconds.checked_mul(1000)),
+        };
+        Ok(Self {
+            adb,
+            info,
+            serving: false,
+        })
+    }
+
+    pub const fn info(&self) -> &DeviceInfo {
+        &self.info
+    }
+
+    /// Se ainda responde.
+    pub fn answers(&mut self) -> bool {
+        self.attributes(VOLUMES).is_ok()
+    }
+
+    /// Tudo o que há para ler. O que não se consegue ver também sai, com o motivo.
+    ///
+    /// # Errors
+    /// Ver [`ListStop`]; o que já saiu não serve.
+    pub fn list(
+        &mut self,
+        sink: &mut dyn FnMut(FoundItem) -> Result<(), Fault>,
+    ) -> Result<(), ListStop> {
+        let mut listing = Listing { sink, found: 0 };
+        let queries = CONTENT.iter().chain(&SHELL);
+        for (path, _) in queries {
+            listing.add(FoundItem {
+                path: (*path).to_owned(),
+                size_bytes: 0,
+                modified_at_ms: None,
+                rejected: None,
+            })?;
+        }
+        let mut pending = Vec::new();
+        match self.adb.list(VOLUMES, MAX_ITEMS, &mut self.serving)? {
+            Ok(volumes) => {
+                for volume in volumes.ok_or(ListStop::TooMany)? {
+                    let own = matches!(volume.name.as_slice(), b"emulated" | b"self");
+                    let folder = volume.found.is_ok_and(|of| of.kind == Kind::Folder);
+                    if let Some(path) = inside(VOLUMES, &volume.name)
+                        && folder
+                        && !own
+                    {
+                        pending.push(path);
+                    }
+                }
+            }
+            Err(reason) => listing.add(refused(format!("{VOLUMES}/"), reason))?,
+        }
+        pending.sort_unstable_by(|a, b| b.cmp(a));
+        pending.push(SHARED.to_owned());
+        while let Some(folder) = pending.pop() {
+            let left = MAX_ITEMS.saturating_sub(listing.found + pending.len());
+            let entries = self.adb.list(&folder, left, &mut self.serving)?;
+            let mut entries = match entries {
+                Ok(entries) => entries.ok_or(ListStop::TooMany)?,
+                Err(reason) => {
+                    listing.add(refused(format!("{folder}/"), reason))?;
+                    continue;
+                }
+            };
+            entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+            let mut folders = Vec::new();
+            for Entry { name, found } in entries {
+                let is_folder = found.is_ok_and(|found| found.kind == Kind::Folder);
+                let Some(path) = inside(&folder, &name) else {
+                    let name = String::from_utf8_lossy(&name);
+                    let slash = if is_folder { "/" } else { "" };
+                    let path = format!("{folder}/{name}{slash}");
+                    listing.add(refused(path, ReasonCode::InvalidPath))?;
+                    continue;
+                };
+                match found {
+                    Ok(_) if is_folder => folders.push(path),
+                    Ok(found) => listing.add(file(path, found))?,
+                    Err(reason) => listing.add(refused(path, reason))?,
+                }
+            }
+            pending.extend(folders.into_iter().rev());
+        }
+        Ok(())
+    }
+
+    /// Lê uma coisa da lista. O tamanho e a data têm de ser os do plano, antes e depois.
+    ///
+    /// # Errors
+    /// Ver [`ReadStop`]; o que já saiu não serve.
+    pub fn read(
+        &mut self,
+        item: &PlanItem,
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), Fault>,
+    ) -> Result<(), ReadStop> {
+        if is_query(&item.path) {
+            return self.query(&item.path, sink);
+        }
+        if !item.path.starts_with("/storage/") || item.path.len() > MAX_PATH {
+            return Err(ReadStop::Item(ReasonCode::InvalidPath));
+        }
+        self.confirm(item)?;
+        let mut total: u64 = 0;
+        let changed = ReadStop::Item(ReasonCode::SourceChanged);
+        let mut grown = false;
+        self.adb
+            .receive_file(&item.path, &mut self.serving, &mut |bytes| {
+                total = total.saturating_add(bytes.len() as u64);
+                // Lê-se o resto na mesma, para o canal continuar a servir. Um que nunca acabe pára
+                // noutro limite.
+                grown = grown || total > item.size_bytes;
+                if grown {
+                    if total > item.size_bytes.saturating_add(MAX_ANSWER) {
+                        return Err(Fault::Lost.into());
+                    }
+                    return Ok(());
+                }
+                Ok(sink(bytes)?)
+            })?;
+        if total != item.size_bytes {
+            return Err(changed);
+        }
+        self.confirm(item)
+    }
+
+    /// Se é o ficheiro que se confirmou, como estava.
+    fn confirm(&mut self, item: &PlanItem) -> Result<(), ReadStop> {
+        let now = self.attributes(&item.path)?;
+        let now = now.map_err(ReadStop::Item)?;
+        let same = file(item.path.clone(), now);
+        if let Some(reason) = same.rejected {
+            return Err(ReadStop::Item(reason));
+        }
+        if same.size_bytes != item.size_bytes || same.modified_at_ms != item.modified_at_ms {
+            return Err(ReadStop::Item(ReasonCode::SourceChanged));
+        }
+        Ok(())
+    }
+
+    fn attributes(&mut self, path: &str) -> Result<Result<Attributes, ReasonCode>, Fault> {
+        self.adb.attributes(path, &mut self.serving)
+    }
+
+    /// Faz uma das perguntas da lista e entrega a resposta tal como veio, com uma linha antes a dizer o
+    /// que se perguntou.
+    fn query(
+        &mut self,
+        path: &str,
+        sink: &mut dyn FnMut(&[u8]) -> Result<(), Fault>,
+    ) -> Result<(), ReadStop> {
+        let find = |of: &[(&str, &'static str)]| {
+            of.iter()
+                .find_map(|(name, what)| (*name == path).then_some(*what))
+        };
+        self.serving = false;
+        let refused = ReadStop::Item(ReasonCode::PermissionDenied);
+        let (command, header) = if let Some(command) = find(&SHELL) {
+            (command.to_owned(), None)
+        } else {
+            let columns = find(&CONTENT).ok_or(ReadStop::Item(ReasonCode::InvalidPath))?;
+            // No fim, quantos bytes o telefone escreveu como erro: o texto deles não se separava do resto.
+            let command = format!(
+                "{{ content query --uri {path} --projection {columns} 2>&1 1>&3 | wc -c; }} 3>&1"
+            );
+            (
+                command,
+                Some(format!("forensight-content 1 {path} {columns}\n")),
+            )
+        };
+        if !self.adb.open(&format!("exec:{command}"))? {
+            return Err(refused);
+        }
+        let mut total: u64 = 0;
+        let mut start = Vec::new();
+        let mut accepted = false;
+        while let Some(bytes) = self.adb.read()? {
+            total = total.saturating_add(bytes.len() as u64);
+            if total > MAX_ANSWER {
+                return Err(Fault::Lost.into());
+            }
+            if accepted {
+                sink(&bytes)?;
+                continue;
+            }
+            start.extend(bytes);
+            // Já se sabe se é uma resposta ou uma recusa.
+            if start.len() >= 32 {
+                accepted = begin(&start, header.as_deref(), sink)?;
+                if !accepted {
+                    return Err(refused);
+                }
+            }
+        }
+        if !accepted && !begin(&start, header.as_deref(), sink)? {
+            return Err(refused);
+        }
+        Ok(())
+    }
+}
+
+/// Entrega o princípio de uma resposta, se o for. Sem licença, o telefone só escreve erros.
+fn begin(
+    start: &[u8],
+    header: Option<&str>,
+    sink: &mut dyn FnMut(&[u8]) -> Result<(), Fault>,
+) -> Result<bool, Fault> {
+    if let Some(header) = header {
+        if !start.starts_with(b"Row: 0 ") && !start.starts_with(b"No result found.") {
+            return Ok(false);
+        }
+        sink(header.as_bytes())?;
+    } else if start.is_empty() {
+        return Ok(false);
+    }
+    sink(start)?;
+    Ok(true)
+}
+
+/// Uma resposta curta, em texto.
+fn short<P: Pipe>(adb: &mut Adb<P>, command: &str) -> Result<String, Fault> {
+    if !adb.open(&format!("exec:{command}"))? {
+        return Err(Fault::Lost);
+    }
+    let mut answer = Vec::new();
+    while let Some(bytes) = adb.read()? {
+        answer.extend(bytes);
+        if answer.len() > MAX_DESCRIPTION {
+            return Err(Fault::Lost);
+        }
+    }
+    Ok(String::from_utf8_lossy(&answer).into_owned())
+}
+
+/// Um texto que se pode mostrar.
+fn visible(text: &str) -> String {
+    let shown = text.chars().filter(|character| !character.is_control());
+    shown.take(100).collect::<String>().trim().to_owned()
+}
+
+/// O caminho deste nome dentro da pasta. `None` se não se consegue pedir tal como está.
+fn inside(folder: &str, name: &[u8]) -> Option<String> {
+    let name = str::from_utf8(name).ok()?;
+    let path = format!("{folder}/{name}");
+    let usable = !name.is_empty() && !name.contains(['/', '\0']) && path.len() <= MAX_PATH;
+    usable.then_some(path)
+}
+
+fn file(path: String, found: Attributes) -> FoundItem {
+    let is_file = found.kind == Kind::File;
+    FoundItem {
+        path,
+        size_bytes: if is_file { found.size } else { 0 },
+        modified_at_ms: found.modified.checked_mul(1000).filter(|_| is_file),
+        rejected: (!is_file).then_some(ReasonCode::SourceNotAFile),
+    }
+}
+
+fn refused(path: String, reason: ReasonCode) -> FoundItem {
+    FoundItem {
+        path,
+        size_bytes: 0,
+        modified_at_ms: None,
+        rejected: Some(reason),
+    }
+}
+
+struct Listing<'a> {
+    sink: &'a mut dyn FnMut(FoundItem) -> Result<(), Fault>,
+    found: usize,
+}
+
+impl Listing<'_> {
+    fn add(&mut self, item: FoundItem) -> Result<(), ListStop> {
+        if self.found == MAX_ITEMS {
+            return Err(ListStop::TooMany);
+        }
+        self.found += 1;
+        Ok((self.sink)(item)?)
+    }
+}

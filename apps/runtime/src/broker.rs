@@ -18,15 +18,15 @@ use std::{
 use platform_keystore::KeyStore;
 use protocol::{
     BeginPackageRequest, BeginPackageResponse, CHECKPOINT_LAST, CHECKPOINT_SIGN,
-    CancelIngestRequest, CommitObjectRequest, ErrorCode, Event, EventKind, FramingError, HEARTBEAT,
-    HELLO, HelloRequest, HelloResponse, INGEST_CANCEL, INGEST_PLAN_PART, INGEST_START, Id,
-    JOURNAL_PENDING, JOURNAL_RESUME, LastCheckpointRequest, LastCheckpointResponse, Lookup,
-    MEDIA_PREVIEW, MEDIA_READ, MediaReadRequest, Message, MessageType, OBJECT_COMMIT,
-    OBJECT_VERIFY, Outcome, PACKAGE_BEGIN, PACKAGE_PART, PACKAGE_WRITE, PARSE_START, Payload,
-    PendingRequest, PreviewRequest, ProtocolVersion, Request, Response, ResponseCache,
-    ResumeRequest, SignCheckpointResponse, SignedPosition, StartIngestRequest, StartParseRequest,
-    Timestamp, VAULT_LOCK, VerifyRequest, WritePackageRequest, carries_secrets, from_payload,
-    read_line, to_payload, write_message,
+    CancelIngestRequest, CommitObjectRequest, DEVICE_PART, DEVICE_SCAN, ErrorCode, Event,
+    EventKind, FramingError, HEARTBEAT, HELLO, HelloRequest, HelloResponse, INGEST_CANCEL,
+    INGEST_PLAN_PART, INGEST_START, Id, JOURNAL_PENDING, JOURNAL_RESUME, LastCheckpointRequest,
+    LastCheckpointResponse, Lookup, MEDIA_PREVIEW, MEDIA_READ, MediaReadRequest, Message,
+    MessageType, OBJECT_COMMIT, OBJECT_VERIFY, Outcome, PACKAGE_BEGIN, PACKAGE_PART, PACKAGE_WRITE,
+    PARSE_START, Payload, PendingRequest, PreviewRequest, ProtocolVersion, Request, Response,
+    ResponseCache, ResumeRequest, ScanPartRequest, ScanRequest, SignCheckpointResponse,
+    SignedPosition, StartIngestRequest, StartParseRequest, Timestamp, VAULT_LOCK, VerifyRequest,
+    WritePackageRequest, carries_secrets, from_payload, read_line, to_payload, write_message,
 };
 use vault::Vault;
 
@@ -228,6 +228,15 @@ fn answer(
                 ingests.write_package(request.correlation_id, package_id)
             })
             .map(|()| Payload::new()),
+        DEVICE_SCAN => parse(payload)
+            .and_then(|ScanRequest { scan_id }| {
+                let key = identities.adb_key()?;
+                ingests.devices.scan(scan_id, key)
+            })
+            .map(|()| Payload::new()),
+        DEVICE_PART => parse(payload)
+            .and_then(|ScanPartRequest { scan_id, offset }| ingests.devices.part(scan_id, offset))
+            .and_then(|part| reply(&part)),
         MEDIA_READ => parse(payload)
             .and_then(|read: MediaReadRequest| {
                 let version = read.file.case_key_version;
@@ -240,6 +249,7 @@ fn answer(
             // `vault.unlock` não: é também como se volta a autenticar a mesma sessão, com imagens a carregar.
             if other == VAULT_LOCK {
                 ingests.close_previews();
+                ingests.devices.release();
             }
             identities.answer(other, payload)
         }
@@ -293,7 +303,12 @@ fn start_ingest(
     let plan = ingests.check(&request)?;
     // Só quem abre o caso pode selar nele. A autorização só se gasta depois disso.
     let key = identities.vault_key(plan.case_id, request.case_key_version, &request.wrapped_key)?;
-    ingests.start(correlation_id, request.grant.grant_id, plan, key)?;
+    let phone = request.grant.device_ref.map(|reference| {
+        let key = identities.adb_key()?;
+        Ok(ingests.devices.source(key, reference))
+    });
+    let phone = phone.transpose()?;
+    ingests.start(correlation_id, request.grant.grant_id, plan, phone, key)?;
     Ok(Payload::new())
 }
 

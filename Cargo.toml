@@ -69,3 +69,13 @@ opt-level = 3
 
 [profile.dev.package.aes]
 opt-level = 3
+
+# A chave ADB sai de números primos, e cada teste com o telefone falso faz uma.
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.crypto-primes]
+opt-level = 3
+
+[profile.dev.package.rsa]
+opt-level = 3

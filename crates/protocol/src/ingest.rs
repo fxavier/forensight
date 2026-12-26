@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256 as Hasher};
 
 use crate::{
+    device::DevicePlan,
     grant::ExecutionGrant,
     values::{Id, ProviderId, Sha256, Sha256Hex},
 };
@@ -71,6 +72,13 @@ pub struct ImportPlan {
     /// Texto livre, nunca interpretado (ADR-020). `null` se não foi indicado.
     pub purpose: Option<String>,
     pub authorization_reference: Option<String>,
+    /// Só na extração de um telefone. Falta nos outros planos, que assim mantêm o hash que tinham.
+    #[serde(
+        default,
+        deserialize_with = "crate::values::not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub device: Option<DevicePlan>,
     pub items: Vec<PlanItem>,
 }
 
@@ -85,7 +93,8 @@ pub enum PlanVersion {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlanItem {
     pub plan_item_id: Id,
-    /// Caminho absoluto, escolhido no diálogo nativo.
+    /// Caminho absoluto, escolhido no diálogo nativo. Num telefone, o caminho nele, ou a pergunta que se faz
+    /// ao seu sistema ([`crate::is_query`]).
     pub path: String,
     pub size_bytes: u64,
     /// Milissegundos desde 1970. `null` se o sistema de ficheiros não o souber.
@@ -284,6 +293,8 @@ pub enum ReasonCode {
     StorageUnavailable,
     /// O que ficou no disco não é o que foi escrito.
     IntegrityCheckFailed,
+    /// O telefone desligou-se ou deixou de responder.
+    DeviceUnavailable,
     /// O worker acabou antes de responder, ou não cumpriu o contrato.
     WorkerFailed,
 }
@@ -304,6 +315,7 @@ impl ReasonCode {
             Self::StorageFull => "STORAGE_FULL",
             Self::StorageUnavailable => "STORAGE_UNAVAILABLE",
             Self::IntegrityCheckFailed => "INTEGRITY_CHECK_FAILED",
+            Self::DeviceUnavailable => "DEVICE_UNAVAILABLE",
             Self::WorkerFailed => "WORKER_FAILED",
         }
     }
@@ -396,6 +408,7 @@ mod tests {
             R::StorageFull,
             R::StorageUnavailable,
             R::IntegrityCheckFailed,
+            R::DeviceUnavailable,
             R::WorkerFailed,
         ] {
             assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_str());

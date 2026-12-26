@@ -18,7 +18,9 @@ parser-sqlite = { path = "../../crates/parsers/sqlite" }
 platform-durability = { path = "../../crates/platform/durability" }
 platform-keystore = { path = "../../crates/platform/keystore" }
 platform-process = { path = "../../crates/platform/process" }
+platform-usb = { path = "../../crates/platform/usb" }
 protocol = { path = "../../crates/protocol" }
+provider-android = { path = "../../crates/providers/android" }
 serde = "1.0.230"
 serde_json = "1.0.157"
 vault = { path = "../../crates/vault" }

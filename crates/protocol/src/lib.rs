@@ -14,6 +14,7 @@
 )]
 
 mod checkpoint;
+mod device;
 mod envelope;
 mod exchange;
 mod framing;
@@ -32,6 +33,12 @@ mod contracts;
 pub use checkpoint::{
     CHECKPOINT_LAST, CHECKPOINT_SIGN, LastCheckpointRequest, LastCheckpointResponse,
     SignCheckpointRequest, SignCheckpointResponse, SignedPosition,
+};
+pub use device::{
+    ANDROID_PROVIDER, DEVICE_LIST, DEVICE_OPEN, DEVICE_PART, DEVICE_SCAN, DeviceArea,
+    DeviceFailure, DeviceInfo, DeviceListed, DeviceOpened, DevicePlan, FoundItem, MAX_ANSWER,
+    MAX_SCAN, OmittedArea, OpenDeviceRequest, SCAN_PART, ScanPart, ScanPartRequest, ScanRequest,
+    is_query,
 };
 pub use envelope::{
     Ack, AckKind, DecodeError, ErrorCode, ErrorDetail, Event, EventKind, Failure, HEARTBEAT, HELLO,

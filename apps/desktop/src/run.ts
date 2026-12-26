@@ -103,6 +103,8 @@ export interface Commands {
   restore_case_member: [RestoreCaseMemberInput, null];
   /** `null` se a pessoa fechar o diálogo sem escolher. */
   select_import_source: [SelectSourceInput, ImportSource | null];
+  /** O telefone ligado por USB. */
+  select_device: [undefined, ImportSource];
   prepare_import: [PrepareImportInput, ImportPlanView];
   start_import: [StartImportInput, null];
   cancel_import: [CaseInput, null];

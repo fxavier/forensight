@@ -121,6 +121,7 @@ mod backups;
 mod bookmarks;
 mod cases;
 mod checkpoints;
+mod device;
 mod exports;
 mod images;
 mod imports;
@@ -322,6 +323,7 @@ impl Core {
                 self.check(&command)?;
                 Some((self.session()?.user_id, scan::scan(path)?))
             }
+            Command::SelectDevice => Some(self.scan_device()?),
             _ => None,
         };
         let checkpoint = match &command {
@@ -395,7 +397,7 @@ impl Core {
                 let reason = reason(&input.reason).ok_or(CommandErrorCode::InvalidReason)?;
                 self.set_case_status(&mut work, &input.case_id, CaseStatus::Open, Some(&reason))?;
             }
-            Command::SelectImportSource(_) => {
+            Command::SelectImportSource(_) | Command::SelectDevice => {
                 let (user_id, source) = source.ok_or(CommandErrorCode::InternalError)?;
                 let source = self.select_import_source(&mut work, user_id, source)?;
                 return Ok(Reply::ImportSource(source));

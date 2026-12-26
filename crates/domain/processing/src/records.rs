@@ -310,9 +310,11 @@ impl Plan {
             | Format::AndroidMms
             | Format::AndroidMmsParts
             | Format::AndroidCalls
-            | Format::Contacts(contacts::Format::Android | contacts::Format::AndroidPerson) => {
-                "ANDROID"
-            }
+            | Format::Contacts(
+                contacts::Format::Android
+                | contacts::Format::AndroidPerson
+                | contacts::Format::AndroidAnswer,
+            ) => "ANDROID",
             Format::AppleMessages
             | Format::AppleCalls
             | Format::Contacts(contacts::Format::Apple | contacts::Format::ApplePerson) => "IPHONE",
@@ -458,8 +460,11 @@ fn phone_plan(tables: &[Table<'_>]) -> Plan {
     let mut parts = Vec::new();
     for (index, table) in tables.iter().enumerate() {
         let format = match table.name {
-            name if same(name, "sms") => Format::AndroidSms,
-            name if same(name, "calls") => Format::AndroidCalls,
+            // O que o telefone responde tem as mesmas colunas da base dele.
+            name if same(name, "sms") || name == "content://sms" => Format::AndroidSms,
+            name if same(name, "calls") || name == "content://call_log/calls" => {
+                Format::AndroidCalls
+            }
             name if same(name, "message") && apple => Format::AppleMessages,
             name if same(name, "ZCALLRECORD") => Format::AppleCalls,
             // Versões antigas do iPhone, que se reconhecem mas não se sabem ler.

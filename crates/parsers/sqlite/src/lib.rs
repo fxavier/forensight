@@ -173,6 +173,13 @@ pub enum Warn {
     XmlBroken,
     /// O texto não está na codificação que diz, ou em nenhuma que se conheça: podem faltar letras.
     TextEncoding,
+    /// A resposta do telefone não se percebe, no todo ou a partir da linha indicada.
+    ContentBroken,
+    /// Nesta linha há um texto que imita outra, ou um valor que não é o que devia: os limites podem não ser
+    /// os certos.
+    ContentAmbiguous,
+    /// O telefone escreveu também erros, ou a resposta foi cortada: pode faltar alguma coisa.
+    ContentIncomplete,
 }
 
 /// O que falta, quando há um aviso.
@@ -228,6 +235,9 @@ const WARNINGS: &[(Warn, &str)] = &[
     (Warn::JsonBroken, "JSON_BROKEN"),
     (Warn::XmlBroken, "XML_BROKEN"),
     (Warn::TextEncoding, "TEXT_ENCODING"),
+    (Warn::ContentBroken, "CONTENT_BROKEN"),
+    (Warn::ContentAmbiguous, "CONTENT_AMBIGUOUS"),
+    (Warn::ContentIncomplete, "CONTENT_INCOMPLETE"),
 ];
 
 impl Warn {
@@ -443,6 +453,6 @@ mod tests {
         assert_eq!(Warn::severity("NEW_ONE"), Severity::MayMissLive);
         assert_eq!(Warn::from_number(0), None);
         assert_eq!(Warn::from_number(WARNINGS.len() as u8 + 1), None);
-        assert_eq!(WARNINGS.last().map(|last| last.0), Some(Warn::TextEncoding));
+        assert_eq!(WARNINGS.last().map(|last| last.0), Some(Warn::ContentIncomplete));
     }
 }

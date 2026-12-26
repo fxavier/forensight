@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use domain_acquisition::SessionStatus as IngestStatus;
 use domain_cases::CaseStatus;
 use domain_identity::Role;
-use protocol::{ErrorCode, Secret};
+use protocol::{DeviceArea, ErrorCode, Secret};
 use serde::{Deserialize, Serialize};
 use storage_sqlite::StorageError;
 
@@ -41,6 +41,8 @@ pub enum Command {
     ArchiveCase(CaseInput),
     /// O caminho vem do diálogo nativo, aberto pelo host, e nunca da interface.
     SelectImportSource(PathBuf),
+    /// O telefone ligado por USB.
+    SelectDevice,
     PrepareImport(PrepareImportInput),
     StartImport(StartImportInput),
     CancelImport(CaseInput),
@@ -346,6 +348,9 @@ pub struct PrepareImportInput {
     pub purpose: String,
     /// Texto livre, ou vazio.
     pub authorization_reference: String,
+    /// As partes do telefone que se extraem. Vazio nas outras importações.
+    #[cfg_attr(test, ts(type = "Array<DeviceArea>"))]
+    pub areas: Vec<DeviceArea>,
 }
 
 /// A confirmação: vale só para o plano com este hash.
@@ -374,6 +379,7 @@ impl Command {
             self,
             Self::CreateCase(_)
                 | Self::SelectImportSource(_)
+                | Self::SelectDevice
                 | Self::PrepareImport(_)
                 | Self::StartImport(_)
         )
@@ -417,6 +423,7 @@ impl Command {
             | Self::RestoreVoidedImport(_) => only(&[Role::LabManager])?,
             Self::CreateCase(_)
             | Self::SelectImportSource(_)
+            | Self::SelectDevice
             | Self::PrepareImport(_)
             | Self::StartImport(_)
             | Self::CancelImport(_) => only(&[Role::Operator, Role::LabManager])?,
@@ -1093,6 +1100,40 @@ pub struct ImportSource {
     pub files: u32,
     #[cfg_attr(test, ts(type = "number"))]
     pub size_bytes: u64,
+    pub device: Option<DeviceView>,
+}
+
+/// O que um telefone diz de si, e o que há nele.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DeviceView {
+    pub manufacturer: String,
+    pub model: String,
+    pub android_version: String,
+    pub security_patch: String,
+    pub serial: String,
+    /// O relógio do telefone, em milissegundos desde 1970.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub clock_ms: Option<i64>,
+    /// O deste computador, no mesmo momento.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub workstation_clock_ms: Option<i64>,
+    pub areas: Vec<DeviceAreaView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DeviceAreaView {
+    #[cfg_attr(test, ts(type = "DeviceArea"))]
+    pub area: DeviceArea,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub files: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub size_bytes: u64,
+    /// Se se vai extrair.
+    pub chosen: bool,
 }
 
 /// O plano, tal como vai ser confirmado.
@@ -1115,6 +1156,7 @@ pub struct ImportPlanView {
     pub source_description: String,
     pub purpose: Option<String>,
     pub authorization_reference: Option<String>,
+    pub device: Option<DeviceView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -2108,8 +2150,19 @@ pub enum CommandErrorCode {
     CaseUnreadable,
     /// O que se escolheu não tem nenhum ficheiro que se possa importar.
     SourceNotUsable,
-    /// A pasta tem mais ficheiros do que cabem numa importação.
+    /// A pasta, ou o telefone, tem mais ficheiros do que cabem numa importação.
     TooManyFiles,
+    /// Não há nenhum telefone ligado com a depuração USB ativa.
+    DeviceNotFound,
+    SeveralDevices,
+    /// Ninguém aceitou no ecrã do telefone.
+    DeviceNotAuthorised,
+    /// Outro programa está a usar o telefone.
+    DeviceBusy,
+    /// Falta a permissão ou o controlador USB.
+    DeviceNoAccess,
+    /// O telefone desligou-se ou deixou de responder.
+    DeviceLost,
     /// Falta a descrição da origem, ou um texto é grande de mais.
     InvalidImportDetails,
     /// O plano já não é o que foi mostrado: tem de ser preparado outra vez.

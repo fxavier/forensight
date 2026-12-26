@@ -1,0 +1,333 @@
+//! O provider contra um telefone falso, e contra um que não cumpre nada.
+
+#![forbid(unsafe_code)]
+
+use std::{io, sync::LazyLock, time::Duration};
+
+use protocol::{FoundItem, Id, PlanItem, ReasonCode};
+use provider_android::{AdbKey, Fault, ListStop, Patience, Phone, Pipe, ReadStop};
+use test_phone::{FakePhone, Node, Welcome};
+
+static KEY: LazyLock<AdbKey> = LazyLock::new(|| AdbKey::from_seed([1; 32]).unwrap());
+const SHORT: Patience = Patience {
+    answer: Duration::from_millis(200),
+    person: Duration::from_millis(400),
+};
+
+fn connect<P: Pipe>(pipe: P) -> Result<Phone<P>, Fault> {
+    Phone::connect(pipe, &KEY, SHORT, Box::new(|| true))
+}
+
+fn list<P: Pipe>(phone: &mut Phone<P>) -> Result<Vec<FoundItem>, ListStop> {
+    let mut found = Vec::new();
+    phone.list(&mut |item| {
+        found.push(item);
+        Ok(())
+    })?;
+    Ok(found)
+}
+
+fn plan(found: &FoundItem) -> PlanItem {
+    PlanItem {
+        plan_item_id: Id::random(),
+        path: found.path.clone(),
+        size_bytes: found.size_bytes,
+        modified_at_ms: found.modified_at_ms,
+        group_id: None,
+        rejected: None,
+    }
+}
+
+fn read<P: Pipe>(phone: &mut Phone<P>, item: &PlanItem) -> Result<Vec<u8>, ReadStop> {
+    let mut content = Vec::new();
+    phone.read(item, &mut |bytes| {
+        content.extend(bytes);
+        Ok(())
+    })?;
+    Ok(content)
+}
+
+fn query(path: &str) -> PlanItem {
+    plan(&FoundItem {
+        path: path.to_owned(),
+        size_bytes: 0,
+        modified_at_ms: None,
+        rejected: None,
+    })
+}
+
+const ROOT: &str = "/storage/emulated/0";
+
+#[test]
+fn a_phone_is_listed_and_every_file_comes_out_whole() {
+    let large: Vec<u8> = (0..700_001u32).map(|i| (i % 251) as u8).collect();
+    for features in ["stat_v2,ls_v2", "cmd"] {
+        let mut fake = FakePhone::default();
+        features.clone_into(&mut fake.features);
+        fake.add("DCIM/b.jpg", &large);
+        fake.add("DCIM/a.jpg", b"");
+        fake.add("Ação e reação/ç 'x' $(id).txt", b"texto");
+        fake.nodes
+            .insert(b"/storage/1234-ABCD".to_vec(), Node::Folder);
+        let card = Node::File {
+            content: b"cartao".to_vec(),
+            modified: 5,
+        };
+        fake.nodes
+            .insert(b"/storage/1234-ABCD/c.txt".to_vec(), card);
+        let asked = fake.asked.clone();
+        let mut phone = connect(fake).unwrap();
+        assert_eq!(phone.info().model, "Modelo 1");
+        assert_eq!(phone.info().android_version, "13");
+        assert_eq!(phone.info().serial, "SERIE123");
+        assert_eq!(phone.info().clock_ms, Some(1_700_000_000_000));
+        let found = list(&mut phone).unwrap();
+        let paths: Vec<_> = found.iter().map(|item| item.path.as_str()).collect();
+        let files = [
+            "/storage/emulated/0/Ação e reação/ç 'x' $(id).txt",
+            "/storage/emulated/0/DCIM/a.jpg",
+            "/storage/emulated/0/DCIM/b.jpg",
+            "/storage/1234-ABCD/c.txt",
+        ];
+        assert_eq!(paths[..2], ["content://sms", "content://call_log/calls"]);
+        // «A» antes de «D».
+        assert_eq!(paths[7..], files, "{features}");
+        assert!(found.iter().all(|item| item.rejected.is_none()));
+        assert_eq!(found[9].size_bytes, 700_001);
+        assert_eq!(found[9].modified_at_ms, Some(1_600_000_000_000));
+        let contents: [&[u8]; 4] = [b"texto", b"", &large, b"cartao"];
+        for (item, content) in found[7..].iter().zip(contents) {
+            assert_eq!(read(&mut phone, &plan(item)).unwrap(), content);
+        }
+        // O nome de um ficheiro nunca entra num comando.
+        let asked = asked.lock().unwrap();
+        for service in asked.iter().filter(|asked| asked.starts_with("exec:")) {
+            assert!(["exec:getprop", "exec:date +%s"].contains(&service.as_str()));
+        }
+    }
+}
+
+#[test]
+fn what_cannot_be_read_is_listed_with_the_reason() {
+    let mut fake = FakePhone::default();
+    fake.add("vazia/x", b"");
+    let mut put = |name: &[u8], node| {
+        let path = [ROOT.as_bytes(), b"/", name].concat();
+        fake.nodes.insert(path, node);
+    };
+    put(b"fechada", Node::Closed);
+    put(b"link", Node::Link);
+    put(b"mau\xff", Node::Link);
+    put(b"pasta\xff", Node::Folder);
+    put(b"vazia de todo", Node::Folder);
+    let mut phone = connect(fake).unwrap();
+    let found = list(&mut phone).unwrap();
+    let refused: Vec<_> = found
+        .iter()
+        .filter_map(|item| Some((item.path.strip_prefix(ROOT)?, item.rejected?)))
+        .collect();
+    let expected = [
+        ("/link", ReasonCode::SourceNotAFile),
+        ("/mau\u{fffd}", ReasonCode::InvalidPath),
+        ("/pasta\u{fffd}/", ReasonCode::InvalidPath),
+        ("/fechada/", ReasonCode::PermissionDenied),
+    ];
+    assert_eq!(refused, expected);
+    // E o telefone continua a responder.
+    assert!(phone.answers());
+}
+
+#[test]
+fn a_file_that_is_not_the_confirmed_one_is_refused() {
+    let mut fake = FakePhone::default();
+    fake.add("a", b"conteudo");
+    let path = format!("{ROOT}/a");
+    let item = PlanItem {
+        size_bytes: 8,
+        modified_at_ms: Some(1_600_000_000_000),
+        ..query(&path)
+    };
+    let mut phone = connect(fake).unwrap();
+    let reason = |phone: &mut Phone<FakePhone>, item: &PlanItem| match read(phone, item) {
+        Err(ReadStop::Item(reason)) => reason,
+        other => panic!("{other:?}"),
+    };
+    let changes = [
+        PlanItem {
+            size_bytes: 7,
+            ..item.clone()
+        },
+        PlanItem {
+            modified_at_ms: Some(0),
+            ..item.clone()
+        },
+    ];
+    for changed in changes {
+        assert_eq!(reason(&mut phone, &changed), ReasonCode::SourceChanged);
+    }
+    for (path, expected) in [
+        (format!("{ROOT}/nada"), ReasonCode::SourceNotFound),
+        (ROOT.to_owned(), ReasonCode::SourceNotAFile),
+        ("/data/local/tmp/x".to_owned(), ReasonCode::InvalidPath),
+        (
+            "content://settings/secure".to_owned(),
+            ReasonCode::InvalidPath,
+        ),
+        ("shell://reboot".to_owned(), ReasonCode::InvalidPath),
+        (
+            format!("/storage/{}", "x".repeat(1100)),
+            ReasonCode::InvalidPath,
+        ),
+    ] {
+        let item = PlanItem {
+            path,
+            ..item.clone()
+        };
+        assert_eq!(reason(&mut phone, &item), expected, "{}", item.path);
+    }
+    assert_eq!(read(&mut phone, &item).unwrap(), b"conteudo");
+}
+
+#[test]
+fn a_question_keeps_the_answer_as_it_came() {
+    let mut fake = FakePhone::default();
+    let rows = "Row: 0 _id=1, thread_id=1, address=+258840000000, date=1, date_sent=0, type=1, read=1, body=Olá\nlinha\n";
+    fake.answer("content://sms", rows, 0);
+    fake.answer("content://mms", "No result found.\n", 0);
+    let mut phone = connect(fake).unwrap();
+    let sms = read(&mut phone, &query("content://sms")).unwrap();
+    let columns = "_id:thread_id:address:date:date_sent:type:read:body";
+    let expected = format!("forensight-content 1 content://sms {columns}\n{rows}0\n");
+    assert_eq!(String::from_utf8(sms).unwrap(), expected);
+    let mms = String::from_utf8(read(&mut phone, &query("content://mms")).unwrap()).unwrap();
+    assert!(mms.ends_with("\nNo result found.\n0\n"));
+    // Só com erros não há resposta: não é uma lista vazia.
+    let refused = read(&mut phone, &query("content://call_log/calls"));
+    assert_eq!(refused, Err(ReadStop::Item(ReasonCode::PermissionDenied)));
+    let properties = read(&mut phone, &query("shell://getprop")).unwrap();
+    assert!(properties.starts_with(b"[ro.build"));
+}
+
+#[test]
+fn someone_has_to_accept_on_the_phone() {
+    let with = |welcome| {
+        let mut fake = FakePhone::default();
+        fake.welcome = welcome;
+        fake
+    };
+    assert!(connect(with(Welcome::Asks(3))).is_ok());
+    let ignored = connect(with(Welcome::Ignored)).err();
+    assert_eq!(ignored, Some(Fault::NotAuthorised));
+    // Quem pediu deixou de esperar.
+    let patience = Patience {
+        person: Duration::from_secs(60),
+        ..SHORT
+    };
+    let stopped = Phone::connect(with(Welcome::Ignored), &KEY, patience, Box::new(|| false));
+    assert_eq!(stopped.err(), Some(Fault::Stopped));
+}
+
+#[test]
+fn a_cable_that_comes_out_is_never_a_complete_file() {
+    let content = vec![7; 300_000];
+    let item = PlanItem {
+        size_bytes: 300_000,
+        modified_at_ms: Some(1_600_000_000_000),
+        ..query(&format!("{ROOT}/a"))
+    };
+    let mut lost = 0;
+    for after in (0..340_000).step_by(9_973) {
+        let mut fake = FakePhone::default();
+        fake.unplug_after = Some(after);
+        fake.add("a", &content);
+        let Ok(mut phone) = connect(fake) else {
+            continue;
+        };
+        match read(&mut phone, &item) {
+            Ok(read) => assert_eq!(read, content),
+            Err(stop) => {
+                assert_eq!(stop, ReadStop::Phone(Fault::Lost));
+                lost += 1;
+            }
+        }
+    }
+    assert!(lost > 20);
+}
+
+#[test]
+fn what_an_earlier_conversation_left_is_ignored() {
+    let mut fake = FakePhone::default();
+    fake.stale = vec![0xaa; 100_000];
+    assert!(connect(fake).is_ok());
+}
+
+/// Baralha, corta e troca bytes do que o telefone diz.
+struct Hostile {
+    phone: FakePhone,
+    seed: u64,
+    calm: u64,
+}
+
+impl Hostile {
+    fn random(&mut self) -> u64 {
+        self.seed ^= self.seed << 13;
+        self.seed ^= self.seed >> 7;
+        self.seed ^= self.seed << 17;
+        self.seed
+    }
+}
+
+impl Pipe for Hostile {
+    fn read(&mut self, want: usize, _: Duration) -> io::Result<Vec<u8>> {
+        let mut bytes = self.phone.read(want, Duration::ZERO)?;
+        if !bytes.is_empty() && self.random().is_multiple_of(self.calm) {
+            let at = self.random() as usize % bytes.len();
+            match self.random() % 3 {
+                0 => bytes[at] = self.random() as u8,
+                1 => bytes.truncate(at),
+                _ => bytes.insert(at, self.random() as u8),
+            }
+        }
+        Ok(bytes)
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.phone.write(bytes)
+    }
+}
+
+/// Nada que o telefone diga rebenta o programa, o prende ou lhe enche a memória.
+/// `FUZZ_ADB=<casos>` faz mais.
+#[test]
+fn a_hostile_phone_never_breaks_the_reader() {
+    let cases = std::env::var("FUZZ_ADB").map_or(300, |cases| cases.parse().unwrap());
+    let patience = Patience {
+        answer: Duration::from_millis(2),
+        person: Duration::from_millis(2),
+    };
+    let (mut connected, mut finished) = (0, 0);
+    for seed in 1..=cases {
+        let mut phone = FakePhone::default();
+        phone.add("a/b", &[1; 100_000]);
+        phone.answer("content://sms", "Row: 0 _id=1, body=x\n", 0);
+        let hostile = Hostile {
+            phone,
+            seed: seed * 0x9e37_79b9,
+            calm: 20 + seed % 200,
+        };
+        let phone = Phone::connect(hostile, &KEY, patience, Box::new(|| true));
+        let Ok(mut phone) = phone else { continue };
+        connected += 1;
+        let Ok(found) = list(&mut phone) else {
+            continue;
+        };
+        if found
+            .iter()
+            .all(|item| read(&mut phone, &plan(item)).is_ok())
+        {
+            finished += 1;
+        }
+    }
+    assert!(connected > cases / 4, "{connected}");
+    println!("{cases} cases: {connected} connected, {finished} finished");
+}

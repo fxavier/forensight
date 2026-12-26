@@ -13,6 +13,9 @@ import type {
   CheckpointView,
   CommandErrorCode,
   CustodyEntry,
+  DeviceArea,
+  DeviceAreaView,
+  DeviceView,
   ImportItemView,
   ImportStatus,
   ImportView,
@@ -120,7 +123,19 @@ const errors: Record<
   SOURCE_NOT_USABLE:
     "Não há aqui nada que se possa importar. Escolha um ficheiro normal, ou uma pasta que tenha algum, que não seja um atalho, e confirme que os consegue abrir.",
   TOO_MANY_FILES:
-    "Esta pasta tem mais ficheiros do que cabem numa importação: o máximo é 500 000. Importe as subpastas, uma de cada vez.",
+    "Esta pasta, ou este telefone, tem mais ficheiros do que cabem numa importação: o máximo é 500 000. Se é uma pasta, importe as subpastas, uma de cada vez.",
+  DEVICE_NOT_FOUND:
+    "Não se encontrou nenhum telefone Android com a depuração USB ligada. Veja os passos em «Como preparar o telefone», use um cabo que também passe dados e tente de novo. No Windows, pode faltar o controlador USB do fabricante.",
+  SEVERAL_DEVICES:
+    "Há mais do que um telefone ligado. Deixe só o que quer extrair e tente de novo.",
+  DEVICE_NOT_AUTHORISED:
+    "O telefone não autorizou este computador. Desbloqueie-o, tente de novo e aceite a pergunta «Permitir depuração USB?» no ecrã dele. Se ela não aparecer, desligue e volte a ligar o cabo.",
+  DEVICE_BUSY:
+    "Outro programa está a usar o telefone, como o «adb», o Android Studio ou o programa do fabricante. Feche-o e tente de novo.",
+  DEVICE_NO_ACCESS:
+    "O computador não deixou usar o telefone. No Windows, falta o controlador USB do fabricante; no Linux, falta a permissão para o dispositivo USB.",
+  DEVICE_LOST:
+    "O telefone desligou-se ou deixou de responder. Verifique o cabo, desbloqueie o telefone e tente de novo.",
   INVALID_IMPORT_DETAILS:
     "Escreva a descrição da origem, com 500 caracteres no máximo. A finalidade e a referência podem ficar vazias, e têm no máximo 10 000 caracteres.",
   PLAN_CHANGED:
@@ -289,6 +304,7 @@ const reasons = new Map([
   ["SOURCE_CHANGED", "o ficheiro mudou depois de escolhido ou durante a leitura"],
   ["SOURCE_UNREADABLE", "não foi possível ler tudo"],
   ["PERMISSION_DENIED", "sem permissão para ler"],
+  ["DEVICE_UNAVAILABLE", "o telefone desligou-se ou deixou de responder"],
   [
     "INVALID_PATH",
     "o nome tem caracteres que não se conseguem guardar tal como estão",
@@ -357,6 +373,29 @@ const readers = new Map([
   ["json", "JSON"],
   ["xml", "XML"],
   ["exif", "EXIF"],
+  ["content", "respostas do Android"],
+]);
+
+/** Os leitores que dão mensagens, chamadas e contactos. */
+export const hasRecords = (parser: string) => parser === "sqlite" || parser === "content";
+
+/** As partes de um telefone que se escolhem. */
+const areaNames: Record<DeviceArea, string> = {
+  RECORDS: "Mensagens SMS e MMS, chamadas, contactos e a descrição do telefone",
+  WHATSAPP: "WhatsApp: imagens, vídeos, áudio e cópias cifradas",
+  MEDIA: "Outras fotografias, vídeos e áudio",
+  OTHER: "Outros ficheiros",
+};
+
+/** O que se pergunta ao Android em vez de se copiar (`QUERIES`, em `crates/providers/android`). */
+const queries = new Map([
+  ["content://sms", "Mensagens SMS"],
+  ["content://call_log/calls", "Chamadas"],
+  ["content://com.android.contacts/data", "Contactos"],
+  ["content://mms", "Mensagens MMS"],
+  ["content://mms/part", "Partes das mensagens MMS"],
+  ["shell://getprop", "Características do telefone"],
+  ["shell://packages", "Aplicações instaladas"],
 ]);
 
 /** O que aconteceu a uma mensagem ou a uma chamada, se não foi o normal. */
@@ -482,6 +521,9 @@ const problems = new Map([
   ["JSON_BROKEN", "Não é um ficheiro JSON, ou está estragado a partir de certo sítio. O que se mostra é o que se leu antes disso"],
   ["XML_BROKEN", "Não é um ficheiro XML, ou está estragado a partir de certo sítio. O que se mostra é o que se leu antes disso"],
   ["TEXT_ENCODING", "Não se percebe como o ficheiro escreve as letras: algumas, como as que têm acentos, podem aparecer trocadas"],
+  ["CONTENT_BROKEN", "A resposta do telefone não se percebe, no todo ou a partir de certo sítio. O que se mostra é o que se leu antes disso"],
+  ["CONTENT_AMBIGUOUS", "Um texto imita o princípio de outra linha, ou um valor não é o que devia ser: nessas linhas, um campo pode ter um bocado de outro. Confirme-as no próprio telefone"],
+  ["CONTENT_INCOMPLETE", "O telefone deu também erros, ou a resposta chegou cortada: pode faltar alguma coisa"],
   ["EXTRA_VALUES", "Uma linha tem mais valores do que a tabela tem colunas, e os que sobram não se mostram"],
 ]);
 
@@ -853,6 +895,58 @@ export const messages = {
     choose: "Importar ficheiro",
     chooseFolder: "Importar pasta",
     choosing: "A ver o que há para importar…",
+    chooseDevice: "Extrair de um telefone Android",
+    connecting:
+      "A ligar ao telefone. Desbloqueie-o e, se ele perguntar «Permitir depuração USB?», marque «Permitir sempre» e aceite. Depois espere: com muitos ficheiros, ver o que há demora alguns minutos.",
+    deviceHelp: "Como preparar o telefone",
+    deviceSteps: [
+      "No telefone, abra Definições › Acerca do telefone › Informações do software e toque sete vezes em «Número de compilação». O caminho pode mudar com a marca.",
+      "Volte às Definições, abra «Opções de programador» e ligue «Depuração USB».",
+      "Ligue o telefone a este computador com um cabo que passe dados, e mantenha-o desbloqueado.",
+      "No fim, volte a desligar a «Depuração USB».",
+    ],
+    device: "Telefone",
+    android: "Sistema",
+    androidOf: ({ androidVersion, securityPatch }: DeviceView) =>
+      [`Android ${androidVersion}`, securityPatch && `atualização de segurança de ${securityPatch}`]
+        .filter(Boolean)
+        .join(", "),
+    serial: "Número de série",
+    clock: "Relógios",
+    clockOf: ({ clockMs, workstationClockMs }: DeviceView) => {
+      const at = (ms: number | null) =>
+        ms === null ? "não se sabe" : exactTime.format(new Date(ms));
+      const apart =
+        clockMs === null || workstationClockMs === null
+          ? null
+          : Math.round(Math.abs(clockMs - workstationClockMs) / 1000);
+      return [
+        `telefone: ${at(clockMs)}`,
+        `este computador: ${at(workstationClockMs)}`,
+        apart !== null &&
+          (apart > 5
+            ? `diferença de ${number.format(apart)} segundos`
+            : "sem diferença que conte"),
+      ]
+        .filter(Boolean)
+        .join("; ");
+    },
+    areas: "O que se extrai",
+    areaOf: ({ area, files: count, sizeBytes }: DeviceAreaView) =>
+      area === "RECORDS"
+        ? areaNames[area]
+        : `${areaNames[area]} (${files(count)}, ${bytes(sizeBytes)})`,
+    noArea: "Escolha pelo menos uma parte do telefone.",
+    deviceLimits:
+      "Sai o que o Android deixa ler por esta ligação. O programa só pede leituras: não instala, não muda nem apaga nada. As mensagens e chamadas já apagadas e a pasta privada do WhatsApp não saem assim. As cópias cifradas do WhatsApp saem, e abrem-se depois com a chave dele. Das MMS saem os dados, mas ainda não se mostram como mensagens nem trazem as fotografias.",
+    sizeLater:
+      "O tamanho das mensagens, das chamadas e dos contactos só se sabe depois de lidos, e não está contado aqui.",
+    keepConnected: "Até ao fim, mantenha o telefone ligado ao cabo e com bateria.",
+    leftBehind: "Escolheu deixar no telefone, e fica registado:",
+    query: (path: string) => {
+      const name = queries.get(path);
+      return name === undefined ? path : `${name} (${path})`;
+    },
     describe: "Descrever a origem",
     files,
     chosen: (name: string, count: number, size: number) =>

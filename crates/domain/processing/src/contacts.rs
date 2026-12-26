@@ -20,6 +20,8 @@ pub(crate) enum Format {
     Android,
     /// Uma pessoa sem nenhum deles.
     AndroidPerson,
+    /// O que o telefone responde: cada linha já tem o nome da pessoa.
+    AndroidAnswer,
     Apple,
     ApplePerson,
     WhatsApp,
@@ -33,6 +35,7 @@ impl Format {
         match self {
             Self::Android => (&["mimetype_id", "raw_contact_id", "data1"], &[]),
             Self::AndroidPerson => (&["display_name"], &["deleted"]),
+            Self::AndroidAnswer => (&["mimetype", "contact_id", "display_name", "data1"], &[]),
             Self::Apple => (&["property", "record_id", "value"], &[]),
             Self::ApplePerson => (
                 &["First", "Last"],
@@ -60,6 +63,8 @@ pub(crate) enum Help {
     Kinds,
     AndroidPeople,
     ApplePeople,
+    /// Quem tem um número ou um email, numa resposta do telefone.
+    Reachable,
 }
 
 #[derive(Debug, Clone)]
@@ -122,6 +127,9 @@ pub(crate) fn add_to(plan: &mut Plan, tables: &[Table<'_>]) {
             }
             _ if is("ABMultiValue") && apple => (Some(Format::Apple), None),
             _ if is("ABPerson") && apple => (Some(Format::ApplePerson), Some(Help::ApplePeople)),
+            _ if table.name == "content://com.android.contacts/data" => {
+                (Some(Format::AndroidAnswer), Some(Help::Reachable))
+            }
             _ if is("wa_contacts") => (Some(Format::WhatsApp), None),
             _ if is("ZWAADDRESSBOOKCONTACT") => (Some(Format::AppleWhatsApp), None),
             _ => continue,
@@ -176,8 +184,15 @@ impl People {
         let Some(row) = row else { return };
         if help == Help::Kinds {
             if let Some(kind) = string(at(values, columns, 0)) {
-                let wanted = kind.ends_with("/phone_v2") || kind.ends_with("/email_v2");
+                let wanted = is_reach(&kind);
                 self.kinds.entry(row).or_insert((wanted, lost));
+            }
+            return;
+        }
+        if help == Help::Reachable {
+            let id = integer(at(values, columns, 1));
+            if let (Some(id), true) = (id, reaches(at(values, columns, 0))) {
+                self.shown.borrow_mut().insert(id);
             }
             return;
         }
@@ -249,6 +264,24 @@ impl People {
                     ..Record::default()
                 })
             }
+            Format::AndroidAnswer => {
+                let person = integer(value(1));
+                if reaches(value(0)) {
+                    return Some(Record {
+                        number: Some(text(3)?),
+                        name: name(2),
+                        ..Record::default()
+                    });
+                }
+                // Quem não tem número nem email mostra-se uma vez, pela linha do nome.
+                let is_name = text(0).is_some_and(|kind| kind.ends_with("/name"));
+                let alone = !person.is_some_and(|person| self.is_shown(person));
+                (is_name && alone).then_some(())?;
+                Some(Record {
+                    name: Some(name(2)?),
+                    ..Record::default()
+                })
+            }
             Format::WhatsApp => {
                 let number = text(0).or_else(|| text(5))?;
                 if ["@g.us", "@broadcast", "@newsletter"]
@@ -312,6 +345,15 @@ impl People {
     fn is_shown(&self, person: i64) -> bool {
         self.shown.borrow().contains(&person)
     }
+}
+
+/// Se é um telefone ou um email.
+fn is_reach(kind: &str) -> bool {
+    kind.ends_with("/phone_v2") || kind.ends_with("/email_v2")
+}
+
+fn reaches(kind: Value<'_>) -> bool {
+    string(kind).is_some_and(|kind| is_reach(&kind))
 }
 
 fn person(apple: bool, columns: &Columns, values: &[Value<'_>], lost: bool) -> Person {
@@ -386,6 +428,36 @@ mod tests {
             .iter()
             .map(|(one, lost)| (one.name.as_deref(), one.number.as_deref(), *lost))
             .collect()
+    }
+
+    /// O que o telefone responde: cada linha já tem o nome, e quem não tem número mostra-se uma vez.
+    #[test]
+    fn the_answer_of_a_phone_has_every_contact_once() {
+        let kind = |end| match end {
+            "phone_v2" => t("vnd.android.cursor.item/phone_v2"),
+            "email_v2" => t("vnd.android.cursor.item/email_v2"),
+            _ => t("vnd.android.cursor.item/name"),
+        };
+        let row = |id, person, end, name, data| {
+            let values = vec![Int(id), Int(person), kind(end), t(name), t(data)];
+            (id, values, false)
+        };
+        let found = contacts(&[(
+            "content://com.android.contacts/data",
+            "_id contact_id mimetype display_name data1",
+            vec![
+                row(1, 1, "name", "Ana", "Ana"),
+                row(2, 1, "phone_v2", "Ana", "84 123 4567"),
+                row(3, 1, "email_v2", "Ana", "ana@exemplo.mz"),
+                row(4, 2, "name", "Só nome", "Só nome"),
+            ],
+        )]);
+        let expected = [
+            (Some("Ana"), Some("84 123 4567"), false),
+            (Some("Ana"), Some("ana@exemplo.mz"), false),
+            (Some("Só nome"), None, false),
+        ];
+        assert_eq!(seen(&found), expected);
     }
 
     #[test]
