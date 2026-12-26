@@ -394,7 +394,7 @@ fn people(page: &mut Layout, one: &ReportRecord) {
             let what = "Este nome é de um contacto apagado, ou pode não ser deste número.";
             page.text(Style::Body, Color::Red, what);
         }
-        small(page, "É o nome do número:", &person(&name.number));
+        small(page, "Associado ao número:", &person(&name.number));
         small(page, "Está em:", &name.path);
         if name.elsewhere {
             let what = "O mesmo nome está noutro ficheiro da mesma importação.";
@@ -431,7 +431,9 @@ fn attached(page: &mut Layout, file: &ReportFile, objects: &Objects<'_>) {
                 "Atenção: há neste caso um ficheiro com este nome, mas o conteúdo não é o que a mensagem diz."
             }
         },
-        "EXCLUDED" => "Está neste caso, mas numa importação que ficou de fora deste relatório.",
+        "EXCLUDED" => {
+            "Não está neste relatório. Numa importação que ficou de fora há pelo menos um ficheiro que pode ser este."
+        }
         "AMBIGUOUS" => {
             "Há neste relatório vários ficheiros diferentes com este nome, e não se sabe qual é."
         }
@@ -440,6 +442,10 @@ fn attached(page: &mut Layout, file: &ReportFile, objects: &Objects<'_>) {
         other => other,
     };
     page.text(Style::Small, Color::Grey, state);
+    if file.other_excluded {
+        let what = "Atenção: numa importação que ficou de fora deste relatório há outro ficheiro, diferente, que pode ser o desta mensagem.";
+        page.text(Style::Small, Color::Red, what);
+    }
     if let Some((path, object)) = sealed {
         small(page, "Ficheiro importado:", path);
         let sha256 = object.sha256.as_deref().unwrap_or("não se sabe");

@@ -419,13 +419,16 @@ pub struct ReportFile {
     pub name: Option<String>,
     /// Só se `state` for `PRESENT`. O hash está em `imports`.
     pub object_id: Option<String>,
+    /// Numa importação que ficou de fora há outro ficheiro, diferente, que pode ser o desta mensagem.
+    pub other_excluded: bool,
     /// Onde a aplicação diz que está.
     pub path: Option<String>,
     /// O que aqui está veio de uma linha apagada, e pode não ser desta mensagem.
     pub recovered: bool,
     /// O que a mensagem diz. `null` também se for impossível: 2^53 ou mais.
     pub size_bytes: Option<u64>,
-    /// `PRESENT`, `MISSING`, `AMBIGUOUS`, ou `EXCLUDED` se só está numa importação que ficou de fora.
+    /// `PRESENT`, `MISSING`, `AMBIGUOUS`, ou `EXCLUDED` se só numa importação que ficou de fora há algum que
+    /// pode ser este.
     pub state: String,
 }
 
@@ -587,6 +590,7 @@ mod tests {
                     mime: None,
                     name: None,
                     object_id: None,
+                    other_excluded: false,
                     path: None,
                     recovered: false,
                     size_bytes: Some(1),

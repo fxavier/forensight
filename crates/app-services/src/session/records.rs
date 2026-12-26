@@ -111,9 +111,7 @@ fn record(
         chat_name: view.chat_name,
         direction: view.direction,
         duration_seconds: view.duration.filter(|value| is_exact(*value)),
-        files: files
-            .map(|(media, all)| report_file(media, all.state))
-            .collect(),
+        files: files.map(|(media, all)| report_file(media, &all)).collect(),
         id: view.id,
         kind: artifacts::kind(view.kind).to_owned(),
         live: false,
@@ -176,10 +174,14 @@ fn is_exact(value: i64) -> bool {
     value.unsigned_abs() < 1 << 53
 }
 
-fn report_file(media: MediaView, in_the_case: MediaState) -> ReportFile {
+/// `all` é o que se encontra em todo o caso. O que só está fora do relatório não se descreve, mas diz-se que há.
+fn report_file(media: MediaView, all: &MediaView) -> ReportFile {
+    let only_outside = media.state == MediaState::Missing;
+    let better = all.confirmed == Some(true) && media.confirmed != Some(true);
+    let more = all.state == MediaState::Ambiguous && media.state != MediaState::Ambiguous;
     let state = match media.state {
         MediaState::Present => "PRESENT",
-        MediaState::Missing if in_the_case == MediaState::Missing => "MISSING",
+        MediaState::Missing if all.state == MediaState::Missing => "MISSING",
         MediaState::Missing => "EXCLUDED",
         MediaState::Ambiguous => "AMBIGUOUS",
     };
@@ -190,6 +192,7 @@ fn report_file(media: MediaView, in_the_case: MediaState) -> ReportFile {
         mime: media.mime,
         name: media.name,
         object_id: media.object_id,
+        other_excluded: !only_outside && (better || more),
         path: media.path,
         recovered: media.recovered,
         size_bytes: media

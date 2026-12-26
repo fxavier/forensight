@@ -542,6 +542,10 @@
             "null"
           ]
         },
+        "otherExcluded": {
+          "description": "Numa importação que ficou de fora há outro ficheiro, diferente, que pode ser o desta mensagem.",
+          "type": "boolean"
+        },
         "path": {
           "description": "Onde a aplicação diz que está.",
           "type": [
@@ -563,13 +567,14 @@
           "minimum": 0
         },
         "state": {
-          "description": "`PRESENT`, `MISSING`, `AMBIGUOUS`, ou `EXCLUDED` se só está numa importação que ficou de fora.",
+          "description": "`PRESENT`, `MISSING`, `AMBIGUOUS`, ou `EXCLUDED` se só numa importação que ficou de fora há algum que\npode ser este.",
           "type": "string"
         }
       },
       "additionalProperties": false,
       "required": [
         "kind",
+        "otherExcluded",
         "recovered",
         "state"
       ]

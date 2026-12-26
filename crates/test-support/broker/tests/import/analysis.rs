@@ -1573,3 +1573,121 @@ pub(super) fn start_and_die(lab: &Lab) {
     lab.analyse("sms.db").unwrap();
     std::process::abort();
 }
+
+/// BOOK-002: deixar uma importação de fora não faz um ficheiro parecer mais certo do que é.
+#[test]
+fn a_report_says_when_what_was_left_out_could_change_a_file() {
+    let lab = Lab::new();
+    let origin = lab.folder.join("origem");
+    let images = origin.join("Media");
+    let write = |files: &[(&str, &str)]| {
+        fs::create_dir_all(&images).unwrap();
+        for (name, content) in files {
+            fs::write(images.join(name), content).unwrap();
+        }
+        lab.import_all();
+    };
+    let hash = base64(&sha256(b"certo"));
+    let db = Connection::open(origin.join("msgstore.db")).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TABLE jid (_id INTEGER PRIMARY KEY AUTOINCREMENT, user TEXT NOT NULL,
+           server TEXT NOT NULL, raw_string TEXT);
+         CREATE TABLE chat (_id INTEGER PRIMARY KEY AUTOINCREMENT, jid_row_id INTEGER UNIQUE,
+           subject TEXT);
+         CREATE TABLE message (_id INTEGER PRIMARY KEY AUTOINCREMENT, chat_row_id INTEGER NOT NULL,
+           from_me INTEGER NOT NULL, key_id TEXT NOT NULL, sender_jid_row_id INTEGER,
+           status INTEGER, timestamp INTEGER, message_type INTEGER, text_data TEXT);
+         CREATE TABLE message_media (message_row_id INTEGER PRIMARY KEY, chat_row_id INTEGER,
+           file_path TEXT, file_size INTEGER, mime_type TEXT, file_hash TEXT, media_name TEXT,
+           media_caption TEXT);
+         INSERT INTO jid VALUES (1, '841', 's.whatsapp.net', '841@s.whatsapp.net');
+         INSERT INTO chat VALUES (1, 1, NULL);
+         INSERT INTO message SELECT value, 1, 0, 'k' || value, 0, 0, 1709210096000 + value, 1, NULL
+           FROM json_each('[1, 2, 3, 4]');
+         INSERT INTO message_media (message_row_id, chat_row_id, file_path, mime_type, file_hash)
+           VALUES (1, 1, 'Media/a.jpg', 'image/jpeg', '{hash}'),
+             (2, 1, 'Media/b.jpg', 'image/jpeg', NULL), (3, 1, 'Media/c.jpg', 'image/jpeg', NULL),
+             (4, 1, 'Media/d.jpg', 'image/jpeg', NULL);"
+    ))
+    .unwrap();
+    drop(db);
+    lab.import_all();
+    let job = lab.analysed("msgstore.db").job;
+    for one in lab.artifacts(&job, ArtifactKind::Message, false) {
+        let input = BookmarkInput {
+            case_id: lab.case_id.clone(),
+            artifact_id: one.id,
+            marked: true,
+            note: String::new(),
+        };
+        lab.app.dispatch(Command::Bookmark(input)).unwrap();
+    }
+    fs::remove_file(origin.join("msgstore.db")).unwrap();
+    write(&[("a.jpg", "errado"), ("b.jpg", "um"), ("d.jpg", "igual")]);
+    write(&[
+        ("a.jpg", "certo"),
+        ("b.jpg", "dois"),
+        ("c.jpg", "só aqui"),
+        ("d.jpg", "igual"),
+    ]);
+    // Da mais recente para a mais antiga.
+    let mut chosen: Vec<_> = lab
+        .evidence()
+        .into_iter()
+        .map(|one| one.session_id)
+        .collect();
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        let kind = ExportKind::Report;
+        let input = PreviewExportInput {
+            case_id: lab.case_id.clone(),
+            kind,
+            session_ids: chosen.clone(),
+        };
+        let Ok(Reply::ExportPreview(preview)) = lab.app.dispatch(Command::PreviewExport(input))
+        else {
+            panic!("no preview");
+        };
+        let input = ExportPackageInput {
+            case_id: lab.case_id.clone(),
+            kind,
+            session_ids: chosen.clone(),
+            custody_seq: preview.custody_seq,
+            marks: preview.marks,
+            clear: false,
+        };
+        let done = lab
+            .app
+            .dispatch(Command::ExportPackage(input, lab.folder.clone()));
+        let Ok(Reply::Exported(done)) = done else {
+            panic!("{done:?}");
+        };
+        let text = fs::read_to_string(lab.folder.join(&done.file)).unwrap();
+        let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let files = report["records"].as_array().unwrap().iter();
+        let files = files.map(|record| {
+            let file = &record["files"][0];
+            let state = file["state"].as_str().unwrap().to_owned();
+            let other = file["otherExcluded"].as_bool().unwrap();
+            (state, file["confirmed"].as_bool(), other)
+        });
+        seen.push(files.collect::<Vec<_>>());
+        chosen.remove(0);
+    }
+    let file = |state: &str, confirmed, other| (state.to_owned(), confirmed, other);
+    let whole = [
+        file("PRESENT", Some(true), false),
+        file("AMBIGUOUS", None, false),
+        file("PRESENT", None, false),
+        file("PRESENT", None, false),
+    ];
+    assert_eq!(seen[0], whole);
+    let without_the_last = [
+        file("PRESENT", Some(false), true),
+        file("PRESENT", None, true),
+        file("EXCLUDED", None, false),
+        // O outro é igual: não muda nada.
+        file("PRESENT", None, false),
+    ];
+    assert_eq!(seen[1], without_the_last);
+}

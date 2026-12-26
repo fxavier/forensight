@@ -74,10 +74,10 @@ fn report(records: Vec<Value>) -> Report {
 
 fn sample() -> Report {
     let file = json!({"caption": "a casa", "confirmed": true, "kind": "IMAGE", "mime": "image/jpeg",
-        "name": null, "objectId": "o2", "path": "Media/IMG-1.jpg", "recovered": false,
+        "name": null, "objectId": "o2", "otherExcluded": true, "path": "Media/IMG-1.jpg", "recovered": false,
         "sizeBytes": 3, "state": "PRESENT"});
     let gone = json!({"caption": null, "confirmed": null, "kind": "VIDEO", "mime": null,
-        "name": "VID.mp4", "objectId": null, "path": "Media/VID.mp4", "recovered": false,
+        "name": "VID.mp4", "objectId": null, "otherExcluded": false, "path": "Media/VID.mp4", "recovered": false,
         "sizeBytes": null, "state": "EXCLUDED"});
     report(vec![
         record(
@@ -129,10 +129,10 @@ fn recovered_records_are_never_among_the_live_ones() {
         "Ana Sitoe",
         "Ver com calma: é o mesmo número.",
         "Nome da conversa: Obra 🏗 Conversa: 120363841234000001@g.us",
-        "Está neste caso. O conteúdo é o que a mensagem diz. Ficheiro importado: /origem/IMG-1.jpg SHA-256: 3f2a",
+        "há outro ficheiro, diferente, que pode ser o desta mensagem. Ficheiro importado: /origem/IMG-1.jpg SHA-256: 3f2a",
         "Está em: contacts2.db",
         "Veja em 3.1 o aviso",
-        "numa importação que ficou de fora",
+        "há pelo menos um ficheiro que pode ser este",
         "1.3  Chamada recebida (não atendida)",
         "Nome que deu a si próprio no WhatsApp: Aninha",
     ] {
@@ -200,7 +200,7 @@ fn what_comes_from_the_phone_never_looks_like_the_report() {
     ];
     let records = hostile.map(|text| {
         let file = json!({"caption": text, "confirmed": null, "kind": "IMAGE", "mime": text,
-            "name": text, "objectId": null, "path": text, "recovered": false, "sizeBytes": 3,
+            "name": text, "objectId": null, "otherExcluded": false, "path": text, "recovered": false, "sizeBytes": 3,
             "state": "MISSING"});
         record(
             json!({"text": text, "subject": text, "chat": text, "chatName": text,
