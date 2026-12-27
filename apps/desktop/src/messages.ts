@@ -607,6 +607,8 @@ export const messages = {
     partial: "Há análises que não leram tudo: pode haver mais do que estes números dizem.",
     repeated:
       "Se a mesma mensagem ou chamada estiver em mais de um ficheiro analisado, conta mais de uma vez.",
+    backupList:
+      "Abrir um backup de iPhone só lê a lista dos ficheiros dele. As mensagens, chamadas e contactos que lá estão só contam aqui depois de os analisar, em «Análises e conversas».",
     waiting:
       "Há um trabalho a correr, que se vê no menu. Quando acabar, este resumo diz o que se segue.",
     steps: {
@@ -635,7 +637,7 @@ export const messages = {
         do: "Ver conversas e resultados",
       },
       unread: {
-        why: "Há evidência selada em que ainda ninguém procurou mensagens, chamadas nem contactos.",
+        why: "Há evidência selada, e ainda não se leram nela mensagens, chamadas nem contactos.",
         do: "Ver a lista da evidência",
       },
       evidence: {

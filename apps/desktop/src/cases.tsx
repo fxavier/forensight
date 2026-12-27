@@ -13,7 +13,7 @@ import { Bookmarking } from "./bookmark";
 import { Viewing } from "./media";
 import { SearchPanel } from "./search";
 import { CheckpointPanel } from "./checkpoints";
-import { ExportPanel, type PackageCode, packageResult } from "./export";
+import { ExportPanel, type PackageCode, surelyFailed } from "./export";
 import { ChoiceField, CredentialsForm, OneTimeSecret, TextField, focus } from "./form";
 import type {
   Activity,
@@ -574,8 +574,7 @@ export function CasesPanel({
         setCodes((last) =>
           last.filter(
             (code) =>
-              code.caseId !== caseId ||
-              packageResult(custody.events, code.seq)?.action !== "PACKAGE_EXPORT_FAILED",
+              code.caseId !== caseId || !surelyFailed(custody.events, code.seq),
           ),
         );
         if (view) onRead({ view, custody, users, imports, jobs });

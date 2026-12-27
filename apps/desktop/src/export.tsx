@@ -44,6 +44,18 @@ export const packageResult = (events: CustodyEntry[], seq: number) =>
       (event.action === "PACKAGE_EXPORTED" || event.action === "PACKAGE_EXPORT_FAILED"),
   );
 
+/**
+ * Se é certo que este pacote falhou. Só o é com os eventos desde que começou, e sem outro começado pelo meio: na
+ * dúvida o código fica, porque o de um pacote bom não volta a aparecer.
+ */
+export function surelyFailed(events: CustodyEntry[], seq: number): boolean {
+  const result = packageResult(events, seq);
+  if (result?.action !== "PACKAGE_EXPORT_FAILED") return false;
+  const since = events.filter((event) => event.seq > seq && event.seq <= result.seq);
+  const started = since.filter((event) => event.action === "PACKAGE_EXPORT_STARTED");
+  return since.length === result.seq - seq && started.length <= 1;
+}
+
 /** O que se exportou, e o último evento que se tinha visto antes. */
 type Done = Exported & { kind: ExportKind; seq: number };
 

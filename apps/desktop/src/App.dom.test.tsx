@@ -1041,7 +1041,7 @@ it("says what a case has and what comes next", async () => {
   // A quem não analisa, não se diz para analisar.
   jobs = [];
   await openCase("REVIEWER");
-  expect(visible()).toContain("ainda ninguém procurou");
+  expect(visible()).toContain("ainda não se leram nela");
 
   // Enquanto corre outra coisa, nenhum botão serviria.
   activity = { kind: "ANALYSIS", percent: 5 };
@@ -1075,6 +1075,7 @@ it("never lets a failed analysis hide what another one found", async () => {
   jobs = [analysis()];
   await openCase("LAB_MANAGER");
   expect(visible()).toContain("Ainda não se analisou nada");
+  expect(visible()).toContain("só lê a lista dos ficheiros");
   await press("Escolher o que analisar no backup");
   expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Análises e conversas");
 
@@ -1149,7 +1150,20 @@ it("keeps the code of a package in sight until it is written down", async () => 
   expect(shown()).toBe(true);
   await press("Contas");
   expect(shown()).toBe(true);
-  await press("Já o escrevi");
+
+  // Falhou um pacote, mas não se sabe se foi este: os eventos desde que começou já não se veem todos.
+  const [first] = custody.events;
+  if (!first) throw new Error("no event");
+  const failed = { ...first, action: "PACKAGE_EXPORT_FAILED", detail: "CANCELLED" };
+  custody = { ...custody, total: 400, events: [{ ...failed, seq: 400 }] };
+  await openCase("LAB_MANAGER");
+  expect(shown()).toBe(true);
+  // Este é que falhou de certeza, e o código não serve para nada.
+  custody = {
+    ...custody,
+    events: [first, { ...first, action: "PACKAGE_EXPORT_STARTED", seq: 8 }, { ...failed, seq: 9 }],
+  };
+  await openCase("LAB_MANAGER");
   expect(shown()).toBe(false);
 });
 

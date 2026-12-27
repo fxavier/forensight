@@ -99,7 +99,11 @@ export function CaseOverview(props: {
   const { imports, jobs, can } = props;
   const found = totals(imports, jobs);
   // Só se trabalha numa coisa de cada vez: até acabar, não há botão que sirva.
-  const step = props.activity === null ? nextStep(imports, jobs, can) : null;
+  // O estado consulta-se de tempos a tempos: a lista pode já dizer que corre.
+  const working =
+    props.activity !== null ||
+    imports.some(({ status }) => status === "RUNNING" || status === "CANCELLING");
+  const step = working ? null : nextStep(imports, jobs, can);
   const facts: [string, string][] = [
     [text.imports, text.importsOf(found.imports, found.sealed, imports.length - found.imports)],
   ];
@@ -127,7 +131,8 @@ export function CaseOverview(props: {
       </dl>
       {found.partial && <p>{text.partial}</p>}
       {found.analysed > 1 && <p>{text.repeated}</p>}
-      {props.activity !== null && <p>{text.waiting}</p>}
+      {imports.some((item) => item.backups.length > 0) && <p>{text.backupList}</p>}
+      {working && <p>{text.waiting}</p>}
       {step !== null && (
         <>
           <p>{text.steps[step].why}</p>
@@ -140,6 +145,17 @@ export function CaseOverview(props: {
           >
             {text.steps[step].do}
           </button>
+          {/* Sem a chave de uma cópia, o que já se analisou não fica à espera dela. */}
+          {found.any && step !== "look" && (
+            <button
+              type="button"
+              onClick={() => {
+                go("analyses");
+              }}
+            >
+              {text.steps.look.do}
+            </button>
+          )}
         </>
       )}
     </section>
