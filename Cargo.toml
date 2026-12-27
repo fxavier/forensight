@@ -70,6 +70,22 @@ opt-level = 3
 [profile.dev.package.aes]
 opt-level = 3
 
+# O resto da cifra do cofre: sem isto, `tauri dev` extrai um telefone a 1 MB/s.
+[profile.dev.package.vault]
+opt-level = 3
+
+[profile.dev.package.aes-gcm]
+opt-level = 3
+
+[profile.dev.package.ctr]
+opt-level = 3
+
+[profile.dev.package.ghash]
+opt-level = 3
+
+[profile.dev.package.polyval]
+opt-level = 3
+
 # A chave ADB sai de números primos, e cada teste com o telefone falso faz uma.
 [profile.dev.package.crypto-bigint]
 opt-level = 3
