@@ -84,6 +84,11 @@ function CreateCaseForm(props: {
       title={text.create}
       submit={text.create}
       onValues={props.onValues}
+      cancel={
+        <button type="button" onClick={props.onCancel}>
+          {messages.users.cancel}
+        </button>
+      }
     >
       <p>{recovery}</p>
       <TextField
@@ -106,9 +111,6 @@ function CreateCaseForm(props: {
         hint={text.secondMemberHint}
         people={candidates.map(named)}
       />
-      <button type="button" onClick={props.onCancel}>
-        {messages.users.cancel}
-      </button>
     </CredentialsForm>
   );
 }
@@ -149,6 +151,7 @@ function RecoverCase(props: {
     <CredentialsForm
       title={text.recover}
       submit={text.recover}
+      cancel={cancel}
       onValues={async (values) => {
         const value = (name: string) => values.get(name) ?? "";
         const caseId = value("caseId");
@@ -194,7 +197,6 @@ function RecoverCase(props: {
         password="current-password"
       />
       {folder}
-      {cancel}
     </CredentialsForm>
   );
 }

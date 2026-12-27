@@ -1150,6 +1150,7 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
         backups: sources(import.backups),
         copies: sources(import.copies),
         key_files: sources(import.key_files),
+        answers: sources(import.answers),
         unread_images: import.unread_images,
         voided: import.voided.map(|mark| VoidView {
             by: mark.voided_by,

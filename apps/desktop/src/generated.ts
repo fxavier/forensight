@@ -610,6 +610,10 @@ backups: Array<BackupSource>,
  */
 copies: Array<BackupSource>, keyFiles: Array<BackupSource>, 
 /**
+ * Os contactos, as SMS e as chamadas que um Android respondeu, por esta ordem.
+ */
+answers: Array<BackupSource>, 
+/**
  * Imagens de que falta ler a data, o local e a câmara, com `ReadImages`.
  */
 unreadImages: number, 

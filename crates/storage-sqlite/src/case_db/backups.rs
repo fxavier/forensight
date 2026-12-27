@@ -143,6 +143,18 @@ impl CaseDb {
         Ok((copies, keys))
     }
 
+    /// O que um Android respondeu, selado numa importação, de que se leem mensagens, chamadas e contactos.
+    pub(super) fn answer_sources(&self, session_id: &str) -> Result<Sources, StorageError> {
+        let mut found = self.connection.prepare(
+            "SELECT id, source_path FROM evidence_object
+             WHERE session_id = ?1 AND state = 'SEALED' AND source_path IN
+               ('content://com.android.contacts/data', 'content://sms', 'content://call_log/calls')
+             ORDER BY source_path = 'content://call_log/calls', source_path = 'content://sms'",
+        )?;
+        let found = found.query_map([session_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
     /// Regista que uma análise que ainda corre abriu um backup.
     ///
     /// # Errors
@@ -462,6 +474,45 @@ mod tests {
             let sources = db.backup_sources("s").unwrap();
             assert_eq!(sources, if found { expected } else { &[] }, "{paths:?}");
         }
+    }
+
+    /// Só o que se pode mesmo analisar: nem o que está em quarentena, nem o de uma importação anulada.
+    #[test]
+    fn the_answers_of_a_phone_that_can_be_read_come_with_the_contacts_first() {
+        let [contacts, sms, calls] = [
+            "content://com.android.contacts/data",
+            "content://sms",
+            "content://call_log/calls",
+        ];
+        let (_folder, mut db) = imported([calls, "content://mms", sms, contacts]);
+        let expected = [("o4", contacts), ("o3", sms), ("o1", calls)];
+        let expected = expected.map(|(id, path)| (id.to_owned(), path.to_owned()));
+        assert_eq!(db.imports(9).unwrap()[0].answers, expected);
+        let end = ImportChange::Finished {
+            session_id: "s",
+            status: "COMPLETED",
+        };
+        db.change_import(&end, &event("6")).unwrap();
+        let void = ImportChange::Voided {
+            session_id: "s",
+            reason: "x",
+        };
+        db.change_import(&void, &event("7")).unwrap();
+        assert_eq!(db.imports(9).unwrap()[0].answers, []);
+
+        let (_folder, mut db) = database();
+        let items = [("i1", contacts), ("i2", sms)].map(|(id, path)| {
+            let descriptor = serde_json::json!({"path": path, "sizeBytes": 5});
+            (id.to_owned(), descriptor.to_string())
+        });
+        db.change_import(&import(&items), &event("2")).unwrap();
+        db.change_import(&STARTED, &event("3")).unwrap();
+        for (item, sealed, at) in [("i1", false, "4"), ("i2", true, "5")] {
+            let change = ImportChange::Sealed(evidence(item, sealed));
+            db.change_import(&change, &event(at)).unwrap();
+        }
+        let left = ("o2".to_owned(), sms.to_owned());
+        assert_eq!(db.imports(9).unwrap()[0].answers, [left]);
     }
 
     #[test]

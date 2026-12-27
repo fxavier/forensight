@@ -206,6 +206,7 @@ export function ImportSourceForm(props: {
       <CredentialsForm
         title={text.plan}
         submit={text.confirm}
+        cancel={cancel}
         onValues={async () => {
           const input = { caseId, planHash: plan.planHash };
           const failure = await run("start_import", input);
@@ -273,7 +274,6 @@ export function ImportSourceForm(props: {
             )}
           </div>
         )}
-        {cancel}
       </CredentialsForm>
     );
   }
@@ -285,6 +285,7 @@ export function ImportSourceForm(props: {
       <CredentialsForm
         title={text.describe}
         submit={text.review}
+        cancel={cancel}
         onValues={(values) => {
           const value = (name: string) => values.get(name) ?? "";
           if (source.device && !source.device.iphone && areas.length === 0) return Promise.resolve(text.noArea);
@@ -359,7 +360,6 @@ export function ImportSourceForm(props: {
           label={text.referenceOptional}
           hint={text.freeHint}
         />
-        {cancel}
       </CredentialsForm>
     );
   }
@@ -556,6 +556,26 @@ export function EvidenceList(props: {
             >
               <p>{text.removePasswordHint}</p>
             </CredentialsForm>
+          )}
+          {/* Na lista ficam depois de todos os que falharam, que podem ser milhares. */}
+          {!active && props.onAnalyse && item.answers.length > 0 && (
+            <>
+              <h6>{text.answers}</h6>
+              <p>{text.answersHint}</p>
+              <div className="actions">
+                {item.answers.map(({ objectId, path }) => (
+                  <button
+                    key={objectId}
+                    type="button"
+                    onClick={() => {
+                      props.onAnalyse?.(objectId);
+                    }}
+                  >
+                    {text.analyseAnswer(path)}
+                  </button>
+                ))}
+              </div>
+            </>
           )}
           {!active && props.onAnalyse && item.unreadImages > 0 && (
             <>

@@ -149,6 +149,7 @@ const imported = (
   backupPassword: null,
   copies: [],
   keyFiles: [],
+  answers: [],
   unreadImages: 0,
   voided: null,
 });
@@ -1046,9 +1047,9 @@ it("imports a file only after its plan is confirmed", async () => {
   expect(document.body.textContent).toContain("Ainda não foi importado");
   await press("Importar ficheiro");
   expect(document.body.textContent).toContain("chat.db (1 ficheiro, 2048 bytes)");
-  fill("Rever o plano", "sourceDescription", "Telemóvel");
-  fill("Rever o plano", "authorizationReference", "12/B");
-  await press("Rever o plano");
+  fill("Continuar: rever o plano", "sourceDescription", "Telemóvel");
+  fill("Continuar: rever o plano", "authorizationReference", "12/B");
+  await press("Continuar: rever o plano");
 
   // A interface identifica a escolha e o plano, e nunca indica um caminho.
   expect(invoke).toHaveBeenCalledWith("select_import_source", {
@@ -1209,7 +1210,7 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
   }
   expect(seen).not.toContain("além do principal");
   // Tudo escolhido, e o que não existe não se oferece.
-  const boxes = () => [...formOf("Rever o plano").querySelectorAll<HTMLInputElement>("[type=checkbox]")];
+  const boxes = () => [...formOf("Continuar: rever o plano").querySelectorAll<HTMLInputElement>("[type=checkbox]")];
   expect(boxes().map((box) => box.checked)).toEqual([true, true, true]);
   const tick = (index: number) =>
     act(() => {
@@ -1219,11 +1220,11 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
   await tick(0);
   await tick(1);
   await tick(2);
-  await press("Rever o plano");
+  await press("Continuar: rever o plano");
   expect(calls("prepare_import")).toBe(0);
   expect(document.body.textContent).toContain("Escolha pelo menos uma parte");
   await tick(0);
-  await press("Rever o plano");
+  await press("Continuar: rever o plano");
   expect(calls("prepare_import")).toBe(1);
   expect(invoke).toHaveBeenCalledWith("prepare_import", {
     input: {
@@ -1266,7 +1267,7 @@ it("says when a phone has other users, before and in the plan", async () => {
       [...document.querySelectorAll("form [role=alert]")].some((item) => item.textContent.includes(said));
     await press("Extrair de um telefone");
     expect(warned()).toBe(true);
-    await press("Rever o plano");
+    await press("Continuar: rever o plano");
     expect(document.body.textContent).toContain("Confirmar e importar");
     expect(warned()).toBe(true);
     await press("Cancelar");
@@ -1294,7 +1295,7 @@ it("extracts the whole backup of an iPhone, and says what comes without a passwo
   }
   expect(seen).not.toContain("O que se extrai");
   expect(seen).not.toContain("além do principal");
-  await press("Rever o plano");
+  await press("Continuar: rever o plano");
   expect(calls("prepare_import")).toBe(1);
   expect(document.body.textContent).toContain("Um backup completo do iPhone");
   // Pôr uma palavra-passe no telefone é uma escolha, e nunca vem escolhida.
@@ -1307,7 +1308,7 @@ it("extracts the whole backup of an iPhone, and says what comes without a passwo
     await press("Extrair de um telefone");
     expect(box()?.checked).toBe(false);
     if (checked) act(() => box()?.click());
-    await press("Rever o plano");
+    await press("Continuar: rever o plano");
     expect(asked()).toMatchObject({ input: { temporaryPassword: checked } });
     expect(document.body.textContent.includes("Vai pôr-se no iPhone"), String(round)).toBe(checked);
   }
@@ -1343,6 +1344,43 @@ it("offers to analyse what the phone answered, but not its description", async (
   expect(document.body.textContent).toContain("Mensagens SMS (content://sms)");
 });
 
+it("offers the messages of a phone above a list that starts with what failed", async () => {
+  imports = [
+    {
+      ...imported("CANCELLED"),
+      answers: [
+        { objectId: "o5", path: "content://com.android.contacts/data" },
+        { objectId: "o3", path: "content://sms" },
+      ],
+    },
+  ];
+  await openCase("OPERATOR");
+  expect(document.body.textContent).not.toContain("Analisar: Contactos");
+  await openCase("LAB_MANAGER");
+  const first = button("Analisar: Contactos");
+  const list = first.closest("section")?.querySelector("table");
+  if (!list) throw new Error("no list");
+  const above = first.compareDocumentPosition(list);
+  expect(above & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await press("Analisar: Mensagens SMS");
+  expect(invoke).toHaveBeenCalledWith("start_processing", {
+    input: { caseId: "c1", objectId: "o3", password: null, keyObjectId: null },
+  });
+});
+
+it("puts the button that goes on before the one that gives up", async () => {
+  await openCase("OPERATOR");
+  await press("Importar ficheiro");
+  const buttons = () => {
+    const form = button("Cancelar").closest("form");
+    return [...(form?.querySelectorAll("button") ?? [])].map((item) => item.textContent);
+  };
+  expect(buttons()).toEqual(["Continuar: rever o plano", "Cancelar"]);
+  fill("Continuar: rever o plano", "sourceDescription", "Telemóvel");
+  await press("Continuar: rever o plano");
+  expect(buttons()).toEqual(["Confirmar e importar", "Cancelar"]);
+});
+
 it("lets go of a choice and does nothing when none is made", async () => {
   chosen = false;
   await openCase("OPERATOR");
@@ -1365,7 +1403,7 @@ it("shows what a folder cannot give before the confirmation", async () => {
   expect(invoke).toHaveBeenCalledWith("select_import_source", {
     input: { folder: true },
   });
-  await press("Rever o plano");
+  await press("Continuar: rever o plano");
   const alert = document.querySelector("[role=alert]")?.textContent;
   expect(alert).toContain("150 itens não vão ser importados");
   expect(alert).toContain("/origem/link: é um atalho");

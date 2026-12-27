@@ -1222,6 +1222,8 @@ pub struct ImportView {
     /// As bases em cópias cifradas do WhatsApp, e os ficheiros que podem ser a chave delas.
     pub copies: Vec<BackupSource>,
     pub key_files: Vec<BackupSource>,
+    /// Os contactos, as SMS e as chamadas que um Android respondeu, por esta ordem.
+    pub answers: Vec<BackupSource>,
     /// Imagens de que falta ler a data, o local e a câmara, com `ReadImages`.
     #[cfg_attr(test, ts(type = "number"))]
     pub unread_images: u64,
