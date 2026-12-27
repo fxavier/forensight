@@ -388,8 +388,7 @@ fn a_hostile_phone_never_breaks_the_reader() {
         answer: Duration::from_millis(2),
         person: Duration::from_millis(2),
     };
-    let (mut connected, mut finished) = (0, 0);
-    for seed in 1..=cases {
+    let run = |seed: u64| {
         let mut phone = FakePhone::default();
         phone.add("a/b", &[1; 100_000]);
         phone.answer("content://sms", "Row: 0 _id=1, body=x\n", 0);
@@ -398,19 +397,36 @@ fn a_hostile_phone_never_breaks_the_reader() {
             seed: seed * 0x9e37_79b9,
             calm: 20 + seed % 200,
         };
-        let phone = Phone::connect(hostile, &KEY, patience, Box::new(|| true));
-        let Ok(mut phone) = phone else { continue };
-        connected += 1;
-        let Ok(found) = list(&mut phone) else {
-            continue;
+        let Ok(mut phone) = Phone::connect(hostile, &KEY, patience, Box::new(|| true)) else {
+            return (0, 0);
         };
-        if found
-            .iter()
-            .all(|item| read(&mut phone, &plan(item)).is_ok())
-        {
-            finished += 1;
+        // Lê-se tudo, também depois de uma recusa: o ficheiro é o último da lista.
+        let mut finished = false;
+        for item in list(&mut phone).unwrap_or_default() {
+            let bytes = read(&mut phone, &plan(&item));
+            finished |= item.path.ends_with("a/b") && bytes.is_ok();
         }
-    }
+        (1, u64::from(finished))
+    };
+    // Um caso passa quase todo o tempo à espera: repartem-se pelos núcleos.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+    let (connected, finished) = std::thread::scope(|scope| {
+        let workers: Vec<_> = (1..=threads)
+            .map(|first| {
+                scope.spawn(move || {
+                    (first..=cases)
+                        .step_by(threads as usize)
+                        .map(run)
+                        .fold((0, 0), |sum, of| (sum.0 + of.0, sum.1 + of.1))
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .fold((0, 0), |sum, of| (sum.0 + of.0, sum.1 + of.1))
+    });
     assert!(connected > cases / 4, "{connected}");
+    assert!(finished > cases / 20, "{finished}");
     println!("{cases} cases: {connected} connected, {finished} finished");
 }

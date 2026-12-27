@@ -6,11 +6,14 @@ publish = false
 
 [workspace]
 
+# O spike mede o cliente do produto. O produto nunca depende do spike.
 [dependencies]
-adb_client = { version = "=4.0.1", default-features = false, features = ["usb"] }
-log = { version = "0.4.35", features = ["std"] }
-rusb = "0.9.4"
-sha2 = "0.11.3"
+hex = "0.4.3"
+nusb = "0.2.10"
+platform-usb = { path = "../../crates/platform/usb" }
+protocol = { path = "../../crates/protocol" }
+provider-android = { path = "../../crates/providers/android" }
+sha2 = "0.11.0"
 
 [profile.release]
 overflow-checks = true

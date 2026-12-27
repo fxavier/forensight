@@ -251,8 +251,9 @@ impl FakePhone {
                 self.waiting = false;
                 self.pump();
             }
+            // Para outro canal: um telefone ignora-o, e quem escreveu fica sem resposta.
+            b"WRTE" if (Some(from), to) != (self.channel, OURS) => {}
             b"WRTE" => {
-                assert_eq!((Some(from), to), (self.channel, OURS));
                 self.send(b"OKAY", OURS, from, &[]);
                 let mut request = self.sync.take().expect("only the file service listens");
                 request.extend(data);

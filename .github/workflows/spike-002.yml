@@ -1,0 +1,60 @@
+# Compila o programa do spike 002 para Windows, para o levar à máquina onde se liga o telefone.
+# Aqui não há nenhum: só se vê que corre e que sem telefone dá um erro claro.
+name: Spike 002
+
+on:
+  push:
+    paths:
+      - "spikes/002-adb-usb/**"
+      - ".github/workflows/spike-002.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spike-002-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: pwsh
+    working-directory: spikes/002-adb-usb
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      # Sem isto o git converteria fins de linha e alteraria o hash dos critérios.
+      - run: git config --global core.autocrlf false
+        working-directory: .
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Critérios inalterados
+        run: |
+          $h = (Get-FileHash CRITERIOS.md -Algorithm SHA256).Hash.ToLower()
+          if ($h -ne '7ab7863094cdcfd9b1ab21be32a6ea22d28622d63c64049695ba06a76db8d830') { throw "CRITERIOS.md foi alterado: $h" }
+      - name: Compilar
+        env:
+          # Um só ficheiro, sem precisar do Visual C++ na máquina do teste.
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo build --release --locked
+      - name: Sem telefone
+        run: |
+          $spike = './target/release/spike-002-adb-usb.exe'
+          & $spike ver
+          if ($LASTEXITCODE -ne 0) { throw 'não conseguiu ver o USB' }
+          [IO.File]::WriteAllText("$PWD/teste.seed", '07' * 32)
+          $said = & $spike teste.seed ligar 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 1 -or $said -notmatch '0 telefones') { throw "devia recusar: $said" }
+          exit 0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spike-002-windows
+          path: |
+            spikes/002-adb-usb/target/release/spike-002-adb-usb.exe
+            spikes/002-adb-usb/windows.ps1
+          if-no-files-found: error
+          retention-days: 30
