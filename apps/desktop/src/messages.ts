@@ -587,29 +587,32 @@ export const messages = {
   overview: {
     heading: "O que este caso já tem",
     imports: "Importações",
-    importsOf: (count: number, sealed: number) =>
-      count === 0
-        ? "Nenhuma"
-        : `${number.format(count)}, com ${files(sealed, "selado", "selados")}`,
+    importsOf: (count: number, sealed: number, voided: number) =>
+      [
+        count === 0 ? "Nenhuma" : `${number.format(count)}, com ${files(sealed, "selado", "selados")}`,
+        voided > 0 && `${number.format(voided)} ${voided === 1 ? "anulada" : "anuladas"}`,
+      ]
+        .filter(Boolean)
+        .join("; "),
     messages: "Mensagens",
     calls: "Chamadas",
-    contacts: "Contactos",
-    lost: "Apagados ou antigos",
+    contacts: "Contactos, por número",
+    lost: "Recuperados",
     images: "Imagens",
-    soFar: (count: number) => (count === 0 ? "Nenhum no que já se analisou" : number.format(count)),
     records: "Mensagens e chamadas",
     notAnalysed: "Ainda não se analisou nada que as tenha",
     number: (count: number) => number.format(count),
+    noneF: "Nenhuma no que já se analisou",
+    noneM: "Nenhum no que já se analisou",
+    partial: "Há análises que não leram tudo: pode haver mais do que estes números dizem.",
     repeated:
       "Se a mesma mensagem ou chamada estiver em mais de um ficheiro analisado, conta mais de uma vez.",
+    waiting:
+      "Há um trabalho a correr, que se vê no menu. Quando acabar, este resumo diz o que se segue.",
     steps: {
       extract: {
         why: "O passo seguinte é trazer a evidência: extrair de um telefone, ou importar ficheiros.",
         do: "Extrair ou importar",
-      },
-      wait: {
-        why: "Há uma importação a correr. Quando acabar, este resumo diz o que se segue.",
-        do: "Ver como vai",
       },
       answers: {
         why: "O telefone já respondeu, mas falta analisar os contactos, as SMS ou as chamadas.",
@@ -623,12 +626,20 @@ export const messages = {
         why: "Há um backup de iPhone por abrir.",
         do: "Abrir o backup",
       },
+      files: {
+        why: "O backup do iPhone já abriu, mas só se leu a lista dos ficheiros. Falta analisar as mensagens, as chamadas e os contactos.",
+        do: "Escolher o que analisar no backup",
+      },
       look: {
         why: "As mensagens, chamadas e contactos analisados já se podem ver.",
         do: "Ver conversas e resultados",
       },
+      unread: {
+        why: "Há evidência selada em que ainda ninguém procurou mensagens, chamadas nem contactos.",
+        do: "Ver a lista da evidência",
+      },
       evidence: {
-        why: "Há evidência selada. Nela ainda não se encontraram mensagens, chamadas nem contactos.",
+        why: "No que já se analisou não se encontraram mensagens, chamadas nem contactos.",
         do: "Ver a lista da evidência",
       },
     },

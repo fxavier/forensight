@@ -1,4 +1,4 @@
-import type { ImportView, JobView } from "./generated";
+import type { Activity, ImportView, JobView } from "./generated";
 import { type Part, useNavigation } from "./menu";
 import { hasRecords, messages } from "./messages";
 
@@ -8,13 +8,34 @@ const text = messages.overview;
 export type Step = keyof typeof text.steps;
 const WHERE: Record<Step, Part> = {
   extract: "extract",
-  wait: "evidence",
   answers: "evidence",
   copies: "evidence",
   backups: "evidence",
+  files: "analyses",
   look: "analyses",
+  unread: "evidence",
   evidence: "evidence",
 };
+
+const anything = ({ artifacts }: JobView) =>
+  Object.values(artifacts).some((count) => count > 0);
+
+/**
+ * A análise que conta de cada ficheiro: a última completa ou, sem nenhuma, a última que encontrou alguma coisa. Uma
+ * cancelada, ou com a chave errada, não apaga o que outra já encontrou, nem dá o ficheiro por analisado.
+ */
+function counted(jobs: JobView[]): Map<string, JobView> {
+  const found = new Map<string, JobView>();
+  // A lista vem da mais recente para a mais antiga.
+  for (const job of jobs) {
+    if (job.status !== "COMPLETED" && (job.status !== "INCOMPLETE" || !anything(job))) continue;
+    const last = found.get(job.objectId);
+    if (!last || (last.status !== "COMPLETED" && job.status === "COMPLETED")) {
+      found.set(job.objectId, job);
+    }
+  }
+  return found;
+}
 
 /** O passo seguinte, só com o que esta pessoa pode fazer. `null` se não lhe cabe nenhum. */
 export function nextStep(
@@ -23,48 +44,47 @@ export function nextStep(
   can: { extract: boolean; analyse: boolean },
 ): Step | null {
   const usable = imports.filter((item) => item.voided === null);
-  if (usable.some((item) => item.status === "RUNNING" || item.status === "CANCELLING")) return "wait";
   if (!usable.some((item) => item.acquired > 0)) return can.extract ? "extract" : null;
-  // Uma que a aplicação deixou a meio está por repetir.
-  const analysed = new Set(
-    jobs.filter((job) => job.status !== "INTERRUPTED").map((job) => job.objectId),
-  );
+  const analysed = counted(jobs);
   const done = ({ objectId }: { objectId: string }) => analysed.has(objectId);
+  const found = totals(imports, jobs);
   if (can.analyse) {
     if (usable.some((item) => !item.answers.every(done))) return "answers";
     // De um telefone vêm várias cópias, de dias diferentes: basta ter-se aberto uma.
     if (usable.some((item) => item.copies.length > 0 && !item.copies.some(done))) return "copies";
     if (usable.some((item) => item.backups.length > 0 && !item.backups.some(done))) return "backups";
+    if (found.analysed === 0 && usable.some((item) => item.backups.length > 0)) return "files";
   }
-  return totals(imports, jobs).found ? "look" : "evidence";
+  if (found.analysed === 0) return "unread";
+  return found.any ? "look" : "evidence";
 }
 
-/** O que há no caso. De um ficheiro analisado várias vezes conta só a última análise. */
+/** O que há no caso. De um ficheiro analisado várias vezes conta só uma análise. */
 export function totals(imports: ImportView[], jobs: JobView[]) {
-  // A lista vem da mais recente para a mais antiga.
-  const last = new Map<string, JobView>();
-  for (const job of jobs) {
-    const ended = job.status === "COMPLETED" || job.status === "INCOMPLETE";
-    if (hasRecords(job.parser) && ended && !last.has(job.objectId)) {
-      last.set(job.objectId, job);
-    }
-  }
+  // Abrir um backup só lê a lista dos ficheiros dele: não diz nada das mensagens.
+  const lists = new Set(imports.flatMap((item) => item.backups.map(({ objectId }) => objectId)));
+  const read = [...counted(jobs).values()].filter(
+    (job) => hasRecords(job.parser) && !lists.has(job.objectId),
+  );
   const sum = (pick: (counts: JobView["artifacts"]) => number) =>
-    [...last.values()].reduce((total, job) => total + pick(job.artifacts), 0);
+    read.reduce((total, job) => total + pick(job.artifacts), 0);
   const messages = sum((counts) => counts.messages);
   const calls = sum((counts) => counts.calls);
   const contacts = sum((counts) => counts.contacts);
   const lost = sum((counts) => counts.lostMessages + counts.lostCalls + counts.lostContacts);
+  const usable = imports.filter((item) => item.voided === null);
   return {
     messages,
     calls,
     contacts,
     lost,
-    /** Há onde procurar mensagens, mesmo que não se tenha encontrado nenhuma. */
-    analysed: last.size,
-    found: messages + calls + contacts + lost > 0,
-    images: imports.reduce((total, item) => total + item.images, 0),
-    sealed: imports.reduce((total, item) => total + (item.voided ? 0 : item.acquired), 0),
+    any: messages + calls + contacts + lost > 0,
+    /** Quantos ficheiros se analisaram à procura de mensagens. */
+    analysed: read.length,
+    partial: read.some((job) => job.status !== "COMPLETED" || job.gaps),
+    images: usable.reduce((total, item) => total + item.images, 0),
+    imports: usable.length,
+    sealed: usable.reduce((total, item) => total + item.acquired, 0),
   };
 }
 
@@ -72,25 +92,28 @@ export function totals(imports: ImportView[], jobs: JobView[]) {
 export function CaseOverview(props: {
   imports: ImportView[];
   jobs: JobView[];
+  activity: Activity | null;
   can: { extract: boolean; analyse: boolean };
 }) {
   const { go } = useNavigation();
   const { imports, jobs, can } = props;
   const found = totals(imports, jobs);
-  const step = nextStep(imports, jobs, can);
+  // Só se trabalha numa coisa de cada vez: até acabar, não há botão que sirva.
+  const step = props.activity === null ? nextStep(imports, jobs, can) : null;
   const facts: [string, string][] = [
-    [text.imports, text.importsOf(imports.length, found.sealed)],
-    ...(found.images > 0 ? ([[text.images, text.number(found.images)]] as [string, string][]) : []),
-    // Zero só se diz depois de se ter procurado, e onde.
-    ...(found.analysed > 0
-      ? ([
-          [text.messages, text.soFar(found.messages)],
-          [text.calls, text.soFar(found.calls)],
-          [text.contacts, text.soFar(found.contacts)],
-          [text.lost, text.soFar(found.lost)],
-        ] as [string, string][])
-      : ([[text.records, text.notAnalysed]] as [string, string][])),
+    [text.imports, text.importsOf(found.imports, found.sealed, imports.length - found.imports)],
   ];
+  if (found.images > 0) facts.push([text.images, text.number(found.images)]);
+  if (found.analysed === 0) facts.push([text.records, text.notAnalysed]);
+  else {
+    const soFar = (count: number, none: string) => (count === 0 ? none : text.number(count));
+    facts.push(
+      [text.messages, soFar(found.messages, text.noneF)],
+      [text.calls, soFar(found.calls, text.noneF)],
+      [text.contacts, soFar(found.contacts, text.noneM)],
+      [text.lost, soFar(found.lost, text.noneM)],
+    );
+  }
   return (
     <section>
       <h5>{text.heading}</h5>
@@ -102,7 +125,9 @@ export function CaseOverview(props: {
           </div>
         ))}
       </dl>
+      {found.partial && <p>{text.partial}</p>}
       {found.analysed > 1 && <p>{text.repeated}</p>}
+      {props.activity !== null && <p>{text.waiting}</p>}
       {step !== null && (
         <>
           <p>{text.steps[step].why}</p>

@@ -341,14 +341,21 @@ const when = (event: CustodyEntry) =>
 
 /**
  * Eventos seguidos que dizem o mesmo, da mesma pessoa. Um telefone recusa centenas de pastas, uma por evento, e
- * escondiam os outros. Um ilegível fica sempre só.
+ * escondiam os outros. Um ilegível fica sempre só, e uma linha nunca passa por cima de um que falte nem do sítio
+ * onde a cadeia se parte.
  */
-function runs(events: CustodyEntry[]): [CustodyEntry, ...CustodyEntry[]][] {
+function runs(
+  events: CustodyEntry[],
+  broken: number | undefined,
+): [CustodyEntry, ...CustodyEntry[]][] {
   const found: [CustodyEntry, ...CustodyEntry[]][] = [];
   for (const event of events) {
     const last = found.at(-1);
     if (
       last &&
+      event.seq === last[0].seq + last.length &&
+      event.seq !== broken &&
+      last[0].seq !== broken &&
       event.action !== null &&
       last[0].actor === event.actor &&
       text.action(last[0]) === text.action(event)
@@ -446,12 +453,16 @@ function CaseDetails(props: {
             </tr>
           </thead>
           <tbody>
-            {runs(custody.events).map(([first, ...rest]) => {
+            {runs(custody.events, custody.broken?.seq).map(([first, ...rest]) => {
               const last = rest.at(-1);
               return (
                 <tr key={first.seq}>
                   <th scope="row">{last ? text.range(first.seq, last.seq) : first.seq}</th>
-                  <td>{when(first)}</td>
+                  <td>
+                    {last && when(last) !== when(first)
+                      ? `${when(first)} a ${when(last)}`
+                      : when(first)}
+                  </td>
                   <td>{first.actor ?? text.unknown}</td>
                   <td className="free">
                     {last ? (
@@ -513,10 +524,6 @@ export function CasesPanel({
   } | null>(null);
   const [left, setLeft] = useState(false);
   const [codes, setCodes] = useState<PackageCode[]>([]);
-  // De um pacote que falhou não serve para nada.
-  const useless = (code: PackageCode) =>
-    opened?.view.id === code.caseId &&
-    packageResult(opened.custody.events, code.seq)?.action === "PACKAGE_EXPORT_FAILED";
   const isAdmin = session.role === "ADMIN";
 
   const load = useCallback(
@@ -563,6 +570,14 @@ export function CasesPanel({
         jobs = reply;
       })) ??
       (await run("list_custody", { caseId, before: null }, (custody) => {
+        // O código de um pacote que falhou não serve para nada.
+        setCodes((last) =>
+          last.filter(
+            (code) =>
+              code.caseId !== caseId ||
+              packageResult(custody.events, code.seq)?.action !== "PACKAGE_EXPORT_FAILED",
+          ),
+        );
         if (view) onRead({ view, custody, users, imports, jobs });
       }))
     );
@@ -753,7 +768,7 @@ export function CasesPanel({
     <section className="panel">
       {error !== null && <p role="alert">{error}</p>}
       {/* Fora dos ecrãs e do caso: mudar de um para outro, ou o caso voltar a abrir-se, apagava-o. */}
-      {codes.filter((code) => !useless(code)).map((code) => (
+      {codes.map((code) => (
         <OneTimeSecret
           key={code.code}
           title={messages.exports.code}
@@ -897,6 +912,7 @@ export function CasesPanel({
               <CaseOverview
                 imports={opened.imports}
                 jobs={opened.jobs}
+                activity={activity}
                 can={{
                   extract: CREATORS.includes(session.role) && opened.view.status === "OPEN",
                   analyse: ANALYSTS.includes(session.role) && opened.view.status === "OPEN",

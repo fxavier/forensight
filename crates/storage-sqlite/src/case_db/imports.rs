@@ -647,7 +647,10 @@ impl CaseDb {
             .collect::<Result<Vec<_>, _>>()?;
         for record in &mut records {
             record.counts = self.import_counts(&record.session_id)?;
-            record.problems = self.import_problems(&record.session_id)?;
+            // Percorre os itens todos: só se houver o que contar.
+            if record.counts.failed > 0 {
+                record.problems = self.import_problems(&record.session_id)?;
+            }
             record.items = self.import_items(&record.session_id, 0, items)?;
             // Também se foi anulada: pode ter ficado no telefone.
             record.backup_password = self.backup_password(&record.session_id)?;

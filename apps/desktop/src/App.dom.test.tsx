@@ -1022,9 +1022,9 @@ it("says what a case has and what comes next", async () => {
   await openCase("LAB_MANAGER");
   expect(visible()).toContain("1, com 3 ficheiros selados");
   expect(visible()).toMatch(/Mensagens1.?200/);
-  expect(visible()).toContain("Apagados ou antigos5");
+  expect(visible()).toContain("Recuperados5");
   expect(visible()).toContain("Imagens2");
-  expect(visible()).toContain("ChamadasNenhum no que já se analisou");
+  expect(visible()).toContain("ChamadasNenhuma no que já se analisou");
   await press("Analisar o que falta");
   expect(visible()).toContain("309 itens: sem permissão para ler; 1 item: motivo desconhecido");
 
@@ -1041,7 +1041,47 @@ it("says what a case has and what comes next", async () => {
   // A quem não analisa, não se diz para analisar.
   jobs = [];
   await openCase("REVIEWER");
-  expect(visible()).toContain("Ver a lista da evidência");
+  expect(visible()).toContain("ainda ninguém procurou");
+
+  // Enquanto corre outra coisa, nenhum botão serviria.
+  activity = { kind: "ANALYSIS", percent: 5 };
+  await openCase("LAB_MANAGER");
+  expect(visible()).toContain("Há um trabalho a correr");
+  expect(visible()).not.toContain("Analisar o que falta");
+});
+
+it("never lets a failed analysis hide what another one found", async () => {
+  const none = analysis().artifacts;
+  const good = analysis({ id: "j1", artifacts: { ...none, messages: 1200, lostMessages: 5 } });
+  const stopped = analysis({ id: "j2", status: "INCOMPLETE", stopReason: "COPY_KEY_WRONG" });
+  imports = [{ ...sealed(), acquired: 1, copies: [{ objectId: "o1", path: "msgstore.db.crypt15" }] }];
+  // Com a chave errada não se leu nada: nem há zeros, nem está feito.
+  jobs = [stopped];
+  await openCase("LAB_MANAGER");
+  expect(visible()).toContain("Ainda não se analisou nada");
+  expect(visible()).toContain("Abrir a cópia do WhatsApp");
+  jobs = [stopped, good];
+  await openCase("LAB_MANAGER");
+  expect(visible()).toMatch(/Mensagens1.?200/);
+  expect(visible()).not.toContain("não leram tudo");
+  // Só uma parte: conta, e diz-se.
+  jobs = [{ ...good, status: "INCOMPLETE" }];
+  await openCase("LAB_MANAGER");
+  expect(visible()).toMatch(/Mensagens1.?200/);
+  expect(visible()).toContain("não leram tudo");
+
+  // Abrir um backup de iPhone só lê a lista dos ficheiros.
+  imports = [{ ...sealed(), acquired: 1, backups: [{ objectId: "o1", path: "Manifest.db" }] }];
+  jobs = [analysis()];
+  await openCase("LAB_MANAGER");
+  expect(visible()).toContain("Ainda não se analisou nada");
+  await press("Escolher o que analisar no backup");
+  expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Análises e conversas");
+
+  imports = [{ ...sealed(), acquired: 1, voided: { by: "Ana (ana)", at: "2026-12-23T10:00:00Z", reason: "engano" } }];
+  jobs = [];
+  await openCase("LAB_MANAGER");
+  expect(visible()).toContain("Nenhuma; 1 anulada");
 });
 
 it("puts equal events of the custody together, and keeps each one", async () => {
@@ -1067,6 +1107,24 @@ it("puts equal events of the custody together, and keeps each one", async () => 
   expect(rows).toEqual(["1", "2 a 3", "4", "5"]);
   expect(visible()).toContain("2 eventos iguais. ");
   expect([...document.querySelectorAll("td li")]).toHaveLength(2);
+
+  // Um que falta, e o sítio onde a cadeia se parte, ficam sempre à vista.
+  const late = { ...refused, occurredAt: "2027-01-09T09:30:00Z" };
+  custody = {
+    ...custody,
+    broken: { kind: "ALTERED", seq: 6 },
+    events: [first, refused, late, late, late, late].map((event, index) => ({
+      ...event,
+      seq: [1, 2, 3, 5, 6, 7][index] ?? 0,
+    })),
+  };
+  await openCase("REVIEWER");
+  await press("Cadeia de custódia");
+  const now = [...document.querySelectorAll("main tbody tr")]
+    .filter((row) => row.closest("[hidden]") === null)
+    .map((row) => [row.querySelector("th")?.textContent, row.querySelector("td")?.textContent]);
+  expect(now.map(([seq]) => seq)).toEqual(["1", "2 a 3", "5", "6", "7"]);
+  expect(now[1]?.[1]).toMatch(/23\/12\/26.* a .*0?9\/0?1\/27/);
 });
 
 it("keeps the code of a package in sight until it is written down", async () => {
