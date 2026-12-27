@@ -19,6 +19,8 @@ fn prepare(case_id: &str, selection_id: &str, description: &str) -> Command {
         source_description: description.to_owned(),
         purpose: String::new(),
         authorization_reference: String::new(),
+        areas: Vec::new(),
+        temporary_password: false,
     })
 }
 

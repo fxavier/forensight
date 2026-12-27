@@ -118,6 +118,19 @@ pub const APPLICATIONS: Labels = &[
     ("WHATSAPP", "WhatsApp"),
 ];
 
+pub const AREAS: Labels = &[
+    (
+        "RECORDS",
+        "Mensagens SMS e MMS, chamadas, contactos e a descrição do telefone",
+    ),
+    (
+        "WHATSAPP",
+        "WhatsApp: imagens, vídeos, áudio e cópias cifradas",
+    ),
+    ("MEDIA", "Outras fotografias, vídeos e áudio"),
+    ("OTHER", "Outros ficheiros"),
+];
+
 pub const CASE: Labels = &[
     ("OPEN", "Aberto"),
     ("CLOSED", "Fechado"),
@@ -158,7 +171,7 @@ mod tests {
             let line = format!("[\"{code}\", \"{label}\"]");
             assert!(screen.contains(&line), "{line}");
         }
-        for (code, label) in [APPLICATIONS, CASE, ORIGINS].concat() {
+        for (code, label) in [APPLICATIONS, AREAS, CASE, ORIGINS].concat() {
             let line = format!("{code}: \"{label}\"");
             assert!(screen.contains(&line), "{line}");
         }

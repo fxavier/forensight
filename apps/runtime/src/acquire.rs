@@ -18,21 +18,9 @@ use protocol::{
 
 /// Atende o broker pelo stdin e pelo stdout, até ele fechar o canal.
 pub fn acquire() -> ExitCode {
-    let (sender, requests) = mpsc::channel();
-    // Noutra thread, para que a morte do broker também interrompa uma leitura presa num disco de
-    // rede: sem isto o worker ficaria órfão.
-    let reader = thread::Builder::new().spawn(move || {
-        let mut input = BufReader::new(io::stdin());
-        while let Some(request) = next_request(&mut input) {
-            if sender.send(request).is_err() {
-                break;
-            }
-        }
-        process::exit(0);
-    });
-    if reader.is_err() {
+    let Some(requests) = requests(&[ITEM_READ]) else {
         return ExitCode::FAILURE;
-    }
+    };
     let mut output = io::stdout().lock();
     for request in requests {
         if serve(&request, &mut output).is_err() {
@@ -42,12 +30,29 @@ pub fn acquire() -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Os pedidos do broker, que só podem ser destes tipos. O processo acaba quando ele fechar o canal.
+pub(crate) fn requests(allowed: &'static [&str]) -> Option<mpsc::Receiver<Request>> {
+    let (sender, requests) = mpsc::channel();
+    // Noutra thread, para que a morte do broker também interrompa uma leitura presa num disco de
+    // rede: sem isto o worker ficaria órfão.
+    let reader = thread::Builder::new().spawn(move || {
+        let mut input = BufReader::new(io::stdin());
+        while let Some(request) = next_request(&mut input, allowed) {
+            if sender.send(request).is_err() {
+                break;
+            }
+        }
+        process::exit(0);
+    });
+    reader.ok().map(|_| requests)
+}
+
 /// `None` se o broker fechou o canal ou se não cumpriu o contrato.
-fn next_request(input: &mut impl BufRead) -> Option<Request> {
+fn next_request(input: &mut impl BufRead, allowed: &[&str]) -> Option<Request> {
     let frame = read_frame(input).ok()??;
     match (frame.kind, Message::decode(&frame.payload)) {
         (FrameKind::Control, Ok(Message::Request(request)))
-            if request.message_type.as_str() == ITEM_READ =>
+            if allowed.contains(&request.message_type.as_str()) =>
         {
             Some(request)
         }

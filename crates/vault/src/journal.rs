@@ -169,6 +169,16 @@ impl Vault {
         })
     }
 
+    /// Os bytes que ainda cabem no disco dos casos.
+    ///
+    /// # Errors
+    /// Se o sistema não o disser.
+    pub fn free_space(&self, case_id: Id) -> Result<u64, VaultError> {
+        let case = self.case(case_id);
+        create_dir_all(&case)?;
+        Ok(platform_durability::free_space(&case)?)
+    }
+
     fn journals(&self) -> MutexGuard<'_, Journals> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -561,6 +571,20 @@ impl Batch {
         self.remove(object_id)
     }
 
+    /// Desiste do lote inteiro, também dos objetos que já se guardaram. O que não sair fica no journal como
+    /// incompleto.
+    ///
+    /// # Errors
+    /// Se o journal não se puder escrever.
+    pub fn give_up(mut self) -> Result<(), VaultError> {
+        // No Windows, um ficheiro aberto não se apaga.
+        drop(self.last.take());
+        for (entry, _) in std::mem::take(&mut self.kept) {
+            let _ = self.remove(entry.object_id);
+        }
+        self.settle()
+    }
+
     fn remove(&mut self, object_id: Id) -> Result<(), VaultError> {
         let removed = remove(&staging_path(&self.case, object_id));
         if removed.is_err() {
@@ -585,11 +609,7 @@ impl Batch {
     ) -> Result<Sealed, VaultError> {
         let step = self.vault.step;
         if let Err(error) = self.make_durable() {
-            for (entry, _) in std::mem::take(&mut self.kept) {
-                // O que não sair fica no journal como incompleto.
-                let _ = self.remove(entry.object_id);
-            }
-            self.settle()?;
+            self.give_up()?;
             return Err(error);
         }
         if self.kept.is_empty() {

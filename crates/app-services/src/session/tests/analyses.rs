@@ -606,6 +606,50 @@ fn sms(rows: &[(Origin, Option<i64>, i64, &str)], calls: bool) -> Vec<u8> {
     data
 }
 
+/// As MMS que o telefone respondeu ainda não se juntam em mensagens. Dizê-lo é diferente de não as haver.
+#[test]
+fn mms_answers_of_a_phone_are_not_shown_as_an_empty_phone() {
+    let (app, id, objects) = App::with_evidence();
+    for (rows, expected) in [
+        (1, vec![("UNKNOWN_LAYOUT", "content://mms", 1)]),
+        (0, vec![]),
+    ] {
+        let mut data = Vec::new();
+        let mut out = Encoder::new(|bytes: &[u8]| data.extend_from_slice(bytes));
+        out.table(Table {
+            name: "content://mms",
+            previous: false,
+            columns: Some(&mut ["_id"].iter().copied()),
+        });
+        let meta = Meta {
+            origin: Origin::Live,
+            table: Some(0),
+            rowid: Some(1),
+            page: 0,
+            offset: 0,
+            truncated: false,
+            version: None,
+        };
+        for _ in 0..rows {
+            out.row(&meta, &mut [Cell::Int(1)].into_iter());
+        }
+        out.end(&Summary {
+            rows,
+            ..Summary::default()
+        });
+        assert_eq!(app.code(analyse(&id, objects[0])), None);
+        let job_id = app.parsing();
+        app.output(job_id, &data);
+        app.finish(job_id, None);
+        let view = app.job(&id, &String::from(job_id));
+        let notes = view.artifact_notes.iter();
+        let notes: Vec<_> = notes
+            .map(|note| (&*note.code, &*note.subject, note.count))
+            .collect();
+        assert_eq!(notes, expected);
+    }
+}
+
 /// ART-001, com as linhas de uma base de SMS.
 #[test]
 fn messages_come_out_of_the_rows_with_the_deleted_ones_apart() {

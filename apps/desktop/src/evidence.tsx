@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 
-import { ChoiceField, CredentialsForm, TextField, focus } from "./form";
+import { Checkbox, ChoiceField, CredentialsForm, TextField, focus } from "./form";
 import type {
   Activity,
   BackupSource,
   CaseView,
+  DeviceArea,
+  DeviceView,
+  IphoneView,
   ImportPlanView,
   ImportSource,
   ImportView,
@@ -105,7 +108,28 @@ export function VerificationPanel(props: {
   );
 }
 
-/** Escolher um ficheiro ou uma pasta, descrevê-los, ver o plano e confirmá-lo. */
+/** O que o telefone diz de si, com os dois relógios. */
+const deviceFacts = (device: DeviceView): [string, string][] => [
+  [text.device, `${device.manufacturer} ${device.model}`.trim() || text.notGiven],
+  [text.system, text.systemOf(device)],
+  [text.serial, device.serial || text.notGiven],
+  [text.clock, text.clockOf(device)],
+];
+
+/** O que é preciso saber antes de pedir um backup a um iPhone. */
+function IphoneNotes({ iphone, password }: { iphone: IphoneView; password: boolean }) {
+  return (
+    <>
+      <p role={iphone.encryptsBackup === false ? undefined : "alert"}>
+        {password ? text.temporaryAccepted : text.iphonePassword(iphone)}
+      </p>
+      <p>{text.iphoneSize(iphone)}</p>
+      <p>{text.iphoneCode}</p>
+    </>
+  );
+}
+
+/** Escolher um ficheiro, uma pasta ou um telefone, descrevê-los, ver o plano e confirmá-lo. */
 export function ImportSourceForm(props: {
   caseId: string;
   /** O que está a correr, em qualquer caso. */
@@ -122,7 +146,11 @@ export function ImportSourceForm(props: {
   const [source, setSource] = useState<ImportSource | null>(null);
   const [plan, setPlan] = useState<ImportPlanView | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"FILES" | "DEVICE" | null>(null);
+  /** As partes do telefone que ficam nele. */
+  const [left, setLeft] = useState<DeviceArea[]>([]);
+  /** Aceitou-se pôr no iPhone uma palavra-passe temporária. Nunca por omissão. */
+  const [password, setPassword] = useState(false);
 
   const cancel = (
     <button
@@ -145,6 +173,9 @@ export function ImportSourceForm(props: {
           props.activity.kind !== "ANALYSIS" && (
             <Progress activity={props.activity} />
           )}
+        {props.current?.backupPassword?.state === "ON" && (
+          <p role="status">{text.temporaryOn}</p>
+        )}
         {props.current?.status === "CANCELLING" && (
           <p role="status">{text.cancelling}</p>
         )}
@@ -182,10 +213,12 @@ export function ImportSourceForm(props: {
         </p>
         <Facts
           facts={[
-            [text.path, plan.path],
+            ...(plan.device ? deviceFacts(plan.device) : ([[text.path, plan.path]] as [string, string][])),
             [
               text.content,
-              `${text.files(plan.files)}, ${text.bytes(plan.sizeBytes)}`,
+              plan.device?.iphone
+                ? text.wholeBackup
+                : `${text.files(plan.files)}, ${text.bytes(plan.sizeBytes)}`,
             ],
             [text.source, plan.sourceDescription],
             [text.purpose, plan.purpose ?? text.notGiven],
@@ -193,6 +226,28 @@ export function ImportSourceForm(props: {
             [text.planHash, plan.planHash],
           ]}
         />
+        {plan.device && (
+          <>
+            {plan.device.iphone ? (
+              <IphoneNotes iphone={plan.device.iphone} password={plan.temporaryPassword} />
+            ) : (
+              <p>{text.sizeLater}</p>
+            )}
+            <p>{text.keepConnected}</p>
+            {plan.device.areas.some(({ chosen, files, rejected }) => !chosen && files + rejected > 0) && (
+              <div role="alert">
+                <p>{text.leftBehind}</p>
+                <ul className="free">
+                  {plan.device.areas
+                    .filter(({ chosen, files, rejected }) => !chosen && files + rejected > 0)
+                    .map((item) => (
+                      <li key={item.area}>{text.areaOf(item)}</li>
+                    ))}
+                </ul>
+              </div>
+            )}
+          </>
+        )}
         {plan.files > LARGE && <p role="alert">{text.planLarge}</p>}
         {plan.groups > 0 && <p>{text.groups(plan.groups)}</p>}
         {plan.rejected > 0 && (
@@ -218,12 +273,15 @@ export function ImportSourceForm(props: {
   }
 
   if (source) {
+    const found = source.device?.areas.filter(({ files, rejected }) => files + rejected > 0) ?? [];
+    const areas = found.map(({ area }) => area).filter((area) => !left.includes(area));
     return (
       <CredentialsForm
         title={text.describe}
         submit={text.review}
         onValues={(values) => {
           const value = (name: string) => values.get(name) ?? "";
+          if (source.device && !source.device.iphone && areas.length === 0) return Promise.resolve(text.noArea);
           return run(
             "prepare_import",
             {
@@ -232,12 +290,56 @@ export function ImportSourceForm(props: {
               sourceDescription: value("sourceDescription"),
               purpose: value("purpose"),
               authorizationReference: value("authorizationReference"),
+              areas,
+              temporaryPassword: password && source.device?.iphone?.encryptsBackup === false,
             },
             setPlan,
           );
         }}
       >
-        <p>{text.chosen(source.name, source.files, source.sizeBytes)}</p>
+        {source.device ? (
+          <>
+            <Facts facts={deviceFacts(source.device)} />
+            {source.device.iphone ? (
+              <>
+                <IphoneNotes iphone={source.device.iphone} password={false} />
+                {source.device.iphone.encryptsBackup === false && (
+                  <>
+                    <Checkbox checked={password} onChange={setPassword}>
+                      {text.temporaryPassword}
+                    </Checkbox>
+                    <p>{text.temporaryHint}</p>
+                  </>
+                )}
+                <p>{text.iphoneLimits}</p>
+              </>
+            ) : (
+              <>
+                <fieldset>
+                  <legend>{text.areas}</legend>
+                  {found.map((item) => (
+                    <Checkbox
+                      key={item.area}
+                      checked={!left.includes(item.area)}
+                      onChange={(checked) => {
+                        setLeft((before) =>
+                          checked
+                            ? before.filter((area) => area !== item.area)
+                            : [...before, item.area],
+                        );
+                      }}
+                    >
+                      {text.areaOf(item)}
+                    </Checkbox>
+                  ))}
+                </fieldset>
+                <p>{text.deviceLimits}</p>
+              </>
+            )}
+          </>
+        ) : (
+          <p>{text.chosen(source.name, source.files, source.sizeBytes)}</p>
+        )}
         <TextField
           name="sourceDescription"
           label={text.source}
@@ -255,36 +357,69 @@ export function ImportSourceForm(props: {
     );
   }
 
-  const choose = async (folder: boolean) => {
+  const choose = async (what: "FILES" | "DEVICE", select: () => Promise<string | null>) => {
     if (busy) return;
     setError(null);
-    setBusy(true);
-    const failure = await run("select_import_source", { folder }, setSource);
-    setBusy(false);
+    setLeft([]);
+    setPassword(false);
+    setBusy(what);
+    const failure = await select();
+    setBusy(null);
     setError(failure);
   };
   return (
     <>
       {error !== null && <p role="alert">{error}</p>}
-      {busy && <p role="status">{text.choosing}</p>}
+      {busy && (
+        <p role="status">{busy === "DEVICE" ? text.connecting : text.choosing}</p>
+      )}
       {[false, true].map((folder) => (
         <button
           key={String(folder)}
           type="button"
-          aria-disabled={busy}
+          aria-disabled={busy !== null}
           onClick={() => {
-            void choose(folder);
+            void choose("FILES", () => run("select_import_source", { folder }, setSource));
           }}
         >
           {folder ? text.chooseFolder : text.choose}
         </button>
       ))}
+      <button
+        type="button"
+        aria-disabled={busy !== null}
+        onClick={() => {
+          void choose("DEVICE", () => run("select_device", undefined, setSource));
+        }}
+      >
+        {text.chooseDevice}
+      </button>
+      <details>
+        <summary>{text.deviceHelp}</summary>
+        {(
+          [
+            [text.androidHelp, text.deviceSteps],
+            [text.iphoneHelp, text.iphoneSteps],
+          ] as const
+        ).map(([title, steps]) => (
+          <Fragment key={title}>
+            <p>{title}</p>
+            <ol>
+              {steps.map((step) => (
+                <li key={step}>{step}</li>
+              ))}
+            </ol>
+          </Fragment>
+        ))}
+      </details>
     </>
   );
 }
 
 /** São partes de uma base, e não se analisam sozinhos. O `-wal` vai com ela. */
 export const COMPANION = /-(wal|shm|journal)$/i;
+/** O que o telefone diz de si e das suas aplicações: é texto, sem mensagens nem chamadas. */
+const DESCRIPTION = /^shell:\/\//;
 
 const isRunning = ({ status }: ImportView) =>
   status === "RUNNING" || status === "CANCELLING";
@@ -356,6 +491,8 @@ export function EvidenceList(props: {
   ) => Promise<string | null>;
   /** Ler o EXIF das imagens de uma importação. Só com `onAnalyse`. */
   onReadImages: (sessionId: string) => void;
+  /** Tirar a palavra-passe que ficou no iPhone. Devolve o erro, ou `null`. `null` se esta pessoa não extrai. */
+  onRemovePassword: ((sessionId: string) => Promise<string | null>) | null;
   /** Só para o responsável, que é quem pode anular. */
   voiding: { caseId: string; run: Run; onChanged: () => Promise<void> } | null;
 }) {
@@ -396,8 +533,23 @@ export function EvidenceList(props: {
               [text.operator, item.operator],
               [text.purpose, item.purpose ?? text.notGiven],
               [text.reference, item.authorizationReference ?? text.notGiven],
+              ...(item.backupPassword
+                ? ([[text.temporaryShown, item.backupPassword.password]] as [string, string][])
+                : []),
             ]}
           />
+          {item.backupPassword?.state === "MAYBE_ON" && (
+            <p role="alert">{text.temporaryLeft}</p>
+          )}
+          {!active && props.onRemovePassword && item.backupPassword?.state === "MAYBE_ON" && (
+            <CredentialsForm
+              title={text.removePassword}
+              submit={text.removePassword}
+              onValues={() => props.onRemovePassword?.(item.sessionId) ?? Promise.resolve(null)}
+            >
+              <p>{text.removePasswordHint}</p>
+            </CredentialsForm>
+          )}
           {!active && props.onAnalyse && item.unreadImages > 0 && (
             <>
               <button
@@ -425,12 +577,16 @@ export function EvidenceList(props: {
                 }}
               >
                 <p className="free">{text.backupHint(path)}</p>
-                <TextField
-                  name="password"
-                  label={text.backupPassword}
-                  hint={text.backupPasswordHint}
-                  password="off"
-                />
+                {item.backupPassword ? (
+                  <p>{text.temporaryUsed}</p>
+                ) : (
+                  <TextField
+                    name="password"
+                    label={text.backupPassword}
+                    hint={text.backupPasswordHint}
+                    password="off"
+                  />
+                )}
               </CredentialsForm>
             ))}
           {!active && props.onAnalyse && item.copies.length > 0 && (
@@ -482,7 +638,7 @@ export function EvidenceList(props: {
                         <br />
                       </>
                     )}
-                    {file.path}
+                    {text.query(file.path)}
                     <br />
                     <small>{text.bytes(file.sizeBytes)}</small>
                   </th>
@@ -513,7 +669,8 @@ export function EvidenceList(props: {
                       !active &&
                       !item.voided &&
                       props.onAnalyse &&
-                      !COMPANION.test(file.original ?? file.path) && (
+                      !COMPANION.test(file.original ?? file.path) &&
+                      !DESCRIPTION.test(file.path) && (
                         <button
                           type="button"
                           aria-label={`${messages.analysis.analyse} ${file.original ?? file.path}`}

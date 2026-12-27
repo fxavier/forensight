@@ -172,6 +172,12 @@ async fn select_import_source(
     .await
 }
 
+/// Vê o que há no telefone ligado por USB. Pode esperar por quem tem de aceitar no ecrã dele.
+#[tauri::command(async)]
+fn select_device(dispatcher: State<'_, Dispatcher>) -> Answer {
+    dispatcher.dispatch(Command::SelectDevice)
+}
+
 /// Executa um comando com o caminho escolhido no diálogo nativo, que a interface nunca vê. `None` se a
 /// pessoa o fechar sem escolher.
 async fn with_path(
@@ -242,6 +248,12 @@ fn recover_case_access(dispatcher: State<'_, Dispatcher>, input: RecoverCaseInpu
 #[tauri::command(async)]
 fn void_import(dispatcher: State<'_, Dispatcher>, input: VoidImportInput) -> Answer {
     dispatcher.dispatch(Command::VoidImport(input))
+}
+
+/// Pode esperar por quem escreve o código no ecrã do iPhone.
+#[tauri::command(async)]
+fn remove_backup_password(dispatcher: State<'_, Dispatcher>, input: ImportInput) -> Answer {
+    dispatcher.dispatch(Command::RemoveBackupPassword(input))
 }
 
 #[tauri::command(async)]
@@ -486,6 +498,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             reset_user,
             restore_case_member,
             select_import_source,
+            select_device,
             prepare_import,
             start_import,
             cancel_import,
@@ -514,6 +527,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             save_checkpoint,
             verify_custody,
             void_import,
+            remove_backup_password,
             restore_voided_import,
             list_recoverable_cases,
             recover_case_access,
@@ -603,6 +617,7 @@ mod tests {
                 "allow-reset-user",
                 "allow-restore-case-member",
                 "allow-select-import-source",
+                "allow-select-device",
                 "allow-prepare-import",
                 "allow-start-import",
                 "allow-cancel-import",
@@ -631,6 +646,7 @@ mod tests {
                 "allow-save-checkpoint",
                 "allow-verify-custody",
                 "allow-void-import",
+                "allow-remove-backup-password",
                 "allow-restore-voided-import",
                 "allow-list-recoverable-cases",
                 "allow-recover-case-access",

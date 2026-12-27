@@ -56,7 +56,7 @@ Case actions also require case membership. Commands for later releases are added
 | `close_case`, `reopen_case`, `archive_case` | – | – | ✓ | – | – |
 | `set_case_member` | – | – | ✓ | – | – |
 | `restore_case_member` | ✓ | ✓ | ✓ | ✓ | – |
-| `select_import_source`, `prepare_import`, `start_import`, `cancel_import` | ✓ | – | ✓ | – | – |
+| `select_import_source`, `select_device`, `prepare_import`, `start_import`, `cancel_import`, `remove_backup_password` | ✓ | – | ✓ | – | – |
 | `void_import`, `restore_voided_import` | – | – | ✓ | – | – |
 | `get_case`, `list_evidence`, `list_import_items`, `get_evidence`, `verify_evidence`, `cancel_verification`, `list_jobs`, `get_job`, `list_job_rows`, `list_artifacts`, `compare_artifacts`, `list_conversations`, `search_artifacts`, `get_conversation`, `list_images`, `preview_media`, `open_media`, `read_media`, `list_backup_files`, `list_custody`, `verify_custody` | ✓ | ✓ | ✓ | ✓ | – |
 | `start_processing`, `read_images`, `cancel_job`, `bookmark` | – | ✓ | ✓ | – | – |
@@ -155,7 +155,7 @@ Neither vault nor disk encryption protects data while a session is unlocked on a
 
 ### Licence (ADR-024)
 
-- Everything works for 30 days from the first account; after that, a licence is needed to run `create_case`, `select_import_source`, `prepare_import` and `start_import`. No other command asks for it, so existing cases always open, verify, analyse, recover and export. The dispatcher decides, and an import that already started ends.
+- Everything works for 30 days from the first account; after that, a licence is needed to run `create_case`, `select_import_source`, `select_device`, `prepare_import` and `start_import`. No other command asks for it, so existing cases always open, verify, analyse, recover and export. The dispatcher decides, and an import that already started ends.
 - A licence is a file signed with Ed25519 over `forensight/licence/v1`, a zero byte and the canonical JSON `[client, installation, validUntil]`. The app holds only the public key, given when it is built, and checks the signature each time it opens `app.db`. The private key stays with who sells licences, and is not the one of the component manifest: the build refuses it if it is.
 - `installation` is a random identifier created with `app.db`. It is not secret and says nothing about the computer.
 - The time that counts is the latest one the app has seen, plus what passed while it is open. It is noted every minute, written every hour and on closing. So setting the clock back never brings a deadline back, but it can slow it: with the clock kept behind, the time that passes with the app closed is not counted. The screen says that the computer already showed a later time.
@@ -166,6 +166,11 @@ Neither vault nor disk encryption protects data while a session is unlocked on a
 ## 8. Network and telemetry
 
 - No outbound calls and no listening ports. The official `adb` server is not used, because it listens on TCP 5037 ([Android documentation](https://developer.android.com/tools/adb)).
+- The phone identifies this computer by an ADB key of this installation, made from a secret in the OS key store. It opens nothing of the vault. "Always allow" on the phone trusts it until someone revokes the authorisations of USB debugging there.
+- An iPhone identifies this computer by certificates made from the same secret. The worker is a client of the service of Apple of this computer and opens no port; the address is fixed, and no environment variable changes it. Another program of the same user could stand in for that service. It could not open the encrypted session with the real phone, but the certificate of the phone is not checked, so it could pretend to be one: what identifies a phone is what it says of itself. The phone trusts this computer until someone resets its location and privacy.
+- The temporary password of an iPhone backup (ADR-026) has 64 random bits. It is stored in `case.db`, which is encrypted, before it is set, and shown to the members of the case. It is not in the plan, the custody, the report or the logs. Whoever receives a package with that backup needs it from the operator. A password that was already in the phone is never changed: the phone only removes one that it is given.
+- Nothing of an iPhone backup is written in clear: every file goes from the memory of the worker to the vault.
+- The program sends an Android only reads, and asks an iPhone only for a backup and, if the operator accepted it, to set and remove a temporary backup password. The phone keeps, by itself, that it was connected and the key it accepted.
 - Updates and parser modules are signed offline packages. In 0.1 an update is the signed installer, run over the old one; Windows shows who signed it, and the product does not check it by itself.
 - WebView2 is started with name resolution blocked, except for `127.0.0.1`, which development uses and the CSP closes, because it contacts Microsoft by itself. A machine policy for WebView2 arguments can still change this.
 - Egress and open-port tests run in CI and in the lab.

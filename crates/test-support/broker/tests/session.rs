@@ -336,7 +336,7 @@ fn an_expired_repeated_or_altered_grant_is_refused() {
         ),
         (with("/grant/caseId", json!(OTHER)), "GrantInvalid"),
         (with("/grant/sessionId", json!(OTHER)), "PlanChanged"),
-        (with("/grant/deviceRef", json!("x")), "UnsupportedMethod"),
+        (with("/grant/deviceRef", json!("x")), "GrantInvalid"),
         (with("/wrappedKey", json!("00")), "IntegrityCheckFailed"),
     ] {
         assert_eq!(broker.ask("ingest.start", changed), failure(code));

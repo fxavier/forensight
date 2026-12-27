@@ -23,7 +23,7 @@ import type {
   TableView,
 } from "./generated";
 import { Picture, PicturesSwitch, Player } from "./media";
-import { messages } from "./messages";
+import { hasRecords, messages } from "./messages";
 import type { Run } from "./run";
 
 const text = messages.analysis;
@@ -426,7 +426,7 @@ function Talk(props: {
             <p>
               <When item={item} />
             </p>
-            {lost ? (
+            {lost || text.isDoubtful(item) ? (
               <p>
                 <strong>{text.originOf(item)}</strong> <small>{text.place(item)}</small>
               </p>
@@ -1043,7 +1043,7 @@ function Results(props: {
           onAnalyse={props.onAnalyse}
         />
       ) : (
-        view.job.parser === "sqlite" && (
+        hasRecords(view.job.parser) && (
           <Found
             key={view.job.id}
             caseId={props.caseId}
@@ -1214,7 +1214,7 @@ export function AnalysisPanel(props: {
                 view={view}
                 others={jobs.filter(
                   ({ id, parser, status }) =>
-                    id !== job.id && parser === "sqlite" && status !== "RUNNING",
+                    id !== job.id && hasRecords(parser) && status !== "RUNNING",
                 )}
                 shown={shown}
                 onAnalyse={activity === null ? props.onAnalyse : null}

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use domain_acquisition::SessionStatus as IngestStatus;
 use domain_cases::CaseStatus;
 use domain_identity::Role;
-use protocol::{ErrorCode, Secret};
+use protocol::{DeviceArea, ErrorCode, Secret};
 use serde::{Deserialize, Serialize};
 use storage_sqlite::StorageError;
 
@@ -41,6 +41,8 @@ pub enum Command {
     ArchiveCase(CaseInput),
     /// O caminho vem do diálogo nativo, aberto pelo host, e nunca da interface.
     SelectImportSource(PathBuf),
+    /// O telefone ligado por USB.
+    SelectDevice,
     PrepareImport(PrepareImportInput),
     StartImport(StartImportInput),
     CancelImport(CaseInput),
@@ -77,6 +79,8 @@ pub enum Command {
     ExportPackage(ExportPackageInput, PathBuf),
     CancelExport(CaseInput),
     VoidImport(VoidImportInput),
+    /// Tira do iPhone a palavra-passe temporária que lá pode ter ficado.
+    RemoveBackupPassword(ImportInput),
     RestoreVoidedImport(ImportInput),
     ListRecoverableCases,
     RecoverCaseAccess(RecoverCaseInput),
@@ -346,6 +350,11 @@ pub struct PrepareImportInput {
     pub purpose: String,
     /// Texto livre, ou vazio.
     pub authorization_reference: String,
+    /// As partes do telefone que se extraem. Vazio nas outras importações.
+    #[cfg_attr(test, ts(type = "Array<DeviceArea>"))]
+    pub areas: Vec<DeviceArea>,
+    /// Pôr no iPhone, só durante o backup, uma palavra-passe gerada pelo programa. Só num que não tenha nenhuma.
+    pub temporary_password: bool,
 }
 
 /// A confirmação: vale só para o plano com este hash.
@@ -374,6 +383,7 @@ impl Command {
             self,
             Self::CreateCase(_)
                 | Self::SelectImportSource(_)
+                | Self::SelectDevice
                 | Self::PrepareImport(_)
                 | Self::StartImport(_)
         )
@@ -417,9 +427,12 @@ impl Command {
             | Self::RestoreVoidedImport(_) => only(&[Role::LabManager])?,
             Self::CreateCase(_)
             | Self::SelectImportSource(_)
+            | Self::SelectDevice
             | Self::PrepareImport(_)
             | Self::StartImport(_)
-            | Self::CancelImport(_) => only(&[Role::Operator, Role::LabManager])?,
+            | Self::CancelImport(_)
+            // Só repõe o telefone como estava: também sem licença.
+            | Self::RemoveBackupPassword(_) => only(&[Role::Operator, Role::LabManager])?,
             Self::CreateCheckpoint(_)
             | Self::AnchorCheckpoint(_)
             | Self::SaveCheckpoint(..)
@@ -1093,6 +1106,58 @@ pub struct ImportSource {
     pub files: u32,
     #[cfg_attr(test, ts(type = "number"))]
     pub size_bytes: u64,
+    pub device: Option<DeviceView>,
+}
+
+/// O que um telefone diz de si, e o que há nele.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DeviceView {
+    pub manufacturer: String,
+    pub model: String,
+    pub android_version: String,
+    pub security_patch: String,
+    pub serial: String,
+    /// O relógio do telefone, em milissegundos desde 1970.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub clock_ms: Option<i64>,
+    /// O deste computador, no mesmo momento.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub workstation_clock_ms: Option<i64>,
+    pub areas: Vec<DeviceAreaView>,
+    /// Só de um iPhone, que não tem versão de Android nem partes: extrai-se o backup inteiro.
+    pub iphone: Option<IphoneView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct IphoneView {
+    pub ios_version: String,
+    /// Se já tem uma palavra-passe do backup. `null` se ele não o disse.
+    pub encrypts_backup: Option<bool>,
+    /// Bytes ocupados no telefone.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub used_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DeviceAreaView {
+    #[cfg_attr(test, ts(type = "DeviceArea"))]
+    pub area: DeviceArea,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub files: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub size_bytes: u64,
+    /// Ficheiros e pastas que não se podem ler. Num plano, os de uma parte por escolher são só os
+    /// que não entram nele.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub rejected: u64,
+    /// Se se vai extrair.
+    pub chosen: bool,
 }
 
 /// O plano, tal como vai ser confirmado.
@@ -1101,6 +1166,8 @@ pub struct ImportSource {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ImportPlanView {
     pub plan_hash: String,
+    /// Aceitou-se pôr no iPhone uma palavra-passe temporária.
+    pub temporary_password: bool,
     pub path: String,
     /// Ficheiros que se vão tentar ler.
     pub files: u32,
@@ -1115,6 +1182,7 @@ pub struct ImportPlanView {
     pub source_description: String,
     pub purpose: Option<String>,
     pub authorization_reference: Option<String>,
+    pub device: Option<DeviceView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1158,6 +1226,31 @@ pub struct ImportView {
     /// Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
     /// aconteceu.
     pub voided: Option<VoidView>,
+    /// Só se se aceitou pôr uma no iPhone.
+    pub backup_password: Option<BackupPasswordView>,
+}
+
+/// A palavra-passe temporária do backup de um iPhone. Mostra-se para se poder tirar do telefone, se lá ficou, e para abrir
+/// o backup com outro programa.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BackupPasswordView {
+    #[cfg_attr(test, ts(type = "string"))]
+    pub password: Secret,
+    pub state: BackupPasswordState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum BackupPasswordState {
+    /// Tirou-se.
+    Off,
+    /// A extração ainda corre: está posta, ou vai ser.
+    On,
+    /// Pode ter ficado no telefone.
+    MaybeOn,
 }
 
 /// Um backup ou uma cópia que se pode abrir com `StartProcessing`.
@@ -2108,8 +2201,25 @@ pub enum CommandErrorCode {
     CaseUnreadable,
     /// O que se escolheu não tem nenhum ficheiro que se possa importar.
     SourceNotUsable,
-    /// A pasta tem mais ficheiros do que cabem numa importação.
+    /// A pasta, ou o telefone, tem mais ficheiros do que cabem numa importação.
     TooManyFiles,
+    /// Não há nenhum Android ligado com a depuração USB ativa, nem nenhum iPhone.
+    DeviceNotFound,
+    /// Não há nenhum Android ligado, e falta o serviço da Apple para saber se há um iPhone.
+    AppleServiceMissing,
+    SeveralDevices,
+    /// Ninguém aceitou no ecrã do telefone.
+    DeviceNotAuthorised,
+    /// Outro programa está a usar o telefone.
+    DeviceBusy,
+    /// Falta a permissão ou o controlador USB.
+    DeviceNoAccess,
+    /// O telefone desligou-se ou deixou de responder.
+    DeviceLost,
+    /// O iPhone da extração não está ligado.
+    IphoneNotFound,
+    /// O iPhone não tirou a palavra-passe, ou não se sabe.
+    PasswordNotRemoved,
     /// Falta a descrição da origem, ou um texto é grande de mais.
     InvalidImportDetails,
     /// O plano já não é o que foi mostrado: tem de ser preparado outra vez.

@@ -23,6 +23,7 @@ const fn creates(command: &Command) -> bool {
         command,
         Command::CreateCase(_)
             | Command::SelectImportSource(_)
+            | Command::SelectDevice
             | Command::PrepareImport(_)
             | Command::StartImport(_)
     )
@@ -63,7 +64,7 @@ impl App {
                 [checked, self.code(command)]
             })
             .collect();
-        assert_eq!(codes.len(), 8);
+        assert_eq!(codes.len(), 10);
         codes.push(self.code(start(case_id, "x")));
         codes
     }

@@ -201,6 +201,16 @@ pub(super) fn derive(
         }
     };
     for table in &plan.unknown {
+        // Um telefone que respondeu que não tem nenhuma não esconde nada.
+        let answer = name(*table).starts_with("content://");
+        if answer
+            && file
+                .raw_rows(id, *table, false, 0, 1)
+                .map_err(change_error)?
+                .is_empty()
+        {
+            continue;
+        }
         note("UNKNOWN_LAYOUT", name(*table), 1);
     }
     copies += lookup.copies();

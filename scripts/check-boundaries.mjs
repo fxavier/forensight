@@ -35,6 +35,7 @@ const ALLOWED_IN_DOMAIN = new Set([
   "cmov", // ctutils: a instrução que a faz
   "zeroize", // digest: apaga memória
   "cpufeatures", // sha2: deteta as instruções SHA do processador
+  "rand_core", // crypto-common e signature: só os traits, ativados pela chave ADB do broker; sem fonte de acaso
   "libc", // cpufeatures: a mesma deteção em ARM; não é usada para I/O
   // Checkpoints: Ed25519 da mesma família que o X25519 do broker, sem gerar chaves nem ler nada.
   "ed25519-dalek",

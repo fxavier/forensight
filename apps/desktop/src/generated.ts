@@ -68,7 +68,7 @@ activity: Activity | null,
  */
 licence: LicenceStatus | null, };
 
-export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "INVALID_NOTE" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "NOTHING_TO_VERIFY" | "NOTHING_TO_ANALYSE" | "NOT_A_BACKUP" | "CUSTODY_REGRESSED" | "CUSTODY_BROKEN" | "CHECKPOINTS_DAMAGED" | "INVALID_LOCATION" | "INVALID_CHECKPOINT" | "CHECKPOINT_OF_ANOTHER_CASE" | "FILE_NOT_SAVED" | "EXPORT_LEFT_BEHIND" | "TOO_MANY_OBJECTS" | "NOTHING_TO_EXPORT" | "EXPORT_CANCELLED" | "LICENCE_REQUIRED" | "INVALID_LICENCE" | "LICENCE_OF_ANOTHER_INSTALLATION" | "LICENCE_EXPIRED" | "LICENCE_SHORTER" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
+export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "INVALID_NOTE" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "DEVICE_NOT_FOUND" | "APPLE_SERVICE_MISSING" | "SEVERAL_DEVICES" | "DEVICE_NOT_AUTHORISED" | "DEVICE_BUSY" | "DEVICE_NO_ACCESS" | "DEVICE_LOST" | "IPHONE_NOT_FOUND" | "PASSWORD_NOT_REMOVED" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "NOTHING_TO_VERIFY" | "NOTHING_TO_ANALYSE" | "NOT_A_BACKUP" | "CUSTODY_REGRESSED" | "CUSTODY_BROKEN" | "CHECKPOINTS_DAMAGED" | "INVALID_LOCATION" | "INVALID_CHECKPOINT" | "CHECKPOINT_OF_ANOTHER_CASE" | "FILE_NOT_SAVED" | "EXPORT_LEFT_BEHIND" | "TOO_MANY_OBJECTS" | "NOTHING_TO_EXPORT" | "EXPORT_CANCELLED" | "LICENCE_REQUIRED" | "INVALID_LICENCE" | "LICENCE_OF_ANOTHER_INSTALLATION" | "LICENCE_EXPIRED" | "LICENCE_SHORTER" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
 
 export type CommandError = { code: CommandErrorCode, 
 /**
@@ -433,11 +433,48 @@ casesWithoutManager: Array<string>, };
 
 export type SelectSourceInput = { folder: boolean, };
 
+export type DeviceArea = "RECORDS" | "WHATSAPP" | "MEDIA" | "OTHER";
+
+export type DeviceAreaView = { area: DeviceArea, files: number, sizeBytes: number, 
+/**
+ * Ficheiros e pastas que não se podem ler. Num plano, os de uma parte por escolher são só os
+ * que não entram nele.
+ */
+rejected: number, 
+/**
+ * Se se vai extrair.
+ */
+chosen: boolean, };
+
+export type IphoneView = { iosVersion: string, 
+/**
+ * Se já tem uma palavra-passe do backup. `null` se ele não o disse.
+ */
+encryptsBackup: boolean | null, 
+/**
+ * Bytes ocupados no telefone.
+ */
+usedBytes: number | null, };
+
+export type DeviceView = { manufacturer: string, model: string, androidVersion: string, securityPatch: string, serial: string, 
+/**
+ * O relógio do telefone, em milissegundos desde 1970.
+ */
+clockMs: number | null, 
+/**
+ * O deste computador, no mesmo momento.
+ */
+workstationClockMs: number | null, areas: Array<DeviceAreaView>, 
+/**
+ * Só de um iPhone, que não tem versão de Android nem partes: extrai-se o backup inteiro.
+ */
+iphone: IphoneView | null, };
+
 export type ImportSource = { selectionId: string, name: string, 
 /**
  * Ficheiros que se podem importar.
  */
-files: number, sizeBytes: number, };
+files: number, sizeBytes: number, device: DeviceView | null, };
 
 export type PrepareImportInput = { caseId: string, 
 /**
@@ -451,11 +488,23 @@ purpose: string,
 /**
  * Texto livre, ou vazio.
  */
-authorizationReference: string, };
+authorizationReference: string, 
+/**
+ * As partes do telefone que se extraem. Vazio nas outras importações.
+ */
+areas: Array<DeviceArea>, 
+/**
+ * Pôr no iPhone, só durante o backup, uma palavra-passe gerada pelo programa. Só num que não tenha nenhuma.
+ */
+temporaryPassword: boolean, };
 
 export type RejectedItem = { path: string, reasonCode: string, };
 
-export type ImportPlanView = { planHash: string, path: string, 
+export type ImportPlanView = { planHash: string, 
+/**
+ * Aceitou-se pôr no iPhone uma palavra-passe temporária.
+ */
+temporaryPassword: boolean, path: string, 
 /**
  * Ficheiros que se vão tentar ler.
  */
@@ -471,7 +520,7 @@ rejected: number,
 /**
  * Os primeiros desses. Os outros veem-se na lista de evidência.
  */
-rejectedItems: Array<RejectedItem>, sourceDescription: string, purpose: string | null, authorizationReference: string | null, };
+rejectedItems: Array<RejectedItem>, sourceDescription: string, purpose: string | null, authorizationReference: string | null, device: DeviceView | null, };
 
 export type StartImportInput = { caseId: string, planHash: string, };
 
@@ -523,6 +572,10 @@ export type BackupSource = {
  */
 objectId: string, path: string, };
 
+export type BackupPasswordView = { password: string, state: BackupPasswordState, };
+
+export type BackupPasswordState = "OFF" | "ON" | "MAYBE_ON";
+
 export type ImportView = { sessionId: string, status: ImportStatus, sourceDescription: string, purpose: string | null, authorizationReference: string | null, 
 /**
  * Quem confirmou o plano e o executou.
@@ -560,7 +613,11 @@ unreadImages: number,
  * Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
  * aconteceu.
  */
-voided: VoidView | null, };
+voided: VoidView | null, 
+/**
+ * Só se se aceitou pôr uma no iPhone.
+ */
+backupPassword: BackupPasswordView | null, };
 
 export type ImportInput = { caseId: string, sessionId: string, };
 

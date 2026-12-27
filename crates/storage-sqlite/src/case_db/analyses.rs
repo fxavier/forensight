@@ -331,9 +331,11 @@ impl CaseDb {
             return Ok(None);
         };
         let found = self.connection.query_row(
-            "SELECT id, hash_value, size_bytes FROM evidence_object
+            "SELECT e.id, hash_value, size_bytes
+             FROM evidence_object AS e JOIN plan_item AS p ON p.id = e.plan_item_id
              WHERE session_id = (SELECT session_id FROM evidence_object WHERE id = ?1)
-               AND source_path = ?2 AND state = 'SEALED'",
+               AND source_path = ?2 AND state = 'SEALED'
+             ORDER BY p.position DESC LIMIT 1",
             [object_id, &format!("{folder}Manifest.plist")],
             |row| {
                 Ok(SourceObject {

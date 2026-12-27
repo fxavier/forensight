@@ -54,9 +54,12 @@ pub fn carries_secrets(message_type: &str) -> bool {
             | crate::PACKAGE_BEGIN
             // A palavra-passe de um backup.
             | crate::PARSE_START
+            | crate::INGEST_START
+            | crate::DEVICE_SCAN
             // Não são segredos, mas são conteúdo do telefone, e muito.
             | crate::MEDIA_PREVIEW
             | crate::MEDIA_READ
+            | crate::DEVICE_PART
     )
 }
 

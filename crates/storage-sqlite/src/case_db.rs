@@ -62,6 +62,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/case/014.sql"),
     include_str!("../migrations/case/015.sql"),
     include_str!("../migrations/case/016.sql"),
+    include_str!("../migrations/case/017.sql"),
 ];
 
 /// Pasta com uma pasta por caso.

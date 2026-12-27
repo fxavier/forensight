@@ -23,6 +23,8 @@ const DATABASE_KEY: &str = "app-db-key";
 const KEK_SALT: &str = "user-kek-salt";
 /// Chave Ed25519 com que esta instalação assina checkpoints.
 const SIGNING_KEY: &str = "checkpoint-signing-key";
+/// De onde sai a chave com que os telefones reconhecem este computador. Não abre nada do cofre.
+const ADB_KEY: &str = "adb-key";
 
 /// Utilizador com a chave privada aberta.
 #[derive(Debug)]
@@ -203,6 +205,14 @@ impl<S: KeyStore> Identities<S> {
     pub(crate) fn signing_key(&self) -> Result<Secret, ErrorCode> {
         self.read(SIGNING_KEY)?
             .map_or_else(|| self.create(SIGNING_KEY), Ok)
+    }
+
+    /// Criada da primeira vez que se liga um telefone. Se se perder, os telefones voltam a perguntar.
+    pub(crate) fn adb_key(&self) -> Result<protocol::Secret, ErrorCode> {
+        let secret = self
+            .read(ADB_KEY)?
+            .map_or_else(|| self.create(ADB_KEY), Ok)?;
+        Ok(hex::encode(secret.as_slice()).into())
     }
 
     fn kek_salt(&self) -> Result<Secret, ErrorCode> {

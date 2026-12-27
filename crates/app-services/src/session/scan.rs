@@ -12,7 +12,7 @@ use std::{
 use domain_acquisition::{HELPERS, database_name};
 use protocol::{Id, PlanItem, ReasonCode, unix_ms};
 
-use super::imports::new_id;
+use super::{device::Device, imports::new_id};
 use crate::command::{CommandError, CommandErrorCode};
 
 /// Máximo de itens de uma importação: o plano inteiro passa pela memória. Um telefone cheio dá centenas de
@@ -23,6 +23,8 @@ pub(super) struct Source {
     pub path: String,
     pub name: String,
     pub items: Vec<PlanItem>,
+    /// Só se vem de um telefone.
+    pub device: Option<Device>,
 }
 
 /// Recusa o que não tenha nada que se possa importar.
@@ -62,6 +64,7 @@ pub(super) fn scan(path: &Path) -> Result<Source, CommandError> {
         path: text.to_owned(),
         name: name.unwrap_or(text).to_owned(),
         items,
+        device: None,
     })
 }
 
@@ -156,8 +159,8 @@ fn is_literal(path: &Path) -> bool {
     path::absolute(path).is_ok_and(|absolute| absolute == path)
 }
 
-/// Junta as bases SQLite aos seus ficheiros auxiliares. `items` são os ficheiros de uma só pasta.
-fn group(items: &mut [PlanItem]) -> Result<(), CommandError> {
+/// Junta as bases SQLite aos seus ficheiros auxiliares, que estão na mesma pasta.
+pub(super) fn group(items: &mut [PlanItem]) -> Result<(), CommandError> {
     let mut members: HashMap<&str, Vec<usize>> = HashMap::new();
     for (index, item) in items.iter().enumerate() {
         // Dois nomes que não são texto podem escrever-se da mesma maneira.

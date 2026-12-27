@@ -25,7 +25,7 @@ import type {
   SessionStatus,
   UserSummary,
 } from "./generated";
-import { messages } from "./messages";
+import { hasRecords, messages } from "./messages";
 import type { Run } from "./run";
 
 const text = messages.cases;
@@ -791,6 +791,17 @@ export function CasesPanel({
                   if (failure === null) await reopen(caseId);
                   return failure;
                 }}
+                onRemovePassword={
+                  CREATORS.includes(session.role)
+                    ? async (sessionId) => {
+                        const caseId = opened.view.id;
+                        const failure = await run("remove_backup_password", { caseId, sessionId });
+                        // Falhar também pode ter ficado na custódia.
+                        await update(caseId);
+                        return failure;
+                      }
+                    : null
+                }
                 voiding={
                   session.role === "LAB_MANAGER"
                     ? {
@@ -827,7 +838,7 @@ export function CasesPanel({
                 run={run}
                 onCancelled={() => update(opened.view.id)}
               />
-              {opened.jobs.some((job) => job.parser === "sqlite" && job.status !== "RUNNING") && (
+              {opened.jobs.some((job) => hasRecords(job.parser) && job.status !== "RUNNING") && (
                 <SearchPanel caseId={opened.view.id} imports={opened.imports} run={run} />
               )}
               </Viewing>

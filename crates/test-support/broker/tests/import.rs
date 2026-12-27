@@ -11,6 +11,10 @@ mod common;
 mod copy;
 #[path = "import/images.rs"]
 mod images;
+#[path = "import/iphone.rs"]
+mod iphone;
+#[path = "import/phone.rs"]
+mod phone;
 
 use std::{
     fs,
@@ -215,6 +219,8 @@ impl Lab {
             source_description: "Telemóvel apreendido".to_owned(),
             purpose: String::new(),
             authorization_reference: "?? texto livre".to_owned(),
+            areas: Vec::new(),
+            temporary_password: false,
         });
         match self.app.dispatch(prepare).unwrap() {
             Reply::ImportPlan(plan) => plan,
@@ -823,7 +829,12 @@ fn helper_import() {
     if std::env::var_os("HELPER_ANALYSE").is_some() {
         analysis::start_and_die(&lab);
     }
-    let plan = lab.plan(&lab.folder.join("origem"));
+    let plan = if lab.folder.join("iphone").exists() {
+        let password = lab.folder.join("with-password").exists();
+        lab.plan_iphone_with(password).unwrap()
+    } else {
+        lab.plan(&lab.folder.join("origem"))
+    };
     stop_there();
     lab.start(&plan).unwrap();
     lab.wait();

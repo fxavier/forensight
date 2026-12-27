@@ -13,6 +13,10 @@ import type {
   CheckpointView,
   CommandErrorCode,
   CustodyEntry,
+  DeviceArea,
+  DeviceAreaView,
+  DeviceView,
+  IphoneView,
   ImportItemView,
   ImportStatus,
   ImportView,
@@ -120,7 +124,25 @@ const errors: Record<
   SOURCE_NOT_USABLE:
     "Não há aqui nada que se possa importar. Escolha um ficheiro normal, ou uma pasta que tenha algum, que não seja um atalho, e confirme que os consegue abrir.",
   TOO_MANY_FILES:
-    "Esta pasta tem mais ficheiros do que cabem numa importação: o máximo é 500 000. Importe as subpastas, uma de cada vez.",
+    "Esta pasta, ou este telefone, tem mais ficheiros do que cabem numa importação: o máximo é 500 000. Se é uma pasta, importe as subpastas, uma de cada vez.",
+  DEVICE_NOT_FOUND:
+    "Não se encontrou nenhum iPhone, nem nenhum Android com a depuração USB ligada. Veja os passos em «Como preparar o telefone», use um cabo que também passe dados e tente de novo. No Windows, a um Android pode faltar o controlador USB do fabricante.",
+  APPLE_SERVICE_MISSING:
+    "Não se encontrou nenhum Android com a depuração USB ligada, e para ver um iPhone falta neste computador o programa da Apple que fala com ele. Se é um iPhone, instale o «Dispositivos Apple» ou o iTunes, reinicie o computador e tente de novo.",
+  SEVERAL_DEVICES:
+    "Há mais do que um telefone ligado. Deixe só o que quer extrair e tente de novo.",
+  DEVICE_NOT_AUTHORISED:
+    "O telefone não autorizou este computador. Desbloqueie-o, tente de novo e aceite a pergunta no ecrã dele: «Permitir depuração USB?» num Android, «Confiar neste computador?» num iPhone. Se ela não aparecer, desligue e volte a ligar o cabo.",
+  DEVICE_BUSY:
+    "Outro programa está a usar o telefone, como o «adb», o Android Studio ou o programa do fabricante. Feche-o e tente de novo.",
+  DEVICE_NO_ACCESS:
+    "O computador não deixou usar o telefone. No Windows, falta o controlador USB do fabricante; no Linux, falta a permissão para o dispositivo USB.",
+  DEVICE_LOST:
+    "O telefone desligou-se ou deixou de responder. Verifique o cabo, desbloqueie o telefone e tente de novo.",
+  IPHONE_NOT_FOUND:
+    "Não se encontrou o iPhone desta extração, e a palavra-passe pode continuar lá. Ligue esse iPhone por cabo, desbloqueie-o e tente de novo.",
+  PASSWORD_NOT_REMOVED:
+    "O iPhone não confirmou que tirou a palavra-passe. Desbloqueie-o, tente de novo e escreva o código dele se o pedir.",
   INVALID_IMPORT_DETAILS:
     "Escreva a descrição da origem, com 500 caracteres no máximo. A finalidade e a referência podem ficar vazias, e têm no máximo 10 000 caracteres.",
   PLAN_CHANGED:
@@ -258,6 +280,12 @@ const custodyActions = new Map([
   ["IMPORT_STARTED", "Importação iniciada"],
   ["IMPORT_CANCEL_REQUESTED", "Pedido para cancelar a importação"],
   ["EVIDENCE_SEALED", "Evidência selada, SHA-256"],
+  ["IMPORT_ITEMS_FOUND", "Ficheiros que chegaram do telefone, por selar"],
+  ["BACKUP_PASSWORD_SET", "Palavra-passe temporária do backup posta no iPhone"],
+  ["BACKUP_PASSWORD_NOT_SET", "Palavra-passe temporária do backup não posta: o iPhone ficou sem ela"],
+  ["BACKUP_PASSWORD_REMOVED", "Palavra-passe temporária do backup tirada do iPhone"],
+  ["BACKUP_PASSWORD_ABSENT", "O iPhone diz que já não tem palavra-passe do backup: não foi este programa que a tirou, ou não chegou a confirmá-lo"],
+  ["BACKUP_PASSWORD_LEFT", "Palavra-passe temporária do backup por tirar: pode ter ficado no iPhone"],
   ["IMPORT_ITEM_FAILED", "Ficheiro não importado"],
   ["IMPORT_FINISHED", "Importação terminada"],
   ["IMPORT_INTERRUPTED", "Importação interrompida"],
@@ -289,6 +317,15 @@ const reasons = new Map([
   ["SOURCE_CHANGED", "o ficheiro mudou depois de escolhido ou durante a leitura"],
   ["SOURCE_UNREADABLE", "não foi possível ler tudo"],
   ["PERMISSION_DENIED", "sem permissão para ler"],
+  ["DEVICE_UNAVAILABLE", "o telefone desligou-se ou deixou de responder"],
+  ["DEVICE_STOPPED", "o iPhone parou o backup antes do fim, ou alguém o recusou no ecrã dele"],
+  ["DEVICE_LOCKED", "o iPhone bloqueou-se antes de acabar"],
+  [
+    "BACKUP_LIST_MISSING",
+    "o iPhone acabou, mas não enviou inteira a lista dos ficheiros. Sem ela o backup não se abre. Um iPhone com iOS 9 ou anterior tem outra lista, que esta versão não sabe ler",
+  ],
+  ["PASSWORD_NOT_SET", "não se conseguiu pôr a palavra-passe temporária, e o backup não foi pedido"],
+  ["TOO_MANY_FILES", "o iPhone enviou mais ficheiros do que se aceitam"],
   [
     "INVALID_PATH",
     "o nome tem caracteres que não se conseguem guardar tal como estão",
@@ -357,6 +394,29 @@ const readers = new Map([
   ["json", "JSON"],
   ["xml", "XML"],
   ["exif", "EXIF"],
+  ["content", "respostas do Android"],
+]);
+
+/** Os leitores que dão mensagens, chamadas e contactos. */
+export const hasRecords = (parser: string) => parser === "sqlite" || parser === "content";
+
+/** As partes de um telefone que se escolhem. */
+const areaNames: Record<DeviceArea, string> = {
+  RECORDS: "Mensagens SMS e MMS, chamadas, contactos e a descrição do telefone",
+  WHATSAPP: "WhatsApp: imagens, vídeos, áudio e cópias cifradas",
+  MEDIA: "Outras fotografias, vídeos e áudio",
+  OTHER: "Outros ficheiros",
+};
+
+/** O que se pergunta ao Android em vez de se copiar (`QUERIES`, em `crates/providers/android`). */
+const queries = new Map([
+  ["content://sms", "Mensagens SMS"],
+  ["content://call_log/calls", "Chamadas"],
+  ["content://com.android.contacts/data", "Contactos"],
+  ["content://mms", "Mensagens MMS"],
+  ["content://mms/part", "Partes das mensagens MMS"],
+  ["shell://getprop", "Características do telefone"],
+  ["shell://packages", "Aplicações instaladas"],
 ]);
 
 /** O que aconteceu a uma mensagem ou a uma chamada, se não foi o normal. */
@@ -482,12 +542,21 @@ const problems = new Map([
   ["JSON_BROKEN", "Não é um ficheiro JSON, ou está estragado a partir de certo sítio. O que se mostra é o que se leu antes disso"],
   ["XML_BROKEN", "Não é um ficheiro XML, ou está estragado a partir de certo sítio. O que se mostra é o que se leu antes disso"],
   ["TEXT_ENCODING", "Não se percebe como o ficheiro escreve as letras: algumas, como as que têm acentos, podem aparecer trocadas"],
+  ["CONTENT_BROKEN", "A resposta do telefone não se percebe, no todo ou a partir de certo sítio. O que se mostra é o que se leu antes disso"],
+  ["CONTENT_AMBIGUOUS", "Um texto imita o princípio de outra linha, ou um valor não é o que devia ser: essas linhas podem ser falsas, ou ter um bocado de outra, e cada uma está marcada. Confirme-as no próprio telefone"],
+  ["CONTENT_INCOMPLETE", "O telefone deu também erros, ou a resposta chegou cortada: pode faltar alguma coisa"],
   ["EXTRA_VALUES", "Uma linha tem mais valores do que a tabela tem colunas, e os que sobram não se mostram"],
 ]);
 
 const number = new Intl.NumberFormat("pt-PT");
 const bytes = (size: number) =>
   size === 1 ? "1 byte" : `${number.format(size)} bytes`;
+
+/** Um tamanho para escolher, e não para conferir. */
+const about = (size: number) => {
+  const [unit, divisor] = size >= 1e9 ? ["GB", 1e9] : size >= 1e6 ? ["MB", 1e6] : ["kB", 1e3];
+  return `${number.format(Math.ceil((size / divisor) * 10) / 10)} ${unit}`;
+};
 
 const files = (count: number, one = "", many = "") =>
   [number.format(count), count === 1 ? "ficheiro" : "ficheiros", count === 1 ? one : many]
@@ -853,6 +922,94 @@ export const messages = {
     choose: "Importar ficheiro",
     chooseFolder: "Importar pasta",
     choosing: "A ver o que há para importar…",
+    chooseDevice: "Extrair de um telefone",
+    connecting:
+      "A ligar ao telefone. Desbloqueie-o e aceite o que ele perguntar: num Android, «Permitir depuração USB?», com «Permitir sempre»; num iPhone, «Confiar neste computador?», com o código dele. Depois espere: com muitos ficheiros, ver o que há demora alguns minutos.",
+    deviceHelp: "Como preparar o telefone",
+    androidHelp: "Android",
+    iphoneHelp: "iPhone",
+    iphoneSteps: [
+      "No Windows, instale primeiro o programa da Apple: «Dispositivos Apple», da Microsoft Store, ou o iTunes. Num Mac não falta nada.",
+      "Ligue o iPhone a este computador com um cabo que passe dados, e desbloqueie-o.",
+      "Toque em «Confiar» quando ele perguntar, e escreva o código do iPhone. É preciso saber esse código.",
+      "Um backup grande demora horas. Mantenha o iPhone desbloqueado e a carregar: em Definições › Ecrã e brilho › Bloqueio automático, escolha «Nunca», e reponha o que lá estava no fim.",
+      "No fim, se quiser que ele deixe de confiar neste computador: Definições › Geral › Transferir ou repor o iPhone › Repor › Repor localização e privacidade. Isso repõe também as permissões das aplicações.",
+    ],
+    deviceSteps: [
+      "No telefone, abra Definições › Acerca do telefone › Informações do software e toque sete vezes em «Número de compilação». O caminho pode mudar com a marca.",
+      "Volte às Definições, abra «Opções de programador» e ligue «Depuração USB».",
+      "Ligue o telefone a este computador com um cabo que passe dados, e mantenha-o desbloqueado.",
+      "No fim, nas «Opções de programador», escolha «Revogar autorizações de depuração USB» e volte a desligar a «Depuração USB». Sem isso, o telefone continua a confiar neste computador.",
+    ],
+    device: "Telefone",
+    system: "Sistema",
+    systemOf: ({ androidVersion, securityPatch, iphone }: DeviceView) =>
+      iphone ? `iOS ${iphone.iosVersion}` : [`Android ${androidVersion}`, securityPatch && `atualização de segurança de ${securityPatch}`]
+        .filter(Boolean)
+        .join(", "),
+    serial: "Número de série",
+    clock: "Relógios",
+    clockOf: ({ clockMs, workstationClockMs }: DeviceView) => {
+      const at = (ms: number | null) =>
+        ms === null ? "não se sabe" : exactTime.format(new Date(ms));
+      const apart =
+        clockMs === null || workstationClockMs === null
+          ? null
+          : Math.round(Math.abs(clockMs - workstationClockMs) / 1000);
+      return [
+        `telefone: ${at(clockMs)}`,
+        `este computador: ${at(workstationClockMs)}`,
+        apart !== null &&
+          (apart > 5
+            ? `diferença de ${number.format(apart)} segundos`
+            : "sem diferença que conte"),
+      ]
+        .filter(Boolean)
+        .join("; ");
+    },
+    areas: "O que se extrai",
+    areaOf: ({ area, files: count, sizeBytes, rejected }: DeviceAreaView) =>
+      area === "RECORDS"
+        ? areaNames[area]
+        : `${areaNames[area]} (${files(count)}, ${about(sizeBytes)}${rejected === 0 ? "" : `; itens que não se podem ler: ${number.format(rejected)}`})`,
+    noArea: "Escolha pelo menos uma parte do telefone.",
+    deviceLimits:
+      "Sai o que o Android deixa ler por esta ligação. O programa só pede leituras: não instala, não muda nem apaga nada do que lá está. O telefone guarda que aceitou este computador, se marcou «Permitir sempre». As mensagens e chamadas já apagadas e a pasta privada do WhatsApp não saem assim. As cópias cifradas do WhatsApp saem, e abrem-se depois com a chave dele. Das MMS saem os dados, mas ainda não se mostram como mensagens nem trazem as fotografias. Outros perfis do telefone, como o perfil de trabalho ou o das aplicações duplicadas, também não saem.",
+    wholeBackup: "Um backup completo do iPhone",
+    iphonePassword: ({ encryptsBackup }: IphoneView) =>
+      encryptsBackup === null
+        ? "O iPhone não disse se já tem uma palavra-passe do backup. Se tiver, é precisa para abrir o backup: a aplicação não a tenta adivinhar nem a muda."
+        : encryptsBackup
+          ? "Este iPhone já tem uma palavra-passe do backup, posta por quem o usa. O backup sai cifrado com ela, e só se abre com ela: a aplicação não a tenta adivinhar nem a muda. Extraia na mesma, e peça-a."
+          : "Este iPhone não tem palavra-passe do backup. Por isso, a Apple deixa de fora o registo de chamadas, as palavras-passe guardadas e os dados de saúde. As mensagens, o WhatsApp, os contactos e as fotografias saem, se estiverem no telefone.",
+    iphoneSize: ({ usedBytes }: IphoneView) =>
+      `${usedBytes === null ? "" : `O telefone tem ${about(usedBytes)} ocupados, e o backup pode chegar perto disso. `}Pode demorar horas. Só se sabe que ficheiros há à medida que chegam, e cada um é selado logo.`,
+    iphoneCode:
+      "Ao começar, o iPhone pode pedir o código dele no ecrã. Sem isso, o backup não começa: fique ao pé dele. E mantenha-o desbloqueado até ao fim: se se bloquear, o backup pode parar.",
+    temporaryPassword: "Pôr uma palavra-passe temporária, para saírem também as chamadas",
+    temporaryHint:
+      "Com uma palavra-passe, a Apple inclui no backup o registo de chamadas, as palavras-passe guardadas e os dados de saúde. O programa gera uma, guarda-a neste caso, põe-na no iPhone e tira-a no fim. É uma alteração no telefone, e fica na custódia. O iPhone pode pedir o código dele para a pôr e para a tirar: fique ao pé dele também no fim.",
+    temporaryAccepted:
+      "Vai pôr-se no iPhone uma palavra-passe do backup temporária, gerada pelo programa, e tirá-la no fim. O iPhone pode pedir o código dele nas duas vezes: fique ao pé dele também no fim.",
+    temporaryOn:
+      "O iPhone tem, ou vai ter, a palavra-passe temporária do backup. O programa tira-a no fim, ou se cancelar. O iPhone pode pedir o código dele para a pôr e para a tirar: escreva-o, e mantenha-o desbloqueado e ligado ao cabo. Não feche a aplicação antes disso, ou a palavra-passe pode ficar no telefone.",
+    temporaryShown: "Palavra-passe temporária do backup",
+    temporaryUsed: "Abre-se com a palavra-passe temporária, que já está neste caso.",
+    removePassword: "Tirar a palavra-passe agora",
+    removePasswordHint:
+      "Ligue o iPhone desta extração por cabo e desbloqueie-o. Ele pode pedir o código para a tirar.",
+    temporaryLeft:
+      "A palavra-passe temporária pode ter ficado no iPhone. Para a tirar sem este programa, ligue o iPhone a um computador e abra-o no Finder, na aplicação «Dispositivos Apple» ou no iTunes; em Cópias de segurança, desligue «Encriptar cópia de segurança local» e escreva a palavra-passe que está acima. Se a opção já estiver desligada, não há nada a tirar.",
+    iphoneLimits:
+      "Sai o que a Apple põe num backup. O programa não instala nada, nem muda nem apaga os dados que lá estão. O iPhone guarda que confia neste computador. As fotografias que só estão no iCloud, o correio e os ficheiros que as aplicações excluem do backup não saem. O que já foi apagado procura-se depois, ao analisar as bases de dados.",
+    sizeLater:
+      "O tamanho das mensagens, das chamadas e dos contactos só se sabe depois de lidos, e não está contado aqui.",
+    keepConnected: "Até ao fim, mantenha o telefone ligado ao cabo e com bateria.",
+    leftBehind: "Escolheu deixar no telefone, e fica registado:",
+    query: (path: string) => {
+      const name = queries.get(path);
+      return name === undefined ? path : `${name} (${path})`;
+    },
     describe: "Descrever a origem",
     files,
     chosen: (name: string, count: number, size: number) =>
@@ -1215,6 +1372,9 @@ export const messages = {
     artifactNote: ({ code, subject, count }: ArtifactNoteView) => {
       switch (code) {
         case "UNKNOWN_LAYOUT":
+          if (subject.startsWith("content://mms")) {
+            return "O telefone respondeu com dados de mensagens MMS, que ainda não se mostram como mensagens. As linhas estão nas tabelas, mais abaixo.";
+          }
           return `A tabela «${subject}» é de uma versão que ainda não se conhece. O que ela tem não se mostra aqui como mensagens, chamadas ou contactos, mas as linhas estão nas tabelas, mais abaixo.`;
         case "MMS_NOT_SHOWN":
           return `Há ${number.format(count)} linhas de mensagens MMS, que ainda não se mostram aqui. Estão na tabela «pdu», mais abaixo.`;
@@ -1411,8 +1571,14 @@ export const messages = {
     noNumber: "sem número",
     value: (position: number) => `Valor ${String(position)}`,
     more: (left: number) => `Mostrar mais (faltam ${number.format(left)})`,
-    originOf: (row: Pick<RowView, "origin" | "stillLive" | "truncated" | "version">) => {
-      const cut = row.truncated ? " Falta uma parte." : "";
+    /** Só as respostas de um telefone não têm página. */
+    isDoubtful: (row: Pick<RowView, "page" | "truncated">) => row.truncated && row.page === 0,
+    originOf: (row: Pick<RowView, "origin" | "page" | "stillLive" | "truncated" | "version">) => {
+      const cut = !row.truncated
+        ? ""
+        : row.page === 0
+          ? " Atenção: esta linha pode ser falsa, ou ter um bocado de outra. Confirme-a no próprio telefone."
+          : " Falta uma parte.";
       const known: Record<string, string> = {
         LIVE: "Na base",
         WAL_ONLY: "Na base, só nas alterações mais recentes",

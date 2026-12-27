@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256 as Hasher};
 
 use crate::{
+    device::DevicePlan,
     grant::ExecutionGrant,
+    session::Secret,
     values::{Id, ProviderId, Sha256, Sha256Hex},
 };
 
@@ -21,6 +23,9 @@ pub const INGEST_START: &str = "ingest.start";
 pub const INGEST_PLAN_PART: &str = "ingest.plan_part";
 /// Pára depois do que já está selado. Responde logo; a sessão acaba com `ingest.finished`.
 pub const INGEST_CANCEL: &str = "ingest.cancel";
+/// A aplicação não conseguiu pôr no caso os ficheiros de um [`INGEST_ITEMS_FOUND`]. Vem antes da confirmação do evento:
+/// o broker não os sela, e pára.
+pub const INGEST_REFUSE: &str = "ingest.refuse";
 /// A aplicação já registou o resultado destes objetos na `case.db`.
 pub const OBJECT_COMMIT: &str = "object.commit";
 
@@ -37,6 +42,11 @@ pub const JOURNAL_RESUME: &str = "journal.resume";
 
 /// Evento: estes objetos estão no cofre, relidos e com o hash confirmado. Selam-se em lotes.
 pub const INGEST_OBJECTS_READY: &str = "ingest.objects_ready";
+/// Evento: ficheiros de que só se soube ao recebê-los, como os de um backup de iPhone. O broker só os sela
+/// depois de a aplicação confirmar o evento, com eles já no caso.
+pub const INGEST_ITEMS_FOUND: &str = "ingest.items_found";
+/// Evento: pôs-se ou tirou-se a palavra-passe temporária do backup de um iPhone.
+pub const INGEST_PASSWORD: &str = "ingest.password";
 /// Evento: um item acabou sem dar um objeto selado.
 pub const INGEST_ITEM_FINISHED: &str = "ingest.item_finished";
 /// Evento: um objeto foi relido, e como estava. Um por cada objeto a que se chegou.
@@ -71,6 +81,13 @@ pub struct ImportPlan {
     /// Texto livre, nunca interpretado (ADR-020). `null` se não foi indicado.
     pub purpose: Option<String>,
     pub authorization_reference: Option<String>,
+    /// Só na extração de um telefone. Falta nos outros planos, que assim mantêm o hash que tinham.
+    #[serde(
+        default,
+        deserialize_with = "crate::values::not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub device: Option<DevicePlan>,
     pub items: Vec<PlanItem>,
 }
 
@@ -85,7 +102,8 @@ pub enum PlanVersion {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PlanItem {
     pub plan_item_id: Id,
-    /// Caminho absoluto, escolhido no diálogo nativo.
+    /// Caminho absoluto, escolhido no diálogo nativo. Num telefone, o caminho nele, ou a pergunta que se faz
+    /// ao seu sistema ([`crate::is_query`]).
     pub path: String,
     pub size_bytes: u64,
     /// Milissegundos desde 1970. `null` se o sistema de ficheiros não o souber.
@@ -115,6 +133,45 @@ pub struct StartIngestRequest {
     pub case_key_version: u32,
     /// Cópia do utilizador da sessão.
     pub wrapped_key: String,
+    /// A palavra-passe temporária do backup, se o plano a pede. Já está guardada no caso.
+    #[serde(
+        default,
+        deserialize_with = "crate::values::not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub backup_password: Option<Secret>,
+}
+
+/// O que aconteceu à palavra-passe temporária do backup de um iPhone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BackupPasswordChanged {
+    pub session_id: Id,
+    pub state: BackupPassword,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum BackupPassword {
+    Set,
+    /// O iPhone recusou-a, e ficou como estava.
+    NotSet,
+    Removed,
+    /// Não se conseguiu tirar, ou não se sabe se saiu.
+    Left,
+}
+
+impl BackupPassword {
+    /// O texto do contrato, o mesmo do JSON.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Set => "SET",
+            Self::NotSet => "NOT_SET",
+            Self::Removed => "REMOVED",
+            Self::Left => "LEFT",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +297,24 @@ pub struct ObjectReady {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ItemsFound {
+    pub session_id: Id,
+    /// O item do plano de onde vieram.
+    pub plan_item_id: Id,
+    pub items: Vec<FoundFile>,
+}
+
+/// Um ficheiro que passa a ser um item, com o identificador que o broker lhe deu.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FoundFile {
+    pub plan_item_id: Id,
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ItemFinished {
     pub session_id: Id,
     pub plan_item_id: Id,
@@ -284,6 +359,18 @@ pub enum ReasonCode {
     StorageUnavailable,
     /// O que ficou no disco não é o que foi escrito.
     IntegrityCheckFailed,
+    /// O telefone desligou-se ou deixou de responder.
+    DeviceUnavailable,
+    /// O iPhone parou o backup antes do fim, ou alguém o recusou no ecrã dele.
+    DeviceStopped,
+    /// O iPhone bloqueou-se.
+    DeviceLocked,
+    /// O iPhone enviou mais ficheiros do que se aceita.
+    TooManyFiles,
+    /// O iPhone acabou, mas não veio, ou não veio inteira, a lista dos ficheiros.
+    BackupListMissing,
+    /// Não se conseguiu pôr a palavra-passe temporária, e não se pediu o backup.
+    PasswordNotSet,
     /// O worker acabou antes de responder, ou não cumpriu o contrato.
     WorkerFailed,
 }
@@ -304,6 +391,12 @@ impl ReasonCode {
             Self::StorageFull => "STORAGE_FULL",
             Self::StorageUnavailable => "STORAGE_UNAVAILABLE",
             Self::IntegrityCheckFailed => "INTEGRITY_CHECK_FAILED",
+            Self::DeviceUnavailable => "DEVICE_UNAVAILABLE",
+            Self::DeviceStopped => "DEVICE_STOPPED",
+            Self::DeviceLocked => "DEVICE_LOCKED",
+            Self::TooManyFiles => "TOO_MANY_FILES",
+            Self::BackupListMissing => "BACKUP_LIST_MISSING",
+            Self::PasswordNotSet => "PASSWORD_NOT_SET",
             Self::WorkerFailed => "WORKER_FAILED",
         }
     }
@@ -396,9 +489,19 @@ mod tests {
             R::StorageFull,
             R::StorageUnavailable,
             R::IntegrityCheckFailed,
+            R::DeviceUnavailable,
+            R::DeviceStopped,
+            R::DeviceLocked,
+            R::TooManyFiles,
+            R::BackupListMissing,
+            R::PasswordNotSet,
             R::WorkerFailed,
         ] {
             assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_str());
+        }
+        use BackupPassword as P;
+        for state in [P::Set, P::NotSet, P::Removed, P::Left] {
+            assert_eq!(serde_json::to_value(state).unwrap(), state.as_str());
         }
         use VerifyFailure as V;
         for failure in [V::Altered, V::Missing, V::Unreadable] {

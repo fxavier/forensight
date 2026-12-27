@@ -201,6 +201,14 @@ impl Core {
         if password.is_some() && keyless || key_object_id.is_some() && !is_copy {
             return Err(CommandErrorCode::NotABackup.into());
         }
+        // A que o programa pôs no iPhone já está no caso: não se pede a ninguém.
+        let stored = if password.is_none() && source.manifest.is_some() {
+            let stored = case.file.temporary_password(&source.object.object_id);
+            stored.map_err(change_error)?.map(Secret::from)
+        } else {
+            None
+        };
+        let password = password.or(stored.as_ref());
         // Quem deu a chave escolheu-a: aqui nunca se procura uma que sirva.
         let key_file = key_object_id
             .map(|id| case.file.analysis_source(id).map_err(change_error))
@@ -291,7 +299,8 @@ impl Core {
             "originalRecovered": source.original_recovered,
             "backup": manifest.map(|manifest| json!({
                 "manifest": object(manifest),
-                "passwordGiven": password.is_some(),
+                "passwordGiven": password.is_some() && stored.is_none(),
+                "temporaryPassword": stored.is_some(),
             })),
             "copy": is_copy.then(|| json!({
                 "keyGiven": password.is_some(),
@@ -578,7 +587,9 @@ impl Core {
 /// Quem lê um ficheiro com este nome.
 fn parser(name: &str) -> Parser {
     let lower = name.to_ascii_lowercase();
-    if lower.ends_with(".plist") {
+    if name.starts_with("content://") {
+        Parser::Content
+    } else if lower.ends_with(".plist") {
         Parser::Plist
     } else if lower.ends_with(".json") {
         Parser::Json

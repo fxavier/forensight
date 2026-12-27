@@ -121,6 +121,13 @@ text_value!(
     |text| !text.is_empty()
 );
 
+impl DeviceRef {
+    /// A referência que é este hash.
+    pub(crate) fn of(hash: &Sha256) -> Self {
+        Self(hash.as_str().to_owned())
+    }
+}
+
 text_value!(
     /// SHA-256 com prefixo, como `sha256:9f86…`.
     Sha256,

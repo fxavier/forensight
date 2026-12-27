@@ -1,4 +1,5 @@
-//! Leitor de property lists da Apple, binárias e em XML, de JSON e de XML.
+//! Leitor de property lists da Apple, binárias e em XML, de JSON e de XML, e das respostas de
+//! um Android a `content query`.
 //!
 //! Lê bytes hostis: nada aqui confia num tamanho, numa referência ou numa profundidade.
 
@@ -12,6 +13,7 @@
 
 mod analyze;
 pub mod binary;
+mod content;
 mod json;
 mod markup;
 mod xml;

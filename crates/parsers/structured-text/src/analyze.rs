@@ -7,7 +7,7 @@ use parser_sqlite::{Meta, Origin, Sink, Summary, Table, Value, Warn};
 
 use crate::{
     binary::{Binary, Node},
-    json, markup, xml,
+    content, json, markup, xml,
 };
 
 /// O que o ficheiro é, pelo nome que tem. É também o nome da tabela.
@@ -16,6 +16,8 @@ pub enum Format {
     Plist,
     Json,
     Xml,
+    /// O que um Android respondeu a `content query`. A tabela tem o nome do que se perguntou.
+    Content,
 }
 
 impl Format {
@@ -24,6 +26,7 @@ impl Format {
             Self::Plist => "plist",
             Self::Json => "json",
             Self::Xml => "xml",
+            Self::Content => "content",
         }
     }
 
@@ -33,6 +36,7 @@ impl Format {
             Self::Plist => Warn::PlistBroken,
             Self::Json => Warn::JsonBroken,
             Self::Xml => Warn::XmlBroken,
+            Self::Content => Warn::ContentBroken,
         }
     }
 }
@@ -94,6 +98,9 @@ impl<S: Sink> Rows<'_, S> {
 
 /// Lê o ficheiro todo. O que não se conseguir ler gera um aviso, e o resto fica.
 pub fn analyze(source: &(impl ReadAt + ?Sized), format: Format, sink: &mut impl Sink) {
+    if format == Format::Content {
+        return content::read(source, sink);
+    }
     let names = COLUMNS.map(str::to_owned);
     let mut columns = names.iter().map(String::as_str);
     sink.table(Table {

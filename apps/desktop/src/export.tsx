@@ -1,7 +1,7 @@
-import { type ReactNode, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 
 import { Progress } from "./evidence";
-import { CredentialsForm, OneTimeSecret, TextField, focus } from "./form";
+import { Checkbox, CredentialsForm, OneTimeSecret, TextField, focus } from "./form";
 import type {
   Activity,
   CaseView,
@@ -27,25 +27,6 @@ const names = (imports: ExportImport[]) => (
     ))}
   </ul>
 );
-
-function Checkbox(props: {
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-  children: ReactNode;
-}) {
-  return (
-    <label>
-      <input
-        type="checkbox"
-        checked={props.checked}
-        onChange={(event) => {
-          props.onChange(event.currentTarget.checked);
-        }}
-      />{" "}
-      {props.children}
-    </label>
-  );
-}
 
 /** O que se exportou, e o último evento que se tinha visto antes. */
 type Done = Exported & { kind: ExportKind; seq: number };
