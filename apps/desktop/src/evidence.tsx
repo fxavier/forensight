@@ -562,17 +562,19 @@ export function EvidenceList(props: {
             <>
               <h6>{text.answers}</h6>
               <p>{text.answersHint}</p>
-              {item.answers.map(({ objectId, path }) => (
-                <button
-                  key={objectId}
-                  type="button"
-                  onClick={() => {
-                    props.onAnalyse?.(objectId);
-                  }}
-                >
-                  {text.analyseAnswer(path)}
-                </button>
-              ))}
+              <div className="actions">
+                {item.answers.map(({ objectId, path }) => (
+                  <button
+                    key={objectId}
+                    type="button"
+                    onClick={() => {
+                      props.onAnalyse?.(objectId);
+                    }}
+                  >
+                    {text.analyseAnswer(path)}
+                  </button>
+                ))}
+              </div>
             </>
           )}
           {!active && props.onAnalyse && item.unreadImages > 0 && (

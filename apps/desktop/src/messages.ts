@@ -1014,7 +1014,7 @@ export const messages = {
       const name = queries.get(path);
       return name === undefined ? path : `${name} (${path})`;
     },
-    answers: "Mensagens, chamadas e contactos do telefone",
+    answers: "SMS, chamadas e contactos do telefone",
     answersHint:
       "Analise cada um para os ver neste caso. Os contactos dão nome aos números das mensagens e das chamadas.",
     analyseAnswer: (path: string) => `Analisar: ${queries.get(path) ?? path}`,

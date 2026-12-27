@@ -84,6 +84,11 @@ function CreateCaseForm(props: {
       title={text.create}
       submit={text.create}
       onValues={props.onValues}
+      cancel={
+        <button type="button" onClick={props.onCancel}>
+          {messages.users.cancel}
+        </button>
+      }
     >
       <p>{recovery}</p>
       <TextField
@@ -106,9 +111,6 @@ function CreateCaseForm(props: {
         hint={text.secondMemberHint}
         people={candidates.map(named)}
       />
-      <button type="button" onClick={props.onCancel}>
-        {messages.users.cancel}
-      </button>
     </CredentialsForm>
   );
 }
