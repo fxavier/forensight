@@ -344,9 +344,40 @@ fn what_an_earlier_conversation_left_is_ignored() {
     assert!(connect(fake).is_ok());
 }
 
-/// Baralha, corta e troca bytes do que o telefone diz.
+/// Um nome que sai da pasta, ou que finge ser um caminho, nunca chega a ser pedido.
+#[test]
+fn a_name_that_is_a_path_is_refused() {
+    struct Slashes(FakePhone);
+    impl Pipe for Slashes {
+        fn read(&mut self, want: usize, wait: Duration) -> io::Result<Vec<u8>> {
+            let bytes = self.0.read(want, wait)?;
+            let slash = |byte| if byte == b'~' { b'/' } else { byte };
+            Ok(bytes.into_iter().map(slash).collect())
+        }
+        fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+            self.0.write(bytes)
+        }
+    }
+    let mut fake = FakePhone::default();
+    fake.without_sums = true;
+    fake.add("..~..~fora", b"x");
+    fake.add("a~b", b"x");
+    fake.add("bom", b"x");
+    let found = list(&mut connect(Slashes(fake)).unwrap()).unwrap();
+    let files: Vec<_> = found
+        .iter()
+        .filter_map(|item| Some((item.path.strip_prefix(ROOT)?, item.rejected)))
+        .collect();
+    let refused = Some(ReasonCode::InvalidPath);
+    let expected = [("/../../fora", refused), ("/a/b", refused), ("/bom", None)];
+    assert_eq!(files, expected);
+}
+
+/// Baralha, corta, repete e troca bytes do que o telefone diz.
 struct Hostile {
     phone: FakePhone,
+    /// Um bloco que já passou, para o dar outra vez no lugar de outro.
+    before: Vec<u8>,
     seed: u64,
     calm: u64,
 }
@@ -365,11 +396,14 @@ impl Pipe for Hostile {
         let mut bytes = self.phone.read(want, Duration::ZERO)?;
         if !bytes.is_empty() && self.random().is_multiple_of(self.calm) {
             let at = self.random() as usize % bytes.len();
-            match self.random() % 3 {
+            match self.random() % 4 {
                 0 => bytes[at] = self.random() as u8,
                 1 => bytes.truncate(at),
+                2 => std::mem::swap(&mut bytes, &mut self.before),
                 _ => bytes.insert(at, self.random() as u8),
             }
+        } else if self.random().is_multiple_of(4) {
+            self.before.clone_from(&bytes);
         }
         Ok(bytes)
     }
@@ -388,29 +422,48 @@ fn a_hostile_phone_never_breaks_the_reader() {
         answer: Duration::from_millis(2),
         person: Duration::from_millis(2),
     };
-    let (mut connected, mut finished) = (0, 0);
-    for seed in 1..=cases {
+    let run = |seed: u64| {
         let mut phone = FakePhone::default();
         phone.add("a/b", &[1; 100_000]);
         phone.answer("content://sms", "Row: 0 _id=1, body=x\n", 0);
+        // Com as somas, um bloco estragado nem chega a ser lido.
+        phone.without_sums = seed.is_multiple_of(2);
         let hostile = Hostile {
             phone,
+            before: Vec::new(),
             seed: seed * 0x9e37_79b9,
             calm: 20 + seed % 200,
         };
-        let phone = Phone::connect(hostile, &KEY, patience, Box::new(|| true));
-        let Ok(mut phone) = phone else { continue };
-        connected += 1;
-        let Ok(found) = list(&mut phone) else {
-            continue;
+        let Ok(mut phone) = Phone::connect(hostile, &KEY, patience, Box::new(|| true)) else {
+            return (0, 0);
         };
-        if found
-            .iter()
-            .all(|item| read(&mut phone, &plan(item)).is_ok())
-        {
-            finished += 1;
+        // Lê-se tudo, também depois de uma recusa: o ficheiro é o último da lista.
+        let mut finished = false;
+        for item in list(&mut phone).unwrap_or_default() {
+            let bytes = read(&mut phone, &plan(&item));
+            finished |= item.path.ends_with("a/b") && bytes.is_ok();
         }
-    }
+        (1, u64::from(finished))
+    };
+    // Um caso passa quase todo o tempo à espera: repartem-se pelos núcleos.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+    let (connected, finished) = std::thread::scope(|scope| {
+        let workers: Vec<_> = (1..=threads)
+            .map(|first| {
+                scope.spawn(move || {
+                    (first..=cases)
+                        .step_by(threads as usize)
+                        .map(run)
+                        .fold((0, 0), |sum, of| (sum.0 + of.0, sum.1 + of.1))
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .map(|worker| worker.join().unwrap())
+            .fold((0, 0), |sum, of| (sum.0 + of.0, sum.1 + of.1))
+    });
     assert!(connected > cases / 4, "{connected}");
+    assert!(finished > cases / 20, "{finished}");
     println!("{cases} cases: {connected} connected, {finished} finished");
 }

@@ -1,0 +1,5 @@
+/target
+/ficheiros
+*.key
+*.pub
+*.seed

@@ -1,0 +1,19 @@
+[package]
+name = "spike-002-adb-usb"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+# O spike mede o cliente do produto. O produto nunca depende do spike.
+[dependencies]
+hex = "0.4.3"
+nusb = "0.2.10"
+platform-usb = { path = "../../crates/platform/usb" }
+protocol = { path = "../../crates/protocol" }
+provider-android = { path = "../../crates/providers/android" }
+sha2 = "0.11.0"
+
+[profile.release]
+overflow-checks = true
