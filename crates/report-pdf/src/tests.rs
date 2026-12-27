@@ -155,6 +155,7 @@ fn an_extraction_says_when_the_phone_has_other_users() {
         written(&report)
     };
     assert!(!said(json!(0)).contains("Utilizadores ou perfis"));
+    assert!(said(json!(1)).contains("Não foi extraído"));
     assert!(said(json!(2)).contains("2 além do principal"));
     assert!(said(json!(null)).contains("não se sabe se há mais do que o principal"));
 }

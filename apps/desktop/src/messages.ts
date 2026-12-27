@@ -969,7 +969,7 @@ export const messages = {
     },
     otherUsers: (count: number | null) =>
       count === null
-        ? "O telefone não disse se tem outros utilizadores ou perfis além do principal. Se tiver, o que lá está não sai. Fica registado."
+        ? "O telefone não disse se tem outros utilizadores ou perfis além do principal. Se tiver, o que lá está não sai."
         : `Este telefone tem mais ${count === 1 ? "1 utilizador ou perfil" : `${number.format(count)} utilizadores ou perfis`} além do principal. O programa só lê o principal: o que está ${count === 1 ? "no outro" : "nos outros"} não sai, e não se sabe o que é. Fica registado.`,
     areas: "O que se extrai",
     areaOf: ({ area, files: count, sizeBytes, rejected }: DeviceAreaView) =>

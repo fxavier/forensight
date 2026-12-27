@@ -627,6 +627,7 @@ fn telephone(page: &mut Layout, plan: &Value) {
     let others = match device["otherUsers"].as_u64() {
         _ if !iphone.is_null() => None,
         Some(0) => None,
+        Some(1) => Some("1 além do principal. Não foi extraído: só se leu o principal".to_owned()),
         Some(count) => Some(format!(
             "{count} além do principal. Não foram extraídos: só se leu o principal"
         )),

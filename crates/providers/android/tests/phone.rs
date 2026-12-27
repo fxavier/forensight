@@ -267,8 +267,22 @@ fn other_users_of_the_phone_are_counted_or_unknown() {
         "Users:\n\tUserInfo{0:Ana:4c13}\n\tUserInfo{x:?:0}\n",
         "Users:\n\tUserInfo{0:Ana:4c13}\nforensight-end 20\n",
         "java.lang.SecurityException: Shell\n",
+        "Users:\n\tUserInfo{0:Ana:4c13}\n\tUser{10:Trabalho:1030}\n",
+        "Users:\n\tUserInfo{0:Ana:4c13}\nError: could not list the rest\n",
+        &"x".repeat(5 * 1024 * 1024),
     ] {
-        assert_eq!(count(unknown), None, "{unknown:?}");
+        assert_eq!(count(unknown), None, "{} bytes", unknown.len());
+    }
+    // Sem essa resposta, o resto do telefone sai na mesma.
+    let users = Some("pm list users".to_owned());
+    for (refuses, ignores) in [(users.clone(), None), (None, users)] {
+        let mut fake = FakePhone::default();
+        fake.add("a.txt", b"texto");
+        (fake.refuses, fake.ignores) = (refuses, ignores);
+        let mut phone = connect(fake).unwrap();
+        assert_eq!(phone.info().other_users, None);
+        let found = list(&mut phone).unwrap();
+        assert_eq!(read(&mut phone, &plan(&found[7])).unwrap(), b"texto");
     }
 }
 

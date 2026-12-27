@@ -1,6 +1,6 @@
 //! O que se tira de um telefone: o que ele diz de si, a lista do que se pode ler, e cada coisa.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, time::Duration};
 
 use protocol::{DeviceInfo, FoundItem, MAX_ANSWER, PlanItem, ReasonCode, is_query};
 
@@ -14,6 +14,9 @@ use crate::{
 const MAX_ITEMS: usize = 500_000;
 /// Maior resposta com que o telefone se descreve.
 const MAX_DESCRIPTION: usize = 4 * 1024 * 1024;
+
+/// Quanto se espera por quantos utilizadores há.
+const USERS_WAIT: Duration = Duration::from_secs(10);
 
 /// O armazenamento partilhado do dono do telefone.
 const SHARED: &str = "/storage/emulated/0";
@@ -101,7 +104,10 @@ impl<P: Pipe> Phone<P> {
         let mut adb = Adb::connect(pipe, key, patience, alive)?;
         let properties = short(&mut adb, "getprop")?;
         let clock_ms = clock(&mut adb)?;
-        let users = answer(&mut adb, "pm list users; echo forensight-end $?")?;
+        // O serviço que responde a isto pode estar parado num telefone que ainda dá os ficheiros.
+        let users = adb.hurried(USERS_WAIT, |adb| {
+            answer(adb, "pm list users; echo forensight-end $?")
+        })?;
         let property = |names: &[&str]| {
             let found = names.iter().find_map(|name| {
                 properties.lines().find_map(|line| {
@@ -118,7 +124,7 @@ impl<P: Pipe> Phone<P> {
             security_patch: property(&["ro.build.version.security_patch"]),
             serial: property(&["ro.serialno", "ro.boot.serialno"]),
             clock_ms,
-            other_users: users.as_deref().and_then(other_users),
+            other_users: users.flatten().as_deref().and_then(other_users),
             iphone: None,
         };
         Ok(Self {
@@ -390,13 +396,22 @@ fn clock<P: Pipe>(adb: &mut Adb<P>) -> Result<Option<i64>, Fault> {
 /// Quantos utilizadores ou perfis há além do principal. Só se contam: os nomes deles não se guardam. `None`
 /// se a resposta não é a que se espera.
 fn other_users(answer: &str) -> Option<u32> {
+    let answer = answer.strip_suffix(str::from_utf8(END).ok()?)?;
     let mut lines = answer.lines();
-    if !answer.as_bytes().ends_with(END) || lines.next()?.trim() != "Users:" {
+    if lines.next()?.trim() != "Users:" {
         return None;
     }
-    let users = lines.filter_map(|line| line.trim().strip_prefix("UserInfo{"));
-    let mut users = users
-        .map(|user| user.split_once(':')?.0.parse().ok())
+    // Uma linha que não se conhece podia ser mais um.
+    let mut users = lines
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            line.strip_prefix("UserInfo{")?
+                .split_once(':')?
+                .0
+                .parse()
+                .ok()
+        })
         .collect::<Option<BTreeSet<u32>>>()?;
     users
         .remove(&0)
@@ -409,7 +424,7 @@ fn short<P: Pipe>(adb: &mut Adb<P>, command: &str) -> Result<String, Fault> {
     answer(adb, command)?.ok_or(Fault::Lost)
 }
 
-/// Uma resposta curta, em texto. `None` se o telefone recusou o pedido.
+/// Uma resposta curta, em texto. `None` se o telefone recusou o pedido ou a resposta não é curta.
 fn answer<P: Pipe>(adb: &mut Adb<P>, command: &str) -> Result<Option<String>, Fault> {
     if !adb.open(&format!("exec:{command}"))? {
         return Ok(None);
@@ -418,7 +433,7 @@ fn answer<P: Pipe>(adb: &mut Adb<P>, command: &str) -> Result<Option<String>, Fa
     while let Some(bytes) = adb.read()? {
         answer.extend(bytes);
         if answer.len() > MAX_DESCRIPTION {
-            return Err(Fault::Lost);
+            return Ok(None);
         }
     }
     Ok(Some(String::from_utf8_lossy(&answer).into_owned()))

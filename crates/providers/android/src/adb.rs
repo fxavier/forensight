@@ -122,6 +122,8 @@ pub struct Adb<P> {
     channel: Option<Channel>,
     /// O que chegou pelo canal e ainda ninguém leu.
     inbox: Vec<u8>,
+    /// Deixou-se de esperar entre duas mensagens: nada ficou a meio, e a conversa ainda serve.
+    silent: bool,
 }
 
 impl<P: Pipe> Adb<P> {
@@ -147,6 +149,7 @@ impl<P: Pipe> Adb<P> {
             last_channel: 0,
             channel: None,
             inbox: Vec::new(),
+            silent: false,
         };
         // Outra conversa pode ter ficado a meio.
         let mut stale = 0;
@@ -223,6 +226,24 @@ impl<P: Pipe> Adb<P> {
             }
         }
         Err(Fault::Lost)
+    }
+
+    /// Faz uma pergunta sem a qual se pode continuar, sem esperar tanto pela resposta. `None` se o telefone se
+    /// calou: o que ainda vier dela é de um canal que já não é este, e ignora-se.
+    pub(crate) fn hurried<T>(
+        &mut self,
+        wait: Duration,
+        ask: impl FnOnce(&mut Self) -> Result<T, Fault>,
+    ) -> Result<Option<T>, Fault> {
+        let usual = self.patience.answer;
+        self.patience.answer = usual.min(wait);
+        self.silent = false;
+        let answer = ask(self);
+        self.patience.answer = usual;
+        match answer {
+            Err(Fault::Lost) if self.silent => Ok(None),
+            answer => answer.map(Some),
+        }
     }
 
     /// Se o telefone diz que sabe fazer isto.
@@ -368,7 +389,9 @@ impl<P: Pipe> Adb<P> {
         if magic != !command || length > MAX_PAYLOAD {
             return Err(Fault::Lost);
         }
-        let data = self.take(length, wait)?;
+        let data = self
+            .take(length, wait)
+            .inspect_err(|_| self.silent = false)?;
         // Os telefones mais novos podem não a fazer: o USB já confirma cada pacote.
         if check != 0 && check != sum(&data) {
             return Err(Fault::Lost);
@@ -397,6 +420,7 @@ impl<P: Pipe> Adb<P> {
             if !read.is_empty() {
                 waited = Instant::now();
             } else if left.is_zero() {
+                self.silent = self.pending.is_empty();
                 return Err(Fault::Lost);
             }
             self.pending.append(&mut read);

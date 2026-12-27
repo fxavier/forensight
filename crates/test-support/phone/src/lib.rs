@@ -61,6 +61,9 @@ pub struct FakePhone {
     ends: bool,
     /// Bytes de um pedido ao serviço de ficheiros.
     sync: Option<Vec<u8>>,
+    /// O princípio de um comando que o telefone recusa, e o de um que aceita e a que nunca responde.
+    pub refuses: Option<String>,
+    pub ignores: Option<String>,
     /// Como os telefones mais novos, que não somam os bytes de cada bloco.
     pub without_sums: bool,
 }
@@ -118,6 +121,8 @@ impl Default for FakePhone {
             waiting: false,
             ends: false,
             sync: None,
+            refuses: None,
+            ignores: None,
             without_sums: false,
         }
     }
@@ -292,6 +297,15 @@ impl FakePhone {
         drop(asked);
         self.queue.clear();
         (self.waiting, self.ends, self.sync) = (false, false, None);
+        let is = |command: &Option<String>| {
+            let command = command.as_ref();
+            command.is_some_and(|command| service.starts_with(&format!("exec:{command}")))
+        };
+        if is(&self.refuses) {
+            self.channel = None;
+            self.send(b"CLSE", 0, channel, &[]);
+            return;
+        }
         if service == "sync:" {
             self.sync = Some(Vec::new());
         } else {
@@ -315,6 +329,10 @@ impl FakePhone {
             }
             self.queue.extend(answer);
             self.ends = true;
+        }
+        if is(&self.ignores) {
+            self.queue.clear();
+            self.ends = false;
         }
         self.channel = Some(channel);
         self.send(b"OKAY", OURS, channel, &[]);
