@@ -1,15 +1,15 @@
 # Spike 002 — resultados
 
-**Estado em 2026-12-27: aprovado com pendentes.** Tudo o que se pode provar com o A51 passou, em macOS e num Windows 11 em máquina virtual. Falta o C9: mais dois fabricantes e um Windows real. O ADR-016 continua condicionado.
+**Estado em 2026-12-27: aprovado com pendentes.** Com o A51 nada falhou, em macOS e num Windows 11 em máquina virtual. Faltam o corte do cabo (C5) em Windows e o C9: mais dois fabricantes e um Windows real. O ADR-016 continua condicionado.
 
 ## Resumo
 
-Com o cliente do produto e o Samsung Galaxy A51 (SM-A515F, Android 13). O programa de Windows é o do commit `f5e68ab`, compilado na CI.
+Com o cliente do produto e o Samsung Galaxy A51 (SM-A515F, Android 13). O programa de Windows é o do commit `f5e68ab`, compilado na CI. Os de macOS compilaram-se à mão, antes e depois desse commit, com a mesma correção da lista; do C5 em diante só mudou a mensagem que pede o corte.
 
 | ID | Resultado | Prova |
 |---|---|---|
-| C1 | Passa | Sem resposta no ecrã: `NotAuthorised` ao fim de 2 minutos, nada lido. Pedido cancelado: `NotAuthorised`. Aceite com «Permitir sempre»: as ligações seguintes demoram 0,3 s, sem perguntar, em macOS e em Windows |
-| C2 | Passa | 10 000 encontrados, 0 em falta, 0 a mais, em macOS e em Windows. Na lista completa há mais 27 280 a 27 286 entradas do telefone, 310 delas com o motivo de não se lerem; 29 a 49 s |
+| C1 | Passa | Sem resposta no ecrã: `NotAuthorised` ao fim de 2 minutos, nada lido. Pediu-se a quem estava ao pé que cancelasse, e deu `NotAuthorised`; o programa dá o mesmo erro a quem recusa e a quem não responde. Aceite com «Permitir sempre»: as ligações seguintes demoram 0,2 a 0,5 s, sem perguntar, em macOS e em Windows |
+| C2 | Passa | 10 000 encontrados, 0 em falta, 0 a mais, em macOS e em Windows. Na lista completa há mais 27 280 a 27 286 entradas do telefone, 310 delas com o motivo de não se lerem; 28 a 49 s |
 | C3 | Passa | 5 368 709 120 bytes, SHA-256 igual, em macOS e em Windows |
 | C4 | Passa | `sha256sum` existe no telefone. O produto não o usa: calcula o resumo no computador, sobre o que recebe |
 | C5 | Passa, em macOS | 10 cortes em 10 acabaram em erro, notado até 0,1 s depois dos últimos bytes, e voltou a ligar sem reiniciar. Foram 9 numa execução e 1 noutra (desvio 3). Em Windows não se fez |
@@ -24,7 +24,7 @@ Com o cliente do produto e o Samsung Galaxy A51 (SM-A515F, Android 13). O progra
 Os dois estão corrigidos, com um teste que falha sem a correção.
 
 1. **A lista parava na primeira pasta recusada.** Depois de recusar um pedido (`FAIL`), o telefone fecha o canal do serviço de ficheiros. O cliente ainda o usava para o pedido seguinte e dava a ligação por perdida: nenhuma extração deste telefone chegava ao fim. O telefone falso não o fechava; agora fecha.
-2. **A lista de aplicações era recusada.** Com um segundo utilizador ou perfil (aqui o 10), o Android recusa `pm list packages` para todos. Pede-se agora só a do utilizador principal. **O que está no outro perfil não se extrai** (#91).
+2. **A lista de aplicações era recusada.** Neste telefone, com um segundo utilizador ou perfil (o 10), o Android recusou `pm list packages` para todos. Pede-se agora só a do utilizador principal. **O que está no outro perfil não se extrai** (#91).
 
 ## Mapa do que se consegue copiar
 
