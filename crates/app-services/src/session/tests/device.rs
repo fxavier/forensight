@@ -17,7 +17,7 @@ const PHOTO: &str = "/storage/emulated/0/DCIM/1.jpg";
 const CHAT: &str = "/storage/emulated/0/WhatsApp/Databases/msgstore.db.crypt14";
 const CLOSED: &str = "/storage/emulated/0/Android/data/";
 
-fn info() -> DeviceInfo {
+pub(super) fn info() -> DeviceInfo {
     DeviceInfo {
         manufacturer: "samsung".to_owned(),
         model: "SM-A515F".to_owned(),
@@ -46,7 +46,7 @@ fn phone() -> String {
 }
 
 impl App {
-    fn select_device(&self) -> Result<ImportSource, CommandErrorCode> {
+    pub(super) fn select_device(&self) -> Result<ImportSource, CommandErrorCode> {
         match self.core.dispatch(Command::SelectDevice) {
             Ok(Reply::ImportSource(source)) => Ok(source),
             Ok(other) => panic!("unexpected {other:?}"),
@@ -55,7 +55,7 @@ impl App {
     }
 }
 
-fn prepare(case_id: &str, source: &ImportSource, areas: &[DeviceArea]) -> Command {
+pub(super) fn prepare(case_id: &str, source: &ImportSource, areas: &[DeviceArea]) -> Command {
     Command::PrepareImport(PrepareImportInput {
         case_id: case_id.to_owned(),
         selection_id: source.selection_id.clone(),

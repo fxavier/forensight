@@ -39,6 +39,7 @@
     "allow-verify-evidence",
     "allow-cancel-verification",
     "allow-start-processing",
+    "allow-analyse-answers",
     "allow-read-images",
     "allow-cancel-job",
     "allow-list-jobs",

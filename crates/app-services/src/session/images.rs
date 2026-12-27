@@ -117,7 +117,7 @@ impl Core {
         work: &mut Work,
         input: &ReadImagesInput,
     ) -> Result<(), CommandError> {
-        self.start_analysis(work, &input.case_id, None, None, |file| {
+        self.start_analysis(work, &input.case_id, None, None, false, |file| {
             file.image_source(&input.session_id, REQUEST)
         })
     }

@@ -912,6 +912,14 @@ export function CasesPanel({
                 imports={opened.imports}
                 jobs={opened.jobs}
                 activity={activity}
+                onAnswers={() => {
+                  const caseId = opened.view.id;
+                  void execute(async () => {
+                    const failure = await run("analyse_answers", { caseId });
+                    if (failure === null) await reopen(caseId);
+                    return failure;
+                  });
+                }}
                 can={{
                   extract: CREATORS.includes(session.role) && opened.view.status === "OPEN",
                   analyse: ANALYSTS.includes(session.role) && opened.view.status === "OPEN",
@@ -1039,6 +1047,7 @@ export function CasesPanel({
                             item.status === "CANCELLING",
                         )}
                         activity={activity}
+                        analyses={ANALYSTS.includes(session.role)}
                         run={run}
                         onStarted={() => reopen(opened.view.id)}
                         onCancelled={() => update(opened.view.id)}

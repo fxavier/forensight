@@ -1094,6 +1094,8 @@ export const messages = {
     sizeLater:
       "O tamanho das mensagens, das chamadas e dos contactos só se sabe depois de lidos, e não está contado aqui.",
     keepConnected: "Até ao fim, mantenha o telefone ligado ao cabo e com bateria.",
+    analysedAfter:
+      "No fim, os contactos, as SMS e as chamadas são analisados sem ser preciso pedir. Se a sessão estiver bloqueada, a análise começa quando a desbloquear. A cópia do WhatsApp abre-se depois, com a chave dela.",
     leftBehind: "Escolheu deixar no telefone, e fica registado:",
     query: (path: string) => {
       const name = queries.get(path);

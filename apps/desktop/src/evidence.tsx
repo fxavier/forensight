@@ -165,6 +165,8 @@ export function ImportSourceForm(props: {
   activity: Activity | null;
   /** A que está a correr neste caso. */
   current: ImportView | undefined;
+  /** Esta pessoa pode analisar: o que o telefone responder analisa-se logo a seguir. */
+  analyses: boolean;
   run: Run;
   /** A importação começou. */
   onStarted: () => Promise<void>;
@@ -261,6 +263,10 @@ export function ImportSourceForm(props: {
             )}
             <OtherUsers device={plan.device} />
             <p>{text.keepConnected}</p>
+            {props.analyses &&
+              plan.device.areas.some(
+                ({ area, chosen, files }) => area === "RECORDS" && chosen && files > 0,
+              ) && <p>{text.analysedAfter}</p>}
             {plan.device.areas.some(({ chosen, files, rejected }) => !chosen && files + rejected > 0) && (
               <div role="alert">
                 <p>{text.leftBehind}</p>
@@ -553,19 +559,23 @@ export function EvidenceList(props: {
   voiding: { caseId: string; run: Run; onChanged: () => Promise<void> } | null;
 }) {
   const { imports, onSettled } = props;
-  const active = props.activity !== null;
+  const kind = props.activity?.kind ?? null;
+  const active = kind !== null;
   const moving = (item: ImportView) =>
     isRunning(item) || (active && props.verifying);
   // Pode ter acabado enquanto se abria o caso: a lista ainda diz que corre.
-  const was = useRef(
-    active ||
-      props.verifying ||
-      imports.some((item) => isRunning(item) || item.status === "INTERRUPTED"),
+  const was = useRef<Activity["kind"] | "BEFORE" | null>(
+    kind ??
+      (props.verifying || imports.some((item) => isRunning(item) || item.status === "INTERRUPTED")
+        ? "BEFORE"
+        : null),
   );
+  // Uma análise pode começar sozinha, logo a seguir a outra coisa ou depois de nada: sem a ver na lista,
+  // não se podia cancelar.
   useEffect(() => {
-    if (was.current && !active) void onSettled();
-    was.current = active;
-  }, [active, onSettled]);
+    if (was.current !== kind) void onSettled();
+    was.current = kind;
+  }, [kind, onSettled]);
 
   const options = (files: BackupSource[]) =>
     files.map(({ objectId, path }) => ({ id: objectId, label: path }));

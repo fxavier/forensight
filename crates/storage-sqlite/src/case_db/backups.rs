@@ -155,6 +155,27 @@ impl CaseDb {
         Ok(found.collect::<Result<_, _>>()?)
     }
 
+    /// As respostas de telefones, desta importação ou de todas, de que ainda não se leu nada: os contactos
+    /// primeiro, porque dão nome aos números. Uma análise que parou a meio conta se encontrou alguma coisa.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn unread_answers(&self, session_id: Option<&str>) -> Result<Vec<String>, StorageError> {
+        let mut found = self.connection.prepare(
+            "SELECT e.id FROM evidence_object AS e
+             JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL
+             WHERE (?1 IS NULL OR e.session_id = ?1) AND e.state = 'SEALED' AND e.source_path IN
+               ('content://com.android.contacts/data', 'content://sms', 'content://call_log/calls')
+               AND NOT EXISTS (
+                 SELECT 1 FROM job_input AS i JOIN processing_job AS j ON j.number = i.job_number
+                 WHERE i.object_id = e.id AND (j.status = 'COMPLETED' OR (j.status = 'INCOMPLETE'
+                   AND EXISTS (SELECT 1 FROM artifact AS a WHERE a.job_number = j.number))))
+             ORDER BY e.source_path = 'content://call_log/calls', e.source_path = 'content://sms', e.id",
+        )?;
+        let found = found.query_map([session_id], |row| row.get(0))?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
     /// Regista que uma análise que ainda corre abriu um backup.
     ///
     /// # Errors

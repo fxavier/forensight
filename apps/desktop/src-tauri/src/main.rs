@@ -277,6 +277,11 @@ fn start_processing(dispatcher: State<'_, Dispatcher>, input: StartProcessingInp
 }
 
 #[tauri::command(async)]
+fn analyse_answers(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
+    dispatcher.dispatch(Command::AnalyseAnswers(input))
+}
+
+#[tauri::command(async)]
 fn read_images(dispatcher: State<'_, Dispatcher>, input: ReadImagesInput) -> Answer {
     dispatcher.dispatch(Command::ReadImages(input))
 }
@@ -507,6 +512,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             verify_evidence,
             cancel_verification,
             start_processing,
+            analyse_answers,
             read_images,
             cancel_job,
             list_jobs,
@@ -626,6 +632,7 @@ mod tests {
                 "allow-verify-evidence",
                 "allow-cancel-verification",
                 "allow-start-processing",
+                "allow-analyse-answers",
                 "allow-read-images",
                 "allow-cancel-job",
                 "allow-list-jobs",

@@ -38,6 +38,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "verify_evidence",
         "cancel_verification",
         "start_processing",
+        "analyse_answers",
         "read_images",
         "cancel_job",
         "list_jobs",

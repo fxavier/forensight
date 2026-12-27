@@ -32,9 +32,9 @@ use super::{
 use crate::{
     broker::RequestError,
     command::{
-        BesideState, CellKind, CellView, CommandError, CommandErrorCode, JobInput, JobStatus,
-        JobView, ParsedView, RowView, RowsInput, StartProcessingInput, TableView, VersionView,
-        WarningView,
+        BesideState, CaseInput, CellKind, CellView, Command, CommandError, CommandErrorCode,
+        JobInput, JobStatus, JobView, ParsedView, RowView, RowsInput, StartProcessingInput,
+        TableView, VersionView, WarningView,
     },
     keys::ask,
 };
@@ -50,6 +50,36 @@ const BLOB_SHOWN: usize = 16;
 const FLUSH: usize = 4 << 20;
 /// Mais do que um parser consegue ter na memória.
 const MAX_BLOCK: usize = 64 << 20;
+
+/// As respostas de telefones que se analisam sozinhas, uma a uma, em nome de quem extraiu ou de quem as pediu.
+/// Só em memória: se a aplicação fechar, o resumo do caso diz o que falta.
+pub(super) struct Follow {
+    case_id: String,
+    user_id: String,
+    /// Só as desta importação, que acabou agora. `None` se alguém pediu as do caso todo.
+    session_id: Option<String>,
+    tried: Vec<String>,
+}
+
+impl Follow {
+    /// O que se segue a esta importação, se trouxe respostas.
+    pub(super) fn after(running: &Running) -> Option<Self> {
+        let session_id = String::from(running.session_id);
+        let unread = running.file.unread_answers(Some(&session_id));
+        let unread = unread.map_err(|error| report("answers not listed", &change_error(error)));
+        unread.ok().filter(|unread| !unread.is_empty())?;
+        Some(Self {
+            case_id: String::from(running.case_id),
+            user_id: running.operator_id.clone(),
+            session_id: Some(session_id),
+            tried: Vec::new(),
+        })
+    }
+
+    pub(super) fn is_for(&self, case_id: &str) -> bool {
+        self.case_id == case_id
+    }
+}
 
 /// O que uma análise em curso já leu.
 pub(super) struct Analysis {
@@ -164,18 +194,90 @@ impl Core {
         input: &StartProcessingInput,
     ) -> Result<(), CommandError> {
         let (password, key_file) = (input.password.as_ref(), input.key_object_id.as_ref());
-        self.start_analysis(work, &input.case_id, password, key_file, |file| {
+        self.start_analysis(work, &input.case_id, password, key_file, false, |file| {
             file.analysis_source(&input.object_id)
         })
     }
 
-    /// Começa a analisar o que `source` encontrar no caso.
+    /// Começa a analisar o que os telefones deste caso responderam e ainda ninguém leu.
+    pub(super) fn analyse_answers(
+        &self,
+        work: &mut Work,
+        input: CaseInput,
+    ) -> Result<(), CommandError> {
+        if work.running.is_some() {
+            return Err(CommandErrorCode::ImportRunning.into());
+        }
+        let mut follow = Follow {
+            case_id: input.case_id,
+            user_id: self.session()?.user_id,
+            session_id: None,
+            tried: Vec::new(),
+        };
+        self.next_answer(work, &mut follow)?;
+        work.follow.push(follow);
+        Ok(())
+    }
+
+    /// Começa a análise que se segue sozinha, com as mesmas condições de quem a pedisse agora. Com a sessão
+    /// bloqueada o cofre não abre: espera que a mesma pessoa volte.
+    pub(super) fn follow(&self, work: &mut Work) {
+        if work.running.is_some() || work.follow.is_empty() {
+            return;
+        }
+        let Some(session) = self.session().ok().filter(|session| !session.locked) else {
+            return;
+        };
+        let mut waiting = work.follow.iter();
+        let Some(index) = waiting.position(|follow| follow.user_id == session.user_id) else {
+            return;
+        };
+        let mut follow = work.follow.remove(index);
+        let input = CaseInput {
+            case_id: follow.case_id.clone(),
+        };
+        let next = self
+            .permits(&Command::AnalyseAnswers(input))
+            .and_then(|()| self.next_answer(work, &mut follow));
+        match next {
+            Ok(()) => work.follow.insert(index, follow),
+            // Não sobrar nada, ou quem extraiu não poder analisar, não é uma falha.
+            Err(error)
+                if matches!(
+                    error.code,
+                    CommandErrorCode::NothingToAnalyse | CommandErrorCode::Forbidden
+                ) => {}
+            Err(error) => report("answers not analysed", &error),
+        }
+    }
+
+    /// Cada resposta só se tenta uma vez: a que falha não impede as outras.
+    fn next_answer(&self, work: &mut Work, follow: &mut Follow) -> Result<(), CommandError> {
+        let Follow {
+            case_id,
+            session_id,
+            tried,
+            ..
+        } = follow;
+        let automatic = session_id.is_some();
+        self.start_analysis(work, case_id, None, None, automatic, |file| {
+            let unread = file.unread_answers(session_id.as_deref())?;
+            let next = unread.into_iter().find(|id| !tried.contains(id));
+            let Some(next) = next else { return Ok(None) };
+            let source = file.analysis_source(&next);
+            tried.push(next);
+            source
+        })
+    }
+
+    /// Começa a analisar o que `source` encontrar no caso. `automatic` se ninguém o pediu.
     pub(super) fn start_analysis(
         &self,
         work: &mut Work,
         case_id: &str,
         password: Option<&Secret>,
         key_object_id: Option<&String>,
+        automatic: bool,
         source: impl FnOnce(&CaseDb) -> Result<Option<AnalysisSource>, StorageError>,
     ) -> Result<(), CommandError> {
         if work.running.is_some() {
@@ -289,6 +391,8 @@ impl Core {
             |object: &SourceObject| json!({"objectId": object.object_id, "sha256": object.sha256});
         let detail = json!({
             "jobId": id,
+            // Ninguém a pediu: seguiu-se à extração.
+            "automatic": automatic,
             "object": object(&source.object),
             "images": images_detail(&source),
             "wal": wal.map(object),
