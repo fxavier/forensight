@@ -39,6 +39,7 @@ import type {
   TimePrecision,
   SearchInput,
 } from "./generated";
+import type { Place } from "./menu";
 
 const retry = (seconds: number | null) => {
   if (seconds === null) return "Aguarde e tente de novo.";
@@ -565,6 +566,23 @@ const files = (count: number, one = "", many = "") =>
 
 /** Texto da interface em português (pt-MZ), num só lugar. */
 export const messages = {
+  menu: {
+    label: "Menu",
+    places: {
+      cases: "Casos",
+      accounts: "Contas",
+      keys: "Chaves",
+      summary: "Resumo do caso",
+      extract: "Extrair e importar",
+      evidence: "Evidência",
+      analyses: "Análises e conversas",
+      search: "Procurar no caso",
+      report: "Relatório e exportação",
+      custody: "Cadeia de custódia",
+    } satisfies Record<Place, string>,
+    working: (name: string, percent: number) => `${name}: ${String(percent)}%`,
+    progress: "Progresso do trabalho em curso",
+  },
   productName: "ForenSight",
   loading: "A carregar a versão…",
   version: (version: string) => `Versão ${version}`,
@@ -1014,6 +1032,9 @@ export const messages = {
       const name = queries.get(path);
       return name === undefined ? path : `${name} (${path})`;
     },
+    list: (total: number) => `Lista de ficheiros (${number.format(total)})`,
+    last: "Última importação",
+    seeLast: "Ver a evidência",
     answers: "SMS, chamadas e contactos do telefone",
     answersHint:
       "Analise cada um para os ver neste caso. Os contactos dão nome aos números das mensagens e das chamadas.",
@@ -1675,6 +1696,7 @@ export const messages = {
     marksChanged: "As marcas mudaram entretanto: a lista voltou ao princípio.",
     heading: "Pesquisa e timeline",
     title: "Procurar em todo o caso",
+    nothingYet: "Ainda não há mensagens, chamadas nem contactos para procurar. Analise-os primeiro, em «Evidência».",
     submit: "Procurar",
     hint: "Deixe tudo vazio para ver a timeline: as mensagens e chamadas de todas as análises, da mais recente para a mais antiga. Só se procura no que já foi analisado e reconhecido como mensagem, chamada, contacto ou membro de um grupo. O que está só nas outras tabelas, nas imagens ou em ficheiros por analisar não aparece aqui.",
     text: "Palavras",

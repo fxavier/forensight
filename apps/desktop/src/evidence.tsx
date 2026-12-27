@@ -18,6 +18,8 @@ import type { Run } from "./run";
 const text = messages.evidence;
 /** Com cerca de 200 000 ficheiros, um relatório passa os 256 MiB que o verificador aceita. */
 const LARGE = 150_000;
+/** Uma lista destas vê-se toda de uma vez. */
+const SHORT = 20;
 
 function Facts({ facts }: { facts: [string, string][] }) {
   return (
@@ -474,6 +476,28 @@ function VoidForm(props: {
   );
 }
 
+/** Como ficou a última importação, no ecrã onde se começou. */
+export function LastImport({ imports, onSee }: { imports: ImportView[]; onSee: () => void }) {
+  // A lista vem da mais recente para a mais antiga.
+  const [last] = imports;
+  if (!last || isRunning(last)) return null;
+  return (
+    <section>
+      <h5>{text.last}</h5>
+      <p className="free">{text.title(last.sourceDescription, last.createdAt)}</p>
+      <Facts
+        facts={[
+          [text.status, text.statusOf(last)],
+          [text.content, text.counts(last)],
+        ]}
+      />
+      <button type="button" onClick={onSee}>
+        {text.seeLast}
+      </button>
+    </section>
+  );
+}
+
 /** As importações do caso, com o resultado de cada ficheiro. */
 export function EvidenceList(props: {
   imports: ImportView[];
@@ -648,6 +672,9 @@ export function EvidenceList(props: {
               <TextField name="key" label={text.key} hint={text.keyHint} password="off" />
             </CredentialsForm>
           )}
+          {/* Num telefone são milhares: só se abre a quem a pedir. */}
+          <details open={item.total <= SHORT}>
+          <summary>{text.list(item.total)}</summary>
           <table>
             <thead>
               <tr>
@@ -729,6 +756,7 @@ export function EvidenceList(props: {
               {text.more(item.total - item.items.length)}
             </button>
           )}
+          </details>
           {/* Sem nada selado não há o que anular. Uma interrompida que ainda não se conciliou é
               recusada: só se oferece depois. */}
           {props.voiding &&
