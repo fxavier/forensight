@@ -130,6 +130,8 @@ pub struct ImportRecord {
     /// `CONFIRMED` ou `APPROVED`.
     pub clearance: String,
     pub counts: ImportCounts,
+    /// Porque não se adquiriram os que falharam: a razão e quantos, a mais frequente primeiro.
+    pub problems: Vec<(Option<String>, u64)>,
     /// Os primeiros.
     pub items: Vec<ImportItemRecord>,
     /// Os backups de iPhone que se podem abrir: o objeto e o caminho de cada `Manifest.db`.
@@ -139,6 +141,7 @@ pub struct ImportRecord {
     pub key_files: Vec<(String, String)>,
     /// As respostas de um Android que têm mensagens, chamadas ou contactos.
     pub answers: Vec<(String, String)>,
+    pub images: u64,
     /// Imagens de que falta ler a data, o local e a câmara.
     pub unread_images: u64,
     pub voided: Option<VoidRecord>,
@@ -452,6 +455,25 @@ impl CaseDb {
         )?)
     }
 
+    /// Os que falharam, juntos por razão: num telefone há centenas de pastas que ele não deixa abrir.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn import_problems(
+        &self,
+        session_id: &str,
+    ) -> Result<Vec<(Option<String>, u64)>, StorageError> {
+        let mut found = self.connection.prepare(
+            "SELECT COALESCE(reason_code, json_extract(descriptor_json, '$.rejected')) AS reason,
+                    COUNT(*) AS many
+             FROM plan_item JOIN plan ON plan.id = plan_id
+             WHERE session_id = ?1 AND outcome NOT IN ('ACQUIRED', 'NOT_ATTEMPTED')
+             GROUP BY reason ORDER BY many DESC, reason",
+        )?;
+        let found = found.query_map([session_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
     /// Itens de uma importação: primeiro os que falharam, ou cuja evidência já não passou numa
     /// verificação, depois os que ficaram por tentar e só então os outros adquiridos, para que um
     /// problema nunca fique escondido no meio de milhares. A ordem muda enquanto corre uma importação
@@ -603,11 +625,13 @@ impl CaseDb {
                         stopped: 0,
                         total: 0,
                     },
+                    problems: Vec::new(),
                     items: Vec::new(),
                     backups: Vec::new(),
                     copies: Vec::new(),
                     key_files: Vec::new(),
                     answers: Vec::new(),
+                    images: 0,
                     unread_images: 0,
                     backup_password: None,
                     voided: match row.get(10)? {
@@ -623,6 +647,10 @@ impl CaseDb {
             .collect::<Result<Vec<_>, _>>()?;
         for record in &mut records {
             record.counts = self.import_counts(&record.session_id)?;
+            // Percorre os itens todos: só se houver o que contar.
+            if record.counts.failed > 0 {
+                record.problems = self.import_problems(&record.session_id)?;
+            }
             record.items = self.import_items(&record.session_id, 0, items)?;
             // Também se foi anulada: pode ter ficado no telefone.
             record.backup_password = self.backup_password(&record.session_id)?;
@@ -631,7 +659,7 @@ impl CaseDb {
                 record.backups = self.backup_sources(&record.session_id)?;
                 (record.copies, record.key_files) = self.copy_sources(&record.session_id)?;
                 record.answers = self.answer_sources(&record.session_id)?;
-                record.unread_images = self.unread_images(&record.session_id)?;
+                (record.images, record.unread_images) = self.import_images(&record.session_id)?;
             }
         }
         Ok(records)
@@ -862,6 +890,8 @@ pub(super) mod tests {
         db.change_import(&PARTIAL, &event("6")).unwrap();
 
         assert_eq!(db.import_counts("s"), Ok(counts(1, 1)));
+        let problem = (Some("INTEGRITY_CHECK_FAILED".to_owned()), 1);
+        assert_eq!(db.import_problems("s"), Ok(vec![problem]));
         let [found] = &db.imports(9).unwrap()[..] else {
             panic!("one import expected");
         };

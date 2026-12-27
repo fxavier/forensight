@@ -494,6 +494,12 @@ function VoidForm(props: {
   );
 }
 
+/** Porque falharam os que falharam, juntos por razão: num telefone são centenas. */
+const problems = (item: ImportView): [string, string][] =>
+  item.problems.length === 0
+    ? []
+    : [[text.problems, item.problems.map(text.problem).join("; ")]];
+
 /** Como ficou a última importação, no ecrã onde se começou. */
 export function LastImport({ imports, onSee }: { imports: ImportView[]; onSee: () => void }) {
   // A lista vem da mais recente para a mais antiga.
@@ -507,6 +513,7 @@ export function LastImport({ imports, onSee }: { imports: ImportView[]; onSee: (
         facts={[
           [text.status, text.statusOf(last)],
           [text.content, text.counts(last)],
+          ...problems(last),
         ]}
       />
       <button type="button" onClick={onSee}>
@@ -575,6 +582,7 @@ export function EvidenceList(props: {
             facts={[
               [text.status, text.statusOf(item)],
               [text.content, text.counts(item)],
+              ...problems(item),
               [text.operator, item.operator],
               [text.purpose, item.purpose ?? text.notGiven],
               [text.reference, item.authorizationReference ?? text.notGiven],

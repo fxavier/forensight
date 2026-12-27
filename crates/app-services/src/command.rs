@@ -1195,6 +1195,17 @@ pub struct RejectedItem {
     pub reason_code: &'static str,
 }
 
+/// Quantos itens de uma importação falharam pela mesma razão.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ProblemView {
+    /// `None` se não ficou registada.
+    pub reason_code: Option<String>,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub count: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1215,6 +1226,8 @@ pub struct ImportView {
     pub acquired: u32,
     /// Itens que se tentaram, ou recusaram, e não foram adquiridos.
     pub failed: u32,
+    /// Os `failed`, juntos por razão, a mais frequente primeiro.
+    pub problems: Vec<ProblemView>,
     /// Os primeiros itens: antes de todos, os que não foram adquiridos.
     pub items: Vec<ImportItemView>,
     /// Os backups de iPhone que vieram nela. Nenhum, se foi anulada.
@@ -1224,6 +1237,9 @@ pub struct ImportView {
     pub key_files: Vec<BackupSource>,
     /// Os contactos, as SMS e as chamadas que um Android respondeu, por esta ordem.
     pub answers: Vec<BackupSource>,
+    /// Imagens seladas, pelo nome do ficheiro.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub images: u64,
     /// Imagens de que falta ler a data, o local e a câmara, com `ReadImages`.
     #[cfg_attr(test, ts(type = "number"))]
     pub unread_images: u64,
@@ -1598,6 +1614,8 @@ pub struct JobView {
     pub versions_searched: bool,
     /// Há avisos de que não se leu tudo, mesmo que tenha chegado ao fim.
     pub gaps: bool,
+    /// O que se reconheceu até agora.
+    pub artifacts: ArtifactCounts,
     pub started_by: String,
     /// RFC 3339, em UTC.
     pub started_at: String,
@@ -1751,7 +1769,7 @@ pub struct BackupFileView {
 }
 
 /// Mensagens e chamadas na base, e as que já não estão lá.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ArtifactCounts {

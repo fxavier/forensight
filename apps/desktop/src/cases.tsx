@@ -13,12 +13,13 @@ import { Bookmarking } from "./bookmark";
 import { Viewing } from "./media";
 import { SearchPanel } from "./search";
 import { CheckpointPanel } from "./checkpoints";
-import { ExportPanel, type PackageCode, packageResult } from "./export";
+import { ExportPanel, type PackageCode, surelyFailed } from "./export";
 import { ChoiceField, CredentialsForm, OneTimeSecret, TextField, focus } from "./form";
 import type {
   Activity,
   CaseSummary,
   CaseView,
+  CustodyEntry,
   CustodyView,
   ImportView,
   JobView,
@@ -27,6 +28,7 @@ import type {
   SessionStatus,
   UserSummary,
 } from "./generated";
+import { CaseOverview } from "./overview";
 import { ANALYSTS, CREATORS, isPart, Screen, useNavigation } from "./menu";
 import { hasRecords, messages } from "./messages";
 import type { Run } from "./run";
@@ -334,12 +336,43 @@ function ManageCase(props: CaseActions & { users: UserSummary[] }) {
   );
 }
 
+const when = (event: CustodyEntry) =>
+  event.occurredAt === null ? text.unknown : messages.dateTime(event.occurredAt);
+
+/**
+ * Eventos seguidos que dizem o mesmo, da mesma pessoa. Um telefone recusa centenas de pastas, uma por evento, e
+ * escondiam os outros. Um ilegível fica sempre só, e uma linha nunca passa por cima de um que falte nem do sítio
+ * onde a cadeia se parte.
+ */
+function runs(
+  events: CustodyEntry[],
+  broken: number | undefined,
+): [CustodyEntry, ...CustodyEntry[]][] {
+  const found: [CustodyEntry, ...CustodyEntry[]][] = [];
+  for (const event of events) {
+    const last = found.at(-1);
+    if (
+      last &&
+      event.seq === last[0].seq + last.length &&
+      event.seq !== broken &&
+      last[0].seq !== broken &&
+      event.action !== null &&
+      last[0].actor === event.actor &&
+      text.action(last[0]) === text.action(event)
+    ) {
+      last.push(event);
+    } else found.push([event]);
+  }
+  return found;
+}
+
 function CaseDetails(props: {
   view: CaseView;
   /** O número na lista, que num caso recuperado pode ser outro. */
   listed: string;
   custody: CustodyView;
   alerts: ReactNode;
+  overview: ReactNode;
   onEarlier: () => void;
   /** Os ecrãs do trabalho: extrair, evidência, análises e procura. */
   evidence: ReactNode;
@@ -381,6 +414,7 @@ function CaseDetails(props: {
       )}
       {props.alerts}
       <Screen place="summary">
+        {props.overview}
         <dl>
           {facts.map(([name, value]) => (
             <div key={name}>
@@ -419,18 +453,34 @@ function CaseDetails(props: {
             </tr>
           </thead>
           <tbody>
-            {custody.events.map((event) => (
-              <tr key={event.seq}>
-                <th scope="row">{event.seq}</th>
-                <td>
-                  {event.occurredAt === null
-                    ? text.unknown
-                    : messages.dateTime(event.occurredAt)}
-                </td>
-                <td>{event.actor ?? text.unknown}</td>
-                <td className="free">{text.action(event)}</td>
-              </tr>
-            ))}
+            {runs(custody.events, custody.broken?.seq).map(([first, ...rest]) => {
+              const last = rest.at(-1);
+              return (
+                <tr key={first.seq}>
+                  <th scope="row">{last ? text.range(first.seq, last.seq) : first.seq}</th>
+                  <td>
+                    {last && when(last) !== when(first)
+                      ? `${when(first)} a ${when(last)}`
+                      : when(first)}
+                  </td>
+                  <td>{first.actor ?? text.unknown}</td>
+                  <td className="free">
+                    {last ? (
+                      <details>
+                        <summary>{text.equal(rest.length + 1, text.action(first))}</summary>
+                        <ul>
+                          {[first, ...rest].map((event) => (
+                            <li key={event.seq}>{`${String(event.seq)}, ${when(event)}`}</li>
+                          ))}
+                        </ul>
+                      </details>
+                    ) : (
+                      text.action(first)
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </Screen>
@@ -473,12 +523,7 @@ export function CasesPanel({
     candidates: UserSummary[];
   } | null>(null);
   const [left, setLeft] = useState(false);
-  const [code, setCode] = useState<PackageCode | null>(null);
-  // De um pacote que falhou não serve para nada.
-  const useless =
-    code !== null &&
-    opened?.view.id === code.caseId &&
-    packageResult(opened.custody.events, code.seq)?.action === "PACKAGE_EXPORT_FAILED";
+  const [codes, setCodes] = useState<PackageCode[]>([]);
   const isAdmin = session.role === "ADMIN";
 
   const load = useCallback(
@@ -525,6 +570,13 @@ export function CasesPanel({
         jobs = reply;
       })) ??
       (await run("list_custody", { caseId, before: null }, (custody) => {
+        // O código de um pacote que falhou não serve para nada.
+        setCodes((last) =>
+          last.filter(
+            (code) =>
+              code.caseId !== caseId || !surelyFailed(custody.events, code.seq),
+          ),
+        );
         if (view) onRead({ view, custody, users, imports, jobs });
       }))
     );
@@ -715,17 +767,18 @@ export function CasesPanel({
     <section className="panel">
       {error !== null && <p role="alert">{error}</p>}
       {/* Fora dos ecrãs e do caso: mudar de um para outro, ou o caso voltar a abrir-se, apagava-o. */}
-      {code && !useless && (
+      {codes.map((code) => (
         <OneTimeSecret
+          key={code.code}
           title={messages.exports.code}
           secret={code.code}
           instructions={`${messages.exports.codeInstructions} (${code.file})`}
           done={messages.exports.codeDone}
           onDone={() => {
-            setCode(null);
+            setCodes((last) => last.filter((other) => other !== code));
           }}
         />
-      )}
+      ))}
       {left && (
         <p role="status" tabIndex={-1} ref={focus}>
           {text.left}
@@ -853,6 +906,17 @@ export function CasesPanel({
             custody={opened.custody}
             alerts={
               <EvidenceAlerts view={opened.view} imports={opened.imports} activity={activity} />
+            }
+            overview={
+              <CaseOverview
+                imports={opened.imports}
+                jobs={opened.jobs}
+                activity={activity}
+                can={{
+                  extract: CREATORS.includes(session.role) && opened.view.status === "OPEN",
+                  analyse: ANALYSTS.includes(session.role) && opened.view.status === "OPEN",
+                }}
+              />
             }
             onEarlier={() => {
               void execute(() => showEarlier(opened));
@@ -1008,7 +1072,9 @@ export function CasesPanel({
                   activity={activity}
                   packages={session.role !== "OPERATOR"}
                   run={run}
-                  onCode={setCode}
+                  onCode={(code) => {
+                    setCodes((last) => [...last, code]);
+                  }}
                   onChanged={() => update(opened.view.id)}
                 />
               )

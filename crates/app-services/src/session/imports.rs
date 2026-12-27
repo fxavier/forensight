@@ -41,7 +41,7 @@ use crate::{
     command::{
         Activity, ActivityKind, BackupPasswordState, BackupPasswordView, BackupSource,
         CommandError, CommandErrorCode, EvidenceView, ImportItemView, ImportItemsInput,
-        ImportPlanView, ImportSource, ImportView, PrepareImportInput, RejectedItem,
+        ImportPlanView, ImportSource, ImportView, PrepareImportInput, ProblemView, RejectedItem,
         StartImportInput, VoidView,
     },
     keys::ask,
@@ -1146,11 +1146,17 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
         total: u32::try_from(total).unwrap_or(u32::MAX),
         acquired: u32::try_from(acquired).unwrap_or(u32::MAX),
         failed: u32::try_from(failed).unwrap_or(u32::MAX),
+        problems: import
+            .problems
+            .into_iter()
+            .map(|(reason_code, count)| ProblemView { reason_code, count })
+            .collect(),
         items: import.items.into_iter().map(item_view).collect(),
         backups: sources(import.backups),
         copies: sources(import.copies),
         key_files: sources(import.key_files),
         answers: sources(import.answers),
+        images: import.images,
         unread_images: import.unread_images,
         voided: import.voided.map(|mark| VoidView {
             by: mark.voided_by,

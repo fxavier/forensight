@@ -321,17 +321,32 @@ pub(super) fn whole(
         && !notes.iter().any(|note| unknown.contains(&&*note.code)))
 }
 
-/// Quantas há de cada, e o que ficou por dizer.
-pub(super) fn summary(
-    file: &CaseDb,
-    id: &str,
-) -> Result<(ArtifactCounts, Vec<ArtifactNoteView>), CommandError> {
+/// Quantas há de cada.
+pub(super) fn counts(file: &CaseDb, id: &str) -> Result<ArtifactCounts, CommandError> {
     let counts = file.artifact_counts(id).map_err(change_error)?;
     let of = |kind: Kind, lost| {
         let mut counts = counts.iter();
         let found = counts.find(|found| found.kind == kind.as_str() && found.lost == lost);
         found.map_or(0, |found| found.count)
     };
+    Ok(ArtifactCounts {
+        messages: of(Kind::Message, false),
+        lost_messages: of(Kind::Message, true),
+        calls: of(Kind::Call, false),
+        lost_calls: of(Kind::Call, true),
+        members: of(Kind::Member, false),
+        lost_members: of(Kind::Member, true),
+        contacts: of(Kind::Contact, false),
+        lost_contacts: of(Kind::Contact, true),
+    })
+}
+
+/// Quantas há de cada, e o que ficou por dizer.
+pub(super) fn summary(
+    file: &CaseDb,
+    id: &str,
+) -> Result<(ArtifactCounts, Vec<ArtifactNoteView>), CommandError> {
+    let counts = counts(file, id)?;
     let mut notes = file.artifact_notes(id).map_err(change_error)?;
     // Uma análise interrompida, ou feita antes de se saber procurar.
     if !was_read(&notes) {
@@ -348,7 +363,7 @@ pub(super) fn summary(
             count: 1,
         });
     }
-    if !counts.is_empty() && !notes.iter().any(|note| note.code == CONVERSATIONS) {
+    if counts != ArtifactCounts::default() && !notes.iter().any(|note| note.code == CONVERSATIONS) {
         notes.push(ArtifactNote {
             code: "NO_CONVERSATIONS".to_owned(),
             subject: String::new(),
@@ -363,19 +378,7 @@ pub(super) fn summary(
             subject: note.subject,
             count: note.count,
         });
-    Ok((
-        ArtifactCounts {
-            messages: of(Kind::Message, false),
-            lost_messages: of(Kind::Message, true),
-            calls: of(Kind::Call, false),
-            lost_calls: of(Kind::Call, true),
-            members: of(Kind::Member, false),
-            lost_members: of(Kind::Member, true),
-            contacts: of(Kind::Contact, false),
-            lost_contacts: of(Kind::Contact, true),
-        },
-        notes.collect(),
-    ))
+    Ok((counts, notes.collect()))
 }
 
 impl Core {

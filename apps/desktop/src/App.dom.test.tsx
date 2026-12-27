@@ -134,6 +134,7 @@ const imported = (
   total: 1,
   acquired: 0,
   failed: 0,
+  problems: [],
   items: [
     {
       path: "/origem/chat.db",
@@ -150,6 +151,7 @@ const imported = (
   copies: [],
   keyFiles: [],
   answers: [],
+  images: 0,
   unreadImages: 0,
   voided: null,
 });
@@ -988,6 +990,144 @@ it("shows what is wrong with a case on every one of its screens", async () => {
   }
 });
 
+it("says what a case has and what comes next", async () => {
+  await openCase("OPERATOR");
+  expect(visible()).toContain("ImportaçõesNenhuma");
+  expect(visible()).toContain("Ainda não se analisou nada");
+  await press("Extrair ou importar");
+  expect(visible()).toContain("Importar ficheiro");
+
+  const phone = {
+    ...sealed(),
+    status: "PARTIAL" as const,
+    total: 313,
+    acquired: 3,
+    failed: 310,
+    problems: [
+      { reasonCode: "PERMISSION_DENIED", count: 309 },
+      { reasonCode: null, count: 1 },
+    ],
+    answers: [
+      { objectId: "sms", path: "content://sms" },
+      { objectId: "calls", path: "content://call_log/calls" },
+    ],
+    copies: [{ objectId: "copy", path: "msgstore.db.crypt15" }],
+    images: 2,
+  };
+  const counts = analysis().artifacts;
+  const sms = analysis({ objectId: "sms", parser: "content", artifacts: { ...counts, messages: 1200, lostMessages: 5 } });
+  imports = [phone];
+  // A mais recente primeiro: a anterior do mesmo ficheiro não conta outra vez.
+  jobs = [sms, { ...sms, id: "j0" }];
+  await openCase("LAB_MANAGER");
+  expect(visible()).toContain("1, com 3 ficheiros selados");
+  expect(visible()).toMatch(/Mensagens1.?200/);
+  expect(visible()).toContain("Recuperados5");
+  expect(visible()).toContain("Imagens2");
+  expect(visible()).toContain("ChamadasNenhuma no que já se analisou");
+  await press("Analisar o que falta");
+  expect(visible()).toContain("309 itens: sem permissão para ler; 1 item: motivo desconhecido");
+
+  jobs = [...jobs, analysis({ id: "j2", objectId: "calls", parser: "content" })];
+  await openCase("LAB_MANAGER");
+  await press("Abrir a cópia do WhatsApp");
+  jobs = [...jobs, analysis({ id: "j3", objectId: "copy", status: "INTERRUPTED" })];
+  await openCase("LAB_MANAGER");
+  expect(visible()).toContain("Abrir a cópia do WhatsApp");
+  jobs = [...jobs, analysis({ id: "j4", objectId: "copy" })];
+  await openCase("LAB_MANAGER");
+  await press("Ver conversas e resultados");
+  expect(visible()).toContain("Análises");
+  // A quem não analisa, não se diz para analisar.
+  jobs = [];
+  await openCase("REVIEWER");
+  expect(visible()).toContain("ainda não se leram nela");
+
+  // Enquanto corre outra coisa, nenhum botão serviria.
+  activity = { kind: "ANALYSIS", percent: 5 };
+  await openCase("LAB_MANAGER");
+  expect(visible()).toContain("Há um trabalho a correr");
+  expect(visible()).not.toContain("Analisar o que falta");
+});
+
+it("never lets a failed analysis hide what another one found", async () => {
+  const none = analysis().artifacts;
+  const good = analysis({ id: "j1", artifacts: { ...none, messages: 1200, lostMessages: 5 } });
+  const stopped = analysis({ id: "j2", status: "INCOMPLETE", stopReason: "COPY_KEY_WRONG" });
+  imports = [{ ...sealed(), acquired: 1, copies: [{ objectId: "o1", path: "msgstore.db.crypt15" }] }];
+  // Com a chave errada não se leu nada: nem há zeros, nem está feito.
+  jobs = [stopped];
+  await openCase("LAB_MANAGER");
+  expect(visible()).toContain("Ainda não se analisou nada");
+  expect(visible()).toContain("Abrir a cópia do WhatsApp");
+  jobs = [stopped, good];
+  await openCase("LAB_MANAGER");
+  expect(visible()).toMatch(/Mensagens1.?200/);
+  expect(visible()).not.toContain("não leram tudo");
+  // Só uma parte: conta, e diz-se.
+  jobs = [{ ...good, status: "INCOMPLETE" }];
+  await openCase("LAB_MANAGER");
+  expect(visible()).toMatch(/Mensagens1.?200/);
+  expect(visible()).toContain("não leram tudo");
+
+  // Abrir um backup de iPhone só lê a lista dos ficheiros.
+  imports = [{ ...sealed(), acquired: 1, backups: [{ objectId: "o1", path: "Manifest.db" }] }];
+  jobs = [analysis()];
+  await openCase("LAB_MANAGER");
+  expect(visible()).toContain("Ainda não se analisou nada");
+  expect(visible()).toContain("só lê a lista dos ficheiros");
+  await press("Escolher o que analisar no backup");
+  expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Análises e conversas");
+
+  imports = [{ ...sealed(), acquired: 1, voided: { by: "Ana (ana)", at: "2026-12-23T10:00:00Z", reason: "engano" } }];
+  jobs = [];
+  await openCase("LAB_MANAGER");
+  expect(visible()).toContain("Nenhuma; 1 anulada");
+});
+
+it("puts equal events of the custody together, and keeps each one", async () => {
+  const [first] = custody.events;
+  if (!first) throw new Error("no event");
+  const refused = { ...first, action: "EVIDENCE_ITEM_FAILED", detail: "PERMISSION_DENIED" };
+  custody = {
+    ...custody,
+    total: 5,
+    events: [
+      first,
+      { ...refused, seq: 2 },
+      { ...refused, seq: 3 },
+      { ...refused, seq: 4, actor: "rui (rui)" },
+      { ...refused, seq: 5, detail: "SOURCE_CHANGED", actor: "rui (rui)" },
+    ],
+  };
+  await openCase("REVIEWER");
+  await press("Cadeia de custódia");
+  const rows = [...document.querySelectorAll("main .screen:not([hidden]) tbody tr")]
+    .filter((row) => row.closest("[hidden]") === null)
+    .map((row) => row.querySelector("th")?.textContent);
+  expect(rows).toEqual(["1", "2 a 3", "4", "5"]);
+  expect(visible()).toContain("2 eventos iguais. ");
+  expect([...document.querySelectorAll("td li")]).toHaveLength(2);
+
+  // Um que falta, e o sítio onde a cadeia se parte, ficam sempre à vista.
+  const late = { ...refused, occurredAt: "2027-01-09T09:30:00Z" };
+  custody = {
+    ...custody,
+    broken: { kind: "ALTERED", seq: 6 },
+    events: [first, refused, late, late, late, late].map((event, index) => ({
+      ...event,
+      seq: [1, 2, 3, 5, 6, 7][index] ?? 0,
+    })),
+  };
+  await openCase("REVIEWER");
+  await press("Cadeia de custódia");
+  const now = [...document.querySelectorAll("main tbody tr")]
+    .filter((row) => row.closest("[hidden]") === null)
+    .map((row) => [row.querySelector("th")?.textContent, row.querySelector("td")?.textContent]);
+  expect(now.map(([seq]) => seq)).toEqual(["1", "2 a 3", "5", "6", "7"]);
+  expect(now[1]?.[1]).toMatch(/23\/12\/26.* a .*0?9\/0?1\/27/);
+});
+
 it("keeps the code of a package in sight until it is written down", async () => {
   imports = [{ ...sealed(), acquired: 1 }];
   await openCase("LAB_MANAGER");
@@ -1010,7 +1150,20 @@ it("keeps the code of a package in sight until it is written down", async () => 
   expect(shown()).toBe(true);
   await press("Contas");
   expect(shown()).toBe(true);
-  await press("Já o escrevi");
+
+  // Falhou um pacote, mas não se sabe se foi este: os eventos desde que começou já não se veem todos.
+  const [first] = custody.events;
+  if (!first) throw new Error("no event");
+  const failed = { ...first, action: "PACKAGE_EXPORT_FAILED", detail: "CANCELLED" };
+  custody = { ...custody, total: 400, events: [{ ...failed, seq: 400 }] };
+  await openCase("LAB_MANAGER");
+  expect(shown()).toBe(true);
+  // Este é que falhou de certeza, e o código não serve para nada.
+  custody = {
+    ...custody,
+    events: [first, { ...first, action: "PACKAGE_EXPORT_STARTED", seq: 8 }, { ...failed, seq: 9 }],
+  };
+  await openCase("LAB_MANAGER");
   expect(shown()).toBe(false);
 });
 
@@ -2100,6 +2253,7 @@ const analysis = (changes: Partial<JobView> = {}): JobView => ({
   journal: "NONE",
   versionsSearched: true,
   gaps: false,
+  artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0, contacts: 0, lostContacts: 0 },
   startedBy: "Ana (ana)",
   startedAt: "2026-12-23T10:00:00Z",
   finishedAt: "2026-12-23T10:01:00Z",

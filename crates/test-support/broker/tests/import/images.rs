@@ -251,7 +251,8 @@ fn the_images_of_an_import_say_when_where_and_with_what() {
     }
 
     // Só volta a pedir-se a que não se leu do cofre.
-    assert_eq!(lab.evidence()[0].unread_images, 1);
+    let import = &lab.evidence()[0];
+    assert_eq!((import.images, import.unread_images), (9, 1));
     let again = lab.images_read();
     assert_eq!((again.job.images, again.images.unwrap().damaged), (1, 1));
 
@@ -273,7 +274,8 @@ fn the_images_of_an_import_say_when_where_and_with_what() {
     assert_eq!(lab.images(&view.job), []);
     let voided = lab.preview(lab.sealed("foto.JPG"));
     assert_eq!(voided, Err(CommandErrorCode::NothingToAnalyse));
-    assert_eq!(lab.evidence()[0].unread_images, 0);
+    let import = &lab.evidence()[0];
+    assert_eq!((import.images, import.unread_images), (0, 0));
     let nothing = lab.read_images(&session_id);
     assert_eq!(nothing, Err(CommandErrorCode::NothingToAnalyse));
 }

@@ -66,8 +66,12 @@ pub struct ImageCounts {
     pub damaged: u64,
 }
 
-/// As imagens seladas de uma importação que ainda ninguém leu, pelo nome que tinham no telefone.
-fn unread(select: &str) -> String {
+/// Se ainda ninguém a leu.
+const UNREAD: &str = "NOT EXISTS (SELECT 1 FROM image AS i
+                       WHERE i.object_id = named.id AND i.state <> 'UNREADABLE')";
+
+/// As imagens seladas de uma importação, pelo nome que tinham no telefone.
+fn sealed(select: &str) -> String {
     let endings = ENDINGS.map(|end| format!("name GLOB '*{end}'"));
     format!(
         "WITH named AS (
@@ -75,23 +79,21 @@ fn unread(select: &str) -> String {
            FROM evidence_object AS e JOIN ingest_session AS s ON s.id = e.session_id
            WHERE e.session_id = ?1 AND e.state = 'SEALED' AND s.voided_at IS NULL)
          SELECT {select} FROM named
-         WHERE ({})
-           AND NOT EXISTS (SELECT 1 FROM image AS i
-                           WHERE i.object_id = named.id AND i.state <> 'UNREADABLE')",
+         WHERE ({})",
         endings.join(" OR ")
     )
 }
 
 impl CaseDb {
-    /// Quantas imagens de uma importação falta ler.
+    /// Quantas imagens tem uma importação, e quantas delas falta ler.
     ///
     /// # Errors
     /// Se a leitura falhar.
-    pub fn unread_images(&self, session_id: &str) -> Result<u64, StorageError> {
-        let query = unread("COUNT(*)");
+    pub fn import_images(&self, session_id: &str) -> Result<(u64, u64), StorageError> {
+        let query = sealed(&format!("COUNT(*), COUNT(*) FILTER (WHERE {UNREAD})"));
         Ok(self
             .connection
-            .query_row(&query, [session_id], |row| row.get(0))?)
+            .query_row(&query, [session_id], |row| Ok((row.get(0)?, row.get(1)?)))?)
     }
 
     /// As próximas imagens por ler de uma importação, as que couberem em `most` bytes de um pedido ao
@@ -106,8 +108,8 @@ impl CaseDb {
     ) -> Result<Option<AnalysisSource>, StorageError> {
         // As que já falharam ficam para o fim: podiam ocupar o pedido todo, e as outras nunca se liam.
         let query = format!(
-            "{} ORDER BY EXISTS (SELECT 1 FROM image AS i WHERE i.object_id = named.id), id",
-            unread("id")
+            "{} AND {UNREAD} ORDER BY EXISTS (SELECT 1 FROM image AS i WHERE i.object_id = named.id), id",
+            sealed("id")
         );
         let mut found = self.connection.prepare(&query)?;
         let ids = found.query_map([session_id], |row| row.get::<_, String>(0))?;

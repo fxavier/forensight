@@ -276,13 +276,15 @@ button:hover {
 }
 
 /* O que avança. */
-button[type="submit"] {
+button[type="submit"],
+button.primary {
   background: var(--brand);
   border-color: var(--brand);
   color: var(--on-brand);
 }
 
-button[type="submit"]:hover {
+button[type="submit"]:hover,
+button.primary:hover {
   filter: brightness(1.1);
 }
 
@@ -327,6 +329,10 @@ footer {
 
 summary {
   white-space: nowrap;
+}
+
+td summary {
+  white-space: normal;
 }
 
 /* Um botão colado ao anterior convida ao clique errado. */

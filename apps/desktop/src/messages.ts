@@ -20,6 +20,7 @@ import type {
   ImportItemView,
   ImportStatus,
   ImportView,
+  ProblemView,
   MediaView,
   IncidentView,
   JobView,
@@ -583,6 +584,68 @@ export const messages = {
     working: (name: string, percent: number) => `${name}: ${String(percent)}%`,
     progress: "Progresso do trabalho em curso",
   },
+  overview: {
+    heading: "O que este caso já tem",
+    imports: "Importações",
+    importsOf: (count: number, sealed: number, voided: number) =>
+      [
+        count === 0 ? "Nenhuma" : `${number.format(count)}, com ${files(sealed, "selado", "selados")}`,
+        voided > 0 && `${number.format(voided)} ${voided === 1 ? "anulada" : "anuladas"}`,
+      ]
+        .filter(Boolean)
+        .join("; "),
+    messages: "Mensagens",
+    calls: "Chamadas",
+    contacts: "Contactos, por número",
+    lost: "Recuperados",
+    images: "Imagens",
+    records: "Mensagens e chamadas",
+    notAnalysed: "Ainda não se analisou nada que as tenha",
+    number: (count: number) => number.format(count),
+    noneF: "Nenhuma no que já se analisou",
+    noneM: "Nenhum no que já se analisou",
+    partial: "Há análises que não leram tudo: pode haver mais do que estes números dizem.",
+    repeated:
+      "Se a mesma mensagem ou chamada estiver em mais de um ficheiro analisado, conta mais de uma vez.",
+    backupList:
+      "Abrir um backup de iPhone só lê a lista dos ficheiros dele. As mensagens, chamadas e contactos que lá estão só contam aqui depois de os analisar, em «Análises e conversas».",
+    waiting:
+      "Há um trabalho a correr, que se vê no menu. Quando acabar, este resumo diz o que se segue.",
+    steps: {
+      extract: {
+        why: "O passo seguinte é trazer a evidência: extrair de um telefone, ou importar ficheiros.",
+        do: "Extrair ou importar",
+      },
+      answers: {
+        why: "O telefone já respondeu, mas falta analisar os contactos, as SMS ou as chamadas.",
+        do: "Analisar o que falta",
+      },
+      copies: {
+        why: "Há uma cópia do WhatsApp por abrir. É preciso a chave dela.",
+        do: "Abrir a cópia do WhatsApp",
+      },
+      backups: {
+        why: "Há um backup de iPhone por abrir.",
+        do: "Abrir o backup",
+      },
+      files: {
+        why: "O backup do iPhone já abriu, mas só se leu a lista dos ficheiros. Falta analisar as mensagens, as chamadas e os contactos.",
+        do: "Escolher o que analisar no backup",
+      },
+      look: {
+        why: "As mensagens, chamadas e contactos analisados já se podem ver.",
+        do: "Ver conversas e resultados",
+      },
+      unread: {
+        why: "Há evidência selada, e ainda não se leram nela mensagens, chamadas nem contactos.",
+        do: "Ver a lista da evidência",
+      },
+      evidence: {
+        why: "No que já se analisou não se encontraram mensagens, chamadas nem contactos.",
+        do: "Ver a lista da evidência",
+      },
+    },
+  },
   productName: "ForenSight",
   loading: "A carregar a versão…",
   version: (version: string) => `Versão ${version}`,
@@ -771,6 +834,8 @@ export const messages = {
     what: "O quê",
     unknown: "Ilegível",
     earlier: "Mostrar eventos anteriores",
+    equal: (count: number, what: string) => `${number.format(count)} eventos iguais. ${what}`,
+    range: (first: number, last: number) => `${String(first)} a ${String(last)}`,
     action: ({ action, detail, objectId, coverage, fileLeft }: CustodyEntry) => {
       if (action === null) return "Ilegível";
       const name = custodyActions.get(action) ?? action;
@@ -1172,6 +1237,9 @@ export const messages = {
       ]
         .filter(Boolean)
         .join("; "),
+    problems: "Problemas",
+    problem: ({ reasonCode, count }: ProblemView) =>
+      `${number.format(count)} ${count === 1 ? "item" : "itens"}: ${reasonCode === null ? "motivo desconhecido" : (reasons.get(reasonCode) ?? reasonCode)}`,
     more: (left: number) => `Mostrar mais (faltam ${number.format(left)})`,
     moreLater: (left: number) =>
       `Faltam ${number.format(left)}, que pode ver quando a importação acabar.`,
