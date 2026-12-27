@@ -329,6 +329,7 @@ pub(super) fn view(device: &Device, items: &[PlanItem], areas: &[DeviceArea]) ->
         serial: info.serial,
         clock_ms: info.clock_ms,
         workstation_clock_ms: device.workstation_clock_ms,
+        other_users: info.other_users,
         areas: totals
             .map(|(area, found)| DeviceAreaView {
                 area,

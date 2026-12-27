@@ -55,6 +55,14 @@ pub struct DeviceInfo {
     pub serial: String,
     /// O relógio do telefone, em milissegundos desde 1970.
     pub clock_ms: Option<i64>,
+    /// Quantos utilizadores ou perfis tem um Android além do principal, que é o único que se lê. `None` se
+    /// não se sabe.
+    #[serde(
+        default,
+        deserialize_with = "crate::values::not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub other_users: Option<u32>,
     /// Só num iPhone.
     #[serde(
         default,

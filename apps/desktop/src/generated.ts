@@ -464,7 +464,11 @@ clockMs: number | null,
 /**
  * O deste computador, no mesmo momento.
  */
-workstationClockMs: number | null, areas: Array<DeviceAreaView>, 
+workstationClockMs: number | null, 
+/**
+ * Utilizadores ou perfis de um Android além do principal, que não se leem. `null` se não se sabe.
+ */
+otherUsers: number | null, areas: Array<DeviceAreaView>, 
 /**
  * Só de um iPhone, que não tem versão de Android nem partes: extrai-se o backup inteiro.
  */

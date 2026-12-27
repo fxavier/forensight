@@ -259,8 +259,11 @@ fn another_phone_on_the_same_cable_is_refused() {
 #[test]
 fn the_report_says_which_phone_and_what_stayed_in_it() {
     let lab = Lab::new();
-    lab.plug();
-    let done = lab.extract(&lab.plan_device(&[DeviceArea::Records]));
+    let users = "Users:\n\tUserInfo{0:Dono:c13} running\n\tUserInfo{10:Segredo:1030}\n";
+    fs::write(lab.plug().join("users"), users).unwrap();
+    let plan = lab.plan_device(&[DeviceArea::Records]);
+    assert_eq!(plan.device.as_ref().unwrap().other_users, Some(1));
+    let done = lab.extract(&plan);
     lab.enter("rui", &phrase("rui"));
     let input = ExportPackageInput {
         case_id: lab.case_id.clone(),
@@ -282,6 +285,9 @@ fn the_report_says_which_phone_and_what_stayed_in_it() {
     // A mesma forma que o PDF lê.
     let plan = &confirmed.next().unwrap()["payload"]["detail"]["device"];
     assert_eq!(plan["device"]["serial"], "SERIE123");
+    assert_eq!(plan["device"]["otherUsers"], 1);
+    // Só o número: o nome de um perfil é de quem o tem.
+    assert!(!text.contains("Segredo"));
     assert!(plan["workstationClockMs"].is_i64());
     let left = plan["omitted"].as_array().unwrap().iter();
     let left: Vec<_> = left

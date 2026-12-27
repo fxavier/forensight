@@ -67,7 +67,7 @@ Wine results do not count as Windows certification. Windows 10 is not supported 
 
 ### Device and acquisition
 - `DEVICE-001`: discovery never triggers acquisition. Tested in `session/tests/device.rs`.
-- `DEVICE-002`: unknown capability stays `UNKNOWN`.
+- `DEVICE-002`: unknown capability stays `UNKNOWN`. Other users of an Android, which are not read, are counted, or said to be unknown, in `providers/android/tests/phone.rs`; the way to the custody and the report is in `import/phone.rs`.
 - `ACQ-001`: blocked without an approved plan or outside its scope; changed plan invalidates approval. The parts of a phone that were chosen, and what was left in it, are tested in `session/tests/device.rs`, and the whole way from the phone to the package in `import/phone.rs`, with a fake phone.
 - `ACQ-002`: expired, repeated or mismatched grant rejected. Another phone on the same cable is tested in `import/phone.rs`.
 - `ACQ-003`: disconnect yields `PARTIAL` or `FAILED` with an outcome per item. Tested in `import/phone.rs`, with the cable pulled out at several points.

@@ -139,6 +139,27 @@ fn an_extraction_says_which_phone_and_what_was_left_in_it() {
     }
 }
 
+/// Só se lê o utilizador principal de um Android: se há mais, ou não se sabe, o relatório di-lo.
+#[test]
+fn an_extraction_says_when_the_phone_has_other_users() {
+    let said = |others: serde_json::Value| {
+        let mut report = sample();
+        let mut device = json!({"manufacturer": "samsung", "model": "SM-A515F", "serial": "R58"});
+        if !others.is_null() {
+            device["otherUsers"] = others;
+        }
+        let mut event = report.custody.events[0].clone();
+        event.payload = json!({"action": "IMPORT_CONFIRMED", "detail": {"sessionId": "s1",
+            "device": {"device": device, "omitted": [], "workstationClockMs": null}}});
+        report.custody.events.push(event);
+        written(&report)
+    };
+    assert!(!said(json!(0)).contains("Utilizadores ou perfis"));
+    assert!(said(json!(1)).contains("Não foi extraído"));
+    assert!(said(json!(2)).contains("2 além do principal"));
+    assert!(said(json!(null)).contains("não se sabe se há mais do que o principal"));
+}
+
 /// De um iPhone, o que o backup dele não tem.
 #[test]
 fn a_backup_says_what_apple_leaves_out() {
@@ -158,6 +179,7 @@ fn a_backup_says_what_apple_leaves_out() {
         assert!(all.contains(part), "{part}: {all}");
     }
     assert!(!all.contains("Android ,"));
+    assert!(!all.contains("Utilizadores ou perfis"));
 }
 
 /// PDF-001: o que se marcou está todo, com a origem, e o que foi recuperado fica à parte e diz que o foi.

@@ -81,6 +81,7 @@ fn a_phone_is_listed_and_every_file_comes_out_whole() {
         assert_eq!(phone.info().android_version, "13");
         assert_eq!(phone.info().serial, "SERIE123");
         assert_eq!(phone.info().clock_ms, Some(1_700_000_000_000));
+        assert_eq!(phone.info().other_users, Some(0));
         let found = list(&mut phone).unwrap();
         let paths: Vec<_> = found.iter().map(|item| item.path.as_str()).collect();
         let files = [
@@ -102,7 +103,14 @@ fn a_phone_is_listed_and_every_file_comes_out_whole() {
         // O nome de um ficheiro nunca entra num comando.
         let asked = asked.lock().unwrap();
         for service in asked.iter().filter(|asked| asked.starts_with("exec:")) {
-            assert!(["exec:getprop", "exec:date +%s"].contains(&service.as_str()));
+            assert!(
+                [
+                    "exec:getprop",
+                    "exec:date +%s",
+                    "exec:pm list users; echo forensight-end $?",
+                ]
+                .contains(&service.as_str())
+            );
         }
     }
 }
@@ -221,6 +229,7 @@ fn a_question_keeps_the_answer_as_it_came() {
     let commands = [
         "exec:getprop".to_owned(),
         "exec:date +%s".to_owned(),
+        "exec:pm list users; echo forensight-end $?".to_owned(),
         question("content://sms", columns),
         question(
             "content://mms",
@@ -234,6 +243,99 @@ fn a_question_keeps_the_answer_as_it_came() {
         "exec:pm list packages -f -i --user 0; echo forensight-end $?".to_owned(),
     ];
     assert_eq!(*asked.lock().unwrap(), commands);
+}
+
+/// Só se lê o utilizador principal: quantos mais há conta-se, e na dúvida diz-se que não se sabe.
+#[test]
+fn other_users_of_the_phone_are_counted_or_unknown() {
+    let count = |users: &str| {
+        let mut fake = FakePhone::default();
+        let users = ("pm list users;".to_owned(), users.as_bytes().to_vec());
+        fake.answers.push(users);
+        connect(fake).unwrap().info().other_users
+    };
+    let owner = "Users:\n\tUserInfo{0:Ana: a dona:4c13} running\n";
+    assert_eq!(count(owner), Some(0));
+    let more = "\tUserInfo{10:Trabalho:1030} running\n\tUserInfo{95::20001010}\n";
+    assert_eq!(count(&format!("{owner}{more}")), Some(2));
+    assert_eq!(count(&owner.replace('\n', "\r\n")), Some(0));
+    for unknown in [
+        "",
+        "57\n0\n",
+        "Users:\n",
+        "Users:\n\tUserInfo{10:Trabalho:1030} running\n",
+        "Users:\n\tUserInfo{0:Ana:4c13}\n\tUserInfo{x:?:0}\n",
+        "Users:\n\tUserInfo{0:Ana:4c13}\nforensight-end 20\n",
+        "java.lang.SecurityException: Shell\n",
+        "Users:\n\tUserInfo{0:Ana:4c13}\n\tUser{10:Trabalho:1030}\n",
+        "Users:\n\tUserInfo{0:Ana:4c13}\nError: could not list the rest\n",
+        &"x".repeat(5 * 1024 * 1024),
+    ] {
+        assert_eq!(count(unknown), None, "{} bytes", unknown.len());
+    }
+    // Sem essa resposta, o resto do telefone sai na mesma.
+    let users = Some("pm list users".to_owned());
+    for (refuses, ignores) in [(users.clone(), None), (None, users)] {
+        let mut fake = FakePhone::default();
+        fake.add("a.txt", b"texto");
+        (fake.refuses, fake.ignores) = (refuses, ignores);
+        let mut phone = connect(fake).unwrap();
+        assert_eq!(phone.info().other_users, None);
+        let found = list(&mut phone).unwrap();
+        assert_eq!(read(&mut phone, &plan(&found[7])).unwrap(), b"texto");
+    }
+}
+
+/// Um telefone que se cala a meio da resposta sobre os utilizadores, depois de enviar estes bytes dela.
+struct Cut {
+    phone: FakePhone,
+    left: Option<usize>,
+    after: usize,
+}
+
+impl Pipe for Cut {
+    fn read(&mut self, want: usize, wait: Duration) -> io::Result<Vec<u8>> {
+        let want = self.left.map_or(want, |left| want.min(left));
+        if want == 0 {
+            std::thread::sleep(wait);
+            return Ok(Vec::new());
+        }
+        let read = self.phone.read(want, wait)?;
+        if let Some(left) = &mut self.left {
+            *left -= read.len();
+        }
+        Ok(read)
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if bytes.starts_with(b"exec:pm list users") {
+            self.left = Some(self.after);
+        }
+        self.phone.write(bytes)
+    }
+}
+
+/// Só se continua depois de um silêncio entre duas mensagens: com uma a meio, o resto dela passava por outra.
+#[test]
+fn a_message_cut_in_the_middle_ends_the_conversation() {
+    // A primeira mensagem, de 24 bytes, aceita a pergunta; a segunda traz a resposta.
+    for (after, ends) in [
+        (0, false),
+        (10, true),
+        (24, false),
+        (34, true),
+        (48, true),
+        (60, true),
+    ] {
+        let phone = FakePhone::default();
+        let cut = Cut {
+            phone,
+            left: None,
+            after,
+        };
+        let fault = connect(cut).err();
+        assert_eq!(fault, ends.then_some(Fault::Lost), "{after} bytes");
+    }
 }
 
 /// Uma resposta que não chegou ao fim não é uma resposta.

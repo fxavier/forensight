@@ -61,6 +61,9 @@ pub struct FakePhone {
     ends: bool,
     /// Bytes de um pedido ao serviço de ficheiros.
     sync: Option<Vec<u8>>,
+    /// O princípio de um comando que o telefone recusa, e o de um que aceita e a que nunca responde.
+    pub refuses: Option<String>,
+    pub ignores: Option<String>,
     /// Como os telefones mais novos, que não somam os bytes de cada bloco.
     pub without_sums: bool,
 }
@@ -97,6 +100,10 @@ impl Default for FakePhone {
                 ("getprop".to_owned(), properties.into()),
                 ("date +%s".to_owned(), b"1700000000\n".to_vec()),
                 (
+                    "pm list users;".to_owned(),
+                    b"Users:\n\tUserInfo{0:Dono:c13} running\n".to_vec(),
+                ),
+                (
                     "pm list packages -f -i --user 0;".to_owned(),
                     b"package:mz.exemplo\n".to_vec(),
                 ),
@@ -114,6 +121,8 @@ impl Default for FakePhone {
             waiting: false,
             ends: false,
             sync: None,
+            refuses: None,
+            ignores: None,
             without_sums: false,
         }
     }
@@ -196,6 +205,9 @@ impl FakePhone {
             phone
                 .answers
                 .push(("getprop".to_owned(), properties.into()));
+        }
+        if let Ok(users) = fs::read(folder.join("users")) {
+            phone.answers.push(("pm list users;".to_owned(), users));
         }
         if let Ok(text) = fs::read_to_string(folder.join("unplug")) {
             phone.unplug_after = text.trim().parse().ok();
@@ -285,6 +297,15 @@ impl FakePhone {
         drop(asked);
         self.queue.clear();
         (self.waiting, self.ends, self.sync) = (false, false, None);
+        let is = |command: &Option<String>| {
+            let command = command.as_ref();
+            command.is_some_and(|command| service.starts_with(&format!("exec:{command}")))
+        };
+        if is(&self.refuses) {
+            self.channel = None;
+            self.send(b"CLSE", 0, channel, &[]);
+            return;
+        }
         if service == "sync:" {
             self.sync = Some(Vec::new());
         } else {
@@ -308,6 +329,10 @@ impl FakePhone {
             }
             self.queue.extend(answer);
             self.ends = true;
+        }
+        if is(&self.ignores) {
+            self.queue.clear();
+            self.ends = false;
         }
         self.channel = Some(channel);
         self.send(b"OKAY", OURS, channel, &[]);

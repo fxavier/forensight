@@ -1125,6 +1125,8 @@ pub struct DeviceView {
     /// O deste computador, no mesmo momento.
     #[cfg_attr(test, ts(type = "number | null"))]
     pub workstation_clock_ms: Option<i64>,
+    /// Utilizadores ou perfis de um Android além do principal, que não se leem. `null` se não se sabe.
+    pub other_users: Option<u32>,
     pub areas: Vec<DeviceAreaView>,
     /// Só de um iPhone, que não tem versão de Android nem partes: extrai-se o backup inteiro.
     pub iphone: Option<IphoneView>,
