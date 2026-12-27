@@ -241,8 +241,8 @@ struct Work {
     selection: Option<imports::Selection>,
     draft: Option<imports::Draft>,
     running: Option<imports::Running>,
-    /// O que se analisa sozinho a seguir ao que está a correr.
-    follow: Option<analyses::Follow>,
+    /// O que se analisa sozinho a seguir ao que está a correr. O de uma pessoa não apaga o de outra.
+    follow: Vec<analyses::Follow>,
     /// Objetos que já se tentou apurar desde que o broker arrancou.
     attempted: HashSet<Id>,
     /// Casos cuja última verificação não se conseguiu registar, e os objetos que não passaram.
@@ -294,7 +294,7 @@ impl Core {
                 selection: None,
                 draft: None,
                 running: None,
-                follow: None,
+                follow: Vec::new(),
                 attempted: HashSet::new(),
                 unrecorded: HashMap::new(),
             }),

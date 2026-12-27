@@ -570,9 +570,10 @@ export function EvidenceList(props: {
         ? "BEFORE"
         : null),
   );
-  // Uma análise pode seguir-se à importação sem que se veja nada pelo meio.
+  // Uma análise pode começar sozinha, logo a seguir a outra coisa ou depois de nada: sem a ver na lista,
+  // não se podia cancelar.
   useEffect(() => {
-    if (was.current !== null && was.current !== kind) void onSettled();
+    if (was.current !== kind) void onSettled();
     was.current = kind;
   }, [kind, onSettled]);
 

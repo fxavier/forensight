@@ -1549,6 +1549,21 @@ it("shows what an extraction brought when an analysis follows it at once", async
   expect(lists()).toBe(before + 1);
 });
 
+it("can cancel an analysis that started by itself after nothing was running", async () => {
+  activity = { kind: "IMPORT", percent: 90 };
+  imports = [{ ...sealed(), status: "RUNNING", acquired: 0 }];
+  await openCase("LAB_MANAGER");
+  imports = [{ ...sealed(), status: "PARTIAL" }];
+  activity = null;
+  await wait(2000);
+  activity = { kind: "ANALYSIS", percent: 0 };
+  jobs = [analysis({ status: "RUNNING", finishedAt: null })];
+  await wait(2000);
+  await press("Análises e conversas");
+  await press("Cancelar a análise");
+  expect(invoke).toHaveBeenCalledWith("cancel_job", { input: { caseId: "c1" } });
+});
+
 it("says when a phone has other users, before and in the plan", async () => {
   await openCase("OPERATOR");
   for (const [otherUsers, said] of [

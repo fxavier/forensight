@@ -983,6 +983,16 @@ fn messages_without_their_conversations_say_so() {
 /// Um telefone que respondeu tudo, extraído por quem pode analisar.
 fn answered() -> (App, String) {
     let (app, id) = App::with_case();
+    let plan = answering(&app, &id);
+    for item in 0..3 {
+        app.sealed(&imports::item_ready(&plan, item));
+    }
+    app.event(protocol::INGEST_FINISHED, &imports::finished(&plan));
+    (app, id)
+}
+
+/// Uma extração que ainda não acabou.
+fn answering(app: &App, id: &str) -> protocol::ImportPlan {
     let names = [
         "content://call_log/calls",
         "content://sms",
@@ -1000,17 +1010,12 @@ fn answered() -> (App, String) {
     }
     lock(&app.broker).phone = Some(lines.join("\n"));
     let source = app.select_device().unwrap();
-    let command = device::prepare(&id, &source, &[protocol::DeviceArea::Records]);
+    let command = device::prepare(id, &source, &[protocol::DeviceArea::Records]);
     let Ok(Reply::ImportPlan(view)) = app.core.dispatch(command) else {
         panic!("no plan");
     };
-    assert_eq!(app.code(imports::start(&id, &view.plan_hash)), None);
-    let (_, plan, _) = app.received();
-    for item in 0..names.len() {
-        app.sealed(&imports::item_ready(&plan, item));
-    }
-    app.event(protocol::INGEST_FINISHED, &imports::finished(&plan));
-    (app, id)
+    assert_eq!(app.code(imports::start(id, &view.plan_hash)), None);
+    app.received().1
 }
 
 impl App {
@@ -1069,14 +1074,77 @@ fn answers_wait_for_who_extracted_them_to_be_back() {
     let (app, id) = answered();
     app.core.dispatch(Command::Lock).unwrap();
     assert_eq!(app.analysing(), 0);
-    app.enter("ana", PASSWORD);
+    app.enter("eva", PASSWORD);
+    // Um pedido de outra pessoa não apaga o que espera por ela.
+    let other = app.code(Command::AnalyseAnswers(case("x")));
+    assert_eq!(other, Some(CommandErrorCode::CaseNotFound));
     assert_eq!(app.analysing(), 0);
     app.enter("rui", PASSWORD);
+    app.advance(INACTIVITY / 2);
     assert_eq!(app.analysing(), 1);
-    app.advance(INACTIVITY);
+    app.advance(INACTIVITY / 2);
     app.finish(app.parsing(), None);
     assert_eq!(app.analysing(), 1);
     app.core.dispatch(reauthenticate(PASSWORD)).unwrap();
     assert_eq!(app.analysing(), 2);
     assert_eq!(app.paths(&id).len(), 2);
+}
+
+/// Na custódia vê-se o que ninguém pediu.
+#[test]
+fn custody_says_which_analyses_nobody_asked_for() {
+    let (app, id) = answered();
+    for _ in 0..3 {
+        app.analysing();
+        app.finish(app.parsing(), Some(ParseStop::Time));
+    }
+    app.analysing();
+    assert_eq!(app.code(Command::AnalyseAnswers(case(&id))), None);
+    let mut work = lock(&app.core.work);
+    let case = app.core.open_case(app.core.db(&mut work.db).unwrap(), &id);
+    let (events, _) = case.unwrap().file.custody().unwrap();
+    let details = events.iter().map(|event| &event.payload["detail"]);
+    let automatic: Vec<_> = details
+        .filter_map(|one| one["automatic"].as_bool())
+        .collect();
+    assert_eq!(automatic, [true, true, true, false]);
+}
+
+/// Só segue uma extração que acabou, mesmo em parte, e só com o que ela trouxe.
+#[test]
+fn only_an_extraction_that_ended_is_followed_and_only_by_its_own_answers() {
+    let (app, id) = App::with_case();
+    let plan = answering(&app, &id);
+    app.sealed(&imports::item_ready(&plan, 0));
+    assert_eq!(app.code(Command::CancelImport(case(&id))), None);
+    let end = |plan| app.event(protocol::INGEST_FINISHED, &imports::finished(plan));
+    end(&plan);
+    assert_eq!(app.analysing(), 0, "cancelled");
+
+    let plan = answering(&app, &id);
+    app.sealed(&imports::item_ready(&plan, 0));
+    app.core.broker_lost("x");
+    app.core.dispatch(reauthenticate(PASSWORD)).unwrap();
+    assert_eq!(app.analysing(), 0, "interrupted");
+
+    let plan = answering(&app, &id);
+    app.sealed(&imports::item_ready(&plan, 1));
+    for item in [0, 2] {
+        let refused = imports::item_failed(&plan, item, protocol::ReasonCode::PermissionDenied);
+        app.event(protocol::INGEST_ITEM_FINISHED, &refused);
+    }
+    end(&plan);
+    assert_eq!(app.analysing(), 1, "partial");
+    app.finish(app.parsing(), None);
+    assert_eq!(app.analysing(), 1, "its own");
+    assert_eq!(app.paths(&id), ["content://sms"]);
+
+    // Anulada, não atrapalha as outras: sobram as chamadas das duas primeiras.
+    let latest = app.evidence(&id).remove(0).session_id;
+    assert_eq!(app.code(void(&id, &latest, "engano")), None);
+    assert_eq!(app.code(Command::AnalyseAnswers(case(&id))), None);
+    app.finish(app.parsing(), Some(ParseStop::Time));
+    app.analysing();
+    app.finish(app.parsing(), Some(ParseStop::Time));
+    assert_eq!(app.analysing(), 3);
 }

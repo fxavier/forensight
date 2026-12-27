@@ -152,7 +152,7 @@ impl Core {
             _ => None,
         })?;
         // Quem cancela uma não quer que comece a seguinte.
-        work.follow.take_if(|follow| follow.is_for(case_id));
+        work.follow.retain(|follow| !follow.is_for(case_id));
         Ok(())
     }
 

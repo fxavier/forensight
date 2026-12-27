@@ -208,62 +208,66 @@ impl Core {
         if work.running.is_some() {
             return Err(CommandErrorCode::ImportRunning.into());
         }
-        work.follow = Some(Follow {
+        let mut follow = Follow {
             case_id: input.case_id,
             user_id: self.session()?.user_id,
             session_id: None,
             tried: Vec::new(),
-        });
-        self.next_answer(work)
+        };
+        self.next_answer(work, &mut follow)?;
+        work.follow.push(follow);
+        Ok(())
     }
 
     /// Começa a análise que se segue sozinha, com as mesmas condições de quem a pedisse agora. Com a sessão
     /// bloqueada o cofre não abre: espera que a mesma pessoa volte.
     pub(super) fn follow(&self, work: &mut Work) {
-        let Some(follow) = work.follow.as_ref().filter(|_| work.running.is_none()) else {
+        if work.running.is_some() || work.follow.is_empty() {
+            return;
+        }
+        let Some(session) = self.session().ok().filter(|session| !session.locked) else {
             return;
         };
+        let mut waiting = work.follow.iter();
+        let Some(index) = waiting.position(|follow| follow.user_id == session.user_id) else {
+            return;
+        };
+        let mut follow = work.follow.remove(index);
         let input = CaseInput {
             case_id: follow.case_id.clone(),
         };
-        let back = self
-            .session()
-            .is_ok_and(|session| session.user_id == follow.user_id && !session.locked);
-        if !back {
-            return;
-        }
         let next = self
             .permits(&Command::AnalyseAnswers(input))
-            .and_then(|()| self.next_answer(work));
-        if let Err(error) = next {
-            work.follow = None;
+            .and_then(|()| self.next_answer(work, &mut follow));
+        match next {
+            Ok(()) => work.follow.insert(index, follow),
             // Não sobrar nada, ou quem extraiu não poder analisar, não é uma falha.
-            if !matches!(
-                error.code,
-                CommandErrorCode::NothingToAnalyse | CommandErrorCode::Forbidden
-            ) {
-                report("answers not analysed", &error);
-            }
+            Err(error)
+                if matches!(
+                    error.code,
+                    CommandErrorCode::NothingToAnalyse | CommandErrorCode::Forbidden
+                ) => {}
+            Err(error) => report("answers not analysed", &error),
         }
     }
 
     /// Cada resposta só se tenta uma vez: a que falha não impede as outras.
-    fn next_answer(&self, work: &mut Work) -> Result<(), CommandError> {
-        let Some(mut follow) = work.follow.take() else {
-            return Ok(());
-        };
-        let automatic = follow.session_id.is_some();
-        let case_id = follow.case_id.clone();
-        self.start_analysis(work, &case_id, None, None, automatic, |file| {
-            let unread = file.unread_answers(follow.session_id.as_deref())?;
-            let next = unread.into_iter().find(|id| !follow.tried.contains(id));
+    fn next_answer(&self, work: &mut Work, follow: &mut Follow) -> Result<(), CommandError> {
+        let Follow {
+            case_id,
+            session_id,
+            tried,
+            ..
+        } = follow;
+        let automatic = session_id.is_some();
+        self.start_analysis(work, case_id, None, None, automatic, |file| {
+            let unread = file.unread_answers(session_id.as_deref())?;
+            let next = unread.into_iter().find(|id| !tried.contains(id));
             let Some(next) = next else { return Ok(None) };
             let source = file.analysis_source(&next);
-            follow.tried.push(next);
+            tried.push(next);
             source
-        })?;
-        work.follow = Some(follow);
-        Ok(())
+        })
     }
 
     /// Começa a analisar o que `source` encontrar no caso. `automatic` se ninguém o pediu.

@@ -599,7 +599,7 @@ impl Core {
                             let ended =
                                 matches!(status, SessionStatus::Completed | SessionStatus::Partial);
                             if ended && !cancelled {
-                                work.follow = Follow::after(&running).or(work.follow.take());
+                                work.follow.extend(Follow::after(&running));
                             }
                         }
                     }
@@ -749,7 +749,7 @@ impl Core {
     /// O broker morreu ou a aplicação vai fechar: o que faltava fica por apurar, ou por verificar.
     pub(super) fn interrupt_import(&self, work: &mut Work) {
         work.attempted.clear();
-        work.follow = None;
+        work.follow.clear();
         if let Some(mut running) = work.running.take() {
             lock(&self.view).activity = None;
             match running.job {
