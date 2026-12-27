@@ -6,6 +6,10 @@ on:
   push:
     paths:
       - "spikes/002-adb-usb/**"
+      # O programa mede estas três: se mudam, o que se levar para o teste tem de as ter.
+      - "crates/providers/android/**"
+      - "crates/platform/usb/**"
+      - "crates/protocol/**"
       - ".github/workflows/spike-002.yml"
   workflow_dispatch:
 
@@ -50,9 +54,16 @@ jobs:
           $said = & $spike teste.seed ligar 2>&1 | Out-String
           if ($LASTEXITCODE -ne 1 -or $said -notmatch '0 telefones') { throw "devia recusar: $said" }
           exit 0
+      # O guião corre no Windows PowerShell 5.1, que é o que uma máquina traz. Aqui só se vê que o entende.
+      - name: Guião
+        shell: powershell
+        run: |
+          $problems = $null
+          $null = [Management.Automation.Language.Parser]::ParseFile("$PWD\windows.ps1", [ref]$null, [ref]$problems)
+          if ($problems) { throw ($problems | Out-String) }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: spike-002-windows
+          name: spike-002-windows-${{ github.sha }}
           path: |
             spikes/002-adb-usb/target/release/spike-002-adb-usb.exe
             spikes/002-adb-usb/windows.ps1

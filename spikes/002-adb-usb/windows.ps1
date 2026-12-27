@@ -9,8 +9,9 @@ if (-not (Test-Path $seed)) {
     [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
     [IO.File]::WriteAllText($seed, -join ($bytes | ForEach-Object { $_.ToString('x2') }))
 }
-$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole('Administrators')
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 "Windows: $((Get-CimInstance Win32_OperatingSystem).Version); administrador: $admin"
+if ($admin) { Write-Error 'O C8 mede o utilizador normal: corra sem administrador.' }
 
 '--- Controladores (sem número de série)'
 Get-CimInstance Win32_PnPEntity | Where-Object { $_.PNPDeviceID -match '^USB\\VID_' } | ForEach-Object {
@@ -23,6 +24,8 @@ Get-CimInstance Win32_PnPEntity | Where-Object { $_.PNPDeviceID -match '^USB\\VI
 if ($LASTEXITCODE -ne 0) { exit 1 }
 '--- Outra vez, sem perguntar'
 & $spike $seed ligar
+if ($LASTEXITCODE -ne 0) { exit 1 }
+if ((Read-Host 'Nesta segunda vez o telefone voltou a perguntar? (s/n)') -ne 'n') { Write-Error 'O C1 falha: voltou a perguntar. Marcou «Permitir sempre»?' }
 
 '--- Ler o ficheiro grande'
 $out = Join-Path $PSScriptRoot 'ler.txt'

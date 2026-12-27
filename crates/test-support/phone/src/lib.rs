@@ -61,6 +61,8 @@ pub struct FakePhone {
     ends: bool,
     /// Bytes de um pedido ao serviço de ficheiros.
     sync: Option<Vec<u8>>,
+    /// Como os telefones mais novos, que não somam os bytes de cada bloco.
+    pub without_sums: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -112,6 +114,7 @@ impl Default for FakePhone {
             waiting: false,
             ends: false,
             sync: None,
+            without_sums: false,
         }
     }
 }
@@ -202,7 +205,10 @@ impl FakePhone {
 
     fn send(&mut self, command: &[u8; 4], from: u32, to: u32, data: &[u8]) {
         let word = u32::from_le_bytes(*command);
-        let sum: u32 = data.iter().map(|byte| u32::from(*byte)).sum();
+        let sum = match self.without_sums {
+            true => 0,
+            false => data.iter().map(|byte| u32::from(*byte)).sum(),
+        };
         let length = u32::try_from(data.len()).unwrap();
         for field in [word, from, to, length, sum, !word] {
             self.outgoing.extend(field.to_le_bytes());

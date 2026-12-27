@@ -16,7 +16,7 @@ use std::{
 
 use platform_usb::Link;
 use protocol::{Id, PlanItem};
-use provider_android::{AdbKey, Patience, Phone};
+use provider_android::{AdbKey, Fault, Patience, Phone, ReadStop};
 use sha2::{Digest, Sha256};
 
 const USAGE: &str = "spike ver | <semente> ligar | <semente> listar <esperados.txt> | \
@@ -25,6 +25,8 @@ const USAGE: &str = "spike ver | <semente> ligar | <semente> listar <esperados.t
 const FOLDER: &str = "/storage/emulated/0/ForenSight-spike-002/";
 /// C5: um corte tem de se notar em menos do que isto.
 const NOTICED: Duration = Duration::from_secs(10);
+/// Quanto se espera por quem está ao pé do telefone.
+const PERSON: Duration = Duration::from_secs(180);
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -106,11 +108,42 @@ fn big(phone: &mut Phone<Link>) -> Result<PlanItem> {
     Ok(found.ok_or("falta o ficheiro grande")?)
 }
 
-/// Lê o ficheiro grande. Devolve o resultado e há quanto tempo não chegava nada quando acabou.
+/// Liga quando o telefone voltar, e diz porque ainda não ligou.
+fn reconnect(key: &AdbKey) -> Result<Phone<Link>> {
+    let started = Instant::now();
+    let mut said = String::new();
+    loop {
+        match connect(key) {
+            Ok(phone) => return Ok(phone),
+            Err(error) if started.elapsed() > PERSON => return Err(error),
+            Err(error) => {
+                if error.to_string() != said {
+                    said = error.to_string();
+                    println!("à espera: {said}");
+                }
+                sleep(Duration::from_secs(1));
+            }
+        }
+    }
+}
+
+/// Se o telefone sai mesmo do USB: um erro com o cabo posto não é um corte.
+fn unplugged() -> Result<bool> {
+    let started = Instant::now();
+    while started.elapsed() < NOTICED {
+        if platform_usb::phones()?.is_empty() {
+            return Ok(true);
+        }
+        sleep(Duration::from_millis(50));
+    }
+    Ok(false)
+}
+
+/// Lê o ficheiro grande. Devolve o resultado, os bytes, e há quanto tempo não chegava nada quando acabou.
 fn read(
     phone: &mut Phone<Link>,
     item: &PlanItem,
-) -> (std::result::Result<String, String>, Duration) {
+) -> (std::result::Result<String, ReadStop>, u64, Duration) {
     let (mut hasher, mut size) = (Sha256::new(), 0u64);
     let started = Instant::now();
     let mut last = started;
@@ -126,33 +159,29 @@ fn read(
         "{size} bytes em {seconds:.1} s, {:.1} MiB/s",
         size as f64 / 1_048_576.0 / seconds
     );
-    let result = result
-        .map(|()| hex::encode(hasher.finalize()))
-        .map_err(|stop| format!("{stop:?}"));
-    (result, silent)
+    let result = result.map(|()| hex::encode(hasher.finalize()));
+    (result, size, silent)
 }
 
 /// C5: de cada vez, espera pelo telefone, começa a ler, e quem está ao pé tira o cabo.
 fn cable(key: &AdbKey, times: u32) -> Result<()> {
     let mut item = None;
     for turn in 1..=times {
-        let mut phone = loop {
-            match connect(key) {
-                Ok(phone) => break phone,
-                Err(_) => sleep(Duration::from_secs(1)),
-            }
-        };
+        let mut phone = reconnect(key)?;
         // A lista demora: basta a da primeira vez.
         let item = match &mut item {
             Some(item) => item,
             none => none.insert(big(&mut phone)?),
         };
-        println!("{turn} de {times}: TIRE O CABO AGORA");
+        println!("{turn} de {times}: conte até três e TIRE O CABO");
         std::io::stdout().flush()?;
-        let (result, silent) = read(&mut phone, item);
+        let (result, size, silent) = read(&mut phone, item);
         let stop = result.err().ok_or("acabou com sucesso: o cabo não saiu")?;
+        if stop != ReadStop::Phone(Fault::Lost) || size == 0 || !unplugged()? {
+            return Err(format!("não foi um corte a meio: {stop:?}, {size} bytes").into());
+        }
         println!(
-            "erro {stop}, {:.1} s depois dos últimos bytes. Volte a pôr o cabo.",
+            "corte notado {:.1} s depois dos últimos bytes. Volte a pôr o cabo.",
             silent.as_secs_f64()
         );
         if silent >= NOTICED {
@@ -160,9 +189,7 @@ fn cable(key: &AdbKey, times: u32) -> Result<()> {
         }
     }
     // E no fim volta a funcionar, sem reiniciar nada.
-    while connect(key).is_err() {
-        sleep(Duration::from_secs(1));
-    }
+    reconnect(key)?;
     println!("{times} em {times}, e voltou a ligar");
     Ok(())
 }
@@ -201,7 +228,11 @@ fn run(arguments: &[String]) -> Result<()> {
         ["ler", wanted] => {
             let mut phone = connect(&key)?;
             let item = big(&mut phone)?;
-            if read(&mut phone, &item).0? != wanted.trim() {
+            if read(&mut phone, &item)
+                .0
+                .map_err(|stop| format!("{stop:?}"))?
+                != wanted.trim()
+            {
                 return Err("o SHA-256 não é o mesmo".into());
             }
             println!("SHA-256 igual");

@@ -15,7 +15,7 @@
 | C7 | Por executar | |
 | C8 | Por executar | Ver «O que já se sabe do Windows» |
 | C9 | Por executar | Faltam dois fabricantes e um Windows real |
-| C10 | Passa | 100 000 conversas com um telefone falso que estraga, corta e acrescenta bytes: nenhum bloqueio nem erro interno. Um telefone que nunca se cala também é largado, num teste próprio. O cliente não escreve ficheiros, e recusa nomes com `/` ou `..`. `FUZZ_ADB=100000 cargo test --release -p provider-android --test phone hostile` |
+| C10 | Passa | 100 000 conversas com um telefone falso que troca, corta, acrescenta e repete blocos, em metade delas sem as somas que os apanhavam: nenhum bloqueio nem erro interno, e 10 MiB de memória no máximo. Tamanhos acima do teto e quem nunca se cala são recusados. Um nome com `/`, como `../../fora`, é recusado noutro teste, e o programa não escreve ficheiros do telefone. `FUZZ_ADB=100000 cargo test --release -p provider-android --test phone` |
 
 ## Mapa do que se consegue copiar
 
@@ -40,10 +40,10 @@ Samsung Galaxy A51 (SM-A515F), Android 13, correções de 2023-08-01, em macOS, 
 Lido no código da `nusb` 0.2.10; falta vê-lo com um telefone (C8).
 
 - As interfaces vêm do descritor do telefone, e não do controlador. Um telefone que só se apresente com a interface ADB é encontrado, ao contrário do que a revisão do #84 receava.
-- Um telefone que o Windows não configurou, por não ter nenhum controlador, não aparece. A mensagem do produto para «não se encontrou» já fala do controlador.
+- Um telefone que o Windows não configurou, por não ter nenhum controlador, não é encontrado; no `spike ver` deve aparecer com 0 interfaces. A mensagem do produto para «não se encontrou» já fala do controlador.
 - Se aparece mas a interface ADB não tem o controlador WinUSB, abrir falha como «sem acesso», que também tem a sua mensagem.
 
 ## Desvios aos critérios
 
 1. **Biblioteca.** Os critérios dizem `adb_client`. Experimentou-se a 4.0.1 e pôs-se de lado: desiste ao fim de 10 segundos à espera de quem aceita no telefone, e traz a `libusb`, que é LGPL. O produto tem um cliente próprio sobre a `nusb` (`crates/providers/android`), e é esse que o programa do spike mede desde 2026-12-27.
-2. **Teste do C10.** O telefone falso parava o próprio teste quando o número do canal vinha estragado, e o teste desistia antes de ler o ficheiro. Corrigiram-se os dois; os casos anteriores a esta data não contam.
+2. **Teste do C10.** O telefone falso parava o próprio teste quando o número do canal vinha estragado, e o teste desistia antes de ler o ficheiro, e quase nenhum estrago passava das somas de cada bloco. Corrigiu-se tudo; os casos anteriores a esta data não contam.
