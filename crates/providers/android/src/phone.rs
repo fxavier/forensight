@@ -41,7 +41,7 @@ const CONTENT: [(&str, &str); 5] = [
     ),
     ("content://mms/part", "_id:mid:ct:name:text"),
 ];
-/// As aplicações são as do dono: se houver outro utilizador, o telefone recusa a lista de todos.
+/// As aplicações são as do dono: se houver outro utilizador, o telefone pode recusar a lista de todos.
 const SHELL: [(&str, &str); 2] = [
     ("shell://getprop", "getprop; echo forensight-end $?"),
     (
