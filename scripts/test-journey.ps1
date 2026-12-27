@@ -40,7 +40,10 @@ function Get-Page {
   $isDocument = [Windows.Automation.PropertyCondition]::new($UIA::ControlTypeProperty, [Windows.Automation.ControlType]::Document)
   $document = $window.FindFirst('Descendants', $isDocument)
   if (-not $document) { return '' }
-  $text = $document.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+  # A página pode mudar a meio da leitura: quem espera volta a ler, e só falha se não passar.
+  try {
+    $text = $document.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+  } catch { Write-Host "página por ler: $_"; return '' }
   [void]$script:seen.Add($text)
   $text
 }
