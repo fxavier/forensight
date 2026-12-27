@@ -699,6 +699,7 @@ fn job_view(
     let gaps = worst(&warnings) > Severity::Note
         || beside_unread(&record)
         || (status == JobStatus::Completed && !artifacts::was_read(&notes));
+    let artifacts = artifacts::counts(file, &record.id)?;
     Ok(JobView {
         id: record.id,
         object_id: record.object_id,
@@ -714,6 +715,7 @@ fn job_view(
         journal: beside(&record.journal)?,
         versions_searched: record.versions_searched,
         gaps,
+        artifacts,
         started_by: record.started_by,
         started_at: record.started_at,
         finished_at: record.finished_at,

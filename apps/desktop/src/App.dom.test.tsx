@@ -134,6 +134,7 @@ const imported = (
   total: 1,
   acquired: 0,
   failed: 0,
+  problems: [],
   items: [
     {
       path: "/origem/chat.db",
@@ -150,6 +151,7 @@ const imported = (
   copies: [],
   keyFiles: [],
   answers: [],
+  images: 0,
   unreadImages: 0,
   voided: null,
 });
@@ -986,6 +988,85 @@ it("shows what is wrong with a case on every one of its screens", async () => {
     // Na evidência, também o da própria importação, que diz como tirar a palavra-passe.
     expect(alerts(), part).toBe(part === "Evidência" ? 5 : 4);
   }
+});
+
+it("says what a case has and what comes next", async () => {
+  await openCase("OPERATOR");
+  expect(visible()).toContain("ImportaçõesNenhuma");
+  expect(visible()).toContain("Ainda não se analisou nada");
+  await press("Extrair ou importar");
+  expect(visible()).toContain("Importar ficheiro");
+
+  const phone = {
+    ...sealed(),
+    status: "PARTIAL" as const,
+    total: 313,
+    acquired: 3,
+    failed: 310,
+    problems: [
+      { reasonCode: "PERMISSION_DENIED", count: 309 },
+      { reasonCode: null, count: 1 },
+    ],
+    answers: [
+      { objectId: "sms", path: "content://sms" },
+      { objectId: "calls", path: "content://call_log/calls" },
+    ],
+    copies: [{ objectId: "copy", path: "msgstore.db.crypt15" }],
+    images: 2,
+  };
+  const counts = analysis().artifacts;
+  const sms = analysis({ objectId: "sms", parser: "content", artifacts: { ...counts, messages: 1200, lostMessages: 5 } });
+  imports = [phone];
+  // A mais recente primeiro: a anterior do mesmo ficheiro não conta outra vez.
+  jobs = [sms, { ...sms, id: "j0" }];
+  await openCase("LAB_MANAGER");
+  expect(visible()).toContain("1, com 3 ficheiros selados");
+  expect(visible()).toMatch(/Mensagens1.?200/);
+  expect(visible()).toContain("Apagados ou antigos5");
+  expect(visible()).toContain("Imagens2");
+  expect(visible()).toContain("ChamadasNenhum no que já se analisou");
+  await press("Analisar o que falta");
+  expect(visible()).toContain("309 itens: sem permissão para ler; 1 item: motivo desconhecido");
+
+  jobs = [...jobs, analysis({ id: "j2", objectId: "calls", parser: "content" })];
+  await openCase("LAB_MANAGER");
+  await press("Abrir a cópia do WhatsApp");
+  jobs = [...jobs, analysis({ id: "j3", objectId: "copy", status: "INTERRUPTED" })];
+  await openCase("LAB_MANAGER");
+  expect(visible()).toContain("Abrir a cópia do WhatsApp");
+  jobs = [...jobs, analysis({ id: "j4", objectId: "copy" })];
+  await openCase("LAB_MANAGER");
+  await press("Ver conversas e resultados");
+  expect(visible()).toContain("Análises");
+  // A quem não analisa, não se diz para analisar.
+  jobs = [];
+  await openCase("REVIEWER");
+  expect(visible()).toContain("Ver a lista da evidência");
+});
+
+it("puts equal events of the custody together, and keeps each one", async () => {
+  const [first] = custody.events;
+  if (!first) throw new Error("no event");
+  const refused = { ...first, action: "EVIDENCE_ITEM_FAILED", detail: "PERMISSION_DENIED" };
+  custody = {
+    ...custody,
+    total: 5,
+    events: [
+      first,
+      { ...refused, seq: 2 },
+      { ...refused, seq: 3 },
+      { ...refused, seq: 4, actor: "rui (rui)" },
+      { ...refused, seq: 5, detail: "SOURCE_CHANGED", actor: "rui (rui)" },
+    ],
+  };
+  await openCase("REVIEWER");
+  await press("Cadeia de custódia");
+  const rows = [...document.querySelectorAll("main .screen:not([hidden]) tbody tr")]
+    .filter((row) => row.closest("[hidden]") === null)
+    .map((row) => row.querySelector("th")?.textContent);
+  expect(rows).toEqual(["1", "2 a 3", "4", "5"]);
+  expect(visible()).toContain("2 eventos iguais. ");
+  expect([...document.querySelectorAll("td li")]).toHaveLength(2);
 });
 
 it("keeps the code of a package in sight until it is written down", async () => {
@@ -2100,6 +2181,7 @@ const analysis = (changes: Partial<JobView> = {}): JobView => ({
   journal: "NONE",
   versionsSearched: true,
   gaps: false,
+  artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0, contacts: 0, lostContacts: 0 },
   startedBy: "Ana (ana)",
   startedAt: "2026-12-23T10:00:00Z",
   finishedAt: "2026-12-23T10:01:00Z",

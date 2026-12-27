@@ -263,7 +263,7 @@ fn the_images_of_an_import_are_one_analysis_and_custody_says_which() {
     let names = ["a.jpg", "b.HEIC", "c.png", "nota.txt"].map(str::to_owned);
     let (app, id, objects) = App::with_sealed(|app, id| app.import_names(id, names.into_iter()));
     let import = || app.evidence(&id).remove(0);
-    assert_eq!(import().unread_images, 3);
+    assert_eq!((import().images, import().unread_images), (3, 3));
     let read = Command::ReadImages(ReadImagesInput {
         case_id: id.clone(),
         session_id: import().session_id,
@@ -674,6 +674,7 @@ fn messages_come_out_of_the_rows_with_the_deleted_ones_apart() {
     let counts = view.artifacts;
     assert_eq!((counts.messages, counts.lost_messages), (2, 1));
     assert_eq!((counts.calls, counts.lost_calls), (0, 0));
+    assert_eq!(app.jobs(&id)[0].artifacts, counts);
     let notes: Vec<_> = view
         .artifact_notes
         .iter()

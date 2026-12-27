@@ -580,6 +580,12 @@ export type BackupPasswordView = { password: string, state: BackupPasswordState,
 
 export type BackupPasswordState = "OFF" | "ON" | "MAYBE_ON";
 
+export type ProblemView = { 
+/**
+ * `None` se não ficou registada.
+ */
+reasonCode: string | null, count: number, };
+
 export type ImportView = { sessionId: string, status: ImportStatus, sourceDescription: string, purpose: string | null, authorizationReference: string | null, 
 /**
  * Quem confirmou o plano e o executou.
@@ -598,6 +604,10 @@ total: number, acquired: number,
  */
 failed: number, 
 /**
+ * Os `failed`, juntos por razão, a mais frequente primeiro.
+ */
+problems: Array<ProblemView>, 
+/**
  * Os primeiros itens: antes de todos, os que não foram adquiridos.
  */
 items: Array<ImportItemView>, 
@@ -613,6 +623,10 @@ copies: Array<BackupSource>, keyFiles: Array<BackupSource>,
  * Os contactos, as SMS e as chamadas que um Android respondeu, por esta ordem.
  */
 answers: Array<BackupSource>, 
+/**
+ * Imagens seladas, pelo nome do ficheiro.
+ */
+images: number, 
 /**
  * Imagens de que falta ler a data, o local e a câmara, com `ReadImages`.
  */
@@ -700,7 +714,11 @@ versionsSearched: boolean,
 /**
  * Há avisos de que não se leu tudo, mesmo que tenha chegado ao fim.
  */
-gaps: boolean, startedBy: string, 
+gaps: boolean, 
+/**
+ * O que se reconheceu até agora.
+ */
+artifacts: ArtifactCounts, startedBy: string, 
 /**
  * RFC 3339, em UTC.
  */
