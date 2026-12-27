@@ -286,6 +286,58 @@ fn other_users_of_the_phone_are_counted_or_unknown() {
     }
 }
 
+/// Um telefone que se cala a meio da resposta sobre os utilizadores, depois de enviar estes bytes dela.
+struct Cut {
+    phone: FakePhone,
+    left: Option<usize>,
+    after: usize,
+}
+
+impl Pipe for Cut {
+    fn read(&mut self, want: usize, wait: Duration) -> io::Result<Vec<u8>> {
+        let want = self.left.map_or(want, |left| want.min(left));
+        if want == 0 {
+            std::thread::sleep(wait);
+            return Ok(Vec::new());
+        }
+        let read = self.phone.read(want, wait)?;
+        if let Some(left) = &mut self.left {
+            *left -= read.len();
+        }
+        Ok(read)
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if bytes.starts_with(b"exec:pm list users") {
+            self.left = Some(self.after);
+        }
+        self.phone.write(bytes)
+    }
+}
+
+/// Só se continua depois de um silêncio entre duas mensagens: com uma a meio, o resto dela passava por outra.
+#[test]
+fn a_message_cut_in_the_middle_ends_the_conversation() {
+    // A primeira mensagem, de 24 bytes, aceita a pergunta; a segunda traz a resposta.
+    for (after, ends) in [
+        (0, false),
+        (10, true),
+        (24, false),
+        (34, true),
+        (48, true),
+        (60, true),
+    ] {
+        let phone = FakePhone::default();
+        let cut = Cut {
+            phone,
+            left: None,
+            after,
+        };
+        let fault = connect(cut).err();
+        assert_eq!(fault, ends.then_some(Fault::Lost), "{after} bytes");
+    }
+}
+
 /// Uma resposta que não chegou ao fim não é uma resposta.
 #[test]
 fn a_cut_answer_is_not_kept_as_a_whole_one() {
