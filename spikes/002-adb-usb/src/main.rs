@@ -185,7 +185,7 @@ fn cable(key: &AdbKey, times: u32) -> Result<()> {
             Some(item) => item,
             none => none.insert(big(&mut phone)?),
         };
-        println!("{turn} de {times}: conte até três e TIRE O CABO");
+        println!("falta o corte {turn} de {times}: conte até três e TIRE O CABO");
         std::io::stdout().flush()?;
         let (result, size, silent) = read(&mut phone, item);
         let stop = result.err().ok_or("acabou com sucesso: o cabo não saiu")?;

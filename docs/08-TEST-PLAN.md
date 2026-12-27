@@ -148,7 +148,7 @@ Reference from spike 001: 60–80 MiB/s (warm cache) and 30 MiB of RAM on a synt
 |---|---|
 | Spike 001 | Approved: all 11 criteria; Linux, macOS (Intel) and Windows Server x64 |
 | Windows 11: installer, USB, DPAPI | Installer tested in CI on Windows Server 2025 x64 and Windows 11 ARM64; complete workflow in CI on Windows Server 2025 x64, and by hand on a Windows 11 Pro 24H2 x64 virtual machine, with the real key store. USB not tested on Windows |
-| Spike 002, ADB over USB | Started: on macOS a Samsung Galaxy A51 (Android 13) connected and counted its records, with another client. Lists, large files, the cable, Windows and two other makers are missing (`spikes/002-adb-usb/RESULTADOS.md`) |
-| Extraction of an Android phone | Tested with a fake phone, on the four systems of the CI. Not yet recorded with a real one |
+| Spike 002, ADB over USB | Approved with items pending: the client of the product passed with a Samsung Galaxy A51 (Android 13) on macOS and on Windows 11 in a virtual machine; the cable was pulled out only on macOS. Two other makers and a real Windows are missing (`spikes/002-adb-usb/RESULTADOS.md`) |
+| Extraction of an Android phone | Tested with a fake phone, on the four systems of the CI. With a real one, only its client (spike 002): connection, list, one large file and every question. The whole extraction, from the screen to the vault, is not yet recorded |
 | Extraction of an iPhone | Tested only with a fake iPhone. No real one was ever used, and it is not known which program of Apple is enough on Windows |
 | Everything else in this document | Not implemented |
