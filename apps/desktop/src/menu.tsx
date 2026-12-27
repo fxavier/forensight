@@ -1,4 +1,4 @@
-import { createContext, type ReactNode, use } from "react";
+import { createContext, type Dispatch, type ReactNode, type SetStateAction, use } from "react";
 
 import type { Activity, CaseStatus, Role } from "./generated";
 import { messages } from "./messages";
@@ -25,10 +25,10 @@ const GENERAL: General[] = ["cases", "accounts", "keys"];
 export const isPart = (place: Place): place is Part =>
   !(GENERAL as Place[]).includes(place);
 
-/** Onde se começa: quem ainda não tem a chave verificada não pode fazer mais nada. */
+/** Onde se começa. Sem a chave verificada, só quem administra tem que fazer: criar as contas. */
 export function home(role: Role, keyVerified: boolean): Place {
-  if (!keyVerified) return "keys";
-  return role === "ADMIN" ? "accounts" : "cases";
+  if (role === "ADMIN") return "accounts";
+  return keyVerified ? "cases" : "keys";
 }
 
 export function partsOf(role: Role, status: CaseStatus): Part[] {
@@ -40,7 +40,7 @@ export function partsOf(role: Role, status: CaseStatus): Part[] {
   return parts;
 }
 
-const Current = createContext<{ place: Place; go: (place: Place) => void }>({
+const Current = createContext<{ place: Place; go: Dispatch<SetStateAction<Place>> }>({
   place: "cases",
   go: () => undefined,
 });

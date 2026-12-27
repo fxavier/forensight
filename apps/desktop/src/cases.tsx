@@ -7,14 +7,14 @@ import {
   useState,
 } from "react";
 
-import { EvidenceList, ImportSourceForm, LastImport, VerificationPanel } from "./evidence";
+import { EvidenceAlerts, EvidenceList, ImportSourceForm, LastImport, VerificationPanel } from "./evidence";
 import { AnalysisPanel } from "./analysis";
 import { Bookmarking } from "./bookmark";
 import { Viewing } from "./media";
 import { SearchPanel } from "./search";
 import { CheckpointPanel } from "./checkpoints";
-import { ExportPanel } from "./export";
-import { ChoiceField, CredentialsForm, TextField, focus } from "./form";
+import { ExportPanel, type PackageCode, packageResult } from "./export";
+import { ChoiceField, CredentialsForm, OneTimeSecret, TextField, focus } from "./form";
 import type {
   Activity,
   CaseSummary,
@@ -27,7 +27,7 @@ import type {
   SessionStatus,
   UserSummary,
 } from "./generated";
-import { ANALYSTS, CREATORS, Screen, useNavigation } from "./menu";
+import { ANALYSTS, CREATORS, isPart, Screen, useNavigation } from "./menu";
 import { hasRecords, messages } from "./messages";
 import type { Run } from "./run";
 
@@ -339,6 +339,7 @@ function CaseDetails(props: {
   /** O número na lista, que num caso recuperado pode ser outro. */
   listed: string;
   custody: CustodyView;
+  alerts: ReactNode;
   onEarlier: () => void;
   /** Os ecrãs do trabalho: extrair, evidência, análises e procura. */
   evidence: ReactNode;
@@ -371,6 +372,14 @@ function CaseDetails(props: {
       <h4 tabIndex={-1} ref={focus}>
         {text.title(view.number, props.listed)}
       </h4>
+      {/* Em todos os ecrãs do caso: ninguém trabalha nele sem os ver. */}
+      {custody.broken && (
+        <p role="alert">{text.broken[custody.broken.kind](custody.broken.seq)}</p>
+      )}
+      {custody.anchoring.signed !== "CONSISTENT" && (
+        <p role="alert">{messages.checkpoints.standing[custody.anchoring.signed]}</p>
+      )}
+      {props.alerts}
       <Screen place="summary">
         <dl>
           {facts.map(([name, value]) => (
@@ -389,13 +398,7 @@ function CaseDetails(props: {
       <Screen place="report">{props.exporting}</Screen>
       <Screen place="custody">
         <h5>{text.custody}</h5>
-        {custody.broken ? (
-          <p role="alert">
-            {text.broken[custody.broken.kind](custody.broken.seq)}
-          </p>
-        ) : (
-          <p>{text.intact(custody.total)}</p>
-        )}
+        {!custody.broken && <p>{text.intact(custody.total)}</p>}
         {custody.events.some((event) => event.action === "CASE_RECOVERED") && (
           <p>{text.recovered}</p>
         )}
@@ -470,6 +473,12 @@ export function CasesPanel({
     candidates: UserSummary[];
   } | null>(null);
   const [left, setLeft] = useState(false);
+  const [code, setCode] = useState<PackageCode | null>(null);
+  // De um pacote que falhou não serve para nada.
+  const useless =
+    code !== null &&
+    opened?.view.id === code.caseId &&
+    packageResult(opened.custody.events, code.seq)?.action === "PACKAGE_EXPORT_FAILED";
   const isAdmin = session.role === "ADMIN";
 
   const load = useCallback(
@@ -531,8 +540,13 @@ export function CasesPanel({
     read(caseId, (next) => {
       show(next);
       // Ao mesmo tempo: o foco vai para o título, que tem de já se ver.
-      go("summary");
+      // Se entretanto foi para outro lado, não se traz de volta.
+      go((now) => (now === "cases" || isPart(now) ? "summary" : now));
     });
+
+  const seeAnalyses = () => {
+    go((now) => (now === "evidence" ? "analyses" : now));
+  };
 
   /** Junta uma página ao que está à vista, se ainda for o mesmo. */
   const extend = (from: Opened, change: (last: Opened) => Opened) => {
@@ -622,7 +636,7 @@ export function CasesPanel({
         : await run(command, { caseId, objectId });
     if (failure === null) {
       await reopen(caseId);
-      if (command === "start_processing") go("analyses");
+      if (command === "start_processing") seeAnalyses();
     } else setError(failure);
     setBusy(false);
   };
@@ -700,6 +714,18 @@ export function CasesPanel({
   return (
     <section className="panel">
       {error !== null && <p role="alert">{error}</p>}
+      {/* Fora dos ecrãs e do caso: mudar de um para outro, ou o caso voltar a abrir-se, apagava-o. */}
+      {code && !useless && (
+        <OneTimeSecret
+          title={messages.exports.code}
+          secret={code.code}
+          instructions={`${messages.exports.codeInstructions} (${code.file})`}
+          done={messages.exports.codeDone}
+          onDone={() => {
+            setCode(null);
+          }}
+        />
+      )}
       {left && (
         <p role="status" tabIndex={-1} ref={focus}>
           {text.left}
@@ -825,6 +851,9 @@ export function CasesPanel({
               opened.view.number
             }
             custody={opened.custody}
+            alerts={
+              <EvidenceAlerts view={opened.view} imports={opened.imports} activity={activity} />
+            }
             onEarlier={() => {
               void execute(() => showEarlier(opened));
             }}
@@ -861,7 +890,7 @@ export function CasesPanel({
                         const failure = await run("read_images", { caseId, sessionId });
                         if (failure === null) {
                           await reopen(caseId);
-                          go("analyses");
+                          seeAnalyses();
                         }
                         return failure;
                       });
@@ -872,7 +901,7 @@ export function CasesPanel({
                       const failure = await run("start_processing", input);
                       if (failure === null) {
                         await reopen(caseId);
-                        go("analyses");
+                        seeAnalyses();
                       }
                       return failure;
                     }}
@@ -979,6 +1008,7 @@ export function CasesPanel({
                   activity={activity}
                   packages={session.role !== "OPERATOR"}
                   run={run}
+                  onCode={setCode}
                   onChanged={() => update(opened.view.id)}
                 />
               )

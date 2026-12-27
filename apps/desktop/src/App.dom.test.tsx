@@ -749,6 +749,7 @@ it("creates a case with an eligible second member and opens its custody", async 
   slowList = new Promise((resolve) => {
     finish = resolve;
   });
+  await press("Casos");
   await press("Atualizar casos");
   slowList = null;
   await submit();
@@ -892,6 +893,7 @@ const openCase = async (as: Role) => {
     person("4", "noa", "ADMIN", true),
     { ...person("5", "ivo", "REVIEWER", true), enabled: false },
   ];
+  await press("Casos");
   await wait(2000);
   await press("Atualizar casos");
   await press("Abrir");
@@ -961,6 +963,64 @@ it("starts where a person has something to do", async () => {
   locked = false;
   await wait(2000);
   expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Chaves");
+});
+
+it("starts the first administrator where accounts are created", async () => {
+  await press("Bloquear");
+  verified = false;
+  locked = false;
+  await wait(2000);
+  expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Contas");
+  expect(visible()).toContain("Criar conta");
+});
+
+it("shows what is wrong with a case on every one of its screens", async () => {
+  unresolved = 1;
+  custody = { ...custody, broken: { kind: "ALTERED", seq: 1 }, anchoring: { ...anchoring, signed: "REGRESSED" } };
+  imports = [{ ...sealed(), backupPassword: { password: "x", state: "MAYBE_ON" } }];
+  await openCase("OPERATOR");
+  const alerts = () =>
+    [...document.querySelectorAll("[role=alert]")].filter((item) => item.closest("[hidden]") === null).length;
+  for (const part of menu().slice(3)) {
+    await press(part);
+    // Na evidência, também o da própria importação, que diz como tirar a palavra-passe.
+    expect(alerts(), part).toBe(part === "Evidência" ? 5 : 4);
+  }
+});
+
+it("keeps the code of a package in sight until it is written down", async () => {
+  imports = [{ ...sealed(), acquired: 1 }];
+  await openCase("LAB_MANAGER");
+  await press("Relatório e exportação");
+  await act(async () => {
+    formOf("Ver o que sai").querySelector<HTMLInputElement>("input[type=checkbox]")?.click();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  await press("Ver o que sai");
+  exportCode = "0123 4567";
+  fill("Escolher a pasta e exportar", "password", "frase");
+  await press("Escolher a pasta e exportar");
+  const shown = () => {
+    const code = [...document.querySelectorAll("output")].find((item) => item.textContent === "0123 4567");
+    return code !== undefined && code.closest("[hidden]") === null;
+  };
+  await press("Evidência");
+  expect(shown()).toBe(true);
+  await press("Verificar todo o caso");
+  expect(shown()).toBe(true);
+  await press("Contas");
+  expect(shown()).toBe(true);
+  await press("Já o escrevi");
+  expect(shown()).toBe(false);
+});
+
+it("never leaves the focus on a screen that was hidden", async () => {
+  imports = [sealed()];
+  await openCase("OPERATOR");
+  await press("Extrair e importar");
+  button("Ver a evidência").focus();
+  await press("Ver a evidência");
+  expect(document.activeElement?.tagName).toBe("MAIN");
 });
 
 it("lets a manager choose who enters and leaves a case", async () => {
@@ -1668,7 +1728,8 @@ it("does not offer to stop the verification of another case", async () => {
   activity = { kind: "VERIFICATION", percent: 12 };
   imports = [{ ...sealed(), acquired: 1 }];
   await openCase("OPERATOR");
-  expect(document.querySelectorAll("main progress")).toHaveLength(1);
+  await press("Extrair e importar");
+  expect(visible()).toContain("Há uma verificação a correr: 12%");
   expect(document.querySelector("nav")?.textContent).toContain("A verificar: 12%");
   expect(document.body.textContent).not.toContain("Cancelar a verificação");
   expect(document.body.textContent).not.toContain("Importar ficheiro");
@@ -2518,6 +2579,21 @@ it("opens a video only when asked, and says when it cannot", async () => {
     await Promise.resolve();
   });
   expect(document.body.textContent).toContain("Só se ouve o som");
+  // Num ecrã escondido não toca, nem que só comece depois de se sair dele.
+  await press("Análises e conversas");
+  const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockReturnValue();
+  const play = () =>
+    act(async () => {
+      player()?.dispatchEvent(new Event("play"));
+      await Promise.resolve();
+    });
+  await play();
+  expect(pause).not.toHaveBeenCalled();
+  await press("Contas");
+  expect(pause).toHaveBeenCalledTimes(1);
+  await play();
+  expect(pause).toHaveBeenCalledTimes(2);
+  pause.mockRestore();
   await press("Fechar");
   expect(player()).toBeNull();
 

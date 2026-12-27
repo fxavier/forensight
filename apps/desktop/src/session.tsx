@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { KeyPanel, UsersPanel } from "./accounts";
 import { CasesPanel, type Opened } from "./cases";
@@ -211,10 +211,13 @@ export function Workspace(props: {
   // O caso pode ter-se fechado, ou deixado de aceitar evidência, com esse ecrã à vista.
   const fallback = opened ? "summary" : "cases";
   const place = isPart(chosen) && !parts.includes(chosen) ? fallback : chosen;
+  const main = useRef<HTMLElement>(null);
   const navigation = useMemo(() => ({ place, go }), [place]);
   // Quem estava ao fundo de uma lista longa começa o ecrã seguinte pelo princípio.
   useEffect(() => {
     document.documentElement.scrollTop = 0;
+    // O botão que trouxe até aqui pode ter ficado no ecrã que se escondeu.
+    if (document.activeElement?.closest("[hidden]")) main.current?.focus();
   }, [place]);
   return (
     <Navigation value={navigation}>
@@ -226,7 +229,7 @@ export function Workspace(props: {
           <Actions run={run} lock />
           {props.children}
         </header>
-        <main>
+        <main ref={main} tabIndex={-1}>
           {props.notice}
           <CasesPanel
             session={session}

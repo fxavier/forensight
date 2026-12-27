@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { Progress } from "./evidence";
-import { Checkbox, CredentialsForm, OneTimeSecret, TextField, focus } from "./form";
+import { Checkbox, CredentialsForm, TextField, focus } from "./form";
 import type {
   Activity,
   CaseView,
@@ -28,6 +28,22 @@ const names = (imports: ExportImport[]) => (
   </ul>
 );
 
+/** O código de um pacote, que só aparece uma vez, e o último evento que se tinha visto antes. */
+export interface PackageCode {
+  caseId: string;
+  code: string;
+  file: string;
+  seq: number;
+}
+
+/** O que a custódia diz de um pacote que começou depois deste evento. */
+export const packageResult = (events: CustodyEntry[], seq: number) =>
+  events.find(
+    (event) =>
+      event.seq > seq &&
+      (event.action === "PACKAGE_EXPORTED" || event.action === "PACKAGE_EXPORT_FAILED"),
+  );
+
 /** O que se exportou, e o último evento que se tinha visto antes. */
 type Done = Exported & { kind: ExportKind; seq: number };
 
@@ -40,6 +56,8 @@ export function ExportPanel(props: {
   /** Só um examinador ou um responsável exportam os ficheiros. */
   packages: boolean;
   run: Run;
+  /** Quem mostra o código tem de durar mais do que este ecrã. */
+  onCode: (code: PackageCode) => void;
   onChanged: () => Promise<void>;
 }) {
   const { view, activity, run, onChanged } = props;
@@ -49,7 +67,6 @@ export function ExportPanel(props: {
   const [clear, setClear] = useState(false);
   const [preview, setPreview] = useState<ExportPreview | null>(null);
   const [done, setDone] = useState<Done | null>(null);
-  const [code, setCode] = useState<string | null>(null);
   // Uma anulada nunca sai: não se oferece, e a pré-visualização declara-a.
   const offered = props.imports.filter((item) => item.voided === null);
   const sessionIds = offered
@@ -67,13 +84,8 @@ export function ExportPanel(props: {
   }, [unseen, onChanged]);
 
   // O resultado de um pacote é o que a custódia disser.
-  const result = props.events.find(
-    (event) =>
-      done?.kind === "EVIDENCE_PACKAGE" &&
-      event.seq > done.seq &&
-      (event.action === "PACKAGE_EXPORTED" ||
-        event.action === "PACKAGE_EXPORT_FAILED"),
-  );
+  const result =
+    done?.kind === "EVIDENCE_PACKAGE" ? packageResult(props.events, done.seq) : undefined;
   const failed = result?.action === "PACKAGE_EXPORT_FAILED";
   // O começo já se vê, o trabalho acabou, e não consta como.
   const unrecorded =
@@ -104,7 +116,9 @@ export function ExportPanel(props: {
       (reply) => {
         if (reply === null) return;
         setDone({ ...reply, kind, seq: chosen.custodySeq });
-        setCode(reply.code);
+        if (reply.code !== null) {
+          props.onCode({ caseId, code: reply.code, file: reply.file, seq: chosen.custodySeq });
+        }
         setPreview(null);
         setClear(false);
       },
@@ -121,17 +135,6 @@ export function ExportPanel(props: {
   return (
     <>
       <h5>{text.heading}</h5>
-      {code !== null && !failed && (
-        <OneTimeSecret
-          title={text.code}
-          secret={code}
-          instructions={text.codeInstructions}
-          done={text.codeDone}
-          onDone={() => {
-            setCode(null);
-          }}
-        />
-      )}
       {activity?.kind === "EXPORT" && <Progress activity={activity} />}
       {done && ready && (
         <div role="status">

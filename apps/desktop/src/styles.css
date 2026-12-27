@@ -291,6 +291,11 @@ button[aria-disabled="true"] {
   cursor: progress;
 }
 
+/* Só recebe o foco para a leitura continuar no ecrã certo. */
+main:focus {
+  outline: none;
+}
+
 :focus-visible {
   outline: 2px solid var(--brand);
   outline-offset: 2px;

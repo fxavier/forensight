@@ -44,6 +44,32 @@ export function Progress({ activity }: { activity: Activity }) {
   );
 }
 
+/** O que não se pode deixar de ver, seja qual for o ecrã do caso. */
+export function EvidenceAlerts(props: {
+  view: CaseView;
+  imports: ImportView[];
+  activity: Activity | null;
+}) {
+  const { unrecorded, incidents, unresolved } = props.view;
+  return (
+    <>
+      {unrecorded !== null && <p role="alert">{text.unrecorded(unrecorded)}</p>}
+      {incidents > 0 && <p role="alert">{text.incidents(incidents)}</p>}
+      {/* Com outro trabalho a correr não se vê; quando acaba, volta-se a ler. */}
+      {unresolved !== 0 && (unresolved !== null || props.activity === null) && (
+        <p role="alert">{text.unresolved(unresolved)}</p>
+      )}
+      {props.imports
+        .filter((item) => item.backupPassword?.state === "MAYBE_ON")
+        .map((item) => (
+          <p key={item.sessionId} role="alert" className="free">
+            {text.temporaryWhere(text.title(item.sourceDescription, item.createdAt))}
+          </p>
+        ))}
+    </>
+  );
+}
+
 /** Verificar a evidência do caso, e o que as verificações encontraram. */
 export function VerificationPanel(props: {
   view: CaseView;
@@ -59,10 +85,6 @@ export function VerificationPanel(props: {
   return (
     <>
       <h5>{text.verification}</h5>
-      {view.unrecorded !== null && (
-        <p role="alert">{text.unrecorded(view.unrecorded)}</p>
-      )}
-      {view.incidents > 0 && <p role="alert">{text.incidents(view.incidents)}</p>}
       <p role="status" className="free">
         {last ? text.verified(last) : text.neverVerified}
       </p>
@@ -175,11 +197,7 @@ export function ImportSourceForm(props: {
   if (props.activity !== null) {
     return (
       <>
-        {/* O progresso de uma verificação ou de uma análise já se vê no seu sítio. */}
-        {props.activity.kind !== "VERIFICATION" &&
-          props.activity.kind !== "ANALYSIS" && (
-            <Progress activity={props.activity} />
-          )}
+        <Progress activity={props.activity} />
         {props.current?.backupPassword?.state === "ON" && (
           <p role="status">{text.temporaryOn}</p>
         )}
@@ -548,10 +566,6 @@ export function EvidenceList(props: {
   return (
     <>
       <h5>{text.heading}</h5>
-      {/* Com outro trabalho a correr não se vê; quando acaba, volta-se a ler. */}
-      {props.unresolved !== 0 && (props.unresolved !== null || !active) && (
-        <p role="alert">{text.unresolved(props.unresolved)}</p>
-      )}
       {imports.length === 0 && <p>{text.empty}</p>}
       {imports.map((item) => (
         <section key={item.sessionId}>

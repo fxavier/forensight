@@ -1020,6 +1020,8 @@ export const messages = {
     removePassword: "Tirar a palavra-passe agora",
     removePasswordHint:
       "Ligue o iPhone desta extração por cabo e desbloqueie-o. Ele pode pedir o código para a tirar.",
+    temporaryWhere: (title: string) =>
+      `A palavra-passe temporária pode ter ficado no iPhone de «${title}». Antes de o devolver, veja em «Evidência» como a tirar.`,
     temporaryLeft:
       "A palavra-passe temporária pode ter ficado no iPhone. Para a tirar sem este programa, ligue o iPhone a um computador e abra-o no Finder, na aplicação «Dispositivos Apple» ou no iTunes; em Cópias de segurança, desligue «Encriptar cópia de segurança local» e escreva a palavra-passe que está acima. Se a opção já estiver desligada, não há nada a tirar.",
     iphoneLimits:
@@ -1114,9 +1116,9 @@ export const messages = {
       "O que já se encontrou fica registado, e a verificação fica como incompleta.",
     earlierVerifications: "Verificações anteriores",
     unrecorded: (failed: number) =>
-      `Atenção: a última verificação não ficou registada no caso, e os resultados abaixo são de verificações anteriores. ${failed === 0 ? "Não encontrou problemas até onde chegou" : `${number.format(failed)} ${failed === 1 ? "objeto não estava" : "objetos não estavam"} como ${failed === 1 ? "foi selado" : "foram selados"}`}. Veja se há espaço no disco e verifique outra vez todo o caso antes de fechar a aplicação, que esquece este aviso.`,
+      `Atenção: a última verificação não ficou registada no caso, e os resultados que estão em «Evidência» são de verificações anteriores. ${failed === 0 ? "Não encontrou problemas até onde chegou" : `${number.format(failed)} ${failed === 1 ? "objeto não estava" : "objetos não estavam"} como ${failed === 1 ? "foi selado" : "foram selados"}`}. Veja se há espaço no disco e verifique outra vez todo o caso antes de fechar a aplicação, que esquece este aviso.`,
     incidents: (count: number) =>
-      `Atenção: ${number.format(count)} ${count === 1 ? "objeto selado não passou" : "objetos selados não passaram"} numa verificação. ${count === 1 ? "Está marcado" : "Estão marcados"} na lista, antes dos outros. Este aviso fica mesmo que uma verificação posterior corra bem.`,
+      `Atenção: ${number.format(count)} ${count === 1 ? "objeto selado não passou" : "objetos selados não passaram"} numa verificação. ${count === 1 ? "Está marcado" : "Estão marcados"} na lista de «Evidência», antes dos outros. Este aviso fica mesmo que uma verificação posterior corra bem.`,
     incident: (incident: IncidentView) =>
       `Incidente de integridade em ${dateTime.format(new Date(incident.detectedAt))}, numa verificação de ${incident.detectedBy}: ${reasons.get(incident.reasonCode) ?? incident.reasonCode}.`,
     verified: (item: VerificationView) => {

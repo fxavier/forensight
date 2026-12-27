@@ -2,6 +2,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import { createContext, type ReactNode, use, useEffect, useRef, useState } from "react";
 
 import type { OpenedMedia, PreviewView } from "./generated";
+import { useNavigation } from "./menu";
 import { messages } from "./messages";
 import type { Run } from "./run";
 
@@ -150,6 +151,11 @@ const focus = (element: HTMLElement | null) => {
   element?.focus();
 };
 
+/** Num ecrã escondido não se vê onde se para. */
+const pauseHidden = (video: HTMLVideoElement | null | undefined) => {
+  if (video?.closest("[hidden]")) video.pause();
+};
+
 /**
  * Um vídeo ou um áudio, que só se abre quando a pessoa carrega: aqui, a janela recebe o ficheiro original.
  * `audio` é o que diz a mensagem, e pode não ser verdade: toca-se sempre como vídeo, para não esconder a imagem.
@@ -160,10 +166,15 @@ export function Player({ objectId, name, audio }: { objectId: string; name: stri
   const [busy, setBusy] = useState(false);
   const [blind, setBlind] = useState(false);
   const [closed, setClosed] = useState(false);
+  const { place } = useNavigation();
+  const around = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    pauseHidden(around.current?.querySelector("video"));
+  }, [place]);
 
   if (opened !== null && "source" in opened) {
     return (
-      <div>
+      <div ref={around}>
         <video
           ref={focus}
           className={blind ? "player sound" : "player"}
@@ -172,6 +183,10 @@ export function Player({ objectId, name, audio }: { objectId: string; name: stri
           controls
           controlsList="nodownload"
           autoPlay
+          // Pode abrir depois de se ter mudado de ecrã.
+          onPlay={(event) => {
+            pauseHidden(event.currentTarget);
+          }}
           onContextMenu={(event) => {
             event.preventDefault();
           }}
