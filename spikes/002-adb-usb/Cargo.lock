@@ -820,6 +820,8 @@ name = "spike-002-adb-usb"
 version = "0.0.0"
 dependencies = [
  "adb_client",
+ "log",
+ "rusb",
  "sha2",
 ]
 

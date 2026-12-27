@@ -11,7 +11,35 @@ use adb_client::{ADBDeviceExt, ADBListItemType, usb::ADBUSBDevice};
 use sha2::{Digest, Sha256};
 
 const USAGE: &str =
-    "spike <chave> ligar | listar <pasta> <esperados.txt> | ler <ficheiro> <sha256> | mapa";
+    "spike <chave> ligar | listar <pasta> <esperados.txt> | ler <ficheiro> <sha256> | mapa | repor";
+
+/// Com `SPIKE_LOG=1`, os passos da biblioteca com o instante de cada um; ela regista cabeçalhos, nunca conteúdo.
+struct Steps(Instant);
+
+impl log::Log for Steps {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.target().starts_with("adb_client")
+    }
+    fn log(&self, record: &log::Record) {
+        if self.enabled(record.metadata()) {
+            eprintln!("{:9.3} {}", self.0.elapsed().as_secs_f64(), record.args());
+        }
+    }
+    fn flush(&self) {}
+}
+
+/// Repõe a ligação USB, como tirar e pôr o cabo: o telemóvel volta a apresentar-se.
+fn reset() -> Result<(), Box<dyn Error>> {
+    let wanted = adb_client::usb::find_all_connected_adb_devices()?;
+    let wanted = wanted.first().ok_or("sem telemóvel")?;
+    for device in rusb::devices()?.iter() {
+        let found = device.device_descriptor()?;
+        if (found.vendor_id(), found.product_id()) == (wanted.vendor_id, wanted.product_id) {
+            println!("reposição: {:?}", device.open()?.reset());
+        }
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 struct Hashed {
@@ -117,6 +145,9 @@ fn map(device: &ADBUSBDevice) -> Result<(), Box<dyn Error>> {
 
 fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
     let (key, rest) = arguments.split_first().ok_or(USAGE)?;
+    if rest == ["repor"] {
+        return reset();
+    }
     let started = Instant::now();
     let device = ADBUSBDevice::autodetect_with_custom_private_key(PathBuf::from(key))?;
     println!("ligado em {:?}", started.elapsed());
@@ -176,6 +207,10 @@ fn run(arguments: &[String]) -> Result<(), Box<dyn Error>> {
 }
 
 fn main() -> ExitCode {
+    if env::var_os("SPIKE_LOG").is_some() {
+        log::set_boxed_logger(Box::new(Steps(Instant::now()))).expect("só se define uma vez");
+        log::set_max_level(log::LevelFilter::Trace);
+    }
     let arguments: Vec<_> = env::args().skip(1).collect();
     match run(&arguments) {
         Ok(()) => ExitCode::SUCCESS,
