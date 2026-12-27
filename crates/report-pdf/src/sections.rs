@@ -624,6 +624,20 @@ fn telephone(page: &mut Layout, plan: &Value) {
         };
         field(page, "Palavra-passe do backup:", encrypted);
     }
+    let others = match device["otherUsers"].as_u64() {
+        _ if !iphone.is_null() => None,
+        Some(0) => None,
+        Some(count) => Some(format!(
+            "{count} além do principal. Não foram extraídos: só se leu o principal"
+        )),
+        // Também as extrações de antes de se perguntar.
+        None => Some(
+            "não se sabe se há mais do que o principal. Se houver, não foram extraídos".to_owned(),
+        ),
+    };
+    if let Some(others) = others {
+        field(page, "Utilizadores ou perfis do telefone:", &others);
+    }
     for left in plan["omitted"].as_array().into_iter().flatten() {
         let area = label(labels::AREAS, left["area"].as_str().unwrap_or_default());
         let count = |name: &str| left.get(name).and_then(Value::as_u64).unwrap_or_default();

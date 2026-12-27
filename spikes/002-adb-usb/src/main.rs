@@ -74,12 +74,13 @@ fn connect(key: &AdbKey) -> Result<Phone<Link>> {
         .map_err(|fault| format!("{fault:?}"))?;
     let info = phone.info();
     println!(
-        "ligado em {:.1} s: {} {}, Android {}, correções {}",
+        "ligado em {:.1} s: {} {}, Android {}, correções {}, outros utilizadores: {:?}",
         started.elapsed().as_secs_f64(),
         info.manufacturer,
         info.model,
         info.android_version,
-        info.security_patch
+        info.security_patch,
+        info.other_users
     );
     Ok(phone)
 }

@@ -1193,6 +1193,7 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
     serial: "R58",
     clockMs: 1_790_000_060_000,
     workstationClockMs: 1_790_000_000_000,
+    otherUsers: 0,
     areas: [
       { area: "RECORDS", files: 7, sizeBytes: 0, rejected: 0, chosen: true },
       { area: "WHATSAPP", files: 5, sizeBytes: 5000, rejected: 0, chosen: true },
@@ -1206,6 +1207,7 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
   for (const fact of ["samsung SM-A515F", "Android 13", "R58", "diferença de 60 segundos"]) {
     expect(seen).toContain(fact);
   }
+  expect(seen).not.toContain("além do principal");
   // Tudo escolhido, e o que não existe não se oferece.
   const boxes = () => [...formOf("Rever o plano").querySelectorAll<HTMLInputElement>("[type=checkbox]")];
   expect(boxes().map((box) => box.checked)).toEqual([true, true, true]);
@@ -1241,6 +1243,36 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
   expect(left).not.toContain("chamadas");
 });
 
+it("says when a phone has other users, before and in the plan", async () => {
+  await openCase("OPERATOR");
+  for (const [otherUsers, said] of [
+    [1, "mais 1 utilizador ou perfil além"],
+    [2, "mais 2 utilizadores ou perfis além"],
+    [null, "não disse se tem outros utilizadores"],
+  ] as const) {
+    phone = {
+      manufacturer: "samsung",
+      model: "SM-A515F",
+      androidVersion: "13",
+      securityPatch: "2023-08-01",
+      serial: "R58",
+      clockMs: null,
+      workstationClockMs: null,
+      otherUsers,
+      areas: [{ area: "RECORDS", files: 7, sizeBytes: 0, rejected: 0, chosen: true }],
+      iphone: null,
+    };
+    const warned = () =>
+      [...document.querySelectorAll("form [role=alert]")].some((item) => item.textContent.includes(said));
+    await press("Extrair de um telefone");
+    expect(warned()).toBe(true);
+    await press("Rever o plano");
+    expect(document.body.textContent).toContain("Confirmar e importar");
+    expect(warned()).toBe(true);
+    await press("Cancelar");
+  }
+});
+
 it("extracts the whole backup of an iPhone, and says what comes without a password", async () => {
   await openCase("OPERATOR");
   phone = {
@@ -1251,6 +1283,7 @@ it("extracts the whole backup of an iPhone, and says what comes without a passwo
     serial: "F2",
     clockMs: null,
     workstationClockMs: 1_790_000_000_000,
+    otherUsers: null,
     areas: [],
     iphone: { iosVersion: "17.5.1", encryptsBackup: false, usedBytes: 20_000_000_000 },
   };
@@ -1260,6 +1293,7 @@ it("extracts the whole backup of an iPhone, and says what comes without a passwo
     expect(seen).toContain(fact);
   }
   expect(seen).not.toContain("O que se extrai");
+  expect(seen).not.toContain("além do principal");
   await press("Rever o plano");
   expect(calls("prepare_import")).toBe(1);
   expect(document.body.textContent).toContain("Um backup completo do iPhone");

@@ -25,6 +25,7 @@ fn info() -> DeviceInfo {
         security_patch: "2023-08-01".to_owned(),
         serial: "R58".to_owned(),
         clock_ms: Some(1_790_000_060_000),
+        other_users: Some(1),
         iphone: None,
     }
 }
@@ -78,6 +79,7 @@ fn a_phone_is_extracted_by_the_parts_that_were_chosen() {
     let seen = source.device.clone().unwrap();
     assert_eq!((&*seen.model, &*seen.serial), ("SM-A515F", "R58"));
     assert!(seen.workstation_clock_ms.is_some());
+    assert_eq!(seen.other_users, Some(1));
     let counts: Vec<_> = seen.areas.iter().map(|area| area.files).collect();
     assert_eq!(counts, [1, 1, 1, 0]);
     // O que o telefone não deixa ler também se vê.
@@ -143,6 +145,7 @@ fn iphone() -> String {
     let info = DeviceInfo {
         android_version: String::new(),
         security_patch: String::new(),
+        other_users: None,
         iphone: Some(iphone),
         ..info()
     };

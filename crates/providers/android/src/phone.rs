@@ -1,5 +1,7 @@
 //! O que se tira de um telefone: o que ele diz de si, a lista do que se pode ler, e cada coisa.
 
+use std::collections::BTreeSet;
+
 use protocol::{DeviceInfo, FoundItem, MAX_ANSWER, PlanItem, ReasonCode, is_query};
 
 use crate::{
@@ -19,7 +21,7 @@ const SHARED: &str = "/storage/emulated/0";
 const VOLUMES: &str = "/storage";
 
 /// As perguntas que se fazem ao sistema, e com que colunas. **É tudo o que se corre no telefone**, além de
-/// `date` e `getprop`. A coluna de texto livre é sempre a última: só ela pode ter `, nome=` lá dentro.
+/// `date`, `getprop` e `pm list users`. A coluna de texto livre é sempre a última: só ela pode ter `, nome=` lá dentro.
 const CONTENT: [(&str, &str); 5] = [
     (
         "content://sms",
@@ -99,6 +101,7 @@ impl<P: Pipe> Phone<P> {
         let mut adb = Adb::connect(pipe, key, patience, alive)?;
         let properties = short(&mut adb, "getprop")?;
         let clock_ms = clock(&mut adb)?;
+        let users = answer(&mut adb, "pm list users; echo forensight-end $?")?;
         let property = |names: &[&str]| {
             let found = names.iter().find_map(|name| {
                 properties.lines().find_map(|line| {
@@ -115,6 +118,7 @@ impl<P: Pipe> Phone<P> {
             security_patch: property(&["ro.build.version.security_patch"]),
             serial: property(&["ro.serialno", "ro.boot.serialno"]),
             clock_ms,
+            other_users: users.as_deref().and_then(other_users),
             iphone: None,
         };
         Ok(Self {
@@ -383,10 +387,32 @@ fn clock<P: Pipe>(adb: &mut Adb<P>) -> Result<Option<i64>, Fault> {
     Ok(seconds.and_then(|seconds| seconds.checked_mul(1000)))
 }
 
-/// Uma resposta curta, em texto.
+/// Quantos utilizadores ou perfis há além do principal. Só se contam: os nomes deles não se guardam. `None`
+/// se a resposta não é a que se espera.
+fn other_users(answer: &str) -> Option<u32> {
+    let mut lines = answer.lines();
+    if !answer.as_bytes().ends_with(END) || lines.next()?.trim() != "Users:" {
+        return None;
+    }
+    let users = lines.filter_map(|line| line.trim().strip_prefix("UserInfo{"));
+    let mut users = users
+        .map(|user| user.split_once(':')?.0.parse().ok())
+        .collect::<Option<BTreeSet<u32>>>()?;
+    users
+        .remove(&0)
+        .then(|| u32::try_from(users.len()).ok())
+        .flatten()
+}
+
+/// Uma resposta curta, em texto, sem a qual não se continua.
 fn short<P: Pipe>(adb: &mut Adb<P>, command: &str) -> Result<String, Fault> {
+    answer(adb, command)?.ok_or(Fault::Lost)
+}
+
+/// Uma resposta curta, em texto. `None` se o telefone recusou o pedido.
+fn answer<P: Pipe>(adb: &mut Adb<P>, command: &str) -> Result<Option<String>, Fault> {
     if !adb.open(&format!("exec:{command}"))? {
-        return Err(Fault::Lost);
+        return Ok(None);
     }
     let mut answer = Vec::new();
     while let Some(bytes) = adb.read()? {
@@ -395,7 +421,7 @@ fn short<P: Pipe>(adb: &mut Adb<P>, command: &str) -> Result<String, Fault> {
             return Err(Fault::Lost);
         }
     }
-    Ok(String::from_utf8_lossy(&answer).into_owned())
+    Ok(Some(String::from_utf8_lossy(&answer).into_owned()))
 }
 
 /// Um texto que se pode mostrar.

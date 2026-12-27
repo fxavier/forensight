@@ -81,6 +81,7 @@ fn a_phone_is_listed_and_every_file_comes_out_whole() {
         assert_eq!(phone.info().android_version, "13");
         assert_eq!(phone.info().serial, "SERIE123");
         assert_eq!(phone.info().clock_ms, Some(1_700_000_000_000));
+        assert_eq!(phone.info().other_users, Some(0));
         let found = list(&mut phone).unwrap();
         let paths: Vec<_> = found.iter().map(|item| item.path.as_str()).collect();
         let files = [
@@ -102,7 +103,14 @@ fn a_phone_is_listed_and_every_file_comes_out_whole() {
         // O nome de um ficheiro nunca entra num comando.
         let asked = asked.lock().unwrap();
         for service in asked.iter().filter(|asked| asked.starts_with("exec:")) {
-            assert!(["exec:getprop", "exec:date +%s"].contains(&service.as_str()));
+            assert!(
+                [
+                    "exec:getprop",
+                    "exec:date +%s",
+                    "exec:pm list users; echo forensight-end $?",
+                ]
+                .contains(&service.as_str())
+            );
         }
     }
 }
@@ -221,6 +229,7 @@ fn a_question_keeps_the_answer_as_it_came() {
     let commands = [
         "exec:getprop".to_owned(),
         "exec:date +%s".to_owned(),
+        "exec:pm list users; echo forensight-end $?".to_owned(),
         question("content://sms", columns),
         question(
             "content://mms",
@@ -234,6 +243,33 @@ fn a_question_keeps_the_answer_as_it_came() {
         "exec:pm list packages -f -i --user 0; echo forensight-end $?".to_owned(),
     ];
     assert_eq!(*asked.lock().unwrap(), commands);
+}
+
+/// Só se lê o utilizador principal: quantos mais há conta-se, e na dúvida diz-se que não se sabe.
+#[test]
+fn other_users_of_the_phone_are_counted_or_unknown() {
+    let count = |users: &str| {
+        let mut fake = FakePhone::default();
+        let users = ("pm list users;".to_owned(), users.as_bytes().to_vec());
+        fake.answers.push(users);
+        connect(fake).unwrap().info().other_users
+    };
+    let owner = "Users:\n\tUserInfo{0:Ana: a dona:4c13} running\n";
+    assert_eq!(count(owner), Some(0));
+    let more = "\tUserInfo{10:Trabalho:1030} running\n\tUserInfo{95::20001010}\n";
+    assert_eq!(count(&format!("{owner}{more}")), Some(2));
+    assert_eq!(count(&owner.replace('\n', "\r\n")), Some(0));
+    for unknown in [
+        "",
+        "57\n0\n",
+        "Users:\n",
+        "Users:\n\tUserInfo{10:Trabalho:1030} running\n",
+        "Users:\n\tUserInfo{0:Ana:4c13}\n\tUserInfo{x:?:0}\n",
+        "Users:\n\tUserInfo{0:Ana:4c13}\nforensight-end 20\n",
+        "java.lang.SecurityException: Shell\n",
+    ] {
+        assert_eq!(count(unknown), None, "{unknown:?}");
+    }
 }
 
 /// Uma resposta que não chegou ao fim não é uma resposta.

@@ -24,7 +24,7 @@ Com o cliente do produto e o Samsung Galaxy A51 (SM-A515F, Android 13). O progra
 Os dois estão corrigidos, com um teste que falha sem a correção.
 
 1. **A lista parava na primeira pasta recusada.** Depois de recusar um pedido (`FAIL`), o telefone fecha o canal do serviço de ficheiros. O cliente ainda o usava para o pedido seguinte e dava a ligação por perdida: nenhuma extração deste telefone chegava ao fim. O telefone falso não o fechava; agora fecha.
-2. **A lista de aplicações era recusada.** Com um segundo utilizador ou perfil (aqui o 10), o Android recusa `pm list packages` para todos. Pede-se agora só a do utilizador principal. **O que está no outro perfil não se extrai** (#91).
+2. **A lista de aplicações era recusada.** Com um segundo utilizador ou perfil (aqui o 10), o Android recusa `pm list packages` para todos. Pede-se agora só a do utilizador principal. **O que está no outro perfil não se extrai**, e o produto passou a dizê-lo (#91): este telefone responde que tem um além do principal.
 
 ## Mapa do que se consegue copiar
 

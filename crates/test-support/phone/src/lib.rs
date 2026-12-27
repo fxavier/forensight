@@ -97,6 +97,10 @@ impl Default for FakePhone {
                 ("getprop".to_owned(), properties.into()),
                 ("date +%s".to_owned(), b"1700000000\n".to_vec()),
                 (
+                    "pm list users;".to_owned(),
+                    b"Users:\n\tUserInfo{0:Dono:c13} running\n".to_vec(),
+                ),
+                (
                     "pm list packages -f -i --user 0;".to_owned(),
                     b"package:mz.exemplo\n".to_vec(),
                 ),
@@ -196,6 +200,9 @@ impl FakePhone {
             phone
                 .answers
                 .push(("getprop".to_owned(), properties.into()));
+        }
+        if let Ok(users) = fs::read(folder.join("users")) {
+            phone.answers.push(("pm list users;".to_owned(), users));
         }
         if let Ok(text) = fs::read_to_string(folder.join("unplug")) {
             phone.unplug_after = text.trim().parse().ok();
