@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-analyse-answers"
+description = "Enables the analyse_answers command without any pre-configured scope."
+commands.allow = ["analyse_answers"]
+
+[[permission]]
+identifier = "deny-analyse-answers"
+description = "Denies the analyse_answers command without any pre-configured scope."
+commands.deny = ["analyse_answers"]

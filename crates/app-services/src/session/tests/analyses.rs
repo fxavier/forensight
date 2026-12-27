@@ -979,3 +979,104 @@ fn messages_without_their_conversations_say_so() {
     let codes: Vec<_> = view.artifact_notes.iter().map(|note| &*note.code).collect();
     assert_eq!(codes, ["NOT_READ", "NO_CONVERSATIONS"]);
 }
+
+/// Um telefone que respondeu tudo, extraído por quem pode analisar.
+fn answered() -> (App, String) {
+    let (app, id) = App::with_case();
+    let names = [
+        "content://call_log/calls",
+        "content://sms",
+        "content://com.android.contacts/data",
+    ];
+    let mut lines = vec![serde_json::to_string(&device::info()).unwrap()];
+    for path in names {
+        let item = protocol::FoundItem {
+            path: path.to_owned(),
+            size_bytes: 0,
+            modified_at_ms: None,
+            rejected: None,
+        };
+        lines.push(serde_json::to_string(&item).unwrap());
+    }
+    lock(&app.broker).phone = Some(lines.join("\n"));
+    let source = app.select_device().unwrap();
+    let command = device::prepare(&id, &source, &[protocol::DeviceArea::Records]);
+    let Ok(Reply::ImportPlan(view)) = app.core.dispatch(command) else {
+        panic!("no plan");
+    };
+    assert_eq!(app.code(imports::start(&id, &view.plan_hash)), None);
+    let (_, plan, _) = app.received();
+    for item in 0..names.len() {
+        app.sealed(&imports::item_ready(&plan, item));
+    }
+    app.event(protocol::INGEST_FINISHED, &imports::finished(&plan));
+    (app, id)
+}
+
+impl App {
+    /// Quantas análises já se mandaram fazer, depois de mais uma volta do relógio.
+    fn analysing(&self) -> usize {
+        self.core.tick();
+        lock(&self.broker).parses.len()
+    }
+
+    fn paths(&self, case_id: &str) -> Vec<String> {
+        let jobs = self.jobs(case_id).into_iter().rev();
+        jobs.map(|job| job.path).collect()
+    }
+}
+
+/// Uma de cada vez, com os contactos primeiro, e a que falha não impede as outras.
+#[test]
+fn answers_follow_an_extraction_one_at_a_time_and_are_tried_once() {
+    let (app, id) = answered();
+    assert!(lock(&app.broker).parses.is_empty());
+    for count in 1..=3 {
+        assert_eq!(app.analysing(), count);
+        assert_eq!(app.analysing(), count, "one at a time");
+        app.finish(app.parsing(), Some(ParseStop::Time));
+    }
+    assert_eq!(app.analysing(), 3);
+    let order = [
+        "content://com.android.contacts/data",
+        "content://sms",
+        "content://call_log/calls",
+    ];
+    assert_eq!(app.paths(&id), order);
+    // Não encontraram nada: quem quiser pode pedi-las outra vez.
+    assert_eq!(app.code(Command::AnalyseAnswers(case(&id))), None);
+    assert_eq!(app.analysing(), 4);
+}
+
+#[test]
+fn cancelling_one_answer_or_losing_the_broker_stops_the_rest() {
+    let (app, id) = answered();
+    assert_eq!(app.analysing(), 1);
+    assert_eq!(app.code(Command::CancelJob(case(&id))), None);
+    app.finish(app.parsing(), Some(ParseStop::Cancelled));
+    assert_eq!(app.analysing(), 1);
+
+    assert_eq!(app.code(Command::AnalyseAnswers(case(&id))), None);
+    assert_eq!(app.analysing(), 2);
+    app.core.broker_lost("x");
+    app.core.dispatch(reauthenticate(PASSWORD)).unwrap();
+    assert_eq!(app.analysing(), 2);
+}
+
+/// O cofre está fechado: a análise espera, e não conta como presença de ninguém.
+#[test]
+fn answers_wait_for_who_extracted_them_to_be_back() {
+    let (app, id) = answered();
+    app.core.dispatch(Command::Lock).unwrap();
+    assert_eq!(app.analysing(), 0);
+    app.enter("ana", PASSWORD);
+    assert_eq!(app.analysing(), 0);
+    app.enter("rui", PASSWORD);
+    assert_eq!(app.analysing(), 1);
+    app.advance(INACTIVITY);
+    app.finish(app.parsing(), None);
+    assert_eq!(app.analysing(), 1);
+    app.core.dispatch(reauthenticate(PASSWORD)).unwrap();
+    assert_eq!(app.analysing(), 2);
+    assert_eq!(app.paths(&id).len(), 2);
+}

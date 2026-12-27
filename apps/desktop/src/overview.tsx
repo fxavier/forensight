@@ -94,6 +94,8 @@ export function CaseOverview(props: {
   jobs: JobView[];
   activity: Activity | null;
   can: { extract: boolean; analyse: boolean };
+  /** Analisa as respostas do telefone que faltam, umas atrás das outras. */
+  onAnswers: () => void;
 }) {
   const { go } = useNavigation();
   const { imports, jobs, can } = props;
@@ -140,7 +142,8 @@ export function CaseOverview(props: {
             type="button"
             className="primary"
             onClick={() => {
-              go(WHERE[step]);
+              if (step === "answers") props.onAnswers();
+              else go(WHERE[step]);
             }}
           >
             {text.steps[step].do}

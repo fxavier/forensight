@@ -113,6 +113,7 @@ export interface Commands {
   verify_evidence: [VerifyEvidenceInput, null];
   cancel_verification: [CaseInput, null];
   start_processing: [StartProcessingInput, null];
+  analyse_answers: [CaseInput, null];
   read_images: [ReadImagesInput, null];
   cancel_job: [CaseInput, null];
   list_jobs: [CaseInput, JobView[]];

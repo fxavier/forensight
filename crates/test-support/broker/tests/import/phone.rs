@@ -1,6 +1,6 @@
 //! Extrair um telefone Android falso, ligado por um cabo que não existe.
 
-use app_services::{ArtifactKind, DeviceView, ImportSource, SearchInput};
+use app_services::{ArtifactKind, DeviceView, ImportSource, JobStatus, SearchInput};
 use protocol::DeviceArea;
 
 use super::*;
@@ -110,14 +110,9 @@ fn a_phone_is_extracted_analysed_and_exported() {
     assert!(lab.actions().contains(&"IMPORT_CONFIRMED".to_owned()));
 
     lab.enter("rui", &phrase("rui"));
-    let answers = [
-        "content://com.android.contacts/data",
-        "content://sms",
-        "content://call_log/calls",
-    ];
     let offered: Vec<_> = done.answers.iter().map(|answer| &*answer.path).collect();
-    assert_eq!(offered, answers);
-    for name in answers {
+    assert_eq!(offered, ANSWERS);
+    for name in ANSWERS {
         lab.run(Command::StartProcessing(
             app_services::StartProcessingInput {
                 case_id: lab.case_id.clone(),
@@ -171,6 +166,71 @@ fn a_phone_is_extracted_analysed_and_exported() {
     let verified = verify(&*fs::read(path).unwrap(), &options).unwrap();
     assert_eq!(verified.objects, done.acquired as usize);
     assert_eq!(verified.manifest_sha256, clear.sha256);
+}
+
+const ANSWERS: [&str; 3] = [
+    "content://com.android.contacts/data",
+    "content://sms",
+    "content://call_log/calls",
+];
+
+impl Lab {
+    /// O que já se analisou, por ordem, e como acabou.
+    fn analysed_so_far(&self) -> Vec<(String, JobStatus)> {
+        let jobs = self.jobs().into_iter().rev();
+        jobs.map(|job| (job.path, job.status)).collect()
+    }
+
+    fn started(&self) -> usize {
+        let actions = self.actions().into_iter();
+        actions
+            .filter(|action| action == "ANALYSIS_STARTED")
+            .count()
+    }
+}
+
+/// Quem pode analisar não tem de o pedir. Uma extração demora mais do que a sessão a bloquear: o cofre
+/// fechado não se abre para isto, e a análise espera por quem extraiu.
+#[test]
+fn what_a_phone_answered_is_analysed_when_who_extracted_it_is_back() {
+    let lab = Lab::new();
+    lab.plug();
+    lab.enter("rui", &phrase("rui"));
+    let plan = lab.plan_device(&ALL);
+    lab.start(&plan).unwrap();
+    lab.run(Command::Lock).unwrap();
+    lab.wait();
+    thread::sleep(Duration::from_secs(1));
+    assert!(!lab.importing());
+
+    // Outra pessoa não a faz começar em nome de quem saiu.
+    lab.enter("eva", &phrase("eva"));
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!((lab.analysed_so_far(), lab.started()), (Vec::new(), 0));
+
+    lab.enter("rui", &phrase("rui"));
+    let all = ANSWERS.map(|path| (path.to_owned(), JobStatus::Completed));
+    wait_until("the analyses", || lab.analysed_so_far() == all);
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(lab.started(), 3);
+    let nothing = lab.run(Command::AnalyseAnswers(lab.input()));
+    assert_eq!(nothing, Err(CommandErrorCode::NothingToAnalyse));
+}
+
+/// Um operador extrai e não analisa. Quem analisa pede tudo de uma vez.
+#[test]
+fn who_may_not_analyse_leaves_the_answers_to_who_may() {
+    let lab = Lab::new();
+    lab.plug();
+    lab.extract(&lab.plan_device(&ALL));
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(lab.started(), 0);
+    let refused = lab.run(Command::AnalyseAnswers(lab.input()));
+    assert_eq!(refused, Err(CommandErrorCode::Forbidden));
+    lab.enter("rui", &phrase("rui"));
+    lab.run(Command::AnalyseAnswers(lab.input())).unwrap();
+    let all = ANSWERS.map(|path| (path.to_owned(), JobStatus::Completed));
+    wait_until("the analyses", || lab.analysed_so_far() == all);
 }
 
 impl Lab {

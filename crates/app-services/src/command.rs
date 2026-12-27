@@ -51,6 +51,8 @@ pub enum Command {
     VerifyEvidence(VerifyEvidenceInput),
     CancelVerification(CaseInput),
     StartProcessing(StartProcessingInput),
+    /// Analisa, uma a uma, as respostas de telefones de que ainda não se leu nada.
+    AnalyseAnswers(CaseInput),
     ReadImages(ReadImagesInput),
     CancelJob(CaseInput),
     ListJobs(CaseInput),
@@ -461,6 +463,7 @@ impl Command {
             )
             | Self::CancelExport(_)
             | Self::StartProcessing(_)
+            | Self::AnalyseAnswers(_)
             | Self::ReadImages(_)
             | Self::Bookmark(_)
             | Self::CancelJob(_) => only(&[Role::Examiner, Role::LabManager])?,

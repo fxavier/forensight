@@ -150,7 +150,10 @@ impl Core {
         self.stop(work, case_id, |job| match job {
             Job::Analysis(analysis) => Some(&mut analysis.cancelled_by),
             _ => None,
-        })
+        })?;
+        // Quem cancela uma não quer que comece a seguinte.
+        work.follow.take_if(|follow| follow.is_for(case_id));
+        Ok(())
     }
 
     /// `cancelled_by` diz onde se guarda quem parou o trabalho, se é um dos que se quer parar.

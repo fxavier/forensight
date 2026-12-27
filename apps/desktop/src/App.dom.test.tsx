@@ -1026,6 +1026,8 @@ it("says what a case has and what comes next", async () => {
   expect(visible()).toContain("Imagens2");
   expect(visible()).toContain("ChamadasNenhuma no que já se analisou");
   await press("Analisar o que falta");
+  expect(invoke).toHaveBeenCalledWith("analyse_answers", { input: { caseId: "c1" } });
+  await press("Evidência");
   expect(visible()).toContain("309 itens: sem permissão para ler; 1 item: motivo desconhecido");
 
   jobs = [...jobs, analysis({ id: "j2", objectId: "calls", parser: "content" })];
@@ -1523,6 +1525,28 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
   expect(left).toContain("WhatsApp");
   expect(left).toContain("itens que não se podem ler: 3");
   expect(left).not.toContain("chamadas");
+  // Só a quem pode analisar se diz que a análise vem a seguir.
+  const follows = "são analisados sem ser preciso pedir";
+  expect(document.body.textContent).not.toContain(follows);
+  await openCase("LAB_MANAGER");
+  await press("Extrair de um telefone");
+  await press("Continuar: rever o plano");
+  expect(document.body.textContent).toContain(follows);
+});
+
+it("shows what an extraction brought when an analysis follows it at once", async () => {
+  activity = { kind: "IMPORT", percent: 90 };
+  imports = [{ ...sealed(), status: "RUNNING", acquired: 0 }];
+  await openCase("LAB_MANAGER");
+  const lists = () => vi.mocked(invoke).mock.calls.filter(([name]) => name === "list_evidence").length;
+  const before = lists();
+  imports = [{ ...sealed(), status: "PARTIAL" }];
+  activity = { kind: "ANALYSIS", percent: 0 };
+  await wait(2000);
+  expect(lists()).toBe(before + 1);
+  activity = { kind: "ANALYSIS", percent: 50 };
+  await wait(4000);
+  expect(lists()).toBe(before + 1);
 });
 
 it("says when a phone has other users, before and in the plan", async () => {

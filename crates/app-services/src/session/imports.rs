@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use super::{
     Core, Work, action,
-    analyses::Analysis,
+    analyses::{Analysis, Follow},
     cases::{change_error, custody_event, person},
     device, lock,
     packages::Outgoing,
@@ -596,6 +596,11 @@ impl Core {
                             });
                             self.finish(&mut running, status);
                             self.sign_after(&mut running.file, &String::from(running.case_id));
+                            let ended =
+                                matches!(status, SessionStatus::Completed | SessionStatus::Partial);
+                            if ended && !cancelled {
+                                work.follow = Follow::after(&running).or(work.follow.take());
+                            }
                         }
                     }
                 }
@@ -744,6 +749,7 @@ impl Core {
     /// O broker morreu ou a aplicação vai fechar: o que faltava fica por apurar, ou por verificar.
     pub(super) fn interrupt_import(&self, work: &mut Work) {
         work.attempted.clear();
+        work.follow = None;
         if let Some(mut running) = work.running.take() {
             lock(&self.view).activity = None;
             match running.job {

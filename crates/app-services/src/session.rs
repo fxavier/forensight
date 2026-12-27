@@ -241,6 +241,8 @@ struct Work {
     selection: Option<imports::Selection>,
     draft: Option<imports::Draft>,
     running: Option<imports::Running>,
+    /// O que se analisa sozinho a seguir ao que está a correr.
+    follow: Option<analyses::Follow>,
     /// Objetos que já se tentou apurar desde que o broker arrancou.
     attempted: HashSet<Id>,
     /// Casos cuja última verificação não se conseguiu registar, e os objetos que não passaram.
@@ -292,6 +294,7 @@ impl Core {
                 selection: None,
                 draft: None,
                 running: None,
+                follow: None,
                 attempted: HashSet::new(),
                 unrecorded: HashMap::new(),
             }),
@@ -426,6 +429,7 @@ impl Core {
                 self.cancel_verification(&mut work, &input.case_id)?;
             }
             Command::StartProcessing(input) => self.start_processing(&mut work, &input)?,
+            Command::AnalyseAnswers(input) => self.analyse_answers(&mut work, input)?,
             Command::ReadImages(input) => self.read_images(&mut work, &input)?,
             Command::Bookmark(input) => {
                 return Ok(Reply::Bookmark(self.bookmark(&mut work, &input)?));
@@ -571,6 +575,7 @@ impl Core {
                 }
                 self.keep_time(&mut work, false);
             }
+            self.follow(&mut work);
         }
     }
 
