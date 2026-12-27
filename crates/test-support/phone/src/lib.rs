@@ -97,7 +97,7 @@ impl Default for FakePhone {
                 ("getprop".to_owned(), properties.into()),
                 ("date +%s".to_owned(), b"1700000000\n".to_vec()),
                 (
-                    "pm list packages".to_owned(),
+                    "pm list packages -f -i --user 0;".to_owned(),
                     b"package:mz.exemplo\n".to_vec(),
                 ),
             ],
@@ -424,6 +424,8 @@ impl FakePhone {
             Some(Node::Closed) => "open failed: Permission denied",
             None => "open failed: No such file or directory",
         };
+        // Depois de uma recusa, um telefone verdadeiro fecha o canal.
+        self.ends = true;
         self.queue.extend(b"FAIL");
         self.queue
             .extend(u32::try_from(failure.len()).unwrap().to_le_bytes());
