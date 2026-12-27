@@ -214,6 +214,8 @@ impl<P: Pipe> Adb<P> {
                 b"DONE" => return Ok(()),
                 b"FAIL" if length <= MAX_TEXT => {
                     let text = self.read_exactly(length)?;
+                    // Depois disto o telefone fecha o canal, mesmo que ainda não o tenha dito.
+                    *serving = false;
                     let text = String::from_utf8_lossy(&text);
                     return Err(ReadStop::Item(if text.contains("ermission denied") {
                         ReasonCode::PermissionDenied

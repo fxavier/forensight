@@ -9,7 +9,7 @@ O programa só lê. Do que não é do teste só mostra contagens.
 1. Com o telefone ligado e a depuração USB autorizada: `./preparar.sh`. Usa o `adb` oficial, copia ficheiros sintéticos para uma pasta nova e não apaga nada.
 2. `adb kill-server`, porque só um programa de cada vez pode usar o telefone.
 3. A semente da chave, que nunca se publica: `openssl rand -hex 32 > spike.seed`
-4. `cargo run --release -- ver`, e depois `spike.seed ligar`, `spike.seed listar ficheiros/esperados.txt`, `spike.seed ler $(cat ficheiros/grande.sha256)` ou `spike.seed cabo 10`.
+4. `cargo run --release -- ver`, e depois `spike.seed ligar`, `spike.seed listar ficheiros/esperados.txt`, `spike.seed ler $(cat ficheiros/grande.sha256)`, `spike.seed perguntas` ou `spike.seed cabo 10`.
 5. A memória do C7: `/usr/bin/time -l` antes do `ler`, na linha «maximum resident set size».
 
 ## No Windows

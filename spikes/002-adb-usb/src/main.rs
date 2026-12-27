@@ -20,13 +20,25 @@ use provider_android::{AdbKey, Fault, Patience, Phone, ReadStop};
 use sha2::{Digest, Sha256};
 
 const USAGE: &str = "spike ver | <semente> ligar | <semente> listar <esperados.txt> | \
-                     <semente> ler <sha256> | <semente> cabo <vezes>";
+                     <semente> ler <sha256> | <semente> cabo <vezes> | <semente> perguntas";
 /// A pasta que o `preparar.sh` cria. O resto do telefone só se conta.
 const FOLDER: &str = "/storage/emulated/0/ForenSight-spike-002/";
 /// C5: um corte tem de se notar em menos do que isto.
 const NOTICED: Duration = Duration::from_secs(10);
+/// Quanto o sistema pode levar a dizer que o telefone já não está no USB.
+const GONE: Duration = Duration::from_secs(3);
 /// Quanto se espera por quem está ao pé do telefone.
 const PERSON: Duration = Duration::from_secs(180);
+
+const QUESTIONS: [&str; 7] = [
+    "content://sms",
+    "content://call_log/calls",
+    "content://com.android.contacts/data",
+    "content://mms",
+    "content://mms/part",
+    "shell://getprop",
+    "shell://packages",
+];
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -130,7 +142,7 @@ fn reconnect(key: &AdbKey) -> Result<Phone<Link>> {
 /// Se o telefone sai mesmo do USB: um erro com o cabo posto não é um corte.
 fn unplugged() -> Result<bool> {
     let started = Instant::now();
-    while started.elapsed() < NOTICED {
+    while started.elapsed() < GONE {
         if platform_usb::phones()?.is_empty() {
             return Ok(true);
         }
@@ -173,7 +185,7 @@ fn cable(key: &AdbKey, times: u32) -> Result<()> {
             Some(item) => item,
             none => none.insert(big(&mut phone)?),
         };
-        println!("{turn} de {times}: conte até três e TIRE O CABO");
+        println!("falta o corte {turn} de {times}: conte até três e TIRE O CABO");
         std::io::stdout().flush()?;
         let (result, size, silent) = read(&mut phone, item);
         let stop = result.err().ok_or("acabou com sucesso: o cabo não saiu")?;
@@ -236,6 +248,27 @@ fn run(arguments: &[String]) -> Result<()> {
                 return Err("o SHA-256 não é o mesmo".into());
             }
             println!("SHA-256 igual");
+        }
+        // O que o produto pergunta ao sistema: só quantos bytes vieram, e em quanto tempo.
+        ["perguntas"] => {
+            let mut phone = connect(&key)?;
+            for path in QUESTIONS {
+                let item = PlanItem {
+                    plan_item_id: Id::random(),
+                    path: path.to_owned(),
+                    size_bytes: 0,
+                    modified_at_ms: None,
+                    group_id: None,
+                    rejected: None,
+                };
+                let (started, mut size) = (Instant::now(), 0);
+                let result = phone.read(&item, &mut |bytes| {
+                    size += bytes.len();
+                    Ok(())
+                });
+                let seconds = started.elapsed().as_secs_f64();
+                println!("{path}: {result:?}, {size} bytes em {seconds:.1} s");
+            }
         }
         ["cabo", times] => cable(&key, times.parse()?)?,
         _ => return Err(USAGE.into()),

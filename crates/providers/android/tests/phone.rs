@@ -209,6 +209,8 @@ fn a_question_keeps_the_answer_as_it_came() {
     assert_eq!(refused, Err(ReadStop::Item(ReasonCode::PermissionDenied)));
     let properties = read(&mut phone, &query("shell://getprop")).unwrap();
     assert!(properties.starts_with(b"[ro.build"));
+    let packages = read(&mut phone, &query("shell://packages")).unwrap();
+    assert!(packages.starts_with(b"package:"));
     // Tudo o que se correu no telefone, letra por letra.
     let question = |uri: &str, columns: &str| {
         format!(
@@ -229,6 +231,7 @@ fn a_question_keeps_the_answer_as_it_came() {
             "_id:number:date:duration:type:name",
         ),
         "exec:getprop; echo forensight-end $?".to_owned(),
+        "exec:pm list packages -f -i --user 0; echo forensight-end $?".to_owned(),
     ];
     assert_eq!(*asked.lock().unwrap(), commands);
 }
