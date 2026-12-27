@@ -1014,6 +1014,10 @@ export const messages = {
       const name = queries.get(path);
       return name === undefined ? path : `${name} (${path})`;
     },
+    answers: "Mensagens, chamadas e contactos do telefone",
+    answersHint:
+      "Analise cada um para os ver neste caso. Os contactos dão nome aos números das mensagens e das chamadas.",
+    analyseAnswer: (path: string) => `Analisar: ${queries.get(path) ?? path}`,
     describe: "Descrever a origem",
     files,
     chosen: (name: string, count: number, size: number) =>
@@ -1040,7 +1044,7 @@ export const messages = {
     freeHint:
       "Texto livre. O programa não verifica a autorização nem a exige.",
     notGiven: "Não indicada",
-    review: "Rever o plano",
+    review: "Continuar: rever o plano",
     plan: "Plano da importação",
     planLarge:
       "São muitos ficheiros. A importação pode demorar horas, e é provável que o caso fique grande demais para se exportar num só pacote de evidência ou relatório. Se puder, importe só as pastas de que precisa.",

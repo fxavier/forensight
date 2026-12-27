@@ -99,6 +99,8 @@ export function CredentialsForm(props: {
   onValues: (values: Map<string, string>) => Promise<string | null>;
   /** Fica como está depois de correr bem, para se mudar só uma parte. */
   keep?: boolean;
+  /** O botão de desistir, depois do que avança. */
+  cancel?: ReactNode;
 }) {
   const titleId = useId();
   const [busy, setBusy] = useState(false);
@@ -143,6 +145,7 @@ export function CredentialsForm(props: {
       <button type="submit" aria-disabled={busy}>
         {busy ? messages.working : props.submit}
       </button>
+      {props.cancel}
     </form>
   );
 }

@@ -143,6 +143,18 @@ impl CaseDb {
         Ok((copies, keys))
     }
 
+    /// O que um Android respondeu, selado numa importação, de que se leem mensagens, chamadas e contactos.
+    pub(super) fn answer_sources(&self, session_id: &str) -> Result<Sources, StorageError> {
+        let mut found = self.connection.prepare(
+            "SELECT id, source_path FROM evidence_object
+             WHERE session_id = ?1 AND state = 'SEALED' AND source_path IN
+               ('content://com.android.contacts/data', 'content://sms', 'content://call_log/calls')
+             ORDER BY source_path = 'content://call_log/calls', source_path = 'content://sms'",
+        )?;
+        let found = found.query_map([session_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
     /// Regista que uma análise que ainda corre abriu um backup.
     ///
     /// # Errors
@@ -462,6 +474,19 @@ mod tests {
             let sources = db.backup_sources("s").unwrap();
             assert_eq!(sources, if found { expected } else { &[] }, "{paths:?}");
         }
+    }
+
+    #[test]
+    fn the_answers_of_a_phone_that_can_be_read_come_with_the_contacts_first() {
+        let [contacts, sms, calls] = [
+            "content://com.android.contacts/data",
+            "content://sms",
+            "content://call_log/calls",
+        ];
+        let (_folder, db) = imported([calls, "content://mms", sms, contacts]);
+        let expected = [("o4", contacts), ("o3", sms), ("o1", calls)];
+        let expected = expected.map(|(id, path)| (id.to_owned(), path.to_owned()));
+        assert_eq!(db.answer_sources("s").unwrap(), expected);
     }
 
     #[test]

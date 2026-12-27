@@ -110,11 +110,14 @@ fn a_phone_is_extracted_analysed_and_exported() {
     assert!(lab.actions().contains(&"IMPORT_CONFIRMED".to_owned()));
 
     lab.enter("rui", &phrase("rui"));
-    for name in [
+    let answers = [
         "content://com.android.contacts/data",
         "content://sms",
         "content://call_log/calls",
-    ] {
+    ];
+    let offered: Vec<_> = done.answers.iter().map(|answer| &*answer.path).collect();
+    assert_eq!(offered, answers);
+    for name in answers {
         lab.run(Command::StartProcessing(
             app_services::StartProcessingInput {
                 case_id: lab.case_id.clone(),

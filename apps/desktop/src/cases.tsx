@@ -149,6 +149,7 @@ function RecoverCase(props: {
     <CredentialsForm
       title={text.recover}
       submit={text.recover}
+      cancel={cancel}
       onValues={async (values) => {
         const value = (name: string) => values.get(name) ?? "";
         const caseId = value("caseId");
@@ -194,7 +195,6 @@ function RecoverCase(props: {
         password="current-password"
       />
       {folder}
-      {cancel}
     </CredentialsForm>
   );
 }
