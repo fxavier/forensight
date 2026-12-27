@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 
 import { KeyPanel, UsersPanel } from "./accounts";
-import { CasesPanel } from "./cases";
+import { CasesPanel, type Opened } from "./cases";
 import { CredentialsForm, TextField, withConfirmation } from "./form";
 import type { Activity, SessionStatus } from "./generated";
+import { home, isPart, Menu, Navigation, partsOf, type Place, Screen } from "./menu";
 import { messages } from "./messages";
 import { RecoveryPanel } from "./recovery";
 import type { Run } from "./run";
@@ -155,15 +156,8 @@ function Actions({ run, lock }: { run: Run; lock: boolean }) {
   );
 }
 
-export function SessionView({
-  session,
-  activity,
-  run,
-}: {
-  session: SessionStatus;
-  activity: Activity | null;
-  run: Run;
-}) {
+/** A sessão de quem ainda não pode trabalhar: falta a palavra-passe. */
+export function SessionView({ session, run }: { session: SessionStatus; run: Run }) {
   if (session.passwordRequired) {
     return (
       <section>
@@ -173,27 +167,6 @@ export function SessionView({
           <p>{messages.setPassword.leaveWarning}</p>
           <Actions key="passwordRequired" run={run} lock={false} />
         </details>
-      </section>
-    );
-  }
-  if (!session.locked) {
-    return (
-      <section className="wide">
-        <h2>{messages.session.title(session.displayName)}</h2>
-        {/* As `key` separam os ecrãs: o erro de um não passa para o outro. */}
-        <Actions key="active" run={run} lock />
-        {session.key && <KeyPanel status={session.key} run={run} />}
-        <CasesPanel session={session} activity={activity} run={run} />
-        <RecoveryPanel
-          isManager={session.role === "LAB_MANAGER"}
-          keyVerified={session.key?.verified ?? false}
-          run={run}
-        />
-        <UsersPanel
-          isAdmin={session.role === "ADMIN"}
-          keyVerified={session.key?.verified ?? false}
-          run={run}
-        />
       </section>
     );
   }
@@ -216,5 +189,72 @@ export function SessionView({
       </CredentialsForm>
       <Actions key="locked" run={run} lock={false} />
     </section>
+  );
+}
+
+/** O menu, e o ecrã escolhido nele. */
+export function Workspace(props: {
+  session: SessionStatus;
+  activity: Activity | null;
+  run: Run;
+  brand: ReactNode;
+  notice: ReactNode;
+  /** O que fica por baixo do menu. */
+  children: ReactNode;
+}) {
+  const { session, activity, run } = props;
+  const keyVerified = session.key?.verified ?? false;
+  const [chosen, go] = useState<Place>(() => home(session.role, keyVerified));
+  const [opened, setOpened] = useState<Opened | null>(null);
+
+  const parts = opened ? partsOf(session.role, opened.view.status) : [];
+  // O caso pode ter-se fechado, ou deixado de aceitar evidência, com esse ecrã à vista.
+  const fallback = opened ? "summary" : "cases";
+  const place = isPart(chosen) && !parts.includes(chosen) ? fallback : chosen;
+  const main = useRef<HTMLElement>(null);
+  const navigation = useMemo(() => ({ place, go }), [place]);
+  // Quem estava ao fundo de uma lista longa começa o ecrã seguinte pelo princípio.
+  useEffect(() => {
+    document.documentElement.scrollTop = 0;
+    // O botão que trouxe até aqui pode ter ficado no ecrã que se escondeu.
+    if (document.activeElement?.closest("[hidden]")) main.current?.focus();
+  }, [place]);
+  return (
+    <Navigation value={navigation}>
+      <div className="shell">
+        <header className="side">
+          {props.brand}
+          <Menu parts={parts} number={opened?.view.number ?? null} activity={activity} />
+          <h2>{messages.session.title(session.displayName)}</h2>
+          <Actions run={run} lock />
+          {props.children}
+        </header>
+        <main ref={main} tabIndex={-1}>
+          {props.notice}
+          <CasesPanel
+            session={session}
+            activity={activity}
+            run={run}
+            opened={opened}
+            setOpened={setOpened}
+          />
+          <Screen place="keys">
+            {session.key && <KeyPanel status={session.key} run={run} />}
+            <RecoveryPanel
+              isManager={session.role === "LAB_MANAGER"}
+              keyVerified={keyVerified}
+              run={run}
+            />
+          </Screen>
+          <Screen place="accounts">
+            <UsersPanel
+              isAdmin={session.role === "ADMIN"}
+              keyVerified={keyVerified}
+              run={run}
+            />
+          </Screen>
+        </main>
+      </div>
+    </Navigation>
   );
 }

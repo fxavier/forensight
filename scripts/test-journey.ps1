@@ -40,7 +40,10 @@ function Get-Page {
   $isDocument = [Windows.Automation.PropertyCondition]::new($UIA::ControlTypeProperty, [Windows.Automation.ControlType]::Document)
   $document = $window.FindFirst('Descendants', $isDocument)
   if (-not $document) { return '' }
-  $text = $document.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+  # A página pode mudar a meio da leitura: quem espera volta a ler, e só falha se não passar.
+  try {
+    $text = $document.GetCurrentPattern([Windows.Automation.TextPattern]::Pattern).DocumentRange.GetText(-1)
+  } catch { Write-Host "página por ler: $_"; return '' }
   [void]$script:seen.Add($text)
   $text
 }
@@ -221,15 +224,19 @@ try {
   Send-Form $recovery
   [void](Wait-Page 'Testada em')
 
+  Press 'Casos'
   Press 'Criar caso'
   [void](Wait-Page 'O nome por que a equipa conhece o caso')
   Go-To 'Referência' Edit
   Send-Text "referencia-$mark"; Send-Key '{TAB}'; Send-Text "descricao-$mark"; Send-Key '{TAB}'
   Send-Text 'Reservado'; Send-Key '{TAB}{TAB}'; Send-Text 'Eva'
   Press 'Criar caso'
+  [void](Wait-Page 'Fechar esta vista')
+  Press 'Evidência'
   [void](Wait-Page 'Ainda não foi importado nada')
   Save-Shot '2-caso'
 
+  Press 'Extrair e importar'
   Press 'Importar pasta'
   Send-Dialog $source
   [void](Wait-Page '3 ficheiros')
@@ -238,8 +245,10 @@ try {
   [void](Wait-Page 'Plano da importação')
   Press 'Confirmar e importar'
   [void](Wait-Page '3 ficheiros selados de 3')
+  Press 'Evidência'
   Press 'Verificar todo o caso'
   [void](Wait-Page '3 objetos de 3; sem incidentes')
+  Press 'Cadeia de custódia'
   Press 'Assinar um ponto de controlo agora'
   Go-To 'Guardar em ficheiro*'
   Send-Key '{ENTER}'
@@ -247,6 +256,7 @@ try {
   [void](Wait-Page 'Guardado como')
   Save-Shot '3-evidencia'
 
+  Press 'Relatório e exportação'
   Go-To 'Incluir os ficheiros*' CheckBox
   Send-Key ' '
   Press 'Ver o que sai'
@@ -285,7 +295,9 @@ try {
   $stream = [IO.File]::Create($state); $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true); $stream.Dispose()
   # A aplicação morre a meio de uma importação.
   Press 'Abrir *'
+  Press 'Evidência'
   [void](Wait-Page '3 ficheiros selados de 3')
+  Press 'Extrair e importar'
   Press 'Importar ficheiro'
   Send-Dialog $large
   [void](Wait-Page 'Descrever a origem')
@@ -316,6 +328,7 @@ try {
   Start-App
   Enter-Session 'rui' $people.rui 'Sessão de Rui'
   Press 'Abrir *'
+  Press 'Evidência'
   $stopped = 'a aplicação ou o computador pararam antes de este ficheiro ficar selado'
   if ($Resume) {
     # Se o corte apanhou o objeto já completo, o produto acaba de o selar: também está certo.
@@ -323,7 +336,9 @@ try {
     Write-Host $(if ($page -match $stopped) { 'o corte apanhou a importação a meio' } else { 'o ficheiro grande ficou selado: o corte veio tarde, ou o produto acabou o que faltava' })
   } else { [void](Wait-Page $stopped) }
   Press 'Verificar todo o caso'
+  Press 'Cadeia de custódia'
   [void](Wait-Page '(?s)Verificação terminada, sem incidentes.*Verificação terminada, sem incidentes' 900)
+  Press 'Evidência'
   [void](Wait-Page '3 ficheiros selados de 3')
   Save-Shot '5-depois-da-morte'
 

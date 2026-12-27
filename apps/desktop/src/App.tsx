@@ -8,7 +8,7 @@ import logoDark from "./logo-dark.png?inline";
 import logo from "./logo.png?inline";
 import { messages } from "./messages";
 import { type Run, run as runCommand } from "./run";
-import { BootstrapForm, LoginForm, SessionView } from "./session";
+import { BootstrapForm, LoginForm, SessionView, Workspace } from "./session";
 
 const POLL_INTERVAL_MS = 2000;
 
@@ -21,11 +21,7 @@ type StatusState =
 function Screen({ status, run }: { status: AppStatus; run: Run }) {
   if (status.session) {
     return (
-      <SessionView
-        session={status.session}
-        activity={status.activity}
-        run={run}
-      />
+      <SessionView session={status.session} run={run} />
     );
   }
   switch (status.storage) {
@@ -48,30 +44,52 @@ const canInstall = ({ session }: AppStatus) =>
   (session.role === "ADMIN" || session.role === "LAB_MANAGER");
 
 export function StatusView({ state, run }: { state: StatusState; run: Run }) {
+  const brand = (
+    <h1>
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcSet={logoDark} />
+        <img src={logo} alt={messages.productName} width={260} height={80} />
+      </picture>
+    </h1>
+  );
+  const licence = state.kind === "loaded" && state.status.licence && (
+    <LicencePanel
+      licence={state.status.licence}
+      canInstall={canInstall(state.status)}
+      run={run}
+    />
+  );
+  const footer = state.kind === "loaded" && (
+    <footer>
+      <p>{messages.version(state.status.version)}</p>
+      <p role="status">{messages.broker[state.status.broker]}</p>
+    </footer>
+  );
+  const session = state.kind === "loaded" ? state.status.session : null;
+  if (state.kind === "loaded" && session && !session.locked && !session.passwordRequired) {
+    return (
+      <Workspace
+        session={session}
+        activity={state.status.activity}
+        run={run}
+        brand={brand}
+        notice={state.stale && <p role="alert">{messages.statusError}</p>}
+      >
+        {licence}
+        {footer}
+      </Workspace>
+    );
+  }
   return (
-    <main>
-      <h1>
-        <picture>
-          <source media="(prefers-color-scheme: dark)" srcSet={logoDark} />
-          <img src={logo} alt={messages.productName} width={260} height={80} />
-        </picture>
-      </h1>
+    <main className="gate">
+      {brand}
       {state.kind === "loading" && <p role="status">{messages.loading}</p>}
       {state.kind === "loaded" && (
         <>
           {state.stale && <p role="alert">{messages.statusError}</p>}
           <Screen status={state.status} run={run} />
-          {state.status.licence && (
-            <LicencePanel
-              licence={state.status.licence}
-              canInstall={canInstall(state.status)}
-              run={run}
-            />
-          )}
-          <footer>
-            <p>{messages.version(state.status.version)}</p>
-            <p role="status">{messages.broker[state.status.broker]}</p>
-          </footer>
+          {licence}
+          {footer}
         </>
       )}
       {state.kind === "error" && <p role="alert">{messages.statusError}</p>}

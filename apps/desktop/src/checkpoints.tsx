@@ -115,9 +115,6 @@ export function CheckpointPanel(props: {
   return (
     <>
       <h5>{text.heading}</h5>
-      {anchoring.signed !== "CONSISTENT" && (
-        <p role="alert">{text.standing[anchoring.signed]}</p>
-      )}
       <p>{text.unanchored(anchoring.unanchored, anchoring.since)}</p>
       {recent.length > 0 && list(recent)}
       {earlier.length > 0 && (

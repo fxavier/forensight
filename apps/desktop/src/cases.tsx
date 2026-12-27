@@ -1,18 +1,20 @@
 import {
+  type Dispatch,
   type ReactNode,
+  type SetStateAction,
   useCallback,
   useEffect,
   useState,
 } from "react";
 
-import { EvidenceList, ImportSourceForm, VerificationPanel } from "./evidence";
+import { EvidenceAlerts, EvidenceList, ImportSourceForm, LastImport, VerificationPanel } from "./evidence";
 import { AnalysisPanel } from "./analysis";
 import { Bookmarking } from "./bookmark";
 import { Viewing } from "./media";
 import { SearchPanel } from "./search";
 import { CheckpointPanel } from "./checkpoints";
-import { ExportPanel } from "./export";
-import { ChoiceField, CredentialsForm, TextField, focus } from "./form";
+import { ExportPanel, type PackageCode, packageResult } from "./export";
+import { ChoiceField, CredentialsForm, OneTimeSecret, TextField, focus } from "./form";
 import type {
   Activity,
   CaseSummary,
@@ -25,6 +27,7 @@ import type {
   SessionStatus,
   UserSummary,
 } from "./generated";
+import { ANALYSTS, CREATORS, isPart, Screen, useNavigation } from "./menu";
 import { hasRecords, messages } from "./messages";
 import type { Run } from "./run";
 
@@ -336,7 +339,9 @@ function CaseDetails(props: {
   /** O número na lista, que num caso recuperado pode ser outro. */
   listed: string;
   custody: CustodyView;
+  alerts: ReactNode;
   onEarlier: () => void;
+  /** Os ecrãs do trabalho: extrair, evidência, análises e procura. */
   evidence: ReactNode;
   checkpoints: ReactNode;
   exporting: ReactNode;
@@ -367,71 +372,74 @@ function CaseDetails(props: {
       <h4 tabIndex={-1} ref={focus}>
         {text.title(view.number, props.listed)}
       </h4>
-      <dl>
-        {facts.map(([name, value]) => (
-          <div key={name}>
-            <dt>{name}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
-      {props.evidence}
-      <h5>{text.custody}</h5>
-      {custody.broken ? (
-        <p role="alert">
-          {text.broken[custody.broken.kind](custody.broken.seq)}
-        </p>
-      ) : (
-        <p>{text.intact(custody.total)}</p>
+      {/* Em todos os ecrãs do caso: ninguém trabalha nele sem os ver. */}
+      {custody.broken && (
+        <p role="alert">{text.broken[custody.broken.kind](custody.broken.seq)}</p>
       )}
-      {custody.events.some((event) => event.action === "CASE_RECOVERED") && (
-        <p>{text.recovered}</p>
+      {custody.anchoring.signed !== "CONSISTENT" && (
+        <p role="alert">{messages.checkpoints.standing[custody.anchoring.signed]}</p>
       )}
-      {props.checkpoints}
-      {props.exporting}
-      <h5>{text.events}</h5>
-      {custody.earlier && (
-        <button type="button" onClick={props.onEarlier}>
-          {text.earlier}
-        </button>
-      )}
-      <table>
-        <thead>
-          <tr>
-            <th scope="col">{text.event}</th>
-            <th scope="col">{text.when}</th>
-            <th scope="col">{text.who}</th>
-            <th scope="col">{text.what}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {custody.events.map((event) => (
-            <tr key={event.seq}>
-              <th scope="row">{event.seq}</th>
-              <td>
-                {event.occurredAt === null
-                  ? text.unknown
-                  : messages.dateTime(event.occurredAt)}
-              </td>
-              <td>{event.actor ?? text.unknown}</td>
-              <td className="free">{text.action(event)}</td>
-            </tr>
+      {props.alerts}
+      <Screen place="summary">
+        <dl>
+          {facts.map(([name, value]) => (
+            <div key={name}>
+              <dt>{name}</dt>
+              <dd>{value}</dd>
+            </div>
           ))}
-        </tbody>
-      </table>
-      {props.children}
-      <button type="button" onClick={props.onClose}>
-        {text.close}
-      </button>
+        </dl>
+        {props.children}
+        <button type="button" onClick={props.onClose}>
+          {text.close}
+        </button>
+      </Screen>
+      {props.evidence}
+      <Screen place="report">{props.exporting}</Screen>
+      <Screen place="custody">
+        <h5>{text.custody}</h5>
+        {!custody.broken && <p>{text.intact(custody.total)}</p>}
+        {custody.events.some((event) => event.action === "CASE_RECOVERED") && (
+          <p>{text.recovered}</p>
+        )}
+        {props.checkpoints}
+        <h5>{text.events}</h5>
+        {custody.earlier && (
+          <button type="button" onClick={props.onEarlier}>
+            {text.earlier}
+          </button>
+        )}
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">{text.event}</th>
+              <th scope="col">{text.when}</th>
+              <th scope="col">{text.who}</th>
+              <th scope="col">{text.what}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {custody.events.map((event) => (
+              <tr key={event.seq}>
+                <th scope="row">{event.seq}</th>
+                <td>
+                  {event.occurredAt === null
+                    ? text.unknown
+                    : messages.dateTime(event.occurredAt)}
+                </td>
+                <td>{event.actor ?? text.unknown}</td>
+                <td className="free">{text.action(event)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </Screen>
     </section>
   );
 }
 
-const CREATORS: Role[] = ["OPERATOR", "LAB_MANAGER"];
-const ANALYSTS: Role[] = ["EXAMINER", "LAB_MANAGER"];
-
 /** O caso à vista. */
-interface Opened {
+export interface Opened {
   view: CaseView;
   custody: CustodyView;
   users: UserSummary[];
@@ -445,11 +453,17 @@ export function CasesPanel({
   session,
   activity,
   run,
+  opened,
+  setOpened,
 }: {
   session: SessionStatus;
   activity: Activity | null;
   run: Run;
+  /** Está em quem mostra o menu, que muda com ele. */
+  opened: Opened | null;
+  setOpened: Dispatch<SetStateAction<Opened | null>>;
 }) {
+  const { go } = useNavigation();
   const [cases, setCases] = useState<CaseSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -458,8 +472,13 @@ export function CasesPanel({
     found: RecoverableCases;
     candidates: UserSummary[];
   } | null>(null);
-  const [opened, setOpened] = useState<Opened | null>(null);
   const [left, setLeft] = useState(false);
+  const [code, setCode] = useState<PackageCode | null>(null);
+  // De um pacote que falhou não serve para nada.
+  const useless =
+    code !== null &&
+    opened?.view.id === code.caseId &&
+    packageResult(opened.custody.events, code.seq)?.action === "PACKAGE_EXPORT_FAILED";
   const isAdmin = session.role === "ADMIN";
 
   const load = useCallback(
@@ -511,10 +530,23 @@ export function CasesPanel({
     );
   };
 
-  const open = (caseId: string) =>
+  const show = (next: Omit<Opened, "shown">) => {
+    setOpened((last) => ({ ...next, shown: (last?.shown ?? 0) + 1 }));
+  };
+  const open = (caseId: string) => read(caseId, show);
+
+  /** Abrir um caso da lista, ou acabado de criar, leva ao resumo dele. */
+  const enter = (caseId: string) =>
     read(caseId, (next) => {
-      setOpened((last) => ({ ...next, shown: (last?.shown ?? 0) + 1 }));
+      show(next);
+      // Ao mesmo tempo: o foco vai para o título, que tem de já se ver.
+      // Se entretanto foi para outro lado, não se traz de volta.
+      go((now) => (now === "cases" || isPart(now) ? "summary" : now));
     });
+
+  const seeAnalyses = () => {
+    go((now) => (now === "evidence" ? "analyses" : now));
+  };
 
   /** Junta uma página ao que está à vista, se ainda for o mesmo. */
   const extend = (from: Opened, change: (last: Opened) => Opened) => {
@@ -602,8 +634,10 @@ export function CasesPanel({
       command === "start_processing"
         ? await run(command, { caseId, objectId, password: null, keyObjectId: null })
         : await run(command, { caseId, objectId });
-    if (failure === null) await reopen(caseId);
-    else setError(failure);
+    if (failure === null) {
+      await reopen(caseId);
+      if (command === "start_processing") seeAnalyses();
+    } else setError(failure);
     setBusy(false);
   };
 
@@ -648,7 +682,7 @@ export function CasesPanel({
   const recovered = async (caseId: string) => {
     setRecovering(null);
     setLeft(false);
-    setError((await load()) ?? (await open(caseId)));
+    setError((await load()) ?? (await enter(caseId)));
   };
 
   const create = async (values: Map<string, string>) => {
@@ -673,290 +707,332 @@ export function CasesPanel({
     setPreparation(null);
     setLeft(false);
     // Sem passar por `execute`, que não faria nada se outro botão estivesse a trabalhar.
-    setError((await load()) ?? (await open(id)));
+    setError((await load()) ?? (await enter(id)));
     return null;
   };
 
   return (
     <section className="panel">
-      <h3>{text.heading}</h3>
       {error !== null && <p role="alert">{error}</p>}
+      {/* Fora dos ecrãs e do caso: mudar de um para outro, ou o caso voltar a abrir-se, apagava-o. */}
+      {code && !useless && (
+        <OneTimeSecret
+          title={messages.exports.code}
+          secret={code.code}
+          instructions={`${messages.exports.codeInstructions} (${code.file})`}
+          done={messages.exports.codeDone}
+          onDone={() => {
+            setCode(null);
+          }}
+        />
+      )}
       {left && (
         <p role="status" tabIndex={-1} ref={focus}>
           {text.left}
         </p>
       )}
-      {cases?.length === 0 && <p>{isAdmin ? text.noneAdmin : text.empty}</p>}
-      {cases !== null && cases.length > 0 && (
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">{text.number}</th>
-              <th scope="col">{text.status}</th>
-              {!isAdmin && (
-                <>
-                  <th scope="col">{text.reference}</th>
-                  <th scope="col">{text.description}</th>
-                  <th scope="col">{text.open}</th>
-                </>
-              )}
-            </tr>
-          </thead>
-          <tbody>
-            {cases.map((item) => (
-              <tr key={item.id}>
-                <th scope="row">{item.number}</th>
-                <td>{text.statuses[item.status]}</td>
+      <Screen place="cases">
+        <h3>{text.heading}</h3>
+        {cases?.length === 0 && <p>{isAdmin ? text.noneAdmin : text.empty}</p>}
+        {cases !== null && cases.length > 0 && (
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">{text.number}</th>
+                <th scope="col">{text.status}</th>
                 {!isAdmin && (
                   <>
-                    <td>{item.header?.reference ?? text.unreadable}</td>
-                    <td>{item.header?.title}</td>
-                    <td>
-                      <button
-                        type="button"
-                        aria-label={`${text.open} ${item.number}`}
-                        aria-disabled={busy}
-                        onClick={() => {
-                          void execute(() => open(item.id));
-                        }}
-                      >
-                        {text.open}
-                      </button>
-                    </td>
+                    <th scope="col">{text.reference}</th>
+                    <th scope="col">{text.description}</th>
+                    <th scope="col">{text.open}</th>
                   </>
                 )}
               </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      <button
-        type="button"
-        aria-disabled={busy}
-        onClick={() => {
-          void execute(load);
-        }}
-      >
-        {text.refresh}
-      </button>
-      {opened && (
-        <CaseDetails
-          // Outro caso, ou o mesmo depois de mudar, volta a receber o foco.
-          key={opened.shown}
-          view={opened.view}
-          listed={
-            cases?.find((item) => item.id === opened.view.id)?.number ??
-            opened.view.number
-          }
-          custody={opened.custody}
-          onEarlier={() => {
-            void execute(() => showEarlier(opened));
+            </thead>
+            <tbody>
+              {cases.map((item) => (
+                <tr key={item.id}>
+                  <th scope="row">{item.number}</th>
+                  <td>{text.statuses[item.status]}</td>
+                  {!isAdmin && (
+                    <>
+                      <td>{item.header?.reference ?? text.unreadable}</td>
+                      <td>{item.header?.title}</td>
+                      <td>
+                        <button
+                          type="button"
+                          aria-label={`${text.open} ${item.number}`}
+                          aria-disabled={busy}
+                          onClick={() => {
+                            void execute(() => enter(item.id));
+                          }}
+                        >
+                          {text.open}
+                        </button>
+                      </td>
+                    </>
+                  )}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <button
+          type="button"
+          aria-disabled={busy}
+          onClick={() => {
+            void execute(load);
           }}
-          evidence={
+        >
+          {text.refresh}
+        </button>
+        {CREATORS.includes(session.role) &&
+          (!session.key?.verified ? (
+            <p>{text.needsVerifiedKey}</p>
+          ) : preparation?.allowed && preparation.candidates.length > 0 ? (
+            <CreateCaseForm
+              preparation={preparation}
+              onCancel={() => {
+                setPreparation(null);
+              }}
+              onValues={create}
+            />
+          ) : (
             <>
-              <VerificationPanel
-                view={opened.view}
-                sealed={opened.imports.some((item) => item.acquired > 0)}
-                activity={activity}
-                run={run}
-                onStarted={() => reopen(opened.view.id)}
-                onCancelled={() => update(opened.view.id)}
-              />
-              <EvidenceList
-                imports={opened.imports}
-                unresolved={opened.view.unresolved}
-                activity={activity}
-                verifying={opened.view.verifying}
-                onVerify={(objectId) => {
-                  void begin("verify_evidence", opened.view.id, objectId);
-                }}
-                onAnalyse={
-                  ANALYSTS.includes(session.role) &&
-                  opened.view.status === "OPEN"
-                    ? (objectId) => {
-                        void begin("start_processing", opened.view.id, objectId);
-                      }
-                    : null
-                }
-                onReadImages={(sessionId) => {
-                  const caseId = opened.view.id;
-                  void execute(async () => {
-                    const failure = await run("read_images", { caseId, sessionId });
-                    if (failure === null) await reopen(caseId);
-                    return failure;
-                  });
-                }}
-                onOpenBackup={async (objectId, password, keyObjectId) => {
-                  const caseId = opened.view.id;
-                  const input = { caseId, objectId, password, keyObjectId };
-                  const failure = await run("start_processing", input);
-                  if (failure === null) await reopen(caseId);
-                  return failure;
-                }}
-                onRemovePassword={
-                  CREATORS.includes(session.role)
-                    ? async (sessionId) => {
-                        const caseId = opened.view.id;
-                        const failure = await run("remove_backup_password", { caseId, sessionId });
-                        // Falhar também pode ter ficado na custódia.
-                        await update(caseId);
-                        return failure;
-                      }
-                    : null
-                }
-                voiding={
-                  session.role === "LAB_MANAGER"
-                    ? {
-                        caseId: opened.view.id,
-                        run,
-                        onChanged: () => reopen(opened.view.id),
-                      }
-                    : null
-                }
-                onSettled={() => update(opened.view.id)}
-                onMore={(item) => {
-                  void execute(() => showItems(opened, item));
-                }}
-              />
-              <Bookmarking
-                caseId={opened.view.id}
-                allowed={ANALYSTS.includes(session.role) && opened.view.status === "OPEN"}
-                run={run}
-              >
-              <Viewing caseId={opened.view.id} run={run}>
-              <AnalysisPanel
-                caseId={opened.view.id}
-                jobs={opened.jobs}
-                activity={activity}
-                canAnalyse={ANALYSTS.includes(session.role)}
-                onAnalyse={
-                  ANALYSTS.includes(session.role) &&
-                  opened.view.status === "OPEN"
-                    ? (objectId) => {
-                        void begin("start_processing", opened.view.id, objectId);
-                      }
-                    : null
-                }
-                run={run}
-                onCancelled={() => update(opened.view.id)}
-              />
-              {opened.jobs.some((job) => hasRecords(job.parser) && job.status !== "RUNNING") && (
-                <SearchPanel caseId={opened.view.id} imports={opened.imports} run={run} />
+              {preparation && (
+                <p role="status">
+                  {preparation.allowed
+                    ? text.noCandidates
+                    : preparation.recovery}
+                </p>
               )}
-              </Viewing>
-              </Bookmarking>
-              {CREATORS.includes(session.role) &&
-                opened.view.status === "OPEN" && (
-                  <ImportSourceForm
-                    caseId={opened.view.id}
-                    current={opened.imports.find(
-                      (item) =>
-                        item.status === "RUNNING" ||
-                        item.status === "CANCELLING",
-                    )}
+              <button
+                type="button"
+                aria-disabled={busy}
+                onClick={() => {
+                  void execute(prepare);
+                }}
+              >
+                {text.create}
+              </button>
+            </>
+          ))}
+        {session.role === "LAB_MANAGER" &&
+          session.key?.verified &&
+          (recovering ? (
+            <RecoverCase
+              {...recovering}
+              run={run}
+              onCancel={() => {
+                setRecovering(null);
+              }}
+              onRecovered={recovered}
+            />
+          ) : (
+            <button
+              type="button"
+              aria-disabled={busy}
+              onClick={() => {
+                void execute(findRecoverable);
+              }}
+            >
+              {text.findRecoverable}
+            </button>
+          ))}
+      </Screen>
+      <Screen place="case">
+        {opened && (
+          <CaseDetails
+            // Outro caso, ou o mesmo depois de mudar, volta a receber o foco.
+            key={opened.shown}
+            view={opened.view}
+            listed={
+              cases?.find((item) => item.id === opened.view.id)?.number ??
+              opened.view.number
+            }
+            custody={opened.custody}
+            alerts={
+              <EvidenceAlerts view={opened.view} imports={opened.imports} activity={activity} />
+            }
+            onEarlier={() => {
+              void execute(() => showEarlier(opened));
+            }}
+            evidence={
+              <>
+                <Screen place="evidence">
+                  <VerificationPanel
+                    view={opened.view}
+                    sealed={opened.imports.some((item) => item.acquired > 0)}
                     activity={activity}
                     run={run}
                     onStarted={() => reopen(opened.view.id)}
                     onCancelled={() => update(opened.view.id)}
                   />
-                )}
-            </>
-          }
-          checkpoints={
-            <CheckpointPanel
-              caseId={opened.view.id}
-              anchoring={opened.custody.anchoring}
-              total={opened.custody.total}
-              canAnchor={session.role !== "REVIEWER"}
-              run={run}
-              onChanged={() => update(opened.view.id)}
-            />
-          }
-          exporting={
-            session.role !== "REVIEWER" && (
-              <ExportPanel
-                view={opened.view}
-                imports={opened.imports}
-                events={opened.custody.events}
-                activity={activity}
-                packages={session.role !== "OPERATOR"}
+                  <EvidenceList
+                    imports={opened.imports}
+                    unresolved={opened.view.unresolved}
+                    activity={activity}
+                    verifying={opened.view.verifying}
+                    onVerify={(objectId) => {
+                      void begin("verify_evidence", opened.view.id, objectId);
+                    }}
+                    onAnalyse={
+                      ANALYSTS.includes(session.role) &&
+                      opened.view.status === "OPEN"
+                        ? (objectId) => {
+                            void begin("start_processing", opened.view.id, objectId);
+                          }
+                        : null
+                    }
+                    onReadImages={(sessionId) => {
+                      const caseId = opened.view.id;
+                      void execute(async () => {
+                        const failure = await run("read_images", { caseId, sessionId });
+                        if (failure === null) {
+                          await reopen(caseId);
+                          seeAnalyses();
+                        }
+                        return failure;
+                      });
+                    }}
+                    onOpenBackup={async (objectId, password, keyObjectId) => {
+                      const caseId = opened.view.id;
+                      const input = { caseId, objectId, password, keyObjectId };
+                      const failure = await run("start_processing", input);
+                      if (failure === null) {
+                        await reopen(caseId);
+                        seeAnalyses();
+                      }
+                      return failure;
+                    }}
+                    onRemovePassword={
+                      CREATORS.includes(session.role)
+                        ? async (sessionId) => {
+                            const caseId = opened.view.id;
+                            const failure = await run("remove_backup_password", { caseId, sessionId });
+                            // Falhar também pode ter ficado na custódia.
+                            await update(caseId);
+                            return failure;
+                          }
+                        : null
+                    }
+                    voiding={
+                      session.role === "LAB_MANAGER"
+                        ? {
+                            caseId: opened.view.id,
+                            run,
+                            onChanged: () => reopen(opened.view.id),
+                          }
+                        : null
+                    }
+                    onSettled={() => update(opened.view.id)}
+                    onMore={(item) => {
+                      void execute(() => showItems(opened, item));
+                    }}
+                  />
+                </Screen>
+                <Bookmarking
+                  caseId={opened.view.id}
+                  allowed={ANALYSTS.includes(session.role) && opened.view.status === "OPEN"}
+                  run={run}
+                >
+                <Viewing caseId={opened.view.id} run={run}>
+                <Screen place="analyses">
+                  <AnalysisPanel
+                    caseId={opened.view.id}
+                    jobs={opened.jobs}
+                    activity={activity}
+                    canAnalyse={ANALYSTS.includes(session.role)}
+                    onAnalyse={
+                      ANALYSTS.includes(session.role) &&
+                      opened.view.status === "OPEN"
+                        ? (objectId) => {
+                            void begin("start_processing", opened.view.id, objectId);
+                          }
+                        : null
+                    }
+                    run={run}
+                    onCancelled={() => update(opened.view.id)}
+                  />
+                </Screen>
+                <Screen place="search">
+                  {opened.jobs.some((job) => hasRecords(job.parser) && job.status !== "RUNNING") ? (
+                    <SearchPanel caseId={opened.view.id} imports={opened.imports} run={run} />
+                  ) : (
+                    <p>{messages.search.nothingYet}</p>
+                  )}
+                </Screen>
+                </Viewing>
+                </Bookmarking>
+                {CREATORS.includes(session.role) &&
+                  opened.view.status === "OPEN" && (
+                    <Screen place="extract">
+                      <ImportSourceForm
+                        caseId={opened.view.id}
+                        current={opened.imports.find(
+                          (item) =>
+                            item.status === "RUNNING" ||
+                            item.status === "CANCELLING",
+                        )}
+                        activity={activity}
+                        run={run}
+                        onStarted={() => reopen(opened.view.id)}
+                        onCancelled={() => update(opened.view.id)}
+                      />
+                      <LastImport
+                        imports={opened.imports}
+                        onSee={() => {
+                          go("evidence");
+                        }}
+                      />
+                    </Screen>
+                  )}
+              </>
+            }
+            checkpoints={
+              <CheckpointPanel
+                caseId={opened.view.id}
+                anchoring={opened.custody.anchoring}
+                total={opened.custody.total}
+                canAnchor={session.role !== "REVIEWER"}
                 run={run}
                 onChanged={() => update(opened.view.id)}
               />
-            )
-          }
-          onClose={() => {
-            setOpened(null);
-          }}
-        >
-          <RestoreMember
-            view={opened.view}
-            run={run}
-            onChanged={() => reopen(opened.view.id)}
-          />
-          {session.role === "LAB_MANAGER" && (
-            <ManageCase
+            }
+            exporting={
+              session.role !== "REVIEWER" && (
+                <ExportPanel
+                  view={opened.view}
+                  imports={opened.imports}
+                  events={opened.custody.events}
+                  activity={activity}
+                  packages={session.role !== "OPERATOR"}
+                  run={run}
+                  onCode={setCode}
+                  onChanged={() => update(opened.view.id)}
+                />
+              )
+            }
+            onClose={() => {
+              setOpened(null);
+            }}
+          >
+            <RestoreMember
               view={opened.view}
-              users={opened.users}
               run={run}
               onChanged={() => reopen(opened.view.id)}
             />
-          )}
-        </CaseDetails>
-      )}
-      {CREATORS.includes(session.role) &&
-        (!session.key?.verified ? (
-          <p>{text.needsVerifiedKey}</p>
-        ) : preparation?.allowed && preparation.candidates.length > 0 ? (
-          <CreateCaseForm
-            preparation={preparation}
-            onCancel={() => {
-              setPreparation(null);
-            }}
-            onValues={create}
-          />
-        ) : (
-          <>
-            {preparation && (
-              <p role="status">
-                {preparation.allowed
-                  ? text.noCandidates
-                  : preparation.recovery}
-              </p>
+            {session.role === "LAB_MANAGER" && (
+              <ManageCase
+                view={opened.view}
+                users={opened.users}
+                run={run}
+                onChanged={() => reopen(opened.view.id)}
+              />
             )}
-            <button
-              type="button"
-              aria-disabled={busy}
-              onClick={() => {
-                void execute(prepare);
-              }}
-            >
-              {text.create}
-            </button>
-          </>
-        ))}
-      {session.role === "LAB_MANAGER" &&
-        session.key?.verified &&
-        (recovering ? (
-          <RecoverCase
-            {...recovering}
-            run={run}
-            onCancel={() => {
-              setRecovering(null);
-            }}
-            onRecovered={recovered}
-          />
-        ) : (
-          <button
-            type="button"
-            aria-disabled={busy}
-            onClick={() => {
-              void execute(findRecoverable);
-            }}
-          >
-            {text.findRecoverable}
-          </button>
-        ))}
+          </CaseDetails>
+        )}
+      </Screen>
     </section>
   );
 }

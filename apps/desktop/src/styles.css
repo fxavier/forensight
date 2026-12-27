@@ -1,13 +1,28 @@
 :root {
   color-scheme: light dark;
   font-family: system-ui, sans-serif;
+  line-height: 1.45;
+  /* As cores do logótipo. */
+  --ink: light-dark(#0b1733, #e8edf7);
+  --quiet: light-dark(#4d5a75, #a9b4ca);
+  --page: light-dark(#f4f6fa, #0c1322);
+  --card: light-dark(#ffffff, #141d30);
+  --line: light-dark(#d5dce8, #2b3750);
+  --brand: light-dark(#0b57d0, #8ab4ff);
+  --on-brand: light-dark(#ffffff, #0b1733);
+  --chosen: light-dark(#e3ecfd, #1d2c4a);
+  --warning: light-dark(#8a1c12, #ffb4a9);
+  --warning-page: light-dark(#fdecea, #3a1a18);
+  color: var(--ink);
+  background: var(--page);
 }
 
 body {
   margin: 0;
 }
 
-main {
+/* Antes de entrar: só um cartão a meio da janela. */
+.gate {
   box-sizing: border-box;
   display: grid;
   justify-items: center;
@@ -17,22 +32,190 @@ main {
   text-align: center;
 }
 
-form,
-section,
-[role="alert"] {
+.gate form,
+.gate section,
+.gate aside,
+.gate [role="alert"] {
   max-width: 26rem;
 }
 
-section.wide {
-  max-width: 60rem;
+/* Com sessão: o menu à esquerda, sempre à vista, e o ecrã escolhido. */
+.shell {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  min-height: 100vh;
 }
 
-section.panel {
-  max-width: none;
-  margin-top: 1.5rem;
-  display: grid;
+.side {
+  box-sizing: border-box;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
   gap: 0.75rem;
-  justify-items: center;
+  background: var(--card);
+  border-inline-end: 1px solid var(--line);
+}
+
+.side h1 {
+  margin: 0;
+}
+
+.side h1 img {
+  width: 100%;
+  height: auto;
+}
+
+.side h2 {
+  margin: 0.75rem 0 0.25rem;
+  font-size: 0.875rem;
+  color: var(--quiet);
+  overflow-wrap: anywhere;
+}
+
+.side aside,
+.side footer,
+.side nav p {
+  font-size: 0.8125rem;
+  color: var(--quiet);
+}
+
+.side progress {
+  width: 100%;
+}
+
+.side .actions {
+  gap: 0.5rem;
+  justify-content: start;
+  margin: 0;
+}
+
+.side .actions button {
+  padding: 0.375rem 0.5rem;
+  font-size: 0.8125rem;
+}
+
+/* A conta e a licença ficam no fundo, longe do menu. */
+nav {
+  flex: 1 0 auto;
+}
+
+nav ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+nav button {
+  width: 100%;
+  border-color: transparent;
+  background: none;
+  color: inherit;
+  text-align: start;
+}
+
+nav button[aria-current="page"] {
+  background: var(--chosen);
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.shell > main {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 64rem;
+  padding: 1.5rem 2rem;
+}
+
+/* Numa janela estreita, o menu passa para cima. */
+@media (max-width: 44rem) {
+  .shell {
+    display: block;
+  }
+
+  .side {
+    position: static;
+    height: auto;
+    flex-flow: row wrap;
+    align-items: center;
+    border: 0;
+    border-block-end: 1px solid var(--line);
+  }
+
+  .side h1,
+  nav {
+    flex-basis: 100%;
+  }
+
+  .side h1 img {
+    width: 9rem;
+  }
+
+  nav ul {
+    display: flex;
+    flex-wrap: wrap;
+  }
+
+  nav button {
+    width: auto;
+  }
+}
+
+.screen:not([hidden]),
+section.panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.screen > *,
+.panel > *,
+.screen section > *,
+.screen form > * {
+  margin-block: 0;
+}
+
+h3 {
+  font-size: 1.5rem;
+}
+
+h4 {
+  font-size: 1.375rem;
+}
+
+h5 {
+  font-size: 1.125rem;
+}
+
+h6 {
+  font-size: 1rem;
+  margin-block: 0.5rem;
+}
+
+/* Cada importação e cada análise é um cartão. */
+.screen section:not(.panel) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+  padding: 1rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+.shell form,
+.shell main p {
+  max-width: 44rem;
+}
+
+.shell main [role="alert"] {
+  padding: 0.5rem 0.75rem;
+  color: var(--warning);
+  background: var(--warning-page);
+  border-radius: 0.375rem;
 }
 
 table {
@@ -45,7 +228,7 @@ td {
   padding: 0.5rem;
   text-align: start;
   vertical-align: top;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-bottom: 1px solid var(--line);
 }
 
 code,
@@ -70,19 +253,67 @@ form {
   text-align: start;
 }
 
-input,
+input:not([type="checkbox"]),
 select,
 button {
+  box-sizing: border-box;
   font: inherit;
-  padding: 0.5rem;
+  color: inherit;
+  padding: 0.5rem 0.75rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 0.375rem;
+}
+
+button {
+  justify-self: start;
+  color: var(--brand);
+  cursor: pointer;
+}
+
+button:hover {
+  background: var(--chosen);
+}
+
+/* O que avança. */
+button[type="submit"] {
+  background: var(--brand);
+  border-color: var(--brand);
+  color: var(--on-brand);
+}
+
+button[type="submit"]:hover {
+  filter: brightness(1.1);
+}
+
+button[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* Só recebe o foco para a leitura continuar no ecrã certo. */
+main:focus {
+  outline: none;
+}
+
+:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.gate button {
+  justify-self: stretch;
 }
 
 .actions {
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
-  justify-content: center;
   margin-top: 0.75rem;
+}
+
+.gate .actions {
+  justify-content: center;
 }
 
 footer {

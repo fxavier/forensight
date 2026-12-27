@@ -18,6 +18,8 @@ import type { Run } from "./run";
 const text = messages.evidence;
 /** Com cerca de 200 000 ficheiros, um relatório passa os 256 MiB que o verificador aceita. */
 const LARGE = 150_000;
+/** Uma lista destas vê-se toda de uma vez. */
+const SHORT = 20;
 
 function Facts({ facts }: { facts: [string, string][] }) {
   return (
@@ -42,6 +44,32 @@ export function Progress({ activity }: { activity: Activity }) {
   );
 }
 
+/** O que não se pode deixar de ver, seja qual for o ecrã do caso. */
+export function EvidenceAlerts(props: {
+  view: CaseView;
+  imports: ImportView[];
+  activity: Activity | null;
+}) {
+  const { unrecorded, incidents, unresolved } = props.view;
+  return (
+    <>
+      {unrecorded !== null && <p role="alert">{text.unrecorded(unrecorded)}</p>}
+      {incidents > 0 && <p role="alert">{text.incidents(incidents)}</p>}
+      {/* Com outro trabalho a correr não se vê; quando acaba, volta-se a ler. */}
+      {unresolved !== 0 && (unresolved !== null || props.activity === null) && (
+        <p role="alert">{text.unresolved(unresolved)}</p>
+      )}
+      {props.imports
+        .filter((item) => item.backupPassword?.state === "MAYBE_ON")
+        .map((item) => (
+          <p key={item.sessionId} role="alert" className="free">
+            {text.temporaryWhere(text.title(item.sourceDescription, item.createdAt))}
+          </p>
+        ))}
+    </>
+  );
+}
+
 /** Verificar a evidência do caso, e o que as verificações encontraram. */
 export function VerificationPanel(props: {
   view: CaseView;
@@ -57,10 +85,6 @@ export function VerificationPanel(props: {
   return (
     <>
       <h5>{text.verification}</h5>
-      {view.unrecorded !== null && (
-        <p role="alert">{text.unrecorded(view.unrecorded)}</p>
-      )}
-      {view.incidents > 0 && <p role="alert">{text.incidents(view.incidents)}</p>}
       <p role="status" className="free">
         {last ? text.verified(last) : text.neverVerified}
       </p>
@@ -173,11 +197,7 @@ export function ImportSourceForm(props: {
   if (props.activity !== null) {
     return (
       <>
-        {/* O progresso de uma verificação ou de uma análise já se vê no seu sítio. */}
-        {props.activity.kind !== "VERIFICATION" &&
-          props.activity.kind !== "ANALYSIS" && (
-            <Progress activity={props.activity} />
-          )}
+        <Progress activity={props.activity} />
         {props.current?.backupPassword?.state === "ON" && (
           <p role="status">{text.temporaryOn}</p>
         )}
@@ -474,6 +494,28 @@ function VoidForm(props: {
   );
 }
 
+/** Como ficou a última importação, no ecrã onde se começou. */
+export function LastImport({ imports, onSee }: { imports: ImportView[]; onSee: () => void }) {
+  // A lista vem da mais recente para a mais antiga.
+  const [last] = imports;
+  if (!last || isRunning(last)) return null;
+  return (
+    <section>
+      <h5>{text.last}</h5>
+      <p className="free">{text.title(last.sourceDescription, last.createdAt)}</p>
+      <Facts
+        facts={[
+          [text.status, text.statusOf(last)],
+          [text.content, text.counts(last)],
+        ]}
+      />
+      <button type="button" onClick={onSee}>
+        {text.seeLast}
+      </button>
+    </section>
+  );
+}
+
 /** As importações do caso, com o resultado de cada ficheiro. */
 export function EvidenceList(props: {
   imports: ImportView[];
@@ -524,10 +566,6 @@ export function EvidenceList(props: {
   return (
     <>
       <h5>{text.heading}</h5>
-      {/* Com outro trabalho a correr não se vê; quando acaba, volta-se a ler. */}
-      {props.unresolved !== 0 && (props.unresolved !== null || !active) && (
-        <p role="alert">{text.unresolved(props.unresolved)}</p>
-      )}
       {imports.length === 0 && <p>{text.empty}</p>}
       {imports.map((item) => (
         <section key={item.sessionId}>
@@ -648,6 +686,9 @@ export function EvidenceList(props: {
               <TextField name="key" label={text.key} hint={text.keyHint} password="off" />
             </CredentialsForm>
           )}
+          {/* Num telefone são milhares: só se abre a quem a pedir. */}
+          <details open={item.total <= SHORT}>
+          <summary>{text.list(item.total)}</summary>
           <table>
             <thead>
               <tr>
@@ -729,6 +770,7 @@ export function EvidenceList(props: {
               {text.more(item.total - item.items.length)}
             </button>
           )}
+          </details>
           {/* Sem nada selado não há o que anular. Uma interrompida que ainda não se conciliou é
               recusada: só se oferece depois. */}
           {props.voiding &&
