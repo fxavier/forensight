@@ -180,6 +180,8 @@ pub enum Warn {
     ContentAmbiguous,
     /// O telefone escreveu também erros, ou a resposta foi cortada: pode faltar alguma coisa.
     ContentIncomplete,
+    /// Não se conseguiu ler este ficheiro do cofre. A página é o número dele.
+    FileUnreadable,
 }
 
 /// O que falta, quando há um aviso.
@@ -238,6 +240,7 @@ const WARNINGS: &[(Warn, &str)] = &[
     (Warn::ContentBroken, "CONTENT_BROKEN"),
     (Warn::ContentAmbiguous, "CONTENT_AMBIGUOUS"),
     (Warn::ContentIncomplete, "CONTENT_INCOMPLETE"),
+    (Warn::FileUnreadable, "FILE_UNREADABLE"),
 ];
 
 impl Warn {

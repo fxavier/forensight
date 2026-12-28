@@ -3321,6 +3321,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "parser-signature"
+version = "0.1.0"
+dependencies = [
+ "parser-api",
+ "parser-sqlite",
+]
+
+[[package]]
 name = "parser-sqlite"
 version = "0.1.0"
 dependencies = [

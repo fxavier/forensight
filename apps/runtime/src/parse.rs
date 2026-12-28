@@ -42,6 +42,7 @@ const fn module(parser: Parser) -> &'static [u8] {
         Parser::Plist | Parser::Json | Parser::Xml | Parser::Content => wasm_host::STRUCTURED_TEXT,
         Parser::Exif => wasm_host::EXIF,
         Parser::Image => wasm_host::IMAGE,
+        Parser::Signature => wasm_host::SIGNATURE,
     }
 }
 
@@ -195,7 +196,7 @@ fn serve(
         Parser::Json => 1,
         Parser::Xml => 2,
         Parser::Content => 3,
-        Parser::Sqlite | Parser::Plist | Parser::Exif | Parser::Image => 0,
+        Parser::Sqlite | Parser::Plist | Parser::Exif | Parser::Image | Parser::Signature => 0,
     };
     let given = run.sizes.iter().enumerate().map(|(source, size)| {
         size.map(|size| -> Box<dyn Source + Send> {

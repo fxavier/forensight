@@ -1,0 +1,10 @@
+[package]
+name = "parser-signature"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+parser-api = { path = "../parser-api" }
+# O formato de saída e os avisos são os mesmos: quem os guarda não distingue os leitores.
+parser-sqlite = { path = "../sqlite" }

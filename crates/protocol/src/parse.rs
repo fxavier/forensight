@@ -40,6 +40,9 @@ pub enum Parser {
     Exif,
     /// Converte uma imagem em pontos de cor. Só serve a [`MEDIA_PREVIEW`](crate::MEDIA_PREVIEW).
     Image,
+    /// O formato e os sinais de cifra de muitos ficheiros de uma vez. O que não se conseguir ler não pára os
+    /// outros.
+    Signature,
 }
 
 impl Parser {
@@ -54,6 +57,7 @@ impl Parser {
             Self::Content => "content",
             Self::Exif => "exif",
             Self::Image => "image",
+            Self::Signature => "signature",
         }
     }
 }
@@ -68,7 +72,7 @@ pub struct StartParseRequest {
     pub wrapped_key: String,
     pub parser: Parser,
     /// Pela ordem que o parser espera: para `sqlite`, a base, o WAL e o `-journal`, ou `null` no que não veio;
-    /// para `exif`, as imagens. Os outros leem um só ficheiro.
+    /// para `exif`, as imagens; para `signature`, os ficheiros. Os outros leem um só.
     pub sources: Vec<Option<ParseSource>>,
     /// Só para o `Manifest.db` de um backup de iPhone, que é então a primeira fonte.
     pub backup: Option<OpenBackupRequest>,
@@ -285,8 +289,8 @@ mod tests {
 
     #[test]
     fn the_name_of_a_parser_is_the_one_in_the_contract() {
-        use Parser::{Exif, Image, Json, Plist, Sqlite, Xml};
-        for parser in [Sqlite, Plist, Json, Xml, Exif, Image] {
+        use Parser::{Exif, Image, Json, Plist, Signature, Sqlite, Xml};
+        for parser in [Sqlite, Plist, Json, Xml, Exif, Image, Signature] {
             assert_eq!(serde_json::to_value(parser).unwrap(), parser.as_str());
         }
     }

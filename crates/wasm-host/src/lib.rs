@@ -35,6 +35,8 @@ pub const STRUCTURED_TEXT: &[u8] = include_bytes!(env!("PARSER_STRUCTURED_TEXT")
 pub const EXIF: &[u8] = include_bytes!(env!("PARSER_EXIF"));
 /// O conversor de imagens.
 pub const IMAGE: &[u8] = include_bytes!(env!("PARSER_IMAGE"));
+/// O que diz o formato de cada ficheiro.
+pub const SIGNATURE: &[u8] = include_bytes!(env!("PARSER_SIGNATURE"));
 
 const TICK: Duration = Duration::from_millis(10);
 /// Mais do que qualquer parser usa. Só serve para que um módulo não peça tabelas sem fim.
