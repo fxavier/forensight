@@ -54,6 +54,8 @@ pub enum Command {
     /// Analisa, uma a uma, as respostas de telefones de que ainda não se leu nada.
     AnalyseAnswers(CaseInput),
     ReadImages(ReadImagesInput),
+    /// Diz o que é cada ficheiro de uma importação, pelos bytes, até não faltar nenhum.
+    IdentifyFiles(ImportInput),
     CancelJob(CaseInput),
     ListJobs(CaseInput),
     GetJob(JobInput),
@@ -466,6 +468,7 @@ impl Command {
             | Self::StartProcessing(_)
             | Self::AnalyseAnswers(_)
             | Self::ReadImages(_)
+            | Self::IdentifyFiles(_)
             | Self::Bookmark(_)
             | Self::CancelJob(_) => only(&[Role::Examiner, Role::LabManager])?,
             // A pertença ao caso é verificada a seguir, pela cópia da chave.
@@ -1249,11 +1252,63 @@ pub struct ImportView {
     /// Imagens de que falta ler a data, o local e a câmara, com `ReadImages`.
     #[cfg_attr(test, ts(type = "number"))]
     pub unread_images: u64,
+    /// O que são os ficheiros, pelo conteúdo. `None` se foi anulada.
+    pub files: Option<FileTotalsView>,
     /// Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
     /// aconteceu.
     pub voided: Option<VoidView>,
     /// Só se se aceitou pôr uma no iPhone.
     pub backup_password: Option<BackupPasswordView>,
+}
+
+/// O que se sabe dos ficheiros selados de uma importação, com `IdentifyFiles`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FileTotalsView {
+    /// Também os vazios e os que não se reconheceram.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub identified: u64,
+    /// Os que se podem pedir agora, com os `unreadable`.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub pending: u64,
+    /// Já se tentaram, e o cofre não os deu.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unreadable: u64,
+    /// De backups de iPhone por abrir: antes disso não se sabe se estão cifrados.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub not_opened: u64,
+    /// De um backup cifrado já aberto, sem a chave deles.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub no_key: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub empty: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub no_extension: u64,
+    /// O nome diz uma coisa e o conteúdo outra.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub mismatched: u64,
+    /// Provado pela estrutura do ficheiro.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub encrypted: u64,
+    /// Só parece cifrado, por não ter forma nenhuma.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub possible: u64,
+    /// Reconheceram-se, mas falta-lhes uma parte.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub partial: u64,
+    /// Só as que têm ficheiros.
+    pub categories: Vec<FileCategoryView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FileCategoryView {
+    /// `IMAGE`, `VIDEO`, `AUDIO`, `DOCUMENT`, `ARCHIVE`, `DATABASE`, `TEXT`, `APP`, `UNKNOWN` ou `EMPTY`.
+    pub category: String,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub count: u64,
 }
 
 /// A palavra-passe temporária do backup de um iPhone. Mostra-se para se poder tirar do telefone, se lá ficou, e para abrir
@@ -1607,6 +1662,8 @@ pub struct JobView {
     pub original: Option<String>,
     /// Quantas imagens recebeu, e `path` é a primeira. Zero se não era de imagens.
     pub images: u32,
+    /// Quantos ficheiros recebeu para identificar, e `path` é o primeiro. Zero se não era isso.
+    pub files: u32,
     pub status: JobStatus,
     /// Porque ficou incompleta.
     pub stop_reason: Option<String>,

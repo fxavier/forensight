@@ -41,6 +41,7 @@
     "allow-start-processing",
     "allow-analyse-answers",
     "allow-read-images",
+    "allow-identify-files",
     "allow-cancel-job",
     "allow-list-jobs",
     "allow-get-job",

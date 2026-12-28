@@ -810,6 +810,7 @@ fn job_view(
         path: record.path,
         original: record.original,
         images: record.images,
+        files: 0,
         status,
         stop_reason: record.stop_reason,
         parser: record.parser_name,

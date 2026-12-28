@@ -40,6 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "start_processing",
         "analyse_answers",
         "read_images",
+        "identify_files",
         "cancel_job",
         "list_jobs",
         "get_job",
