@@ -927,12 +927,32 @@ const pickImport = (index: number) =>
   });
 const menu = () => [...document.querySelectorAll("nav button")].map((item) => item.textContent);
 
+/** Os registos da lista que está à vista, sem os separadores dos dias. */
+const records = () =>
+  [...document.querySelectorAll<HTMLElement>("tr.record")].filter((row) => row.closest("[hidden]") === null);
+const choose = (index: number) =>
+  act(async () => {
+    records()[index]?.click();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
+/** O botão com este texto no ecrã que está à vista: os outros também podem ter um. */
+const pressHere = (text: string) =>
+  act(async () => {
+    const here = [...document.querySelectorAll("main button")].filter(
+      (item): item is HTMLButtonElement => item.textContent === text && item.closest("[hidden]") === null,
+    );
+    if (!here[0]) throw new Error(`no button ${text}`);
+    here[0].click();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+
 it("shows one screen at a time and only the parts that a person can use", async () => {
   const general = ["Casos", "Contas", "Chaves", "Licença"];
   expect(menu()).toEqual(general);
   imports = [sealed()];
   await openCase("REVIEWER");
-  const read = ["Evidência", "Análises e conversas", "Artefactos e pesquisa"];
+  const read = ["Evidência", "Artefactos e pesquisa", "Conversas", "Imagens", "Análises por ficheiro"];
   expect(menu()).toEqual([...general, "Resumo do caso", ...read, "Cadeia de custódia"]);
   expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Resumo do caso");
   expect(visible()).toContain("Furto");
@@ -978,7 +998,7 @@ it("goes to the analyses when one starts", async () => {
   await openCase("LAB_MANAGER");
   await press("Evidência");
   await press("Analisar: Mensagens SMS");
-  expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Análises e conversas");
+  expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Análises por ficheiro");
 });
 
 it("starts where a person has something to do", async () => {
@@ -1063,7 +1083,7 @@ it("says what a case has and what comes next", async () => {
   jobs = [...jobs, analysis({ id: "j4", objectId: "copy" })];
   await openCase("LAB_MANAGER");
   await press("Ver conversas e resultados");
-  expect(visible()).toContain("Análises");
+  expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Análises por ficheiro");
   // A quem não analisa, não se diz para analisar.
   jobs = [];
   await openCase("REVIEWER");
@@ -1103,7 +1123,7 @@ it("never lets a failed analysis hide what another one found", async () => {
   expect(visible()).toContain("Ainda não se analisou nada");
   expect(visible()).toContain("só lê a lista dos ficheiros");
   await press("Escolher o que analisar no backup");
-  expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Análises e conversas");
+  expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Análises por ficheiro");
 
   imports = [{ ...sealed(), acquired: 1, voided: { by: "Ana (ana)", at: "2026-12-23T10:00:00Z", reason: "engano" } }];
   jobs = [];
@@ -1592,7 +1612,7 @@ it("can cancel an analysis that started by itself after nothing was running", as
   activity = { kind: "ANALYSIS", percent: 0 };
   jobs = [analysis({ status: "RUNNING", finishedAt: null })];
   await wait(2000);
-  await press("Análises e conversas");
+  await press("Análises por ficheiro");
   await press("Cancelar a análise");
   expect(invoke).toHaveBeenCalledWith("cancel_job", { input: { caseId: "c1" } });
 });
@@ -2365,9 +2385,11 @@ it("lets only those who may analyse start and stop an analysis", async () => {
     input: { caseId: "c1", objectId: "o1", password: null, keyObjectId: null },
   });
   await wait(2000);
+  await press("Análises por ficheiro");
   expect(document.body.textContent).toContain("já leu 40%");
   // Os resultados só se abrem quando acaba.
-  expect(document.body.textContent).not.toContain("Ver resultados");
+  expect(document.querySelectorAll("[role=tab]")).toHaveLength(0);
+  expect(calls("get_job")).toBe(0);
   await press("Cancelar a análise");
   expect(invoke).toHaveBeenCalledWith("cancel_job", { input: { caseId: "c1" } });
   activity = null;
@@ -2422,13 +2444,26 @@ it("never mixes recovered rows with the ones in the database", async () => {
   const seen = () => document.body.textContent;
   const alerts = () =>
     [...document.querySelectorAll("[role=alert]")].map((item) => item.textContent).join();
+  const jobsOf = () => [...document.querySelectorAll<HTMLButtonElement>("[aria-label='Ficheiros analisados'] button")];
+  const pick = (index: number) =>
+    act(async () => {
+      jobsOf()[index]?.click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  await press("Análises por ficheiro");
+  // Sem abrir nenhuma, já se sabe quais não leram tudo.
+  expect(jobsOf().map((item) => item.textContent)).toEqual([
+    expect.stringContaining("Com avisos"),
+    expect.stringContaining("Incompleta"),
+  ]);
+  await pick(1);
   expect(alerts()).toContain("a aplicação ou o serviço de evidência pararam a meio");
   expect(alerts()).toContain("Podem faltar as últimas mensagens");
+  await pick(0);
   // Chegar ao fim não é ter lido tudo.
   expect(alerts()).toContain("Terminada, mas não se conseguiu ler tudo");
   expect(seen()).toContain("«-journal», que não se leu");
   expect(seen()).toContain("Volte a analisar para as procurar");
-  await press("Ver resultados");
   expect(seen()).toContain("cd".repeat(32));
   expect(seen()).toContain("Não se encontraram aqui mensagens, chamadas nem contactos");
   // O que é normal num telefone não é um alarme.
@@ -2539,7 +2574,12 @@ it("shows messages and calls, and says what it could not take from the rows", as
   jobs = [parsed.job];
   await openCase("REVIEWER");
   const seen = () => document.body.textContent;
-  await press("Ver resultados");
+  artifacts = [
+    message({ recentlyDeleted: true }),
+    message({ id: 2, direction: "OUTGOING", state: "NOT_SENT", text: null, textUnreadable: true }),
+  ];
+  // Entra-se já com as primeiras à vista.
+  await press("Análises por ficheiro");
   const alert = [...document.querySelectorAll("[role=alert]")].map((found) => found.textContent);
   expect(alert.join()).toContain("A tabela «calls» é de uma versão que ainda não se conhece");
   expect(alert.join()).not.toContain("12 linhas");
@@ -2552,10 +2592,6 @@ it("shows messages and calls, and says what it could not take from the rows", as
       await Promise.resolve();
     });
   };
-  artifacts = [
-    message({ recentlyDeleted: true }),
-    message({ id: 2, direction: "OUTGOING", state: "NOT_SENT", text: null, textUnreadable: true }),
-  ];
   await show("Mensagens: na base");
   expect(invoke).toHaveBeenCalledWith("list_artifacts", {
     input: { caseId: "c1", jobId: "j1", kind: "MESSAGE", lost: false, skip: 0 },
@@ -2563,8 +2599,15 @@ it("shows messages and calls, and says what it could not take from the rows", as
   expect(seen()).toContain("olá [anexo]");
   expect(seen()).toContain("2023-11-14 22:13:20.000 UTC");
   expect(seen()).toContain("Apagada no telefone, que ainda a guarda");
+  const row = (index: number) => records()[index]?.textContent;
+  // O que muda o valor vê-se logo na linha, sem a escolher.
+  expect(row(0)).toContain("Apagada há pouco no telefone");
+  expect(row(1)).toContain("De saída");
+  expect(row(1)).toContain("o envio falhou");
+  expect(row(1)).toContain("Texto por ler");
+  await choose(1);
   // O que não saiu do telefone não aparece como enviado.
-  expect(seen()).toContain("De saída: o envio falhou");
+  expect(seen()).toContain("Mensagem: de saída: o envio falhou");
   expect(seen()).not.toContain("Enviada");
   // Um texto que não se leu não passa por vazio.
   expect(seen()).toContain("Tem um texto que não se conseguiu ler.");
@@ -2583,6 +2626,7 @@ it("shows messages and calls, and says what it could not take from the rows", as
     }),
   ];
   await show("Mensagens: apagadas ou antigas");
+  expect(records()[0]?.textContent).toMatch(/Recuperada.*Número incerto/);
   expect(seen()).toContain("Recuperada de espaço que a base já não usa: não se encontrou na base");
   expect(seen()).toContain("data impossível: 77");
   expect(seen()).toContain("O número veio de uma linha apagada");
@@ -2596,9 +2640,9 @@ it("shows messages and calls, and says what it could not take from the rows", as
   expect(seen()).not.toContain("sem data");
   expect(seen()).toContain("Pode ter um texto");
 
-  artifacts = [message({ text: null, state: "MISSED", duration: 3725, number: null })];
+  artifacts = [message({ kind: "CALL", text: null, state: "MISSED", duration: 3725, number: null })];
   await show("Chamadas: na base");
-  expect(seen()).toContain("Recebida: não atendida");
+  expect(seen()).toContain("Chamada: recebida: não atendida");
   expect(seen()).toContain("01:02:05");
   expect(seen()).toContain("não se sabe");
 
@@ -2627,12 +2671,15 @@ it("shows messages and calls, and says what it could not take from the rows", as
     }),
   ];
   await show("Mensagens: na base");
+  expect(records()[0]?.textContent).toContain("Ficheiro em falta");
+  expect(records()[1]?.textContent).toContain("Ficheiro não condiz");
   expect(seen()).toContain("841");
   expect(seen()).not.toContain("@s.whatsapp.net");
   expect(seen()).toContain("Conversa: Família (120@g.us)");
   expect(seen()).toContain("Imagem: a.jpg");
   expect(seen()).toContain("vê isto");
   expect(seen()).toContain("Em falta: não está neste caso");
+  await choose(1);
   expect(seen()).toContain("o conteúdo não é o que a mensagem diz");
   expect(seen()).not.toContain("(sem texto)");
   // Quem envia para um grupo não tem um destinatário por saber.
@@ -2676,16 +2723,17 @@ it("shows messages and calls, and says what it could not take from the rows", as
   expect(seen()).toContain("Rui");
   expect(seen()).toContain("apagado no telefone, que ainda o guarda");
   expect(seen()).toContain("no WhatsApp, deu a si próprio o nome «zé»");
+  await choose(1);
   expect(seen()).toContain("sem número nem email");
   expect(seen()).not.toContain("sem data");
 
-  artifacts = [message({ ...group, number: "841@s.whatsapp.net", state: "ADMIN", timeMs: null, timeRaw: null })];
+  artifacts = [message({ ...group, kind: "MEMBER", number: "841@s.whatsapp.net", state: "ADMIN", timeMs: null, timeRaw: null })];
   await show("Pessoas dos grupos: na base");
   expect(seen()).toContain("administrador");
   expect(seen()).not.toContain("sem data");
 
   // Um identificador não é um número, e o que não se sabe da chamada é dito.
-  artifacts = [message({ ...group, number: "99@lid, 841@s.whatsapp.net", service: "WhatsApp" })];
+  artifacts = [message({ ...group, kind: "CALL", number: "99@lid, 841@s.whatsapp.net", service: "WhatsApp" })];
   await show("Chamadas: na base");
   expect(seen()).toContain(
     "99 (identificador do WhatsApp, e não um número de telefone), 841",
@@ -2723,17 +2771,13 @@ it("shows pictures only when asked, one at a time, and says why one is missing",
     message({ id: 3, media: media("v1", "VIDEO") }),
   ];
   await openCase("REVIEWER");
-  await press("Ver resultados");
-  await act(async () => {
-    document.querySelector<HTMLButtonElement>('button[aria-label="Mensagens: na base"]')?.click();
-    await Promise.resolve();
-  });
+  await press("Análises por ficheiro");
   const asked = () =>
     vi.mocked(invoke).mock.calls.filter(([command]) => command === "preview_media").map(([, args]) => args);
   // Podem ser chocantes: só a pedido.
   expect(asked()).toEqual([]);
   // O logótipo, no título, não conta.
-  const pictures = () => [...document.querySelectorAll<HTMLImageElement>("section img")].map((image) => image.src);
+  const pictures = () => [...document.querySelectorAll<HTMLImageElement>("section figure img")].map((image) => image.src);
   expect(pictures()).toEqual([]);
   await press("Mostrar as imagens");
   const scroll = (near: boolean) =>
@@ -2791,11 +2835,7 @@ it("opens a video only when asked, and says when it cannot", async () => {
     message({ id: 3, media: media("d1", "DOCUMENT") }),
   ];
   await openCase("REVIEWER");
-  await press("Ver resultados");
-  await act(async () => {
-    document.querySelector<HTMLButtonElement>('button[aria-label="Mensagens: na base"]')?.click();
-    await Promise.resolve();
-  });
+  await press("Análises por ficheiro");
   const asked = () => vi.mocked(invoke).mock.calls.filter(([command]) => command === "open_media");
   const player = () => document.querySelector("video");
   expect(document.body.textContent).toContain("é menos seguro");
@@ -2815,7 +2855,7 @@ it("opens a video only when asked, and says when it cannot", async () => {
   });
   expect(document.body.textContent).toContain("Só se ouve o som");
   // Num ecrã escondido não toca, nem que só comece depois de se sair dele.
-  await press("Análises e conversas");
+  await press("Análises por ficheiro");
   const pause = vi.spyOn(HTMLMediaElement.prototype, "pause").mockReturnValue();
   const play = () =>
     act(async () => {
@@ -2828,9 +2868,19 @@ it("opens a video only when asked, and says when it cannot", async () => {
   expect(pause).toHaveBeenCalledTimes(1);
   await play();
   expect(pause).toHaveBeenCalledTimes(2);
+  // Nem com o painel dele fechado, nem noutro separador.
+  await press("Análises por ficheiro");
+  await pressHere("Esconder: Pormenor do registo");
+  expect(pause).toHaveBeenCalledTimes(3);
+  await pressHere("Mostrar: Pormenor do registo");
   pause.mockRestore();
   await press("Fechar");
   expect(player()).toBeNull();
+  // Noutro separador não há registo nenhum ao lado: o vídeo fecha-se.
+  await press("Abrir o vídeo");
+  await press("Tabelas em bruto");
+  expect(player()).toBeNull();
+  await press("Artefactos");
 
   // O computador não tem como o tocar.
   await press("Abrir o vídeo");
@@ -2841,6 +2891,7 @@ it("opens a video only when asked, and says when it cannot", async () => {
   expect(player()).toBeNull();
   expect(document.body.textContent).toContain("não consegue tocar este ficheiro");
 
+  await choose(1);
   await press("Abrir o áudio");
   expect(player()).toBeNull();
   expect(document.body.textContent).toContain("não é um vídeo nem um áudio");
@@ -2849,7 +2900,7 @@ it("opens a video only when asked, and says when it cannot", async () => {
 it("shows a conversation in order, with the deleted ones apart", async () => {
   parsed = {
     images: null,
-    job: analysis(),
+    job: analysis({ artifacts: { ...analysis().artifacts, messages: 3, lostMessages: 1, calls: 1 } }),
     tables: [],
     warnings: [],
     artifacts: { messages: 3, lostMessages: 1, calls: 1, lostCalls: 0, members: 0, lostMembers: 0, contacts: 0, lostContacts: 0 },
@@ -2880,23 +2931,22 @@ it("shows a conversation in order, with the deleted ones apart", async () => {
   ];
   await openCase("REVIEWER");
   const seen = () => document.body.textContent;
-  await press("Ver resultados");
-  await press("Ver as conversas");
+  await press("Conversas");
+  expect(invoke).toHaveBeenCalledWith("list_conversations", { input: { caseId: "c1", jobId: "j1", skip: 0 } });
   const row = (index: number) =>
-    document.querySelectorAll('[aria-label="Conversas"] tbody tr')[index]?.textContent;
-  expect(row(0)).toContain("Ana (+258841234567)Números: 841234567 e mais 6");
-  expect(row(0)).toContain("Nos contactos (+258841234567): Ana Sitoe");
-  expect(row(0)).toContain("3 mensagens e 1 chamada1 mensagem");
+    document.querySelectorAll('ul[aria-label="Conversas"] > li')[index]?.textContent;
+  expect(row(0)).toContain("Ana SitoeAna (+258841234567)Números: 841234567 e mais 6");
+  expect(row(0)).toContain("3 mensagens e 1 chamada1 mensagem recuperadas");
   // O número que o Android dá à conversa não se mostra.
-  expect(row(1)).toMatch(/^84, 85/);
+  expect(row(1)).toContain("84, 85");
   expect(row(1)).toContain("um destes números pode ser o deste telefone");
   expect(seen()).not.toContain("#7");
-  expect(row(2)).toMatch(/^85: não se sabe se a dois ou num grupo/);
-  expect(row(3)).toMatch(/^Sem número nem conversa que se saiba ao certosem data/);
+  expect(row(2)).toContain("85: não se sabe se a dois ou num grupo");
+  expect(row(3)).toMatch(/^Sem número nem conversa que se saiba ao certo/);
 
   const open = async (label: string) => {
     await act(async () => {
-      document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)?.click();
+      document.querySelector<HTMLButtonElement>(`button[aria-label^="${label}"]`)?.click();
       await Promise.resolve();
     });
   };
@@ -2905,12 +2955,13 @@ it("shows a conversation in order, with the deleted ones apart", async () => {
     message({ id: 3, text: "ao grupo", direction: "OUTGOING", number: null, chat: "1@g.us" }),
     message({ id: 1, text: "primeira" }),
   ];
-  await press("Análises e conversas");
   await open("Ana (+258841234567): na base");
   expect(invoke).toHaveBeenCalledWith("get_conversation", {
     input: { caseId: "c1", jobId: "j1", key: "=+258841234567", lost: false, skip: 0 },
   });
-  const items = () => [...document.querySelectorAll(".talk li")].map((item) => item.textContent);
+  const items = () => [...document.querySelectorAll(".talk li:not(.day)")].map((item) => item.textContent);
+  // De onde vem o nome diz-se ao abrir.
+  expect(seen()).toContain("Nos contactos (+258841234567): Ana Sitoe");
   // Lê-se de cima para baixo, da mais antiga para a mais recente.
   expect(items()[0]).toContain("Mensagem: recebida");
   expect(items()[0]).toContain("primeira");
@@ -2936,25 +2987,28 @@ it("shows a conversation in order, with the deleted ones apart", async () => {
   // A de um telefone que pode ser falsa diz-se logo, sem abrir nada.
   artifacts = [message({ page: 0, truncated: true }), message({ page: 3, truncated: true })];
   await open("Ana (+258841234567): na base");
-  const visible = [...document.querySelectorAll(".talk li")].map((item) => item.querySelector("details") === null);
-  expect(visible).toEqual([false, true]);
-  expect(items()[1]).toContain("pode ser falsa");
+  expect(items().map((item) => item.includes("Pode ser falsa"))).toEqual([false, true]);
 
   artifacts = [message({ origin: "RECOVERED", stillLive: false, text: "apagada" })];
   await open("Ana (+258841234567): apagadas ou antigas");
   expect(items()).toHaveLength(1);
-  expect(items()[0]).toContain("Recuperada de espaço que a base já não usa");
+  expect(items()[0]).toContain("Recuperada");
+  expect(seen()).toContain("Recuperada de espaço que a base já não usa");
   expect(seen()).toContain("Podem ter erros: confirme cada uma");
 
   await press("Mostrar mais (faltam 1)");
   expect(invoke).toHaveBeenCalledWith("list_conversations", {
     input: { caseId: "c1", jobId: "j1", skip: 4 },
   });
-  await press("Fechar resultados");
+  // Uma análise antiga não as juntava: di-lo aqui e lá.
   parsed = { ...parsed, artifactNotes: [{ code: "NO_CONVERSATIONS", subject: "", count: 1 }] };
-  await press("Ver resultados");
-  expect(seen()).toContain("não juntava as mensagens em conversas");
-  expect(seen()).not.toContain("Ver as conversas");
+  await openCase("REVIEWER");
+  await press("Conversas");
+  expect(visible()).toContain("não juntava as mensagens em conversas");
+  expect(document.querySelector('ul[aria-label="Conversas"]')).toBeNull();
+  await press("Análises por ficheiro");
+  expect(visible()).toContain("não juntava as mensagens em conversas");
+  expect(visible()).not.toContain("Ver as conversas");
 });
 
 it("searches the whole case and says when, from where and what it left out", async () => {
@@ -2979,12 +3033,17 @@ it("searches the whole case and says when, from where and what it left out", asy
   };
   await openCase("REVIEWER");
   const seen = () => document.body.textContent;
-  fill("Procurar", "from", "2023-11-15");
+  expect(calls("search_artifacts")).toBe(0);
   await press("Artefactos e pesquisa");
+  // A cronologia aparece sem ser pedida, e sem tirar o foco a quem chega.
+  expect(calls("search_artifacts")).toBe(1);
+  expect(visible()).toContain("Na base: 3");
+  expect(document.activeElement?.textContent).not.toBe("Na base: 3");
+  fill("Procurar", "from", "2023-11-15");
   fill("Procurar", "to", "2023-11-14");
   await press("Procurar");
   expect(seen()).toContain("O primeiro dia é depois do último");
-  expect(calls("search_artifacts")).toBe(0);
+  expect(calls("search_artifacts")).toBe(1);
   fill("Procurar", "to", "2023-11-15");
   fill("Procurar", "text", "olá");
   // Uma data a meio não é o mesmo que nenhuma.
@@ -2994,7 +3053,7 @@ it("searches the whole case and says when, from where and what it left out", asy
   validity.mockReturnValue({ badInput: true } as ValidityState);
   await press("Procurar");
   expect(seen()).toContain("está incompleta ou não existe");
-  expect(calls("search_artifacts")).toBe(0);
+  expect(calls("search_artifacts")).toBe(1);
   validity.mockRestore();
   await press("Procurar");
   const input = {
@@ -3014,6 +3073,7 @@ it("searches the whole case and says when, from where and what it left out", asy
   expect(document.activeElement?.textContent).toBe("Na base: 3");
   expect(seen()).toContain("Telefone Android: /origem/mmssms.db");
   expect(seen()).toContain("Na base: 1700000000000 (a base conta frações do segundo)");
+  await choose(1);
   expect(seen()).toContain("Na base: 1700000000000 (a base conta segundos)");
   expect(seen()).toContain("Chamada: recebida");
   expect(seen()).toContain("00:01:01");
@@ -3031,14 +3091,14 @@ it("searches the whole case and says when, from where and what it left out", asy
   searched = { ...searched, found: [found({ id: 3 })] };
   await press("Mostrar mais (faltam 1)");
   expect(invoke).toHaveBeenCalledWith("search_artifacts", { input: { ...input, skip: 2 } });
-  expect(document.querySelectorAll("[aria-label='Resultados da pesquisa'] tbody tr")).toHaveLength(3);
+  expect(records()).toHaveLength(3);
 
   searched = { ...searched, found: [found({ id: 4, origin: "RECOVERED", stillLive: false })] };
   await press("Ver as apagadas ou antigas (1)");
   expect(invoke).toHaveBeenCalledWith("search_artifacts", { input: { ...input, lost: true } });
   expect(document.activeElement?.textContent).toBe("Apagadas ou antigas: 1");
   expect(seen()).toContain("Podem ter erros: confirme cada uma");
-  expect(document.querySelectorAll("[aria-label='Resultados da pesquisa'] tbody tr")).toHaveLength(1);
+  expect(records()).toHaveLength(1);
 
   // Uma página de outros resultados não se junta a estes.
   searched = { ...searched, total: 60 };
@@ -3054,17 +3114,15 @@ it("marks what is found, with a note, and only for those who may", async () => {
   const one = { path: "/a.db", application: null, timePrecision: null };
   searched = { ...nothing, total: 1, found: [{ ...one, artifact: message({ bookmark: mark }) }] };
   await openCase("REVIEWER");
-  await press("Procurar");
+  await press("Artefactos e pesquisa");
   const seen = () => document.body.textContent;
   expect(seen()).toContain("Marcado. antiga");
   expect(seen()).not.toContain("Mudar a nota");
 
   await openCase("EXAMINER");
   fill("Procurar", "text", "x");
-  const marks = formOf("Procurar").querySelector<HTMLSelectElement>("select[name=marks]");
-  if (!marks) throw new Error("no filter");
-  marks.value = "MARKED";
-  await press("Procurar");
+  await press("Artefactos e pesquisa");
+  await press("Marcados");
   expect(seen()).toContain("Só os marcados, com «x»");
   await press("Mudar a nota");
   expect(formOf("Guardar").querySelector("input")?.value).toBe("antiga");
@@ -3087,15 +3145,14 @@ it("marks what is found, with a note, and only for those who may", async () => {
     ],
   };
   await press("Procurar");
-  const rows = [...document.querySelectorAll("[role=group] tbody tr")].map(
-    (row) => row.textContent,
-  );
-  expect(rows[0]).toContain("Mensagem: ");
+  const rows = records().map((row) => row.textContent);
+  const names = records().map((row) => row.querySelector("[role=img]")?.getAttribute("aria-label"));
+  expect(names).toEqual(["Mensagem", "Contacto", "Pessoa de um grupo"]);
   expect(rows[1]).toContain("Aninha");
-  expect(rows[1]).toContain("Contacto: ");
+  expect(rows[1]).toContain("Contacto");
   expect(rows[2]).toContain("Obra");
-  expect(rows[2]).toContain("Pessoa de um grupo: administrador");
-  expect(rows.slice(1).join()).not.toContain("Mensagem");
+  expect(rows[2]).toContain("administrador");
+  expect(records()[0]?.querySelector("[aria-label=Marcados]")).not.toBeNull();
   const asked = () =>
     vi.mocked(invoke).mock.calls.filter(([command]) => command === "search_artifacts").at(-1)?.[1];
   // Mudar só a nota não muda a lista.
@@ -3105,12 +3162,203 @@ it("marks what is found, with a note, and only for those who may", async () => {
   expect(asked()).toMatchObject({ input: { skip: 3 } });
   await press("Procurar");
   await press("Tirar a marca");
-  expect(document.querySelector("[role=group] tbody tr")?.textContent).not.toContain("Marcado.");
+  expect(records()[0]?.querySelector("[aria-label=Marcados]")).toBeNull();
+  expect(seen()).toContain("Sem marca.");
   await press("Mostrar mais (faltam 2)");
   expect(asked()).toMatchObject({ input: { marked: true, skip: 0 } });
   expect(seen()).toContain("a lista voltou ao princípio");
   await press("Mostrar mais (faltam 2)");
   expect(asked()).toMatchObject({ input: { skip: 3 } });
+});
+
+/** O que se pediu na última pesquisa. */
+const lastSearch = () =>
+  invoke.mock.calls.filter(([command]) => command === "search_artifacts").at(-1)?.[1];
+const pressIn = (group: string, name: string) =>
+  act(async () => {
+    [...document.querySelectorAll<HTMLButtonElement>(`[role=group][aria-label="${group}"] button`)]
+      .filter((item) => item.textContent.startsWith(name))
+      .at(name.startsWith("Mensagens") ? 0 : -1)
+      ?.click();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+const found = (changes: Partial<ArtifactView>): FoundView => ({
+  path: "/a.db",
+  application: "WHATSAPP",
+  timePrecision: null,
+  artifact: message(changes),
+});
+
+it("keeps the filters when a category is chosen, and never mixes what was recovered", async () => {
+  jobs = [
+    analysis({ artifacts: { ...analysis().artifacts, messages: 7, calls: 2, lostCalls: 3, members: 4 } }),
+    // Do mesmo ficheiro só conta uma análise, como no resumo.
+    analysis({ id: "j0", artifacts: { ...analysis().artifacts, messages: 5 } }),
+  ];
+  searched = { ...nothing, total: 1, lostTotal: 3, found: [found({ id: 1 })] };
+  await openCase("REVIEWER");
+  await press("Artefactos e pesquisa");
+  const side = () => document.querySelector("[role=group][aria-label=Categorias]")?.textContent;
+  expect(side()).toContain("Na baseMensagens e chamadas9Mensagens7Chamadas2Contactos, por número0Pessoas dos grupos4");
+  expect(side()).toContain("Recuperado (apagado ou antigo)Mensagens e chamadas3Mensagens0Chamadas3");
+  fill("Procurar", "text", "olá");
+  // O último «Chamadas» é o do recuperado.
+  await pressIn("Categorias", "Chamadas");
+  expect(lastSearch()).toMatchObject({ input: { text: "olá", kind: "CALL", lost: true, marked: false, skip: 0 } });
+  expect(visible()).toContain("Apagadas ou antigas: 3");
+  const chosen = document.querySelectorAll("[aria-label=Categorias] [aria-current=true]");
+  expect([...chosen].map((item) => item.textContent)).toEqual(["Chamadas3"]);
+  // Procurar outra vez fica na mesma categoria, e limpar tira só os filtros.
+  await press("Procurar");
+  expect(lastSearch()).toMatchObject({ input: { text: "olá", kind: "CALL", lost: true } });
+  await press("Limpar filtros");
+  expect(lastSearch()).toMatchObject({ input: { text: "", kind: "CALL", lost: true } });
+  expect(formOf("Procurar").querySelector<HTMLInputElement>("[name=text]")?.value).toBe("");
+});
+
+it("answers what is asked in the header once, and after a search that is still running", async () => {
+  jobs = [analysis()];
+  searched = { ...nothing, total: 1, found: [found({ id: 1 })] };
+  await openCase("REVIEWER");
+  const ask = (words: string) =>
+    act(async () => {
+      const field = document.querySelector<HTMLInputElement>("[name=find]");
+      if (!field) throw new Error("no search");
+      field.value = words;
+      field.form?.requestSubmit();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  await ask("Ana");
+  expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Artefactos e pesquisa");
+  // Só o que se pediu, sem a cronologia antes.
+  expect(calls("search_artifacts")).toBe(1);
+  expect(lastSearch()).toMatchObject({ input: { text: "Ana", kind: null, lost: false } });
+  expect(formOf("Procurar").querySelector<HTMLInputElement>("[name=text]")?.value).toBe("Ana");
+  await press("Evidência");
+  await press("Artefactos e pesquisa");
+  expect(calls("search_artifacts")).toBe(1);
+  await ask("Ana");
+  expect(calls("search_artifacts")).toBe(2);
+
+  // O ecrã volta a montar-se: o pedido antigo não se repete, e vê-se a cronologia.
+  await openCase("REVIEWER");
+  await press("Artefactos e pesquisa");
+  expect(calls("search_artifacts")).toBe(3);
+  expect(lastSearch()).toMatchObject({ input: { text: "" } });
+
+  // Com uma a meio, o pedido espera por ela.
+  const real = invoke.getMockImplementation();
+  let finish: (view: SearchView) => void = () => undefined;
+  invoke.mockImplementation((command, args) =>
+    command === "search_artifacts"
+      ? new Promise((resolve) => {
+          finish = resolve;
+        })
+      : (real?.(command, args) ?? Promise.resolve(null)),
+  );
+  await press("Procurar");
+  await ask("Rui");
+  expect(calls("search_artifacts")).toBe(4);
+  await act(async () => {
+    finish(searched);
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(calls("search_artifacts")).toBe(5);
+  expect(lastSearch()).toMatchObject({ input: { text: "Rui" } });
+});
+
+it("moves between records with the arrows and shows all about the chosen one", async () => {
+  jobs = [analysis()];
+  const day = 86_400_000;
+  const at = 1_700_000_000_000;
+  searched = {
+    ...nothing,
+    total: 3,
+    found: [
+      found({ id: 1, text: "um", timeMs: at }),
+      found({ id: 2, text: "dois", timeMs: at - day, origin: "RECOVERED" }),
+      found({ id: 3, text: "três", timeMs: null, timeRaw: null }),
+    ],
+  };
+  await openCase("EXAMINER");
+  await press("Artefactos e pesquisa");
+  expect(document.querySelectorAll("tr.day")).toHaveLength(3);
+  const state = () => records().map((row) => [row.getAttribute("aria-selected"), row.tabIndex]);
+  // Um só entra na ordem do Tab.
+  expect(state()).toEqual([["true", 0], ["false", -1], ["false", -1]]);
+  const key = (name: string) =>
+    act(async () => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
+      await Promise.resolve();
+    });
+  act(() => {
+    records()[0]?.focus();
+  });
+  await key("ArrowDown");
+  expect(document.activeElement).toBe(records()[1]);
+  expect(state()).toEqual([["false", -1], ["true", 0], ["false", -1]]);
+  const detail = () => document.querySelector("[role=group][aria-label='Pormenor do registo'] .inspector")?.textContent;
+  expect(detail()).toContain("dois");
+  expect(detail()).toContain("Recuperada de espaço");
+  await key("End");
+  expect(detail()).toContain("sem data");
+  await key("Home");
+  expect(detail()).toContain("um");
+
+  // Uma nota a meio espera por quem a escreve, e não prende as setas.
+  await press("Marcar");
+  const note = formOf("Guardar").querySelector("input");
+  act(() => {
+    if (!note) throw new Error("no note");
+    note.value = "a meio";
+    note.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await choose(1);
+  expect(document.querySelector("[name=note]")).toBeNull();
+  act(() => {
+    records()[1]?.focus();
+  });
+  await key("ArrowUp");
+  expect(document.querySelector<HTMLInputElement>("[name=note]")?.value).toBe("a meio");
+  expect(document.activeElement).toBe(records()[0]);
+  await press("Cancelar");
+  await choose(1);
+  await choose(0);
+  expect(document.querySelector("[name=note]")).toBeNull();
+});
+
+it("shows the conversations of the analysis that has more, and never those of another", async () => {
+  const counts = analysis().artifacts;
+  jobs = [
+    analysis({ id: "j3", path: "/vazia.db" }),
+    analysis({ id: "j2", path: "/pouca.db", artifacts: { ...counts, calls: 1 } }),
+    analysis({ id: "j1", path: "/muita.db", artifacts: { ...counts, messages: 9 } }),
+  ];
+  parsed = { images: null, job: analysis(), tables: [], warnings: [], artifacts: counts, backup: null, artifactNotes: [] };
+  conversations = [];
+  await openCase("REVIEWER");
+  await press("Conversas");
+  const select = [...document.querySelectorAll("select")].find((item) => item.closest("[hidden]") === null);
+  if (!select) throw new Error("no choice");
+  expect([...select.options].map(({ value }) => value)).toEqual(["j2", "j1"]);
+  expect(select.value).toBe("j1");
+  expect(calls("list_conversations")).toBe(1);
+  await act(async () => {
+    select.value = "j2";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(invoke).toHaveBeenLastCalledWith("get_app_status");
+  expect(invoke).toHaveBeenCalledWith("list_conversations", { input: { caseId: "c1", jobId: "j2", skip: 0 } });
+
+  jobs = [];
+  await openCase("REVIEWER");
+  await press("Conversas");
+  expect(visible()).toContain("Ainda não há mensagens nem chamadas analisadas");
+  await press("Imagens");
+  expect(visible()).toContain("Ainda não se leu a data, o local e a câmara");
+  await press("Artefactos e pesquisa");
+  expect(visible()).toContain("Ainda não há mensagens, chamadas nem contactos para procurar");
 });
 
 it("compares two copies without promising that what is missing was deleted", async () => {
@@ -3131,7 +3379,8 @@ it("compares two copies without promising that what is missing was deleted", asy
     analysis({ id: "j4", parser: "plist" }),
   ];
   await openCase("REVIEWER");
-  await press("Ver resultados");
+  await press("Análises por ficheiro");
+  await press("Comparar");
   const options = (name: string) =>
     [...document.querySelectorAll<HTMLOptionElement>(`select[name=${name}] option`)].map(
       ({ value }) => value,
@@ -3245,7 +3494,7 @@ it("opens an iPhone backup and shows its files with their names", async () => {
   expect(invoke).toHaveBeenCalledWith("start_processing", {
     input: { caseId: "c1", objectId: "o9", password: null, keyObjectId: null },
   });
-  await press("Ver resultados");
+  await press("Análises por ficheiro");
   const seen = () => document.body.textContent;
   expect(seen()).toContain("Backup cifrado, aberto com a palavra-passe que foi dada, com 60 ficheiros.");
   expect(seen()).toContain("1 ficheiro da lista não está selado");
@@ -3339,7 +3588,7 @@ it("reads all the images of an import at once and says what each one tells", asy
   jobs = [parsed.job];
   await press(`Ler data, local e câmara de ${new Intl.NumberFormat("pt-PT").format(1200)} imagens`);
   expect(invoke).toHaveBeenCalledWith("read_images", { input: { caseId: "c1", sessionId: "i1" } });
-  await press("Ver resultados");
+  await press("Análises por ficheiro");
   const seen = () => document.body.textContent;
   expect(seen()).toContain("1 com local");
   expect(seen()).toContain("Uma imagem não se conseguiu ler do cofre");
@@ -3373,24 +3622,48 @@ it("reads all the images of an import at once and says what each one tells", asy
     { ...bare, number: 9 },
     { ...bare, number: 10, state: "UNREADABLE", format: null },
   ];
-  await press("Ver as imagens");
+  await pressHere("Ver as imagens");
+  expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Imagens");
   expect(invoke).toHaveBeenCalledWith("list_images", {
     input: { caseId: "c1", jobId: "j1", skip: 0 },
   });
-  const [, first, second, third, fourth] = [
-    ...document.querySelectorAll('[aria-label="Imagens"] tr'),
-  ].map((row) => row.textContent);
+  const tiles = () => [...document.querySelectorAll<HTMLButtonElement>("ul[aria-label=Imagens] button")];
+  const detail = async (index: number) => {
+    await act(async () => {
+      tiles()[index]?.click();
+      await Promise.resolve();
+    });
+    return document.querySelector("[role=group][aria-label='Pormenor da imagem']")?.textContent;
+  };
+  // Só a pedido, e só as que estão perto de se ver.
+  expect(calls("preview_media")).toBe(0);
+  expect(tiles()[0]?.textContent).toContain("Com local");
+  expect(tiles()[3]?.textContent).toContain("Com problema");
+  const first = await detail(0);
   expect(first).toContain("n.º 7, JPEG");
   expect(first).toContain("-25.970094, 32.582439");
   expect(first).toContain("2025:03:07 18:21:05 +02:00");
   expect(first).toContain("2025-03-07 16:21:05.000 UTC");
   expect(first).toContain("samsung SM-A155F");
   // Sem o fuso, não se dá uma hora deste computador.
+  const second = await detail(1);
   expect(second).toContain("Não diz o fuso horário");
   expect(second).toContain("pode não ser a da fotografia");
+  expect(second).not.toContain("Neste computador");
+  const third = await detail(2);
   expect(third).toContain("Sem EXIF");
   expect(third).toContain("sem local");
-  expect(fourth).toContain("Não se conseguiu ler do cofre");
+  expect(await detail(3)).toContain("Não se conseguiu ler do cofre");
+  await press("Mostrar as imagens");
+  expect(calls("preview_media")).toBe(0);
+  await act(async () => {
+    for (const [element, report] of watched) report(element.closest("li") === tiles()[0]?.closest("li"));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(calls("preview_media")).toBe(1);
+  expect(tiles()[0]?.querySelector("img")).not.toBeNull();
+  await press("Esconder as imagens");
+  expect(tiles()[0]?.querySelector("img")).toBeNull();
   images = [];
   await press(`Mostrar mais (faltam ${new Intl.NumberFormat("pt-PT").format(1196)})`);
   expect(invoke).toHaveBeenCalledWith("list_images", {

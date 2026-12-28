@@ -2,7 +2,7 @@ import { createContext, type Dispatch, type ReactNode, type SetStateAction, use 
 
 import type { ArtifactKind, CaseStatus, Role } from "./generated";
 import { messages } from "./messages";
-import { Icon } from "./ui";
+import { Icon, type IconName } from "./ui";
 
 const text = messages.menu;
 
@@ -16,11 +16,18 @@ export type Part =
   | "summary"
   | "extract"
   | "evidence"
-  | "analyses"
   | "search"
+  | "conversations"
+  | "images"
+  | "analyses"
   | "report"
   | "custody";
 export type Place = General | Part;
+
+/** Os que têm um desenho com outro nome. */
+const ICONS: Partial<Record<Place, IconName>> = { conversations: "message", images: "image" };
+const iconOf = (place: Place): IconName =>
+  ICONS[place] ?? (place as Exclude<Place, "conversations" | "images">);
 
 const GENERAL: General[] = ["cases", "accounts", "keys", "licence"];
 export const isPart = (place: Place): place is Part =>
@@ -35,7 +42,7 @@ export function home(role: Role, keyVerified: boolean): Place {
 export function partsOf(role: Role, status: CaseStatus): Part[] {
   const parts: Part[] = ["summary"];
   if (CREATORS.includes(role) && status === "OPEN") parts.push("extract");
-  parts.push("evidence", "analyses", "search");
+  parts.push("evidence", "search", "conversations", "images", "analyses");
   if (role !== "REVIEWER") parts.push("report");
   parts.push("custody");
   return parts;
@@ -99,7 +106,7 @@ export function Menu({ parts, number }: {
               go(item);
             }}
           >
-            <Icon name={item} />
+            <Icon name={iconOf(item)} />
             {text.places[item]}
           </button>
         </li>

@@ -1,11 +1,16 @@
+import { useState } from "react";
+
 import { AnalysisPanel } from "./analysis";
 import { Bookmarking } from "./bookmark";
+import { ConversationsPanel } from "./conversations";
+import { Gallery } from "./gallery";
 import type { Activity, ImportView, JobView } from "./generated";
 import { Viewing } from "./media";
-import { Screen } from "./menu";
+import { Screen, useNavigation } from "./menu";
 import { hasRecords, messages } from "./messages";
 import type { Run } from "./run";
 import { SearchPanel } from "./search";
+import { Empty } from "./ui";
 
 /** Os ecrãs onde se vê o que as análises encontraram. */
 export function Explorer(props: {
@@ -21,10 +26,29 @@ export function Explorer(props: {
   onCancelled: () => Promise<void>;
 }) {
   const { caseId, jobs, run } = props;
+  const { go } = useNavigation();
   const allowed = props.canAnalyse && props.open;
+  // As conversas e as imagens são de uma análise de cada vez.
+  const [talks, setTalks] = useState<string | null>(null);
+  const [images, setImages] = useState<string | null>(null);
   return (
     <Bookmarking caseId={caseId} allowed={allowed} run={run}>
       <Viewing caseId={caseId} run={run}>
+        <Screen place="search">
+          {jobs.some((job) => hasRecords(job.parser) && job.status !== "RUNNING") ? (
+            <SearchPanel caseId={caseId} imports={props.imports} jobs={jobs} run={run} />
+          ) : (
+            <Empty icon="search">
+              <p>{messages.search.nothingYet}</p>
+            </Empty>
+          )}
+        </Screen>
+        <Screen place="conversations">
+          <ConversationsPanel caseId={caseId} jobs={jobs} jobId={talks} onJob={setTalks} run={run} />
+        </Screen>
+        <Screen place="images">
+          <Gallery caseId={caseId} jobs={jobs} jobId={images} onJob={setImages} run={run} />
+        </Screen>
         <Screen place="analyses">
           <AnalysisPanel
             caseId={caseId}
@@ -34,14 +58,15 @@ export function Explorer(props: {
             onAnalyse={allowed ? props.onAnalyse : null}
             run={run}
             onCancelled={props.onCancelled}
+            onTalks={(jobId) => {
+              setTalks(jobId);
+              go("conversations");
+            }}
+            onImages={(jobId) => {
+              setImages(jobId);
+              go("images");
+            }}
           />
-        </Screen>
-        <Screen place="search">
-          {jobs.some((job) => hasRecords(job.parser) && job.status !== "RUNNING") ? (
-            <SearchPanel caseId={caseId} imports={props.imports} run={run} />
-          ) : (
-            <p>{messages.search.nothingYet}</p>
-          )}
         </Screen>
       </Viewing>
     </Bookmarking>

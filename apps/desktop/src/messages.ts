@@ -41,6 +41,7 @@ import type {
   SearchInput,
 } from "./generated";
 import type { Place } from "./menu";
+import type { Tone } from "./ui";
 
 const retry = (seconds: number | null) => {
   if (seconds === null) return "Aguarde e tente de novo.";
@@ -226,6 +227,9 @@ const exactTime = new Intl.DateTimeFormat("pt-PT", {
   dateStyle: "short",
   timeStyle: "medium",
 });
+
+const hour = new Intl.DateTimeFormat("pt-PT", { timeStyle: "medium" });
+const longDay = new Intl.DateTimeFormat("pt-PT", { dateStyle: "full" });
 
 /** Um texto que não seja uma data mostra-se como está. */
 const when = (at: string) =>
@@ -605,8 +609,10 @@ export const messages = {
       summary: "Resumo do caso",
       extract: "Extrair e importar",
       evidence: "Evidência",
-      analyses: "Análises e conversas",
       search: "Artefactos e pesquisa",
+      conversations: "Conversas",
+      images: "Imagens",
+      analyses: "Análises por ficheiro",
       report: "Relatório e exportação",
       custody: "Cadeia de custódia",
     } satisfies Record<Place, string>,
@@ -1365,7 +1371,6 @@ export const messages = {
     },
   },
   analysis: {
-    heading: "Análises",
     empty: "Ainda não foi analisado nada.",
     emptyHint:
       "Ainda não foi analisado nada. Escolha «Analisar» num ficheiro da lista de evidência. Leem-se bases de dados SQLite, onde as aplicações dos telefones guardam as mensagens e as chamadas, property lists da Apple («.plist»), ficheiros JSON e XML, e o que as fotografias dizem da data, do local e da câmara. Se importou a pasta de um backup de iPhone, abra-o primeiro.",
@@ -1373,8 +1378,28 @@ export const messages = {
     cancel: "Cancelar a análise",
     cancelHint:
       "O que já foi lido fica guardado, e a análise fica como incompleta. A evidência não muda.",
-    open: "Ver resultados",
-    close: "Fechar resultados",
+    list: "Ficheiros analisados",
+    detail: "Pormenor do registo",
+    results: "Resultados da análise",
+    loading: "A ler os resultados…",
+    again: "Tentar outra vez",
+    tabs: {
+      artifacts: "Artefactos",
+      backup: "Ficheiros do backup",
+      images: "Imagens",
+      summary: "Resumo e avisos",
+      tables: "Tabelas em bruto",
+      compare: "Comparar",
+    },
+    /** O estado em poucas palavras; `statusOf` diz tudo. */
+    badge: (job: JobView): { tone: Tone; label: string } =>
+      job.status === "RUNNING"
+        ? { tone: "info", label: "A analisar" }
+        : job.status !== "COMPLETED"
+          ? { tone: "bad", label: "Incompleta" }
+          : job.gaps || job.wal === "UNAVAILABLE" || job.journal === "UNAVAILABLE"
+            ? { tone: "warn", label: "Com avisos" }
+            : { tone: "ok", label: "Completa" },
     title: (job: JobView) =>
       `${job.images > 1 ? `${number.format(job.images)} imagens` : (job.original ?? job.path)}, ${dateTime.format(new Date(job.startedAt))}`,
     statusOf: (job: JobView) => {
@@ -1403,6 +1428,22 @@ export const messages = {
     warnings: "Atenção: não se conseguiu ler tudo.",
     images: "Imagens",
     showImages: "Ver as imagens",
+    noImages:
+      "Ainda não se leu a data, o local e a câmara das imagens deste caso. Quem pode analisar fá-lo em «Evidência», na importação que as tem.",
+    imageDetail: "Pormenor da imagem",
+    chooseImage: "Escolha uma imagem para ver o que ela diz de si própria.",
+    aboutImages: "O que são estes dados",
+    tileSize: "Tamanho",
+    tileDate: ({ takenMs, takenRaw }: ImageView) =>
+      takenMs !== null
+        ? exactTime.format(new Date(takenMs))
+        : takenRaw === null
+          ? "sem data"
+          : `${takenRaw}, no relógio da câmara`,
+    hasPlace: "Com local",
+    imageProblem: "Com problema",
+    file: "Ficheiro",
+    storedAs: "Na importação",
     imageCounts: (counts: ImageCountsView) =>
       [
         `${number.format(counts.total)} ${counts.total === 1 ? "imagem" : "imagens"}`,
@@ -1419,7 +1460,6 @@ export const messages = {
     image: "Imagem",
     imageNumber: (position: number, format: string | null) =>
       [`n.º ${number.format(position)}`, format].filter(Boolean).join(", "),
-    taken: "Data e hora neste computador",
     takenRaw: ({ takenRaw, takenOffset }: ImageView) =>
       takenRaw === null
         ? "sem data"
@@ -1453,7 +1493,7 @@ export const messages = {
       `${notes.get(code) ?? problems.get(code) ?? code}${count > 1 ? ` (${number.format(count)} vezes)` : ""}.`,
     artifacts: "Mensagens, chamadas e contactos",
     noArtifacts: (completed: boolean) =>
-      `${completed ? "Não" : "Até onde a análise chegou, não"} se encontraram aqui mensagens, chamadas nem contactos. Por agora, reconhecem-se as SMS, as MMS, as chamadas e os contactos de Android, as mensagens, as chamadas e os contactos do iPhone, e o WhatsApp dos dois. As linhas desta base estão nas tabelas, mais abaixo.`,
+      `${completed ? "Não" : "Até onde a análise chegou, não"} se encontraram aqui mensagens, chamadas nem contactos. Por agora, reconhecem-se as SMS, as MMS, as chamadas e os contactos de Android, as mensagens, as chamadas e os contactos do iPhone, e o WhatsApp dos dois. As linhas desta base estão em «Tabelas em bruto».`,
     kinds: {
       MESSAGE: "Mensagens",
       CALL: "Chamadas",
@@ -1472,6 +1512,14 @@ export const messages = {
     inBase: "Na base",
     conversations: "Conversas",
     showConversations: "Ver as conversas",
+    whichJob: "Análise",
+    noTalks:
+      "Ainda não há mensagens nem chamadas analisadas. Analise-as primeiro, em «Evidência».",
+    chooseTalk: "Escolha uma conversa na lista.",
+    aboutConversations: "Como se juntam as conversas",
+    chooseRecord: "Escolha um registo para ver tudo o que se sabe dele.",
+    detailOf: "Ver o registo",
+    lostShort: "recuperadas",
     conversationsHint:
       "Cada linha é uma pessoa ou um grupo desta análise. As mensagens apagadas ou antigas abrem-se à parte. Só se juntam números que são de certeza o mesmo, e por isso a mesma pessoa pode aparecer em mais do que uma linha. As datas são as deste computador e as do que está na base: as apagadas podem ser de antes ou de depois. Os nomes vêm dos contactos já analisados da mesma importação: para os ver, analise também a base dos contactos. Se a importação tiver mais do que um telefone, veja de que ficheiro vem cada nome.",
     conversation: "Pessoa ou grupo",
@@ -1534,8 +1582,6 @@ export const messages = {
     },
     talk: (conversation: ConversationView, lost: boolean): string =>
       `${messages.analysis.conversationTitle(conversation)}: ${lost ? "apagadas ou antigas" : "na base"}`,
-    oneContact: "Contacto",
-    oneMember: "Pessoa de um grupo",
     talkKind: (item: ArtifactView): string =>
       `${item.kind === "CALL" ? "Chamada" : "Mensagem"}: ${messages.analysis.directionOf(item, item.kind).toLowerCase()}`,
     /** Numa chamada estão todas as pessoas, e não se sabe qual delas ligou. */
@@ -1570,11 +1616,11 @@ export const messages = {
       switch (code) {
         case "UNKNOWN_LAYOUT":
           if (subject.startsWith("content://mms")) {
-            return "O telefone respondeu com dados de mensagens MMS, que ainda não se mostram como mensagens. As linhas estão nas tabelas, mais abaixo.";
+            return "O telefone respondeu com dados de mensagens MMS, que ainda não se mostram como mensagens. As linhas estão em «Tabelas em bruto».";
           }
-          return `A tabela «${subject}» é de uma versão que ainda não se conhece. O que ela tem não se mostra aqui como mensagens, chamadas ou contactos, mas as linhas estão nas tabelas, mais abaixo.`;
+          return `A tabela «${subject}» é de uma versão que ainda não se conhece. O que ela tem não se mostra aqui como mensagens, chamadas ou contactos, mas as linhas estão em «Tabelas em bruto».`;
         case "MMS_NOT_SHOWN":
-          return `Há ${number.format(count)} linhas de mensagens MMS, que ainda não se mostram aqui. Estão na tabela «pdu», mais abaixo.`;
+          return `Há ${number.format(count)} linhas de mensagens MMS, que ainda não se mostram aqui. Estão em «Tabelas em bruto», na tabela «pdu».`;
         case "NUMBERS_MISSING":
           return "Não se conseguiram ler todos os contactos ou conversas, e algumas mensagens podem aparecer sem número, ou alguns contactos faltar ou aparecer sem nome ou sem número.";
         case "MEDIA_MISSING":
@@ -1592,11 +1638,11 @@ export const messages = {
         case "NO_CONTACTS":
           return "Esta análise é de uma versão anterior do programa, que não procurava contactos. Se o ficheiro os puder ter, analise-o outra vez.";
         case "NOT_PEOPLE":
-          return `${number.format(count)} linhas dos contactos do WhatsApp são de grupos, canais ou listas, e não de pessoas. Não se mostram aqui, mas estão nas tabelas, mais abaixo.`;
+          return `${number.format(count)} linhas dos contactos do WhatsApp são de grupos, canais ou listas, e não de pessoas. Não se mostram aqui, mas estão em «Tabelas em bruto».`;
         case "ROWS_WITHOUT_TABLE":
-          return `Há ${number.format(count)} linhas recuperadas que não se sabe de que tabela são, e algumas podem ser mensagens, chamadas ou contactos. Estão mais abaixo, em «Não se sabe de que tabela».`;
+          return `Há ${number.format(count)} linhas recuperadas que não se sabe de que tabela são, e algumas podem ser mensagens, chamadas ou contactos. Estão em «Tabelas em bruto», na linha «Não se sabe de que tabela».`;
         case "BACKUP_LIST_UNKNOWN":
-          return "A lista de ficheiros deste backup é de uma versão que ainda não se conhece. O que ela tem está nas tabelas, mais abaixo.";
+          return "A lista de ficheiros deste backup é de uma versão que ainda não se conhece. O que ela tem está em «Tabelas em bruto».";
         case "BACKUP_LIST_PARTIAL":
           return "A lista de ficheiros deste backup não se leu toda. Podem faltar ficheiros: volte a abri-lo.";
         case "BACKUP_NOT_OPENED":
@@ -1608,12 +1654,11 @@ export const messages = {
         case "BACKUP_DETAILS_UNREADABLE":
           return `Não se conseguiu ler o tamanho, a data ou a chave de ${files(count)}. Se o backup está cifrado, não se abrem.`;
         case "COPIES_HIDDEN":
-          return `${number.format(count)} linhas recuperadas são cópias do que já se mostra, e não se repetem aqui. Nas chamadas, o nome guardado com a cópia pode ser outro. Continuam nas tabelas, mais abaixo.`;
+          return `${number.format(count)} linhas recuperadas são cópias do que já se mostra, e não se repetem aqui. Nas chamadas, o nome guardado com a cópia pode ser outro. Continuam em «Tabelas em bruto».`;
         default:
           return `${code} ${subject}`;
       }
     },
-    backupFiles: "Ficheiros do backup",
     backupSummary: (encrypted: boolean, count: number) =>
       `Backup ${encrypted ? "cifrado, aberto com a palavra-passe que foi dada" : "sem cifra"}, com ${files(count)}.`,
     findFiles: "Procurar ficheiros",
@@ -1642,8 +1687,99 @@ export const messages = {
     /** Normal numa base em uso, e não um alarme. */
     isInformation: ({ code }: ArtifactNoteView) =>
       ["COPIES_HIDDEN", "ROWS_WITHOUT_TABLE", "NO_CONVERSATIONS", "NOT_PEOPLE"].includes(code),
+    /** O que muda o valor de um registo, para se ver logo na linha dele. O pormenor diz o resto. */
+    signals: (item: ArtifactView, readdressed = false): { tone: Tone; label: string }[] => {
+      const files = item.media === null ? [] : [item.media, ...item.more];
+      const people = item.kind === "CONTACT" || item.kind === "MEMBER";
+      const found: [boolean, Tone, string][] = [
+        // Um que ainda não se conheça também não passa por estar na base.
+        [!["LIVE", "WAL_ONLY", "WAL_MODIFIED", "SUPERSEDED"].includes(item.origin), "warn", "Recuperada"],
+        [item.origin === "SUPERSEDED", "warn", "Versão antiga"],
+        [messages.analysis.isDoubtful(item), "bad", "Pode ser falsa"],
+        [item.truncated && !messages.analysis.isDoubtful(item), "warn", "Falta uma parte"],
+        [item.recentlyDeleted, "warn", "Apagada há pouco no telefone"],
+        [item.numberRecovered, "warn", item.kind === "CONTACT" ? "Nome incerto" : "Número incerto"],
+        [item.textUnreadable, "warn", "Texto por ler"],
+        [item.textNote === "RECOVERED", "warn", "Texto incerto"],
+        [item.textNote === "PARTIAL", "warn", "Pode faltar conteúdo"],
+        [item.textNote === "UNKNOWN", "warn", "Conteúdo não encontrado"],
+        [item.cut, "quiet", "Texto cortado"],
+        [files.some(({ confirmed }) => confirmed === false), "bad", "Ficheiro não condiz"],
+        [files.some(({ recovered }) => recovered), "warn", "Ficheiro incerto"],
+        [files.some(({ state }) => state === "MISSING"), "quiet", "Ficheiro em falta"],
+        [files.some(({ state }) => state === "AMBIGUOUS"), "warn", "Ficheiro por identificar"],
+        [readdressed, "warn", "Há uma parecida na outra cópia"],
+        [item.state !== null && !people, "quiet", artifactStates.get(item.state ?? "") ?? item.state ?? ""],
+      ];
+      return found.filter(([is]) => is).map(([, tone, label]) => ({ tone, label }));
+    },
+    kindOf: {
+      MESSAGE: "Mensagem",
+      CALL: "Chamada",
+      MEMBER: "Pessoa de um grupo",
+      CONTACT: "Contacto",
+    } satisfies Record<ArtifactKind, string>,
+    /**
+     * Quem está do outro lado, numa linha: os nomes de que não há dúvida, e o número, que nunca falta. O pormenor
+     * diz de onde vem cada nome, e os incertos.
+     */
+    whoOf: ({ number: address, name, names, chat, direction }: ArtifactView) => {
+      return {
+        names: messages.analysis.sureNames(name, names),
+        number:
+          address !== null
+            ? messages.analysis.person(address)
+            : // Numa mensagem enviada para um grupo não falta nada: só há o grupo.
+              chat === null || direction !== "OUTGOING"
+              ? messages.analysis.unknownNumber
+              : null,
+      };
+    },
+    /** O que a aplicação e os contactos lhe chamam, sem os nomes de que há dúvida. */
+    sureNames: (name: string | null, names: KnownName[]): string | null => {
+      const sure = names.filter(({ own, uncertain }) => !own && !uncertain).map((one) => one.name);
+      const all = [...new Set(name === null ? sure : [name, ...sure])];
+      return all.length === 0
+        ? null
+        : `${all.join(", ")}${names.some(({ more }) => more) ? " e outros nomes" : ""}`;
+    },
+    chatOf: ({ chat, chatName, number: address }: ArtifactView) =>
+      chat === null || chat === address ? null : `em ${chatName ?? messages.analysis.person(chat)}`,
+    /** O sentido, sem o que aconteceu: isso é um sinal da linha. O que não saiu não aparece como enviado. */
+    wayOf: (item: ArtifactView): string => messages.analysis.directionOf(item, item.kind).split(":")[0] ?? "",
+    /** O conteúdo, numa linha. */
+    lineOf: (item: ArtifactView): string => {
+      const own = messages.analysis;
+      const files = item.media === null ? [] : [item.media, ...item.more];
+      const parts = [
+        item.subject !== null && own.subject(item.subject),
+        item.kind === "CALL" ? `${own.duration}: ${own.durationOf(item.duration)}` : item.text !== null && own.textOf(item.text),
+        ...files.flatMap((file) => [own.mediaOf(file), file.caption]),
+      ].filter((part) => typeof part === "string" && part !== "");
+      if (parts.length > 0) return parts.join(" · ");
+      return item.textUnreadable || item.textNote !== null ? "" : own.noText;
+    },
+    day: (ms: number | null) => (ms === null ? "Sem data" : longDay.format(new Date(ms))),
+    hour: (ms: number) => hour.format(new Date(ms)),
+    lastOf: ({ lastMs }: ConversationView) =>
+      lastMs === null ? "sem data" : `Última: ${exactTime.format(new Date(lastMs))}`,
+    type: "Tipo",
+    date: "Data",
+    who: "Pessoa",
+    application: "Aplicação",
+    fileAndMark: "Ficheiro e marca",
+    signalsOf: "Avisos",
+    hasFile: "Tem ficheiro no caso",
+    content: "Conteúdo",
+    participants: "Participantes",
+    dates: "Datas",
+    here: "Neste computador",
+    inUtc: "Em UTC",
+    source: "Origem",
+    base: "Base",
+    position: "Posição",
+    rawAlone: (raw: string) => `Na base: ${raw}`,
     recentlyDeleted: "Apagada no telefone, que ainda a guarda por uns dias.",
-    time: "Data e hora neste computador",
     /** Se falta uma parte da linha, a data podia estar lá. */
     noTime: (truncated: boolean) => (truncated ? "não se sabe" : "sem data"),
     badTime: (raw: string) => `data impossível: ${raw}`,
@@ -1722,7 +1858,7 @@ export const messages = {
       address === null ? "sem número nem email" : messages.analysis.person(address),
     contactRecovered: "O nome veio de uma linha apagada, e pode não ser deste número.",
     numberRecovered: "O número veio de uma linha apagada, e pode não ser o certo.",
-    text: "Texto",
+    text: "Conteúdo",
     noText: "(sem texto)",
     textNote: ({ textNote }: ArtifactView) =>
       ({
@@ -1745,7 +1881,6 @@ export const messages = {
         : [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
             .map((part) => String(part).padStart(2, "0"))
             .join(":"),
-    allTables: "Todas as tabelas",
     noTables: "Não se encontraram tabelas.",
     table: "Tabela",
     live: "Linhas na base",
@@ -1829,6 +1964,7 @@ export const messages = {
     larger: "Ver maior",
     smaller: "Ver mais pequena",
     size: (width: number, height: number) => `Cópia. O original tem ${String(width)} × ${String(height)} pontos.`,
+    notShown: "Não se mostra",
     failure: (code: string | null) =>
       pictureFailures.get(code ?? "") ?? "Não foi possível converter esta imagem.",
     openVideo: "Abrir o vídeo",
@@ -1845,6 +1981,8 @@ export const messages = {
       "Este computador não consegue tocar este ficheiro, ou deixou de o conseguir ler. Para o ver noutro programa, exporte-o num pacote de evidência.",
   },
   bookmarks: {
+    heading: "Marca e nota",
+    unmarked: "Sem marca.",
     marked: "Marcado.",
     mark: "Marcar",
     change: "Mudar a nota",
@@ -1856,17 +1994,29 @@ export const messages = {
     by: (name: string, at: string) => `Por ${name}, em ${when(at)}`,
   },
   search: {
-    marks: "Registos",
-    allMarks: "Todos",
     onlyMarks: "Só os marcados",
+    categories: "Categorias",
+    inBase: "Na base",
+    lost: "Recuperado (apagado ou antigo)",
+    byPeople: "De quem examina",
+    marked: "Marcados",
+    aboutCounts: "O que contam estes números",
+    counts:
+      "O que as análises encontraram em cada ficheiro, sem filtros. A pesquisa pode dar menos, se houver várias análises da mesma base. O total certo do que procurou é o que está por cima dos resultados.",
+    clear: "Limpar filtros",
+    filters: "O que faz cada filtro",
+    count: (count: number) => number.format(count),
+    none: "Nada com estes filtros.",
+    tryPerson: "Se procurou um nome dado pelos contactos, escreva-o em «Pessoa».",
+    aboutClock: "O que estas datas valem",
+    basesOf: (count: number) => (count === 1 ? "1 base" : `${number.format(count)} bases`),
     marksHint:
       "Os marcados aparecem de todos os tipos. Uma marca fica na análise em que foi posta: se analisar a base outra vez, ela continua aqui, mas não passa para a análise nova. Se marcar a mesma mensagem nas duas, aparece duas vezes.",
     marksChanged: "As marcas mudaram entretanto: a lista voltou ao princípio.",
-    heading: "Pesquisa e timeline",
     title: "Procurar em todo o caso",
     nothingYet: "Ainda não há mensagens, chamadas nem contactos para procurar. Analise-os primeiro, em «Evidência».",
     submit: "Procurar",
-    hint: "Deixe tudo vazio para ver a timeline: as mensagens e chamadas de todas as análises, da mais recente para a mais antiga. Só se procura no que já foi analisado e reconhecido como mensagem, chamada, contacto ou membro de um grupo. O que está só nas outras tabelas, nas imagens ou em ficheiros por analisar não aparece aqui.",
+    hint: "Deixe tudo vazio para ver a cronologia: as mensagens e chamadas de todas as análises, da mais recente para a mais antiga. Só se procura no que já foi analisado e reconhecido como mensagem, chamada, contacto ou membro de um grupo. O que está só nas outras tabelas, nas imagens ou em ficheiros por analisar não aparece aqui.",
     text: "Palavras",
     textHint:
       "Aparece o que tiver todas, mesmo dentro de outras palavras, com ou sem acentos: no texto, no assunto, nos ficheiros, nos números e nos nomes que a base das mensagens guarda. Os nomes dados pelos contactos procuram-se em «Pessoa».",
@@ -1886,7 +2036,6 @@ export const messages = {
       IPHONE: "iPhone",
       WHATSAPP: "WhatsApp",
     } as Record<string, string>,
-    kind: "O que procurar",
     talks: "Mensagens e chamadas",
     kindHint: "Os contactos e os membros de grupos não têm data, e procuram-se à parte.",
     import: "Importação",
