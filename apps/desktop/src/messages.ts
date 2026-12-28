@@ -567,17 +567,42 @@ const files = (count: number, one = "", many = "") =>
 
 /** Texto da interface em português (pt-MZ), num só lugar. */
 export const messages = {
+  ui: {
+    resize: (panel: string) => `Largura do painel: ${panel}`,
+    fold: (panel: string) => `Esconder: ${panel}`,
+    unfold: (panel: string) => `Mostrar: ${panel}`,
+  },
+  shell: {
+    search: "Procurar no caso aberto",
+    searchHint: "Palavras, um número ou um nome",
+    find: "Procurar em todos os artefactos",
+    closeCase: "Fechar esta vista",
+    noCase: "Nenhum caso aberto",
+    general: "Geral",
+    broker: {
+      starting: "Cofre: a arrancar",
+      active: "Cofre: ativo",
+      unavailable: "Cofre: indisponível",
+      altered: "Cofre: programa alterado",
+    },
+    status: "Estado da aplicação",
+    custodyOk: (events: number) => `Custódia: ${number.format(events)} eventos, sem alterações detetadas`,
+    custodyBad: "Custódia: há um problema",
+    zone: (zone: string) => `Horas em ${zone}`,
+    days: (days: number) => (days === 0 ? "Licença: terminou" : `Licença: ${String(days)} ${days === 1 ? "dia" : "dias"}`),
+  },
   menu: {
     label: "Menu",
     places: {
       cases: "Casos",
       accounts: "Contas",
       keys: "Chaves",
+      licence: "Licença",
       summary: "Resumo do caso",
       extract: "Extrair e importar",
       evidence: "Evidência",
       analyses: "Análises e conversas",
-      search: "Procurar no caso",
+      search: "Artefactos e pesquisa",
       report: "Relatório e exportação",
       custody: "Cadeia de custódia",
     } satisfies Record<Place, string>,
@@ -610,7 +635,7 @@ export const messages = {
     backupList:
       "Abrir um backup de iPhone só lê a lista dos ficheiros dele. As mensagens, chamadas e contactos que lá estão só contam aqui depois de os analisar, em «Análises e conversas».",
     waiting:
-      "Há um trabalho a correr, que se vê no menu. Quando acabar, este resumo diz o que se segue.",
+      "Há um trabalho a correr, que se vê em baixo. Quando acabar, este resumo diz o que se segue.",
     steps: {
       extract: {
         why: "O passo seguinte é trazer a evidência: extrair de um telefone, ou importar ficheiros.",
@@ -796,7 +821,6 @@ export const messages = {
     createdAt: "Criado em",
     none: "Nenhum",
     open: "Abrir",
-    close: "Fechar esta vista",
     refresh: "Atualizar casos",
     unreadable: "Não foi possível abrir este caso",
     create: "Criar caso",

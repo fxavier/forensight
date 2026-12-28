@@ -910,11 +910,11 @@ const visible = () =>
 const menu = () => [...document.querySelectorAll("nav button")].map((item) => item.textContent);
 
 it("shows one screen at a time and only the parts that a person can use", async () => {
-  const general = ["Casos", "Contas", "Chaves"];
+  const general = ["Casos", "Contas", "Chaves", "Licença"];
   expect(menu()).toEqual(general);
   imports = [sealed()];
   await openCase("REVIEWER");
-  const read = ["Evidência", "Análises e conversas", "Procurar no caso"];
+  const read = ["Evidência", "Análises e conversas", "Artefactos e pesquisa"];
   expect(menu()).toEqual([...general, "Resumo do caso", ...read, "Cadeia de custódia"]);
   expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Resumo do caso");
   expect(visible()).toContain("Furto");
@@ -922,16 +922,22 @@ it("shows one screen at a time and only the parts that a person can use", async 
   await press("Evidência");
   expect(visible()).toContain("Lista de ficheiros");
   expect(visible()).not.toContain("Furto");
-  document.documentElement.scrollTop = 900;
+  const main = document.querySelector("main");
+  if (!main) throw new Error("no main");
+  main.scrollTop = 900;
   await press("Contas");
-  expect(document.documentElement.scrollTop).toBe(0);
+  expect(main.scrollTop).toBe(0);
   expect(visible()).toContain("Utilizadores");
   expect(visible()).not.toContain("Lista de ficheiros");
 
   await openCase("LAB_MANAGER");
   expect(menu()).toContain("Extrair e importar");
   expect(menu()).toContain("Relatório e exportação");
-  await press("Fechar esta vista");
+  const close = document.querySelector<HTMLElement>("[aria-label='Fechar esta vista']");
+  await act(async () => {
+    close?.click();
+    await Promise.resolve();
+  });
   expect(menu()).toEqual(general);
   expect(visible()).toContain("Criar caso");
 });
@@ -983,7 +989,7 @@ it("shows what is wrong with a case on every one of its screens", async () => {
   await openCase("OPERATOR");
   const alerts = () =>
     [...document.querySelectorAll("[role=alert]")].filter((item) => item.closest("[hidden]") === null).length;
-  for (const part of menu().slice(3)) {
+  for (const part of menu().slice(4)) {
     await press(part);
     // Na evidência, também o da própria importação, que diz como tirar a palavra-passe.
     expect(alerts(), part).toBe(part === "Evidência" ? 5 : 4);
@@ -1922,7 +1928,7 @@ it("does not offer to stop the verification of another case", async () => {
   await openCase("OPERATOR");
   await press("Extrair e importar");
   expect(visible()).toContain("Há uma verificação a correr: 12%");
-  expect(document.querySelector("nav")?.textContent).toContain("A verificar: 12%");
+  expect(document.querySelector("footer")?.textContent).toContain("A verificar: 12%");
   expect(document.body.textContent).not.toContain("Cancelar a verificação");
   expect(document.body.textContent).not.toContain("Importar ficheiro");
 });
@@ -2938,7 +2944,7 @@ it("searches the whole case and says when, from where and what it left out", asy
   await openCase("REVIEWER");
   const seen = () => document.body.textContent;
   fill("Procurar", "from", "2023-11-15");
-  await press("Procurar no caso");
+  await press("Artefactos e pesquisa");
   fill("Procurar", "to", "2023-11-14");
   await press("Procurar");
   expect(seen()).toContain("O primeiro dia é depois do último");

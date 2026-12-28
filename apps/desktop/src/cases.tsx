@@ -8,10 +8,7 @@ import {
 } from "react";
 
 import { EvidenceAlerts, EvidenceList, ImportSourceForm, LastImport, VerificationPanel } from "./evidence";
-import { AnalysisPanel } from "./analysis";
-import { Bookmarking } from "./bookmark";
-import { Viewing } from "./media";
-import { SearchPanel } from "./search";
+import { Explorer } from "./explorer";
 import { CheckpointPanel } from "./checkpoints";
 import { ExportPanel, type PackageCode, surelyFailed } from "./export";
 import { ChoiceField, CredentialsForm, OneTimeSecret, TextField, focus } from "./form";
@@ -30,7 +27,7 @@ import type {
 } from "./generated";
 import { CaseOverview } from "./overview";
 import { ANALYSTS, CREATORS, isPart, Screen, useNavigation } from "./menu";
-import { hasRecords, messages } from "./messages";
+import { messages } from "./messages";
 import type { Run } from "./run";
 
 const text = messages.cases;
@@ -380,7 +377,6 @@ function CaseDetails(props: {
   exporting: ReactNode;
   /** O que se pode fazer ao caso. */
   children: ReactNode;
-  onClose: () => void;
 }) {
   const { view, custody } = props;
   const facts: [string, string][] = [
@@ -424,9 +420,6 @@ function CaseDetails(props: {
           ))}
         </dl>
         {props.children}
-        <button type="button" onClick={props.onClose}>
-          {text.close}
-        </button>
       </Screen>
       {props.evidence}
       <Screen place="report">{props.exporting}</Screen>
@@ -1003,39 +996,19 @@ export function CasesPanel({
                     }}
                   />
                 </Screen>
-                <Bookmarking
+                <Explorer
                   caseId={opened.view.id}
-                  allowed={ANALYSTS.includes(session.role) && opened.view.status === "OPEN"}
+                  jobs={opened.jobs}
+                  imports={opened.imports}
+                  activity={activity}
+                  canAnalyse={ANALYSTS.includes(session.role)}
+                  open={opened.view.status === "OPEN"}
                   run={run}
-                >
-                <Viewing caseId={opened.view.id} run={run}>
-                <Screen place="analyses">
-                  <AnalysisPanel
-                    caseId={opened.view.id}
-                    jobs={opened.jobs}
-                    activity={activity}
-                    canAnalyse={ANALYSTS.includes(session.role)}
-                    onAnalyse={
-                      ANALYSTS.includes(session.role) &&
-                      opened.view.status === "OPEN"
-                        ? (objectId) => {
-                            void begin("start_processing", opened.view.id, objectId);
-                          }
-                        : null
-                    }
-                    run={run}
-                    onCancelled={() => update(opened.view.id)}
-                  />
-                </Screen>
-                <Screen place="search">
-                  {opened.jobs.some((job) => hasRecords(job.parser) && job.status !== "RUNNING") ? (
-                    <SearchPanel caseId={opened.view.id} imports={opened.imports} run={run} />
-                  ) : (
-                    <p>{messages.search.nothingYet}</p>
-                  )}
-                </Screen>
-                </Viewing>
-                </Bookmarking>
+                  onAnalyse={(objectId) => {
+                    void begin("start_processing", opened.view.id, objectId);
+                  }}
+                  onCancelled={() => update(opened.view.id)}
+                />
                 {CREATORS.includes(session.role) &&
                   opened.view.status === "OPEN" && (
                     <Screen place="extract">
@@ -1088,9 +1061,6 @@ export function CasesPanel({
                 />
               )
             }
-            onClose={() => {
-              setOpened(null);
-            }}
           >
             <RestoreMember
               view={opened.view}

@@ -1,106 +1,209 @@
+/* Medidas e cores comuns. As de cada zona estão em `case.css` e `explorer.css`; aqui, só o que é de todas. */
 :root {
   color-scheme: light dark;
-  font-family: system-ui, sans-serif;
-  line-height: 1.45;
-  /* As cores do logótipo. */
-  --ink: light-dark(#0b1733, #e8edf7);
-  --quiet: light-dark(#4d5a75, #a9b4ca);
-  --page: light-dark(#f4f6fa, #0c1322);
-  --card: light-dark(#ffffff, #141d30);
-  --line: light-dark(#d5dce8, #2b3750);
-  --brand: light-dark(#0b57d0, #8ab4ff);
-  --on-brand: light-dark(#ffffff, #0b1733);
-  --chosen: light-dark(#e3ecfd, #1d2c4a);
-  --warning: light-dark(#8a1c12, #ffb4a9);
-  --warning-page: light-dark(#fdecea, #3a1a18);
+  font-family: "Segoe UI Variable Text", "Segoe UI", -apple-system, system-ui, sans-serif;
+  font-size: 100%;
+  line-height: 1.4;
+  --mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+
+  /* Letra. */
+  --small: 0.75rem;
+  --normal: 0.8125rem;
+  --large: 1rem;
+
+  /* Espaço, em passos de 4. */
+  --s1: 0.25rem;
+  --s2: 0.5rem;
+  --s3: 0.75rem;
+  --s4: 1rem;
+  --round: 3px;
+
+  /* Superfícies. */
+  --page: light-dark(#f2f4f6, #16191d);
+  --side: light-dark(#e7eaee, #101216);
+  --card: light-dark(#ffffff, #1c2025);
+  --head: light-dark(#f6f7f9, #22272d);
+  --line: light-dark(#d2d7de, #30363e);
+  --edge: light-dark(#8a939f, #6b7480);
+
+  /* Texto. */
+  --ink: light-dark(#1a1f26, #e3e6ea);
+  --quiet: light-dark(#525c69, #a1aab6);
+
+  /* O que se pode usar e o que está escolhido. */
+  --brand: light-dark(#0b57d0, #85b1ff);
+  --on-brand: light-dark(#ffffff, #0c1526);
+  --hover: light-dark(#eaf1fb, #252c36);
+  --chosen: light-dark(#cfe0fa, #24426f);
+
+  /* Estados. Nunca só pela cor: há sempre uma palavra e um sinal. */
+  --ok: light-dark(#17693a, #7bd19b);
+  --warn: light-dark(#7d5200, #f0be62);
+  --warn-page: light-dark(#fdf3dc, #332a17);
+  --bad: light-dark(#a3190e, #ff9d92);
+  --bad-page: light-dark(#fcebe9, #3a1d1b);
+  --info: light-dark(#0b57d0, #85b1ff);
+  /* O que alguém marcou. */
+  --flag: light-dark(#a35c00, #ffb454);
+
   color: var(--ink);
   background: var(--page);
 }
 
 body {
   margin: 0;
+  font-size: var(--normal);
 }
 
-/* Antes de entrar: só um cartão a meio da janela. */
+.icon {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* Antes de entrar: só um painel a meio da janela. */
 .gate {
   box-sizing: border-box;
   display: grid;
   justify-items: center;
   align-content: center;
+  gap: var(--s3);
   min-height: 100vh;
-  padding: 1rem;
+  padding: var(--s4);
   text-align: center;
+}
+
+.gate h1,
+.gate h2,
+.gate p {
+  margin: 0;
 }
 
 .gate form,
 .gate section,
 .gate aside,
 .gate [role="alert"] {
-  max-width: 26rem;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 24rem;
 }
 
-/* Com sessão: o menu à esquerda, sempre à vista, e o ecrã escolhido. */
+.gate form {
+  padding: var(--s4);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--round);
+}
+
+/* Com sessão: a janela não desliza, só o ecrã. */
 .shell {
   display: grid;
-  grid-template-columns: 15rem minmax(0, 1fr);
-  min-height: 100vh;
+  grid-template: "top top" auto "nav main" minmax(0, 1fr) "bar bar" auto / 13rem minmax(0, 1fr);
+  height: 100vh;
 }
 
-.side {
-  box-sizing: border-box;
-  position: sticky;
-  top: 0;
-  height: 100vh;
-  overflow-y: auto;
-  padding: 1rem;
+.top {
+  grid-area: top;
   display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
+  align-items: center;
+  gap: var(--s4);
+  padding: var(--s1) var(--s3);
   background: var(--card);
+  border-block-end: 1px solid var(--line);
+}
+
+.top h1 {
+  flex: none;
+  /* À largura do menu, para o caso começar onde começa o ecrã. */
+  width: calc(13rem - var(--s3) * 2);
+  margin: 0;
+  line-height: 0;
+}
+
+.top h1 img {
+  width: auto;
+  height: 2.25rem;
+}
+
+.context {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+  color: var(--quiet);
+}
+
+.context strong {
+  color: var(--ink);
+  font-size: var(--large);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.context .name {
+  max-width: 18rem;
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+form.find {
+  position: relative;
+  display: flex;
+  flex: 0 1 19rem;
+  align-items: center;
+  gap: var(--s1);
+  max-width: none;
+  margin-inline-start: auto;
+}
+
+.find input[type="search"] {
+  flex: 1;
+  min-width: 6rem;
+}
+
+.who {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--s3);
+  margin-inline-start: auto;
+}
+
+.find + .who {
+  margin-inline-start: 0;
+}
+
+.who small {
+  display: block;
+  color: var(--quiet);
+}
+
+.who .actions {
+  flex-wrap: nowrap;
+  margin: 0;
+}
+
+nav {
+  grid-area: nav;
+  overflow-y: auto;
+  padding-block: var(--s2);
+  background: var(--side);
   border-inline-end: 1px solid var(--line);
 }
 
-.side h1 {
-  margin: 0;
-}
-
-.side h1 img {
-  width: 100%;
-  height: auto;
-}
-
-.side h2 {
-  margin: 0.75rem 0 0.25rem;
-  font-size: 0.875rem;
+nav h2 {
+  margin: var(--s3) var(--s3) var(--s1);
   color: var(--quiet);
+  font-size: var(--small);
+  font-weight: 600;
   overflow-wrap: anywhere;
-}
-
-.side aside,
-.side footer,
-.side nav p {
-  font-size: 0.8125rem;
-  color: var(--quiet);
-}
-
-.side progress {
-  width: 100%;
-}
-
-.side .actions {
-  gap: 0.5rem;
-  justify-content: start;
-  margin: 0;
-}
-
-.side .actions button {
-  padding: 0.375rem 0.5rem;
-  font-size: 0.8125rem;
-}
-
-/* A conta e a licença ficam no fundo, longe do menu. */
-nav {
-  flex: 1 0 auto;
 }
 
 nav ul {
@@ -110,48 +213,93 @@ nav ul {
 }
 
 nav button {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
   width: 100%;
-  border-color: transparent;
+  padding: 0.4rem var(--s3);
+  border: 0;
+  border-inline-start: 3px solid transparent;
+  border-radius: 0;
   background: none;
   color: inherit;
   text-align: start;
 }
 
+nav button .icon {
+  color: var(--quiet);
+}
+
 nav button[aria-current="page"] {
+  border-color: var(--brand);
   background: var(--chosen);
-  color: var(--brand);
   font-weight: 600;
 }
 
-.shell > main {
-  box-sizing: border-box;
-  width: 100%;
-  max-width: 64rem;
-  padding: 1.5rem 2rem;
+nav button[aria-current="page"] .icon {
+  color: inherit;
 }
 
-/* Numa janela estreita, o menu passa para cima. */
-@media (max-width: 44rem) {
+.shell > main {
+  grid-area: main;
+  display: flex;
+  flex-direction: column;
+  gap: var(--s2);
+  overflow: auto;
+  padding: var(--s3);
+}
+
+.bar {
+  grid-area: bar;
+  display: flex;
+  align-items: center;
+  gap: var(--s4);
+  padding: 0.2rem var(--s3);
+  overflow: hidden;
+  background: var(--side);
+  border-block-start: 1px solid var(--line);
+  color: var(--quiet);
+  font-size: var(--small);
+  white-space: nowrap;
+}
+
+.bar .gap {
+  flex: 1;
+}
+
+.bar button {
+  padding-block: 0;
+  font-size: inherit;
+}
+
+.bar .working {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  color: var(--ink);
+}
+
+progress {
+  height: 0.5rem;
+  accent-color: var(--brand);
+}
+
+/* Numa janela estreita, o menu passa para cima e a página volta a deslizar toda. */
+@media (max-width: 52rem) {
   .shell {
     display: block;
+    height: auto;
   }
 
-  .side {
-    position: static;
-    height: auto;
-    flex-flow: row wrap;
-    align-items: center;
+  .top,
+  .bar {
+    flex-wrap: wrap;
+    gap: var(--s2);
+  }
+
+  nav {
     border: 0;
     border-block-end: 1px solid var(--line);
-  }
-
-  .side h1,
-  nav {
-    flex-basis: 100%;
-  }
-
-  .side h1 img {
-    width: 9rem;
   }
 
   nav ul {
@@ -164,11 +312,20 @@ nav button[aria-current="page"] {
   }
 }
 
+/* Os ecrãs ocupam a altura que houver, para uma bancada caber inteira. */
 .screen:not([hidden]),
 section.panel {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.75rem;
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.screen > button,
+.panel > button {
+  align-self: flex-start;
 }
 
 .screen > *,
@@ -178,46 +335,242 @@ section.panel {
   margin-block: 0;
 }
 
+/* Vários painéis num ecrã: cada um só com a sua altura. */
+.panel + .panel,
+.panel:has(+ .panel) {
+  flex-grow: 0;
+}
+
 h3 {
-  font-size: 1.5rem;
-}
-
-h4 {
-  font-size: 1.375rem;
-}
-
-h5 {
   font-size: 1.125rem;
 }
 
-h6 {
-  font-size: 1rem;
-  margin-block: 0.5rem;
+h4 {
+  font-size: var(--large);
 }
 
-/* Cada importação e cada análise é um cartão. */
-.screen section:not(.panel) {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 0.75rem;
-  padding: 1rem;
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 0.5rem;
+h5 {
+  font-size: 0.875rem;
+}
+
+h6 {
+  margin-block: var(--s1);
+  font-size: var(--normal);
 }
 
 .shell form,
 .shell main p {
-  max-width: 44rem;
+  max-width: 48rem;
 }
 
+/* Uma bancada: três partes que deslizam cada uma por si. */
+.workbench {
+  display: flex;
+  flex: 1 1 0;
+  min-height: 22rem;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--round);
+}
+
+.pane {
+  box-sizing: border-box;
+  overflow: auto;
+}
+
+.pane.left {
+  flex: 0 0 var(--left);
+  background: var(--head);
+}
+
+.pane.center {
+  flex: 1 1 0;
+  min-width: 12rem;
+}
+
+.pane.right {
+  flex: 0 0 var(--right);
+  background: var(--card);
+}
+
+.pane.right.shut {
+  flex-basis: 2rem;
+  overflow: hidden;
+}
+
+.pane.right > .inside {
+  padding: 0 var(--s3) var(--s3);
+}
+
+.fold {
+  width: 100%;
+  color: var(--quiet);
+}
+
+.shut .fold {
+  height: 100%;
+  align-items: flex-start;
+  padding: var(--s2);
+  writing-mode: vertical-rl;
+}
+
+.divider {
+  flex: 0 0 5px;
+  background: linear-gradient(var(--line), var(--line)) center / 1px 100% no-repeat;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.divider:hover,
+.divider:focus-visible {
+  background-color: var(--brand);
+}
+
+/* Sem largura para três colunas, ficam umas por baixo das outras. */
+@media (max-width: 62rem) {
+  .workbench {
+    flex: none;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .workbench > .pane {
+    flex: none;
+    max-height: 70vh;
+  }
+
+  .divider {
+    display: none;
+  }
+
+  .shut .fold {
+    writing-mode: horizontal-tb;
+  }
+}
+
+/* Um painel com título. */
+.card,
+.screen section:not(.panel, .card) {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--round);
+}
+
+.screen section:not(.panel, .card) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s2);
+  padding: var(--s3);
+}
+
+.card > header {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding: 0.35rem var(--s3);
+  background: var(--head);
+  border-block-end: 1px solid var(--line);
+}
+
+.card > header h5 {
+  margin: 0;
+}
+
+.card > header .icon {
+  color: var(--quiet);
+}
+
+.card .note {
+  color: var(--quiet);
+}
+
+.card .tools {
+  display: flex;
+  gap: var(--s1);
+  margin-inline-start: auto;
+}
+
+.card > .body {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--s2);
+  padding: var(--s3);
+}
+
+.card > .body > * {
+  margin-block: 0;
+}
+
+.card > .body > :is(dl, form, .scroll, table, details, ul) {
+  width: 100%;
+}
+
+.empty {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: var(--s2);
+  padding: 2rem;
+  color: var(--quiet);
+  text-align: center;
+}
+
+.empty .icon {
+  width: 2rem;
+  height: 2rem;
+  stroke-width: 0.8;
+}
+
+/* Um estado. */
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  white-space: nowrap;
+}
+
+.badge .icon {
+  width: 0.8rem;
+  height: 0.8rem;
+  stroke-width: 2;
+}
+
+.badge.ok {
+  color: var(--ok);
+}
+
+.badge.warn {
+  color: var(--warn);
+}
+
+.badge.bad {
+  color: var(--bad);
+  font-weight: 600;
+}
+
+.badge.info {
+  color: var(--info);
+}
+
+.badge.quiet {
+  color: var(--quiet);
+}
+
+/* O que não se pode deixar de ver. `caution` é o que pede cuidado sem ser um erro. */
 .shell main [role="alert"] {
-  padding: 0.5rem 0.75rem;
-  color: var(--warning);
-  background: var(--warning-page);
-  border-radius: 0.375rem;
+  padding: 0.35rem var(--s3);
+  color: var(--bad);
+  background: var(--bad-page);
+  border-inline-start: 3px solid currentColor;
 }
 
+.shell main [role="alert"].caution {
+  color: var(--warn);
+  background: var(--warn-page);
+}
+
+/* As tabelas: densas, com o cabeçalho sempre à vista. */
 table {
   border-collapse: collapse;
   text-align: start;
@@ -225,31 +578,74 @@ table {
 
 th,
 td {
-  padding: 0.5rem;
+  padding: 0.3rem var(--s2);
   text-align: start;
   vertical-align: top;
   border-bottom: 1px solid var(--line);
 }
 
+thead :is(th, td) {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--head);
+  color: var(--quiet);
+  font-size: var(--small);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+tbody th {
+  font-weight: 400;
+}
+
+tbody tr:hover {
+  background: var(--hover);
+}
+
+/* O escolhido, que se vê também sem cor pelo traço, e o marcado por alguém. */
+tr[aria-selected="true"] {
+  background: var(--chosen);
+  box-shadow: inset 3px 0 var(--brand);
+}
+
+.flagged {
+  color: var(--flag);
+}
+
+small {
+  font-size: var(--small);
+  color: var(--quiet);
+}
+
+[role="alert"] small,
+tr[aria-selected="true"] small {
+  color: inherit;
+}
+
 code,
 output {
-  font-family: ui-monospace, monospace;
-  font-size: 1.125rem;
+  font-family: var(--mono);
   user-select: all;
 }
 
+output {
+  font-size: 1.125rem;
+}
+
 .hash {
-  font-size: 0.875rem;
+  font-size: var(--small);
+  overflow-wrap: anywhere;
 }
 
 form {
   display: grid;
-  gap: 0.75rem;
+  gap: var(--s2);
 }
 
 .field {
   display: grid;
-  gap: 0.25rem;
+  gap: 0.15rem;
   text-align: start;
 }
 
@@ -257,74 +653,114 @@ input:not([type="checkbox"]),
 select,
 button {
   box-sizing: border-box;
+  min-height: 1.75rem;
+  padding: 0.2rem var(--s2);
   font: inherit;
   color: inherit;
-  padding: 0.5rem 0.75rem;
   background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 0.375rem;
+  border: 1px solid var(--edge);
+  border-radius: var(--round);
+}
+
+::placeholder {
+  color: var(--quiet);
+  opacity: 1;
 }
 
 button {
   justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
   color: var(--brand);
   cursor: pointer;
 }
 
 button:hover {
-  background: var(--chosen);
+  background: var(--hover);
 }
 
 /* O que avança. */
-button[type="submit"],
+button[type="submit"]:not(.plain),
 button.primary {
   background: var(--brand);
   border-color: var(--brand);
   color: var(--on-brand);
 }
 
-button[type="submit"]:hover,
+button[type="submit"]:not(.plain):hover,
 button.primary:hover {
   filter: brightness(1.1);
 }
 
-button[aria-disabled="true"] {
+/* Dentro de outra coisa: sem moldura. */
+button.plain {
+  border-color: transparent;
+  background: none;
+}
+
+button.plain:hover {
+  background: var(--hover);
+}
+
+button[aria-pressed="true"]:not(.picture) {
+  background: var(--chosen);
+  color: var(--ink);
+}
+
+button:is([aria-disabled="true"], :disabled) {
   opacity: 0.6;
   cursor: progress;
 }
 
-/* Só recebe o foco para a leitura continuar no ecrã certo. */
-main:focus {
+/* Só recebe o foco para a leitura continuar no sítio certo. */
+main:focus,
+:is(h3, h4, h5, h6, p)[tabindex="-1"]:focus {
   outline: none;
 }
 
 :focus-visible {
   outline: 2px solid var(--brand);
-  outline-offset: 2px;
+  outline-offset: 1px;
+}
+
+.pane:focus-visible,
+nav button:focus-visible {
+  outline-offset: -2px;
 }
 
 .gate button {
+  justify-content: center;
   justify-self: stretch;
 }
 
 .actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.75rem;
-  margin-top: 0.75rem;
+  gap: var(--s2);
 }
 
 .gate .actions {
   justify-content: center;
 }
 
-footer {
-  font-size: 0.875rem;
+.gate footer {
+  font-size: var(--small);
+}
+
+/* Quem pediu ao sistema cores forçadas continua a ver o que está escolhido. */
+@media (forced-colors: active) {
+  tr[aria-selected="true"],
+  nav button[aria-current="page"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 
 /* Dentro de um painel, o título de um formulário está abaixo do título do painel. */
 .panel h2 {
-  font-size: 1rem;
+  font-size: 0.875rem;
+  margin: 0;
 }
 
 summary {
@@ -337,12 +773,12 @@ td summary {
 
 /* Um botão colado ao anterior convida ao clique errado. */
 details > * + * {
-  margin-top: 0.75rem;
+  margin-top: var(--s2);
 }
 
 dl {
   display: grid;
-  gap: 0.5rem;
+  gap: 0.2rem;
   margin: 0;
   text-align: start;
 }
@@ -354,7 +790,7 @@ dl > div {
 }
 
 dt {
-  font-weight: 600;
+  color: var(--quiet);
 }
 
 dd {
