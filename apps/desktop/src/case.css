@@ -1,23 +1,5 @@
 /* O resumo do caso, a evidência, a custódia e o relatório. */
 
-/* Só para quem ouve o ecrã: o mesmo já está à vista noutro sítio. */
-.unseen {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
-
-/* Com os ecrãs dele todos escondidos, um painel não ocupa a altura do que está à vista. */
-.panel:has(> .screen[hidden]):not(:has(> .screen:not([hidden]))) {
-  flex-grow: 0;
-}
-
-.panel:not(:has(> :not([hidden]))) {
-  display: none;
-}
-
 /* Tantas colunas quantas couberem. */
 .columns {
   display: grid;
@@ -224,10 +206,6 @@ li.category {
 
 :is(.columns, .detail) form {
   grid-template-columns: minmax(0, 1fr);
-}
-
-.card [role="alert"] > * {
-  margin-block: var(--s1);
 }
 
 /* A evidência. */

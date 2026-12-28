@@ -165,9 +165,11 @@ export function Workbench(props: {
   left?: { label: string; children: ReactNode };
   children: ReactNode;
   right?: { label: string; children: ReactNode };
+  /** As larguras com que começa. */
+  start?: { left?: number; right?: number };
 }) {
   const { left, right } = props;
-  const [widths, setWidths] = useState({ left: 220, right: 340 });
+  const [widths, setWidths] = useState({ left: 220, right: 320, ...props.start });
   const [open, setOpen] = useState(true);
   const style = {
     "--left": `${String(widths.left)}px`,

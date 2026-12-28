@@ -89,7 +89,7 @@ function StatusBar(props: { status: AppStatus; opened: Opened | null; onLicence:
       <span className="gap" />
       {licence && (
         <button type="button" className="plain" onClick={props.onLicence}>
-          <Badge tone={licenceTone(licence)}>{text.days(licence.daysLeft)}</Badge>
+          <Badge tone={licenceTone(licence)}>{text.licence(licence)}</Badge>
         </button>
       )}
       <span>{text.zone(Intl.DateTimeFormat().resolvedOptions().timeZone)}</span>
@@ -190,7 +190,6 @@ export function Workspace(props: {
             <UsersPanel isAdmin={session.role === "ADMIN"} keyVerified={keyVerified} run={run} />
           </Screen>
           <Screen place="licence">
-            <h3>{messages.licence.heading}</h3>
             {props.licence}
           </Screen>
         </main>

@@ -589,7 +589,11 @@ export const messages = {
     custodyOk: (events: number) => `Custódia: ${number.format(events)} eventos, sem alterações detetadas`,
     custodyBad: "Custódia: há um problema",
     zone: (zone: string) => `Horas em ${zone}`,
-    days: (days: number) => (days === 0 ? "Licença: terminou" : `Licença: ${String(days)} ${days === 1 ? "dia" : "dias"}`),
+    licence: ({ client, daysLeft }: LicenceStatus) => {
+      const name = client === null ? "Período experimental" : "Licença";
+      if (daysLeft === 0) return `${name}: terminou`;
+      return `${name}: ${daysLeft === 1 ? "falta" : "faltam"} ${days(daysLeft)}`;
+    },
   },
   menu: {
     label: "Menu",
