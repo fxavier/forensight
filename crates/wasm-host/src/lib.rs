@@ -93,6 +93,20 @@ impl Limits {
         }
     }
 
+    /// Dizer o que são muitos ficheiros. De cada um lê-se só uma parte, por maior que seja: conta quantos
+    /// são, e não o que somam.
+    #[must_use]
+    pub const fn for_files(count: u64) -> Self {
+        Self {
+            memory: 64 << 20,
+            instructions: count
+                .saturating_mul(200_000_000)
+                .saturating_add(10_000_000_000),
+            time: Duration::from_secs(600_u64.saturating_add(count / 10)),
+            output: count.saturating_mul(1 << 10).saturating_add(1 << 20),
+        }
+    }
+
     /// Converter uma imagem. Aqui há quem espere: o tempo é curto, e a memória é a dos pontos de cor, que
     /// não se sabe pelo tamanho do ficheiro. As instruções chegam para uma fotografia de 108 milhões de pontos.
     #[must_use]
@@ -551,7 +565,7 @@ mod tests {
 
     #[test]
     fn the_product_modules_import_only_the_three_functions() {
-        for module in [SQLITE, STRUCTURED_TEXT, EXIF, IMAGE] {
+        for module in [SQLITE, STRUCTURED_TEXT, EXIF, IMAGE, SIGNATURE] {
             let module = Module::new(&Engine::default(), module).unwrap();
             let mut imports: Vec<_> = module
                 .imports()
