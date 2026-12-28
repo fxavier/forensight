@@ -4055,6 +4055,20 @@ it("does not take one file for another with the same path", async () => {
   await press("Só os adquiridos (2)");
   expect(document.querySelectorAll(".files tbody tr")).toHaveLength(2);
   expect(detail()).toContain("bbbb");
+
+  // Um que falhou também pode ter o caminho de um adquirido, e não passa por ele.
+  imports = [{ ...first, total: 2, acquired: 1, failed: 1, items: [{ ...bad, path: "/igual" }, two] }];
+  moreItems = [two];
+  await openCase("EXAMINER");
+  await press("Evidência");
+  await press("Só os adquiridos (1)");
+  await later(() => {
+    document.querySelector<HTMLElement>(".files tbody tr")?.click();
+  });
+  expect(detail()).toContain("bbbb");
+  await press("Todos (2)");
+  expect(document.querySelectorAll(".files tbody tr")).toHaveLength(2);
+  expect(detail()).toContain("bbbb");
 });
 
 it("does not bring back a case that was closed, or replaced, while it was being read", async () => {

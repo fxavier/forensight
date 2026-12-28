@@ -234,10 +234,14 @@ export const pick = (imports: ImportView[], sessionId: string): Picked => ({
   index: -1,
 });
 
-/** O mesmo ficheiro noutra leitura da lista. Dois podem ter o mesmo caminho, mas não o mesmo objeto no cofre. */
-const same = (one: ImportItemView, other: ImportItemView | null) =>
-  one.path === other?.path &&
-  (one.evidence === null || other.evidence === null || one.evidence.objectId === other.evidence.objectId);
+/**
+ * O mesmo ficheiro noutra leitura da lista. Dois podem ter o mesmo caminho: conta o objeto no cofre, e só um que
+ * ainda estava por ler pode ter ganhado um entretanto.
+ */
+const same = (one: ImportItemView, seen: ImportItemView | null) =>
+  one.path === seen?.path &&
+  (one.evidence?.objectId === seen.evidence?.objectId ||
+    (seen.evidence === null && seen.reasonCode === null));
 
 /** Onde começam os adquiridos na ordem em que os ficheiros se leem. */
 export const beforeAcquired = (item: ImportView) => item.total - item.acquired;
