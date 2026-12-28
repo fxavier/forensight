@@ -258,7 +258,9 @@ fn the_totals_say_what_the_files_are() {
         let refused = identify(&id, &session).check(SessionState::Active(role));
         assert_eq!(refused.unwrap_err().code, CommandErrorCode::Forbidden);
     }
-    // Quem só consulta vê os totais, e não manda identificar. O administrador não faz uma coisa nem outra.
+    let list = Command::ListEvidence(case(&id));
+    assert!(list.check(SessionState::Active(Role::Reviewer)).is_ok());
+    // Quem importou vê os totais, e não manda identificar. O administrador não faz uma coisa nem outra.
     let forbidden = Some(CommandErrorCode::Forbidden);
     app.enter("ivo", PASSWORD);
     check(&app.totals(&id));
