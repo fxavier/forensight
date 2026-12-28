@@ -83,8 +83,8 @@ enum Scan {
     BySession,
 }
 
-/// Os ficheiros selados de uma importação que ainda não se identificaram, com a linha do backup de cada um.
-fn unidentified(select: &str, scan: Scan, rest: &str) -> String {
+/// Os ficheiros selados de uma importação que ainda não se identificaram.
+fn unidentified(select: &str, scan: Scan, join: &str, rest: &str) -> String {
     // O `CROSS JOIN` fixa a ordem, e o `+` não deixa partir da importação.
     let (from, id, session) = match scan {
         Scan::ById => (
@@ -96,15 +96,12 @@ fn unidentified(select: &str, scan: Scan, rest: &str) -> String {
     };
     format!(
         "SELECT {select}
-         FROM {from}
-         LEFT JOIN backup_file AS f ON f.id = ({})
-         LEFT JOIN backup AS b ON b.job_number = f.job_number
+         FROM {from} {join}
          WHERE {session} = ?1 AND e.state = 'SEALED'
            AND EXISTS (SELECT 1 FROM ingest_session AS s WHERE s.id = ?1 AND s.voided_at IS NULL)
            AND NOT EXISTS (SELECT 1 FROM file_identity AS i
                            WHERE i.object_id = {id} AND i.state <> 'UNREADABLE')
-           {rest}",
-        best_entry("f.id", id)
+           {rest}"
     )
 }
 
@@ -113,14 +110,42 @@ fn source_query() -> String {
         "e.id, e.source_path, e.size_bytes, e.hash_value, f.domain || '/' || f.path, f.lost, b.keys,
          hex(f.file_key)",
         Scan::ById,
+        &format!(
+            "LEFT JOIN backup_file AS f ON f.id = ({})
+             LEFT JOIN backup AS b ON b.job_number = f.job_number",
+            best_entry("f.id", "own.id")
+        ),
         "AND own.id > ?2 ORDER BY own.id",
     )
 }
 
-fn held_query(scan: Scan) -> String {
-    let select =
-        "e.source_path, e.size_bytes, f.id IS NOT NULL, b.keys IS NOT NULL AND f.file_key IS NULL";
-    unidentified(select, scan, "")
+/// Os que não estão na lista de nenhum backup aberto.
+fn unlisted_query(scan: Scan) -> String {
+    let id = if scan == Scan::ById { "own.id" } else { "e.id" };
+    unidentified(
+        "e.source_path, e.size_bytes",
+        scan,
+        "",
+        &format!("AND NOT EXISTS (SELECT 1 FROM backup_file AS f WHERE f.object_id = {id})"),
+    )
+}
+
+/// Quantos estão na lista de um backup cifrado e não têm chave. São poucos: procuram-se numa só passagem pela lista,
+/// pela ordem do disco (o `+`), porque ir buscar a linha de cada ficheiro demora dez vezes mais.
+fn keyless_query() -> String {
+    unidentified(
+        "COUNT(*)",
+        Scan::ById,
+        "",
+        &format!(
+            "AND e.size_bytes > 0
+             AND own.id IN (SELECT f.object_id FROM backup_file AS f
+                          WHERE f.file_key IS NULL AND +f.object_id IS NOT NULL
+                            AND +f.job_number IN (SELECT job_number FROM backup WHERE keys IS NOT NULL))
+             AND ({})",
+            best_entry("b.keys IS NOT NULL AND f.file_key IS NULL", "own.id")
+        ),
+    )
 }
 
 /// O `+` faz com que se parta das análises, que são poucas, e não dos ficheiros.
@@ -383,24 +408,32 @@ impl CaseDb {
         }
         let folders = self.backup_folders(session_id)?;
         if !folders.is_empty() {
-            // Quase todos identificados: é assim que uma importação fica.
-            let scan = if totals.pending < sealed / 4 {
+            let opened = folders.values().any(|folder| folder.encrypted.is_some());
+            // Só se lê a linha dos que faltam na lista, ou por identificar: num backup aberto, ou quase todo
+            // identificado, são poucos.
+            let scan = if opened || totals.pending < sealed / 4 {
                 Scan::ById
             } else {
                 Scan::BySession
             };
-            let mut found = self.connection.prepare(&held_query(scan))?;
+            let mut found = self.connection.prepare(&unlisted_query(scan))?;
             let mut found = found.query([session_id])?;
             while let Some(row) = found.next()? {
                 let path = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
-                let listed: bool = row.get(2)?;
-                let entry = if listed { Some(row.get(3)?) } else { None };
-                let count = match held(&folders, path, row.get(1)?, entry) {
-                    None => continue,
-                    Some(Held::NotOpened) => &mut totals.not_opened,
-                    Some(Held::NoKey) => &mut totals.no_key,
-                };
-                *count += 1;
+                match held(&folders, path, row.get(1)?, None) {
+                    None => {}
+                    Some(Held::NotOpened) => totals.not_opened += 1,
+                    Some(Held::NoKey) => totals.no_key += 1,
+                }
+            }
+            if folders
+                .values()
+                .any(|folder| folder.encrypted == Some(true))
+            {
+                let keyless: u64 =
+                    self.connection
+                        .query_row(&keyless_query(), [session_id], |row| row.get(0))?;
+                totals.no_key += keyless;
             }
         }
         totals.pending = totals
@@ -807,13 +840,19 @@ mod tests {
             source.contains("i USING COVERING INDEX file_identity_object (object_id=?)"),
             "{source}"
         );
-        let held = plan(&db, &held_query(Scan::ById), &["s0"]);
+        let held = plan(&db, &unlisted_query(Scan::ById), &["s0"]);
         assert!(held.starts_with("SCAN own USING COVERING INDEX"), "{held}");
         for query in [&source, &held] {
             // O identificado salta-se antes de o ler.
             let place = |step: &str| query.find(step).unwrap();
             assert!(place("SEARCH i ") < place("SEARCH e "), "{query}");
         }
+        // A lista de um backup lê-se de seguida, e não ficheiro a ficheiro.
+        let keyless = plan(&db, &keyless_query(), &["s0"]);
+        assert!(
+            keyless.starts_with("SEARCH own ") && keyless.contains("SCAN f\n"),
+            "{keyless}"
+        );
         let groups = plan(&db, &groups_query(), &["s0"]);
         assert!(
             groups.contains(
@@ -920,8 +959,9 @@ mod tests {
                 source_query(),
                 groups_query(),
                 unreadable_query(),
-                held_query(Scan::ById),
-                held_query(Scan::BySession),
+                unlisted_query(Scan::ById),
+                unlisted_query(Scan::BySession),
+                keyless_query(),
             ] {
                 let values = ["s0", ""];
                 let own = if query.contains("?2") {
