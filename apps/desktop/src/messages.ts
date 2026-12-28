@@ -1401,7 +1401,7 @@ export const messages = {
       startHint:
         "Vê o que cada ficheiro é pelo que tem dentro, e não pelo nome. Se forem muitos, lê-os por partes, umas a seguir às outras, até ao fim.",
       startLimits:
-        "Só corre um trabalho de cada vez: até acabar, não se pode importar, verificar nem analisar outra coisa. Pode parar quando quiser. O que já se leu não se perde, e pedir outra vez continua.",
+        "Só corre um trabalho de cada vez: até acabar, não se pode importar, verificar nem analisar outra coisa. Pode parar quando quiser. Pedir outra vez continua: só os últimos ficheiros podem ter de se ler de novo.",
       startWaits:
         "Se a sessão se bloquear (10 minutos sem uso), a parte em curso acaba, e o resto espera que a mesma pessoa volte.",
       elsewhere:
@@ -1410,7 +1410,7 @@ export const messages = {
       waits:
         "Pode ver o resto do caso. Se a sessão se bloquear (10 minutos sem uso) ou sair dela, a parte em curso acaba, e o resto espera que a mesma pessoa volte. Não feche a aplicação.",
       stop: "Parar a identificação",
-      stopHint: "O que já se leu não se perde. Pedir outra vez continua.",
+      stopHint: "Pedir outra vez continua: só os últimos ficheiros podem ter de se ler de novo.",
     },
     status: "Estado",
     counts: (item: ImportView) =>

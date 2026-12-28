@@ -270,6 +270,31 @@ fn every_file_says_what_it_is_and_a_lost_one_hides_no_other() {
     assert_eq!(nothing, Err(CommandErrorCode::NothingToAnalyse));
 }
 
+/// A aplicação conhece todos os formatos e provas que o parser diz: uma palavra que não conhecesse deixava
+/// o ficheiro por identificar, sem aviso.
+#[test]
+fn every_word_of_the_parser_is_known() {
+    let lab = Lab::new();
+    let samples =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../parsers/signature/tests/fixtures");
+    for sample in files(&samples) {
+        let name = sample.file_name().unwrap().to_str().unwrap();
+        lab.source(name, &fs::read(&sample).unwrap());
+    }
+    lab.import_all();
+    let totals = lab.identified();
+    assert_eq!((totals.pending, totals.unreadable), (0, 0));
+    let told = lab.told(&lab.identifications()[0]);
+    for proof in [
+        "SEVENZIP_FILE",
+        "SEVENZIP_HEADERS",
+        "PDF_TRAILER",
+        "OFFICE_PACKAGE",
+    ] {
+        assert!(told.iter().any(|file| file[2] == proof), "{proof}");
+    }
+}
+
 /// De um ficheiro grande só se lê o princípio e o fim: com o meio todo estragado, nada muda.
 #[test]
 fn only_the_ends_of_a_large_file_are_read() {

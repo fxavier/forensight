@@ -511,7 +511,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 | `IMAGE.taken_kind` | `ORIGINAL`, `DIGITIZED`, `MODIFIED` |
 | `FILE_IDENTITY.state` | `READ`, `PARTIAL`, `UNREADABLE` |
 | `FILE_IDENTITY.encryption` | `ENCRYPTED`, `POSSIBLE`, `NOT_SEEN` |
-| `FILE_IDENTITY.proof` | `ZIP_ENTRY`, `ZIP_DIRECTORY`, `OFFICE_PACKAGE`, `PDF_TRAILER`, `RAR_FILE`, `RAR_HEADERS`, `SEVENZIP_HEADERS`, `ODF_MANIFEST` |
+| `FILE_IDENTITY.proof` | `ZIP_ENTRY`, `ZIP_DIRECTORY`, `OFFICE_PACKAGE`, `PDF_TRAILER`, `RAR_FILE`, `RAR_HEADERS`, `SEVENZIP_FILE`, `SEVENZIP_HEADERS`, `ODF_MANIFEST` |
 | `FILE_IDENTITY.name_match` | `MATCH`, `MISMATCH`, `NO_EXTENSION`, `UNKNOWN` |
 | `PARSED_ROW.version_place` | `BASE_REPLACED`, `WAL_OLD`, `WAL_UNCOMMITTED`, `JOURNAL`; NULL when the row was not in an older version of a page |
 | `PARSED_ROW.origin` | `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED`, `RECOVERED` |
