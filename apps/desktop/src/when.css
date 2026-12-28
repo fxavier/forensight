@@ -1,0 +1,204 @@
+/* A linha do tempo e as ligações. */
+:root {
+  /* As duas séries dos gráficos, que não são nem o escolhido nem um aviso. Conferidas para daltonismo e contraste. */
+  --messages: light-dark(#2f6fd0, #5b95f5);
+  --calls: light-dark(#a3327f, #cf5fa9);
+}
+
+.scope .aside {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+.chart,
+.drawing {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+}
+
+.chart figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--s1) var(--s3);
+}
+
+.key::before {
+  content: "";
+  display: inline-block;
+  width: 0.6rem;
+  height: 0.6rem;
+  margin-inline-end: var(--s1);
+  background: var(--messages);
+}
+
+.key.calls::before {
+  background: var(--calls);
+}
+
+.readout {
+  margin-inline-start: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.plot {
+  position: relative;
+  margin-block: var(--s2) var(--s1);
+  padding-block-start: 1rem;
+}
+
+.plot .scale {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 1rem;
+  border-block-end: 1px solid var(--line);
+  color: var(--quiet);
+  font-size: var(--small);
+  line-height: 1rem;
+}
+
+.bars {
+  display: flex;
+  height: 8rem;
+  border-block-end: 1px solid var(--edge);
+}
+
+/* A coluna ocupa a altura toda: acerta-se nela mesmo com pouco dentro. */
+.column,
+button.column {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 1px;
+  min-width: 0;
+  height: 100%;
+  padding: 0 1px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+}
+
+.column:hover {
+  background: var(--hover);
+}
+
+button.column[aria-pressed="true"] {
+  background: var(--chosen);
+}
+
+.part {
+  flex: none;
+  width: 100%;
+  max-width: 24px;
+  /* Um só registo também se vê. */
+  min-height: 2px;
+  background: var(--messages);
+}
+
+.part.calls {
+  background: var(--calls);
+}
+
+.part:first-child {
+  border-radius: 3px 3px 0 0;
+}
+
+.ticks {
+  display: flex;
+  height: 1.1rem;
+  color: var(--quiet);
+  font-size: var(--small);
+}
+
+.ticks span {
+  display: flex;
+  flex: 1 1 0;
+  justify-content: center;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.ties {
+  width: 100%;
+  min-width: 46rem;
+}
+
+.ties th,
+.ties td {
+  overflow-wrap: anywhere;
+}
+
+.ties td:nth-last-child(-n + 2) {
+  overflow-wrap: normal;
+}
+
+.ties tbody tr {
+  cursor: default;
+  scroll-margin-block: 2rem;
+}
+
+.ties tr:focus-visible {
+  outline-offset: -2px;
+}
+
+.ties .icon {
+  vertical-align: -0.2rem;
+}
+
+.drawing {
+  padding: var(--s2) var(--s3);
+}
+
+.drawing svg {
+  width: 100%;
+  max-width: 70rem;
+  height: auto;
+  overflow: visible;
+}
+
+.drawing :is(circle, rect) {
+  fill: var(--ink);
+}
+
+.drawing text {
+  fill: var(--ink);
+  stroke: var(--card);
+  stroke-width: 3px;
+  paint-order: stroke;
+  dominant-baseline: middle;
+  font-size: 12px;
+}
+
+.tie path {
+  fill: none;
+}
+
+.tie .thread {
+  stroke: var(--messages);
+  stroke-opacity: 0.45;
+}
+
+/* Uma linha fina também se acerta. */
+.tie .reach {
+  stroke: transparent;
+  stroke-width: 24px;
+}
+
+.tie:hover .thread {
+  stroke-opacity: 0.8;
+}
+
+.tie.chosen .thread {
+  stroke: var(--brand);
+  stroke-opacity: 1;
+}
+
+@media (forced-colors: active) {
+  .part,
+  .key::before {
+    forced-color-adjust: none;
+  }
+}

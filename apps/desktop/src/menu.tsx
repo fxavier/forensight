@@ -17,6 +17,8 @@ export type Part =
   | "extract"
   | "evidence"
   | "search"
+  | "timeline"
+  | "links"
   | "conversations"
   | "images"
   | "analyses"
@@ -42,7 +44,7 @@ export function home(role: Role, keyVerified: boolean): Place {
 export function partsOf(role: Role, status: CaseStatus): Part[] {
   const parts: Part[] = ["summary"];
   if (CREATORS.includes(role) && status === "OPEN") parts.push("extract");
-  parts.push("evidence", "search", "conversations", "images", "analyses");
+  parts.push("evidence", "search", "timeline", "links", "conversations", "images", "analyses");
   if (role !== "REVIEWER") parts.push("report");
   parts.push("custody");
   return parts;

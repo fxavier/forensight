@@ -18,7 +18,7 @@ use app_services::{
     CaseInput, CheckpointInput, Command, CommandError, CommandErrorCode, CompareInput,
     ConversationInput, ConversationsInput, CreateCaseInput, CreateUserInput, CustodyInput,
     Dispatcher, ExportPackageInput, ImagesInput, ImportInput, ImportItemsInput, JobInput,
-    LoginInput, MediaInput, PrepareImportInput, PreviewExportInput, ReadImagesInput,
+    LinksInput, LoginInput, MediaInput, PrepareImportInput, PreviewExportInput, ReadImagesInput,
     ReauthenticateInput, RecoverCaseInput, ReopenCaseInput, Reply, RestoreCaseMemberInput,
     RowsInput, SearchInput, SelectSourceInput, SetCaseMemberInput, SetPasswordInput,
     SetUserRoleInput, StartImportInput, StartProcessingInput, TestRecoveryKeyInput, Timeouts,
@@ -327,6 +327,11 @@ fn search_artifacts(dispatcher: State<'_, Dispatcher>, input: SearchInput) -> An
 }
 
 #[tauri::command(async)]
+fn list_links(dispatcher: State<'_, Dispatcher>, input: LinksInput) -> Answer {
+    dispatcher.dispatch(Command::ListLinks(input))
+}
+
+#[tauri::command(async)]
 fn get_conversation(dispatcher: State<'_, Dispatcher>, input: ConversationInput) -> Answer {
     dispatcher.dispatch(Command::GetConversation(input))
 }
@@ -522,6 +527,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             list_conversations,
             get_conversation,
             search_artifacts,
+            list_links,
             bookmark,
             compare_artifacts,
             list_images,
@@ -641,6 +647,7 @@ mod tests {
                 "allow-list-artifacts",
                 "allow-list-conversations",
                 "allow-search-artifacts",
+                "allow-list-links",
                 "allow-bookmark",
                 "allow-get-conversation",
                 "allow-compare-artifacts",

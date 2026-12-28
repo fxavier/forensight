@@ -62,6 +62,7 @@ pub enum Command {
     CompareArtifacts(CompareInput),
     ListConversations(ConversationsInput),
     SearchArtifacts(SearchInput),
+    ListLinks(LinksInput),
     Bookmark(BookmarkInput),
     GetConversation(ConversationInput),
     ListBackupFiles(BackupFilesInput),
@@ -481,6 +482,7 @@ impl Command {
             | Self::CompareArtifacts(_)
             | Self::ListConversations(_)
             | Self::SearchArtifacts(_)
+            | Self::ListLinks(_)
             | Self::GetConversation(_)
             | Self::ListBackupFiles(_)
             | Self::ListImages(_)
@@ -533,6 +535,7 @@ pub enum Reply {
     Artifacts(Vec<ArtifactView>),
     Conversations(ConversationsView),
     Search(SearchView),
+    Links(LinksView),
     Bookmark(Option<BookmarkView>),
     Comparison(ComparisonView),
     BackupFiles(BackupFilesView),
@@ -2028,6 +2031,120 @@ pub struct SearchView {
     /// Análises de uma base de que se usou outra, mais completa ou mais recente.
     pub repeated: u32,
     pub found: Vec<FoundView>,
+}
+
+/// Uma ligação entre dois, numa aplicação e numa importação: outra pode ser outro telefone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct LinkRef {
+    pub session_id: String,
+    /// Como em `SearchInput`.
+    pub application: Option<String>,
+    /// `null` é o telefone. Uma pessoa só está aqui se `other` for um grupo.
+    pub person: Option<String>,
+    /// A outra pessoa, ou o grupo.
+    pub other: String,
+}
+
+/// Que registos contam para as ligações, os dias e as horas. O que fica vazio não filtra.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct LinksInput {
+    pub case_id: String,
+    /// Como em `SearchInput`, e o mesmo para o que se segue.
+    pub session_id: Option<String>,
+    pub application: Option<String>,
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub from_ms: Option<i64>,
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub until_ms: Option<i64>,
+    /// Só esta, com os registos que a provam. A importação e a aplicação são as dela.
+    pub link: Option<LinkRef>,
+    /// Quantas ligações já se têm; com `link`, quantos registos dela.
+    pub skip: u32,
+}
+
+/// Quantas mensagens e quantas chamadas estão na base.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CountsView {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub messages: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub calls: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DayView {
+    /// Dias desde 1970, em UTC.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub day: i64,
+    pub counts: CountsView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct LinkView {
+    pub link: LinkRef,
+    pub group: bool,
+    /// O nome do grupo.
+    pub name: Option<String>,
+    /// Os que os contactos da mesma importação dão aos dois.
+    pub names: Vec<KnownName>,
+    pub counts: CountsView,
+    /// Destas, as que saíram do telefone e as que chegaram a ele. As que faltam não o dizem.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub outgoing: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub incoming: u64,
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub first_ms: Option<i64>,
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub last_ms: Option<i64>,
+}
+
+/// Quem comunicou com quem e quando, e o que não se pôde contar.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct LinksView {
+    /// Quantas ligações há, e não só nesta página.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub total: u64,
+    /// Os registos que contaram, cada um uma vez. Um pode provar várias ligações, se foi para várias pessoas.
+    pub counts: CountsView,
+    /// Destes, os que não se sabe ao certo de quem são: não estão em nenhuma ligação.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub nobody: u64,
+    /// Os que não têm data. Não estão nos dias nem nas horas e, se se pediram datas, não contaram.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub undated: u64,
+    /// Os que não estão na base. Nunca contam com os outros.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub lost_total: u64,
+    /// Os que têm um igual noutra base do caso, e por isso contaram mais do que uma vez.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub copies: u64,
+    /// Só os dias que têm alguma coisa, por ordem.
+    pub days: Vec<DayView>,
+    /// Registos de dias mais antigos, que já não couberam.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub days_left: u64,
+    /// As 24 horas do dia, em UTC.
+    pub hours: Vec<CountsView>,
+    pub links: Vec<LinkView>,
+    /// Uma página dos registos da ligação que se escolheu, do mais recente para o mais antigo.
+    pub found: Vec<FoundView>,
+    /// Como em `SearchView`, e o mesmo para o que se segue.
+    pub partial: Vec<String>,
+    pub gaps: Vec<String>,
+    pub repeated: u32,
 }
 
 /// O que se encontrou ao comparar duas cópias.
