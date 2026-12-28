@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { Progress } from "./evidence";
+import { Progress } from "./progress";
 import { Checkbox, CredentialsForm, TextField, focus } from "./form";
 import type {
   Activity,

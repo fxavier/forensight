@@ -1,6 +1,6 @@
 import { Fragment, useId, useState } from "react";
 
-import { isRunning, problems, Progress } from "./evidence";
+import { isRunning, problems } from "./evidence";
 import { Checkbox, CredentialsForm, TextField, focus } from "./form";
 import type {
   Activity,
@@ -12,6 +12,7 @@ import type {
   ImportView,
 } from "./generated";
 import { messages } from "./messages";
+import { Progress } from "./progress";
 import type { Run } from "./run";
 import { Card, Facts, Icon, type IconName } from "./ui";
 
