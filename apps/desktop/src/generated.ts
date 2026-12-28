@@ -586,6 +586,54 @@ export type ProblemView = {
  */
 reasonCode: string | null, count: number, };
 
+export type FileCategoryView = { 
+/**
+ * `IMAGE`, `VIDEO`, `AUDIO`, `DOCUMENT`, `ARCHIVE`, `DATABASE`, `TEXT`, `APP`, `UNKNOWN` ou `EMPTY`.
+ */
+category: string, count: number, };
+
+export type FileTotalsView = { 
+/**
+ * Também os vazios e os que não se reconheceram.
+ */
+identified: number, 
+/**
+ * Os que se podem pedir agora, com os `unreadable`.
+ */
+pending: number, 
+/**
+ * Já se tentaram, e o cofre não os deu.
+ */
+unreadable: number, 
+/**
+ * De backups de iPhone por abrir: antes disso não se sabe se estão cifrados.
+ */
+notOpened: number, 
+/**
+ * De um backup cifrado já aberto, sem a chave deles.
+ */
+noKey: number, empty: number, noExtension: number, 
+/**
+ * O nome diz uma coisa e o conteúdo outra.
+ */
+mismatched: number, 
+/**
+ * Provado pela estrutura do ficheiro.
+ */
+encrypted: number, 
+/**
+ * Só parece cifrado, por não ter forma nenhuma.
+ */
+possible: number, 
+/**
+ * Reconheceram-se, mas falta-lhes uma parte.
+ */
+partial: number, 
+/**
+ * Só as que têm ficheiros.
+ */
+categories: Array<FileCategoryView>, };
+
 export type ImportView = { sessionId: string, status: ImportStatus, sourceDescription: string, purpose: string | null, authorizationReference: string | null, 
 /**
  * Quem confirmou o plano e o executou.
@@ -631,6 +679,10 @@ images: number,
  * Imagens de que falta ler a data, o local e a câmara, com `ReadImages`.
  */
 unreadImages: number, 
+/**
+ * O que são os ficheiros, pelo conteúdo. `None` se foi anulada.
+ */
+files: FileTotalsView | null, 
 /**
  * Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
  * aconteceu.
@@ -698,7 +750,11 @@ original: string | null,
 /**
  * Quantas imagens recebeu, e `path` é a primeira. Zero se não era de imagens.
  */
-images: number, status: JobStatus, 
+images: number, 
+/**
+ * Quantos ficheiros recebeu para identificar, e `path` é o primeiro. Zero se não era isso.
+ */
+files: number, status: JobStatus, 
 /**
  * Porque ficou incompleta.
  */

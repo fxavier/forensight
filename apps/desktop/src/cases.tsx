@@ -4,6 +4,7 @@ import {
   type SetStateAction,
   useCallback,
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -27,6 +28,7 @@ import {
   VerificationPanel,
 } from "./evidence";
 import { Explorer } from "./explorer";
+import { isIdentifying } from "./identify";
 import { ImportSourceForm, LastImport } from "./import";
 import { CheckpointPanel } from "./checkpoints";
 import { ExportPanel, type PackageCode, surelyFailed } from "./export";
@@ -193,6 +195,7 @@ export function CasesPanel({
   const [left, setLeft] = useState(false);
   /** Fica aqui: o caso volta a montar-se a cada mudança, e a escolha não se pode perder com isso. */
   const [picked, setPicked] = useState<Picked | null>(null);
+  const updates = useRef(0);
   const [codes, setCodes] = useState<PackageCode[]>([]);
   const isAdmin = session.role === "ADMIN";
 
@@ -371,7 +374,10 @@ export function CasesPanel({
 
   /** O fim de uma importação não tira o foco nem apaga o que se está a escrever. */
   const update = async (caseId: string) => {
+    const mine = ++updates.current;
     const failure = await read(caseId, (next) => {
+      // Outra começou depois, e sabe mais: esta não a pode desfazer.
+      if (mine !== updates.current) return;
       setOpened((last) =>
         last?.view.id === caseId ? { ...next, shown: last.shown } : last,
       );
@@ -399,6 +405,13 @@ export function CasesPanel({
     if (left || unseen !== null) change(() => null);
     setLeft(left);
     setError(unseen && text.changedButUnseen(unseen));
+  };
+
+  /** Fica-se neste ecrã, que é onde estão os totais. */
+  const thenUpdate = async (caseId: string, work: Promise<string | null>) => {
+    const failure = await work;
+    if (failure === null) await update(caseId);
+    return failure;
   };
 
   /** Sem `execute`, que apagava o erro de `reopen`: nessa altura o trabalho já começou. */
@@ -686,6 +699,17 @@ export function CasesPanel({
                         }
                         return failure;
                       });
+                    }}
+                    identification={{
+                      running: isIdentifying(opened.jobs, activity),
+                      onStart: (sessionId) => {
+                        const caseId = opened.view.id;
+                        return thenUpdate(caseId, run("identify_files", { caseId, sessionId }));
+                      },
+                      onStop: () => {
+                        const caseId = opened.view.id;
+                        return thenUpdate(caseId, run("cancel_job", { caseId }));
+                      },
                     }}
                     onOpenBackup={async (objectId, password, keyObjectId) => {
                       const caseId = opened.view.id;

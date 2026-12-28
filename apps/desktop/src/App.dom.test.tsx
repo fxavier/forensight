@@ -24,6 +24,7 @@ import type {
   PrepareImportInput,
   Exported,
   ExportPreview,
+  FileTotalsView,
   ImportPlanView,
   ImageView,
   ImportView,
@@ -174,6 +175,7 @@ const imported = (
   answers: [],
   images: 0,
   unreadImages: 0,
+  files: null,
   voided: null,
 });
 
@@ -2375,6 +2377,7 @@ const analysis = (changes: Partial<JobView> = {}): JobView => ({
   path: "/origem/chat.db",
   original: null,
   images: 0,
+  files: 0,
   status: "COMPLETED",
   stopReason: null,
   parser: "sqlite",
@@ -3738,6 +3741,222 @@ it("opens an encrypted WhatsApp copy only with one key that a person gave", asyn
   expect(invoke).toHaveBeenCalledWith("start_processing", {
     input: { caseId: "c1", objectId: "o7", password: null, keyObjectId: "o8" },
   });
+});
+
+const totals = (changes: Partial<FileTotalsView> = {}): FileTotalsView => ({
+  identified: 0,
+  pending: 0,
+  unreadable: 0,
+  notOpened: 0,
+  noKey: 0,
+  empty: 0,
+  noExtension: 0,
+  mismatched: 0,
+  encrypted: 0,
+  possible: 0,
+  partial: 0,
+  categories: [],
+  ...changes,
+});
+/** Os totais à vista: cada nome com o seu valor. */
+const facts = () =>
+  new Map(
+    [...document.querySelectorAll("dl > div")].map((row) => [
+      row.querySelector("dt")?.textContent,
+      row.querySelector("dd")?.textContent,
+    ]),
+  );
+
+it("identifies the files of an import by content, and follows it to the end", async () => {
+  const some = { ...sealed(), files: totals({ pending: 9 }) };
+  imports = [some];
+  const start = "Identificar 9 ficheiros pelo conteúdo";
+  const seen = () => document.body.textContent;
+  await openCase("REVIEWER");
+  expect(seen()).toContain("Ainda não se identificou nenhum ficheiro");
+  expect(seen()).not.toContain(start);
+  await openCase("EXAMINER");
+  await press("Evidência");
+  expect(formOf(start).textContent).toContain("espera que a mesma pessoa volte");
+  expect(formOf(start).textContent).toContain("Só corre um trabalho de cada vez");
+
+  activity = { kind: "ANALYSIS", percent: 0 };
+  // Já se tinha analisado uma base: a que corre é a primeira.
+  const running = analysis({ id: "j2", parser: "signature", files: 3, status: "RUNNING" });
+  jobs = [running, analysis()];
+  button(start).focus();
+  await press(start);
+  expect(invoke).toHaveBeenCalledWith("identify_files", { input: { caseId: "c1", sessionId: "i1" } });
+  // Fica-se no ecrã dos totais, e o foco não se perde com o botão.
+  expect(document.querySelector("[aria-current=page]")?.textContent).toContain("Evidência");
+  expect(document.activeElement?.textContent).toBe("Tipos de ficheiro, pelo conteúdo");
+  expect(seen()).not.toContain(start);
+  expect(seen()).toContain("A identificar ficheiros deste caso: 0%");
+  expect(seen()).toContain("o resto espera que a mesma pessoa volte");
+  // Bloquear a sessão não deixa isto a correr até ao fim.
+  expect(seen()).not.toContain("Pode continuar a trabalhar, bloquear a sessão");
+
+  // As partes seguem-se sem a consulta ver o intervalo: os totais mudam à mesma, sem ler tudo de cada vez.
+  const reads = calls("list_evidence");
+  activity = { kind: "ANALYSIS", percent: 4 };
+  await wait(2000);
+  activity = { kind: "ANALYSIS", percent: 8 };
+  await wait(2000);
+  expect(calls("list_evidence")).toBe(reads);
+  imports = [{ ...some, files: totals({ identified: 3, pending: 6, categories: [{ category: "IMAGE", count: 3 }] }) }];
+  // Entre duas partes, nenhuma está a correr.
+  jobs = [{ ...running, status: "COMPLETED" }, analysis()];
+  activity = { kind: "ANALYSIS", percent: 34 };
+  await wait(2000);
+  expect(calls("list_evidence")).toBe(reads + 1);
+  expect(facts().get("Imagens")).toBe("3");
+  expect(seen()).toContain("Estes números ainda não são de todos os ficheiros.");
+  expect(button("Parar a identificação")).toBeTruthy();
+
+  imports = [{ ...some, files: totals({ identified: 9, categories: [{ category: "IMAGE", count: 9 }] }) }];
+  activity = null;
+  await wait(2000);
+  expect(facts().get("Identificados")).toBe("9");
+  expect(facts().has("Por identificar")).toBe(false);
+  expect(seen()).not.toContain("Estes números ainda não são de todos os ficheiros.");
+  expect(seen()).not.toContain("Parar a identificação");
+});
+
+it("stops an identification without losing what was read", async () => {
+  imports = [{ ...sealed(), files: totals({ identified: 3, pending: 6 }) }];
+  activity = { kind: "ANALYSIS", percent: 40 };
+  jobs = [analysis({ parser: "signature", files: 9, status: "RUNNING" })];
+  await openCase("REVIEWER");
+  expect(document.body.textContent).toContain("A identificar ficheiros deste caso: 40%");
+  expect(document.body.textContent).not.toContain("Parar a identificação");
+  await openCase("EXAMINER");
+  expect(formOf("Parar a identificação").textContent).toContain("Pedir outra vez continua");
+  invoke.mockClear();
+  activity = null;
+  await press("Parar a identificação");
+  expect(invoke).toHaveBeenCalledWith("cancel_job", { input: { caseId: "c1" } });
+  expect(button("Identificar 6 ficheiros pelo conteúdo")).toBeTruthy();
+});
+
+it("offers no identification while something else runs, nor in a closed case or a voided import", async () => {
+  const start = "Identificar 1 ficheiro pelo conteúdo";
+  const some = { ...sealed(), files: totals({ pending: 1 }) };
+  const shown = () => document.body.textContent.includes(start);
+  imports = [some];
+  await openCase("OPERATOR");
+  expect(shown()).toBe(false);
+  await openCase("EXAMINER");
+  expect(shown()).toBe(true);
+  // Uma análise de uma base não é uma identificação.
+  activity = { kind: "ANALYSIS", percent: 10 };
+  jobs = [analysis({ status: "RUNNING" }), analysis({ id: "j0", parser: "signature", files: 2 })];
+  await wait(2000);
+  expect(shown()).toBe(false);
+  expect(document.body.textContent).not.toContain("A identificar ficheiros");
+  expect(document.body.textContent).not.toContain("Parar a identificação");
+  activity = null;
+  cases = cases.map((item) => ({ ...item, status: "CLOSED" }));
+  await wait(2000);
+  expect(shown()).toBe(false);
+
+  imports = [{ ...some, files: null, voided: { reason: "engano", by: "Ana (ana)", at: "2026-12-26T10:00:00Z" } }];
+  await openCase("EXAMINER");
+  expect(shown()).toBe(false);
+  expect(document.body.textContent).not.toContain("Tipos de ficheiro");
+});
+
+it("says what the files are without claiming more than was seen", async () => {
+  const all = totals({
+    identified: 40,
+    pending: 2,
+    unreadable: 2,
+    notOpened: 7,
+    noKey: 1,
+    empty: 4,
+    noExtension: 5,
+    mismatched: 1,
+    encrypted: 3,
+    possible: 6,
+    partial: 1,
+    categories: [
+      { category: "IMAGE", count: 30 },
+      { category: "UNKNOWN", count: 6 },
+      { category: "EMPTY", count: 4 },
+    ],
+  });
+  imports = [{ ...sealed(), files: all }];
+  // Quem só pode ver também os vê.
+  await openCase("REVIEWER");
+  const of = (name: string) => facts().get(name) ?? "";
+  expect(of("Identificados")).toBe("40");
+  expect(of("Por identificar")).toBe("2");
+  expect(of("Imagens")).toBe("30");
+  expect(of("Não reconhecidos")).toBe("6");
+  expect(of("Vazios")).toBe("4");
+  expect(facts().has("EMPTY")).toBe(false);
+  expect(of("Sem extensão")).toBe("5");
+  expect(of("Extensão diferente")).toContain("1 ficheiro A extensão não condiz com o conteúdo.");
+  expect(of("Cifrados")).toContain("3 ficheiros");
+  expect(of("Possível cifra")).toContain("6 ficheiros");
+  expect(of("Possível cifra")).toContain("Pode ser cifra, ou só compressão.");
+  expect(of("Vistos em parte")).toContain("1 ficheiro");
+  expect(of("Não se leram")).toContain("voltam a tentar-se quando se pedir outra vez");
+  expect(of("Backup por abrir")).toContain("pode estar cifrado: só se sabe ao abri-lo");
+  expect(of("Sem chave")).toContain("não há chave para o ler aqui");
+  // Zero não faz uma linha.
+  expect(facts().has("Vídeos")).toBe(false);
+  expect(facts().has("Cifra")).toBe(false);
+
+  imports = [{ ...sealed(), files: totals({ identified: 2, categories: [{ category: "TEXT", count: 2 }] }) }];
+  await openCase("REVIEWER");
+  expect([...facts().keys()].slice(-3)).toEqual(["Identificados", "Texto", "Cifra"]);
+  expect(of("Cifra")).toBe("Sem sinais vistos. Não quer dizer que não haja.");
+  expect(document.body.textContent).not.toMatch(/não cifrad|suspeit|fals[oa]/i);
+});
+
+it("does not lose the messages of a database whose file was also identified", async () => {
+  const none = analysis().artifacts;
+  const first = { ...sealed(), acquired: 1, copies: [{ objectId: "o1", path: "/w/msgstore.db.crypt15" }] };
+  imports = [first];
+  // Da mais recente para a mais antiga.
+  const read = analysis({ id: "j1", artifacts: { ...none, messages: 5 } });
+  const signature = analysis({ id: "j2", parser: "signature", files: 9 });
+  jobs = [signature, read];
+  await openCase("EXAMINER");
+  await press("Resumo do caso");
+  const found = () =>
+    [...document.querySelectorAll(".categories .category")].map((item) => item.textContent);
+  expect(found()).toContain("Mensagens5");
+  // Identificar também não é abrir a cópia.
+  jobs = [signature];
+  await openCase("EXAMINER");
+  await press("Resumo do caso");
+  expect(document.body.textContent).toContain("Há uma cópia do WhatsApp por abrir.");
+});
+
+it("names an identification by how many files it read", async () => {
+  imports = [sealed()];
+  parsed = {
+    job: analysis({ parser: "signature", files: 5000, gaps: true, wal: "NONE" }),
+    tables: [
+      { position: 0, name: "files", previous: false, columns: ["file", "format"], hiddenColumns: 0, live: 5000, lost: 0 },
+    ],
+    warnings: [{ code: "FILE_UNREADABLE", count: 2, detail: 0, gap: true }],
+    artifacts: analysis().artifacts,
+    backup: null,
+    artifactNotes: [],
+    images: null,
+  };
+  jobs = [parsed.job];
+  await openCase("REVIEWER");
+  await press("Análises por ficheiro");
+  const seen = () => document.body.textContent;
+  expect(seen()).toContain(`Identificação de ${new Intl.NumberFormat("pt-PT").format(5000)} ficheiros`);
+  expect(seen()).toContain("pelo leitor de formatos de ficheiro 0.1.0");
+  expect(seen()).toContain("Um ficheiro não se conseguiu ler do cofre, e os outros leram-se. Verifique a integridade dele (2 vezes).");
+  expect(seen()).not.toContain("Não se encontraram aqui mensagens");
+  await press("Tabelas em bruto");
+  expect(document.querySelector("[aria-label*=files]")?.textContent).toBe(new Intl.NumberFormat("pt-PT").format(5000));
 });
 
 it("reads all the images of an import at once and says what each one tells", async () => {

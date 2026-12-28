@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 
 import { ChoiceField, CredentialsForm, TextField } from "./form";
 import type { Activity, BackupSource, CaseView, ImportItemView, ImportView } from "./generated";
+import { type Identification, Identify } from "./identify";
 import { Picture, PicturesSwitch } from "./media";
 import { messages } from "./messages";
 import type { Run } from "./run";
@@ -417,6 +418,8 @@ interface EvidenceActions {
   ) => Promise<string | null>;
   /** Ler o EXIF das imagens de uma importação. Só com `onAnalyse`. */
   onReadImages: (sessionId: string) => void;
+  /** Identificar os ficheiros pelo conteúdo. Só começa e para com `onAnalyse`. */
+  identification: Identification;
   /** Tirar a palavra-passe que ficou no iPhone. Devolve o erro, ou `null`. `null` se esta pessoa não extrai. */
   onRemovePassword: ((sessionId: string) => Promise<string | null>) | null;
   /** Só para o responsável, que é quem pode anular. */
@@ -425,9 +428,14 @@ interface EvidenceActions {
 
 /** Uma importação, e o que falta fazer com o que ela trouxe. */
 function ImportDetail(
-  props: EvidenceActions & { item: ImportView; imports: ImportView[]; active: boolean },
+  props: EvidenceActions & {
+    item: ImportView;
+    imports: ImportView[];
+    activity: Activity | null;
+  },
 ) {
-  const { item, imports, active } = props;
+  const { item, imports, activity, identification } = props;
+  const active = activity !== null;
   const options = (files: BackupSource[]) =>
     files.map(({ objectId, path }) => ({ id: objectId, label: path }));
   return (
@@ -492,6 +500,16 @@ function ImportDetail(
           </button>
           <p>{text.readImagesHint}</p>
         </>
+      )}
+      {item.files && (
+        <Identify
+          sessionId={item.sessionId}
+          files={item.files}
+          activity={activity}
+          running={identification.running}
+          onStart={props.onAnalyse && identification.onStart}
+          onStop={identification.onStop}
+        />
       )}
       {!active &&
         props.onAnalyse &&
@@ -599,6 +617,23 @@ export function EvidenceBench(
     was.current = kind;
   }, [kind, onSettled]);
 
+  // A identificação tem muitas partes, e os totais mudam com cada uma. Ler tudo a cada consulta seria pesado num
+  // caso grande: lê-se a cada 10%, e nunca duas vezes ao mesmo tempo. Se a percentagem recua, já é outra análise.
+  const { running } = props.identification;
+  const step = activity?.kind === "ANALYSIS" ? Math.floor(activity.percent / 10) : null;
+  const seen = useRef(step);
+  const reading = useRef(false);
+  useEffect(() => {
+    const last = seen.current;
+    if (reading.current && step !== null) return;
+    seen.current = step;
+    if (step === null || last === null || !(running ? step !== last : step < last)) return;
+    reading.current = true;
+    void onSettled().finally(() => {
+      reading.current = false;
+    });
+  }, [step, running, onSettled]);
+
   const whole = useRef<HTMLDivElement>(null);
   const item = pickedImport(imports, picked);
   const left = {
@@ -671,7 +706,7 @@ export function EvidenceBench(
             )}
             {/* Fica montada: o que se está a escrever nela não se perde por se ver um ficheiro. */}
             <div ref={whole} tabIndex={-1} className="detail" hidden={file !== null}>
-              <ImportDetail {...props} item={item} active={active} />
+              <ImportDetail {...props} item={item} />
             </div>
           </Fragment>
         ),

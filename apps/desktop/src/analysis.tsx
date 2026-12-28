@@ -7,6 +7,7 @@ import { Progress } from "./evidence";
 import { CredentialsForm } from "./form";
 import { hasImages } from "./gallery";
 import type { Activity, ArtifactKind, ArtifactView, JobView, ParsedView } from "./generated";
+import { IdentifyProgress, isIdentifying } from "./identify";
 import { Inspector } from "./inspector";
 import { JobAlerts, Missing, Unread } from "./job";
 import { hasRecords, messages } from "./messages";
@@ -372,7 +373,12 @@ export function AnalysisPanel(props: {
   const chosen = picked[tab ?? first];
   return (
     <>
-      {running && <Progress activity={activity} />}
+      {running &&
+        (isIdentifying(jobs, activity) ? (
+          <IdentifyProgress percent={activity.percent} />
+        ) : (
+          <Progress activity={activity} />
+        ))}
       {running && props.canAnalyse && (
         <CredentialsForm
           title={text.cancel}

@@ -1164,6 +1164,7 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
         answers: sources(import.answers),
         images: import.images,
         unread_images: import.unread_images,
+        files: None,
         voided: import.voided.map(|mark| VoidView {
             by: mark.voided_by,
             at: mark.voided_at,
