@@ -188,6 +188,9 @@ function button(text: string) {
 const calls = (command: string) =>
   invoke.mock.calls.filter(([name]) => name === command).length;
 
+/** Acaba a conversão da imagem «slow», que fica à espera. */
+let converted: () => void = () => undefined;
+
 /** O jsdom não desenha: são os testes que dizem o que está perto de se ver. */
 const watched = new Map<Element, (near: boolean) => void>();
 class Observer {
@@ -399,6 +402,12 @@ beforeEach(async () => {
     if (command === "preview_media") {
       const { objectId } = (args as { input: { objectId: string } }).input;
       const image = { width: 4000, height: 3000, jpeg: "/9j/AAAA" };
+      if (objectId === "slow")
+        return new Promise((resolve) => {
+          converted = () => {
+            resolve({ image: { ...image, jpeg: "/9j/BBBB" }, failure: null });
+          };
+        });
       return Promise.resolve(
         objectId === "bad" ? { image: null, failure: "UNKNOWN_FORMAT" } : { image, failure: null },
       );
@@ -2892,6 +2901,77 @@ it("shows the picture of an evidence file, only when asked", async () => {
   expect(document.querySelector(".detail h5.free")?.textContent).toBe("a.JPG");
   expect(offered()).toBeUndefined();
   expect(calls("preview_media")).toBe(2);
+});
+
+it("never leaves a picture under the name of another file, and skips those passed over", async () => {
+  const file = (path: string, objectId: string, original: string | null = null) => ({
+    path,
+    original,
+    sizeBytes: 2048,
+    outcome: "ACQUIRED" as const,
+    reasonCode: null,
+    evidence: {
+      objectId,
+      quarantined: false,
+      sha256: "ab",
+      acquiredAt: "2026-12-23T10:00:00Z",
+      incident: null,
+    },
+  });
+  const files = [
+    file("/origem/a.jpg", "o1"),
+    file("/origem/b.jpg", "slow"),
+    file("/origem/c.jpg", "o3"),
+    // Num backup de iPhone, só o nome que tinha no telefone diz que é uma imagem.
+    file("ab/abcdef", "o4", "Media/DCIM/d.jpg"),
+  ];
+  imports = [{ ...sealed(), total: 4, acquired: 4, items: files }];
+  await openCase("REVIEWER");
+  await press("Evidência");
+  const settle = () =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  const near = async () => {
+    const place = document.querySelector(".detail .place");
+    act(() => {
+      if (place) watched.get(place)?.(true);
+    });
+    await settle();
+  };
+  const choose = async (index: number) => {
+    act(() => {
+      document.querySelectorAll<HTMLElement>(".files tbody tr")[index]?.click();
+    });
+    await near();
+  };
+  const shown = () => document.querySelector<HTMLImageElement>(".detail figure img")?.src.slice(-4);
+  const asked = () =>
+    invoke.mock.calls
+      .filter(([command]) => command === "preview_media")
+      .map(([, args]) => (args as { input: { objectId: string } }).input.objectId);
+
+  await choose(0);
+  await press("Mostrar as imagens");
+  await near();
+  expect(shown()).toBe("AAAA");
+  await choose(1);
+  // Ainda não há a do segundo, e a do primeiro já não se vê.
+  expect(document.querySelector(".detail h5.free")?.textContent).toBe("b.jpg");
+  expect(shown()).toBeUndefined();
+
+  // Passa-se pelo terceiro antes de chegar a vez dele: já não se pede.
+  await choose(2);
+  await choose(3);
+  expect(asked()).toEqual(["o1", "slow"]);
+  converted();
+  await settle();
+  expect(asked()).toEqual(["o1", "slow", "o4"]);
+  expect(document.querySelector(".detail h5.free")?.textContent).toBe("d.jpg");
+  expect(shown()).toBe("AAAA");
+
+  await press("Esconder as imagens");
+  expect(shown()).toBeUndefined();
 });
 
 it("opens a video only when asked, and says when it cannot", async () => {
