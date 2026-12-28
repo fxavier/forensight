@@ -2828,6 +2828,72 @@ it("shows pictures only when asked, one at a time, and says why one is missing",
   expect(pictures()).toEqual([]);
 });
 
+it("shows the picture of an evidence file, only when asked", async () => {
+  const file = (path: string, objectId: string, quarantined = false) => ({
+    path,
+    original: null,
+    sizeBytes: 2048,
+    outcome: "ACQUIRED" as const,
+    reasonCode: null,
+    evidence: {
+      objectId,
+      quarantined,
+      sha256: "ab",
+      acquiredAt: "2026-12-23T10:00:00Z",
+      incident: null,
+    },
+  });
+  const files = [
+    file("/origem/a.JPG", "o1"),
+    file("/origem/b.heic", "bad"),
+    file("/origem/chat.db", "o3"),
+    file("/origem/c.jpg", "o4", true),
+  ];
+  imports = [{ ...sealed(), total: 4, acquired: 4, items: files }];
+  const [first] = imports;
+  if (!first) throw new Error("no import");
+  const voided = { by: "Ana (ana)", at: "2026-12-23T11:00:00Z", reason: "engano" };
+  imports = [first, { ...first, sessionId: "i0", sourceDescription: "Anulada", voided }];
+  await openCase("REVIEWER");
+  await press("Evidência");
+  const place = () => document.querySelector(".detail .place");
+  const choose = async (index: number) => {
+    act(() => {
+      document.querySelectorAll<HTMLElement>(".files tbody tr")[index]?.click();
+    });
+    await act(async () => {
+      const shown = place();
+      if (shown) watched.get(shown)?.(true);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  };
+  const offered = () => document.querySelector(".detail button[aria-pressed]:not(.source, .picture)")?.textContent;
+
+  await choose(0);
+  expect(offered()).toBe("Mostrar as imagens");
+  expect(calls("preview_media")).toBe(0);
+  await press("Mostrar as imagens");
+  await choose(0);
+  expect(document.querySelector<HTMLImageElement>(".detail figure img")?.src).toBe("data:image/jpeg;base64,/9j/AAAA");
+  // Outro ficheiro não fica com a imagem do anterior.
+  await choose(1);
+  expect(document.querySelector(".detail figure")).toBeNull();
+  expect(document.body.textContent).toContain("O HEIC do iPhone ainda não se mostra");
+  // O que não é imagem, ou está em quarentena, não a oferece.
+  for (const index of [2, 3]) {
+    await choose(index);
+    expect(offered()).toBeUndefined();
+  }
+  // Nem o que veio de uma importação anulada.
+  act(() => {
+    document.querySelectorAll<HTMLElement>(".sources .source")[1]?.click();
+  });
+  await choose(0);
+  expect(document.querySelector(".detail h5.free")?.textContent).toBe("a.JPG");
+  expect(offered()).toBeUndefined();
+  expect(calls("preview_media")).toBe(2);
+});
+
 it("opens a video only when asked, and says when it cannot", async () => {
   parsed = {
     images: null,
