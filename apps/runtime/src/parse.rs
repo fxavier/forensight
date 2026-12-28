@@ -30,8 +30,15 @@ use crate::{
     ingest::{Worker, report},
 };
 
-/// Segmentos que o worker guarda: uma base até 64 MiB lê-se uma só vez.
-const CACHED: usize = 64;
+/// Segmentos que o worker guarda: uma base até 64 MiB lê-se uma só vez. De muitos ficheiros só se lê o
+/// princípio e o fim, e de cada um por sua vez: guardar os anteriores só gastava memória.
+const fn cached(parser: Parser) -> usize {
+    match parser {
+        Parser::Signature => 4,
+        _ => 64,
+    }
+}
+
 /// De quanto em quanto tempo se vê se alguém mandou parar.
 const POLL: Duration = Duration::from_millis(50);
 
@@ -42,6 +49,7 @@ const fn module(parser: Parser) -> &'static [u8] {
         Parser::Plist | Parser::Json | Parser::Xml | Parser::Content => wasm_host::STRUCTURED_TEXT,
         Parser::Exif => wasm_host::EXIF,
         Parser::Image => wasm_host::IMAGE,
+        Parser::Signature => wasm_host::SIGNATURE,
     }
 }
 
@@ -51,10 +59,11 @@ pub(crate) fn module_hash(parser: Parser) -> Sha256Hex {
 
 /// Tudo o que um worker pode enviar, com folga para a marca de cada frame.
 fn limits(parser: Parser, sizes: &[Option<u64>]) -> Limits {
-    if parser == Parser::Image {
-        return Limits::for_image();
+    match parser {
+        Parser::Image => Limits::for_image(),
+        Parser::Signature => Limits::for_files(sizes.len() as u64),
+        _ => Limits::for_input(sizes.iter().flatten().copied().fold(0, u64::saturating_add)),
     }
-    Limits::for_input(sizes.iter().flatten().copied().fold(0, u64::saturating_add))
 }
 
 // ---- Worker ----
@@ -86,6 +95,8 @@ struct Channel<W> {
     output: W,
     /// Os segmentos usados há menos tempo, com a vez em que o foram.
     cache: HashMap<(usize, u32), (u64, Vec<u8>)>,
+    /// Quantos se guardam.
+    cached: usize,
     turn: u64,
 }
 
@@ -101,7 +112,7 @@ impl<W: Write> Channel<W> {
             if frame.kind != FrameKind::Data {
                 return None;
             }
-            if self.cache.len() >= CACHED {
+            if self.cache.len() >= self.cached {
                 let oldest = self.cache.iter().min_by_key(|(_, (turn, _))| *turn);
                 let oldest = oldest.map(|(key, _)| *key)?;
                 self.cache.remove(&oldest);
@@ -167,6 +178,7 @@ fn work(frames: mpsc::Receiver<Frame>, output: impl Write + Send + 'static) {
         frames,
         output,
         cache: HashMap::new(),
+        cached: 0,
         turn: 0,
     }));
     let mut compiled = None;
@@ -190,12 +202,16 @@ fn serve(
         return None;
     }
     let run: RunParseRequest = from_payload(request.payload.clone()).ok()?;
+    channel
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .cached = cached(run.parser);
     // O módulo que lê texto sabe o que o ficheiro é pelo lugar em que vem.
     let place = match run.parser {
         Parser::Json => 1,
         Parser::Xml => 2,
         Parser::Content => 3,
-        Parser::Sqlite | Parser::Plist | Parser::Exif | Parser::Image => 0,
+        Parser::Sqlite | Parser::Plist | Parser::Exif | Parser::Image | Parser::Signature => 0,
     };
     let given = run.sizes.iter().enumerate().map(|(source, size)| {
         size.map(|size| -> Box<dyn Source + Send> {
@@ -532,6 +548,39 @@ mod tests {
         let (result, passed) = heard(Forever(part, 0));
         assert_eq!(result, Err(ParseStop::WorkerFailed));
         assert_eq!(passed, limits(Parser::Sqlite, &[]).output);
+    }
+
+    /// Os limites de muitos ficheiros são por ficheiro: 500 GB de vídeos não dão tempo sem fim a um hostil.
+    #[test]
+    fn the_limits_of_many_files_do_not_grow_with_their_size() {
+        let of = |size| limits(Parser::Signature, &[Some(size); 3]);
+        assert_eq!(of(0), of(500 << 30));
+        assert_eq!(of(0), Limits::for_files(3));
+        assert_ne!(Limits::for_files(3), Limits::for_files(4));
+    }
+
+    /// De milhares de ficheiros grandes, o worker só guarda os segmentos do que está a ler.
+    #[test]
+    fn segments_of_earlier_files_are_dropped() {
+        let (sender, frames) = mpsc::channel();
+        let mut channel = Channel {
+            frames,
+            output: Vec::new(),
+            cache: HashMap::new(),
+            cached: cached(Parser::Signature),
+            turn: 0,
+        };
+        for file in 0..100 {
+            for index in [0, 9] {
+                let payload = vec![file as u8; 3];
+                let kind = FrameKind::Data;
+                sender.send(Frame { kind, payload }).unwrap();
+                assert_eq!(channel.segment(file, index), Some(&[file as u8; 3][..]));
+            }
+            // O princípio ainda lá está: não havia outra resposta à espera.
+            assert!(channel.segment(file, 0).is_some());
+            assert!(channel.cache.len() <= 4);
+        }
     }
 
     /// Um worker que deixou de obedecer não ocupa o broker para sempre.

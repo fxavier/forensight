@@ -363,28 +363,7 @@ impl<W: Write + Send + 'static> Ingests<W> {
         request: StartParseRequest,
         vault_key: VaultKey,
     ) -> Result<StartParseResponse, ErrorCode> {
-        // Uma base com o seu WAL e o seu `-journal`, uma cópia, um ficheiro de texto, ou imagens. Só há
-        // backup numa base.
-        let known = matches!(
-            (
-                request.parser,
-                request.sources.as_slice(),
-                &request.backup,
-                &request.copy
-            ),
-            (Parser::Sqlite, [Some(_), _, _], _, None)
-                | (Parser::Sqlite, [Some(_), None, None], None, Some(_))
-                | (
-                    Parser::Plist | Parser::Json | Parser::Xml | Parser::Content,
-                    [Some(_)],
-                    None,
-                    None
-                )
-                | (Parser::Exif, [Some(_), ..], None, None)
-        );
-        let known = known
-            && (request.parser != Parser::Exif || request.sources.iter().all(Option::is_some));
-        if self.busy.load(Ordering::Acquire) || !known {
+        if self.busy.load(Ordering::Acquire) || !is_known(&request) {
             return Err(ErrorCode::ProtocolViolation);
         }
         let started = StartParseResponse {
@@ -876,12 +855,18 @@ fn analyse(
         },
         last: Instant::now(),
     };
-    if request.parser == Parser::Exif {
-        let images = with_keys(&request.sources);
-        let mut meter = meter(images.len() as u64);
-        return read_images(&images, &vault, cancelled, &mut output, &mut |done| {
-            meter.set(done);
-        });
+    if reads_many(request.parser) {
+        let files = with_keys(&request.sources);
+        let mut meter = meter(files.len() as u64);
+        let mut progress = |done| meter.set(done);
+        return read_many(
+            request.parser,
+            &files,
+            &vault,
+            cancelled,
+            &mut output,
+            &mut progress,
+        );
     }
     let mut open = || -> Result<Vec<Option<Input>>, ParseStop> {
         let mut sources = request.sources.iter().map(Option::as_ref);
@@ -935,36 +920,69 @@ fn with_keys(sources: &[Option<ParseSource>]) -> Vec<ParseSource> {
         .collect()
 }
 
-/// Lê o EXIF de muitas imagens. Abre-se uma de cada vez, porque podem ser milhares; a que não se
-/// conseguir ler chega ao parser vazia, e ele di-lo. `progress` recebe quantas já passaram.
-fn read_images(
-    images: &[ParseSource],
+/// Se o parser sabe o que fazer com o que se lhe dá: uma base com o seu WAL e o seu `-journal`, uma cópia, um
+/// ficheiro de texto, ou muitos ficheiros. Só há backup numa base.
+fn is_known(request: &StartParseRequest) -> bool {
+    let sources = request.sources.as_slice();
+    match (request.parser, sources, &request.backup, &request.copy) {
+        (Parser::Sqlite, [Some(_), _, _], _, None)
+        | (Parser::Sqlite, [Some(_), None, None], None, Some(_))
+        | (Parser::Plist | Parser::Json | Parser::Xml | Parser::Content, [Some(_)], None, None) => {
+            true
+        }
+        (parser, [Some(_), ..], None, None) => {
+            reads_many(parser) && sources.iter().all(Option::is_some)
+        }
+        _ => false,
+    }
+}
+
+/// Se o parser lê muitos ficheiros de uma vez, e um que não se consiga ler não pára os outros.
+const fn reads_many(parser: Parser) -> bool {
+    matches!(parser, Parser::Exif | Parser::Signature)
+}
+
+/// Dá muitos ficheiros a um parser. Abre-se um de cada vez, porque podem ser milhares; o que não se
+/// conseguir ler chega ao parser vazio, e ele di-lo. `progress` recebe quantos já passaram.
+fn read_many(
+    parser: Parser,
+    files: &[ParseSource],
     vault: &CaseVault<'_>,
     cancelled: &AtomicBool,
     output: &mut dyn FnMut(bool, &[u8]) -> Option<()>,
     progress: &mut dyn FnMut(u64),
 ) -> Option<ParseStop> {
-    let mut sizes = Vec::with_capacity(images.len());
-    for image in images {
+    // `None` é um cifrado que não se abriu: não se volta a tentar, e o parser nunca o vê por decifrar.
+    let mut known = Vec::with_capacity(files.len());
+    for file in files {
         if cancelled.load(Ordering::Acquire) {
             return Some(ParseStop::Cancelled);
         }
-        // Só abrindo uma cifrada se sabe onde ela acaba: o parser não pode ver o enchimento como falta.
-        let opened = image.cipher.as_ref().and_then(|_| vault.open(image).ok());
-        sizes.push(Some(opened.map_or(image.size_bytes, |input| input.size())));
+        // Só abrindo um cifrado se sabe onde ele acaba: o parser não pode ver o enchimento como falta.
+        known.push(match file.cipher {
+            None => Some(file.size_bytes),
+            // Uma imagem cortada assim já se diz que não se percebe, e não se volta a pedir.
+            Some(_) if parser == Parser::Exif => vault.open(file).ok().map(|input| input.size()),
+            Some(_) => vault.plain_size(file),
+        });
     }
+    let sizes = files.iter().zip(&known);
+    let sizes = sizes.map(|(file, known)| Some(known.unwrap_or(file.size_bytes)));
+    let sizes: Vec<_> = sizes.collect();
     let mut current: Option<(usize, Option<Input>)> = None;
     let mut segment = |source: usize, index| {
         if current.as_ref().is_none_or(|(open, _)| *open != source) {
             progress(source as u64);
-            let image = images.get(source).ok_or(ParseStop::WorkerFailed)?;
-            current = Some((source, vault.open(image).ok()));
+            let file = files.get(source).ok_or(ParseStop::WorkerFailed)?;
+            let size = known.get(source).copied().flatten();
+            let input = size.and_then(|size| vault.reopen(file, size).ok());
+            current = Some((source, input));
         }
         let input = current.as_mut().and_then(|(_, input)| input.as_mut());
         let segment = input.and_then(|input| input.segment(index).ok());
         Ok(segment.unwrap_or_default())
     };
-    parse::analyse_with(Parser::Exif, &sizes, cancelled, output, &mut segment)
+    parse::analyse_with(parser, &sizes, cancelled, output, &mut segment)
 }
 
 /// Só sai um pacote com todos os objetos, tal como o caso os registou.
@@ -1338,6 +1356,75 @@ mod tests {
     use protocol::{PackageFile, Response};
 
     use super::*;
+
+    fn source(cipher: Option<(Option<&str>, &str)>) -> ParseSource {
+        ParseSource {
+            object_id: Id::random(),
+            size_bytes: 40_000_000_000,
+            cipher: cipher.map(|(keys, file_key)| protocol::BackupCipher {
+                keys: keys.map(str::to_owned),
+                file_key: file_key.to_owned(),
+            }),
+        }
+    }
+
+    fn parse_request(parser: Parser, sources: Vec<Option<ParseSource>>) -> StartParseRequest {
+        StartParseRequest {
+            job_id: Id::random(),
+            case_id: Id::random(),
+            case_key_version: 1,
+            wrapped_key: "0".repeat(400),
+            parser,
+            sources,
+            backup: None,
+            copy: None,
+        }
+    }
+
+    /// FILE-001: um lugar vazio trocava os números dos ficheiros seguintes.
+    #[test]
+    fn many_files_come_without_gaps_and_without_anything_to_open() {
+        let some = || Some(source(None));
+        for parser in [Parser::Exif, Parser::Signature] {
+            let known = |sources| is_known(&parse_request(parser, sources));
+            assert!(known(vec![some()]) && known(vec![some(), some(), some()]));
+            assert!(!known(vec![]) && !known(vec![None]));
+            assert!(!known(vec![some(), None]) && !known(vec![some(), None, some()]));
+            let mut request = parse_request(parser, vec![some()]);
+            request.backup = Some(protocol::OpenBackupRequest {
+                manifest: source(None),
+                password: None,
+            });
+            assert!(!is_known(&request));
+            request.backup = None;
+            request.copy = Some(protocol::OpenCopyRequest {
+                key: None,
+                key_file: None,
+            });
+            assert!(!is_known(&request));
+        }
+        for parser in [Parser::Json, Parser::Image] {
+            assert!(!is_known(&parse_request(parser, vec![some(), some()])));
+        }
+    }
+
+    /// Os que cabem em `REQUEST` (`app-services`), a 160 bytes cada um mais a chave, cabem numa mensagem.
+    #[test]
+    fn a_full_list_of_files_fits_in_a_message() {
+        const REQUEST: usize = 800_000;
+        let key = "0".repeat(88);
+        let length = |count: usize, cipher| {
+            let sources = (0..count).map(|_| Some(source(cipher))).collect();
+            let request = parse_request(Parser::Signature, sources);
+            serde_json::to_vec(&request).unwrap().len()
+        };
+        let plain = length(REQUEST / 160, None);
+        let sealed = length(REQUEST / (160 + key.len()), Some((None, &key)));
+        println!("{plain} e {sealed} bytes");
+        for size in [plain, sealed] {
+            assert!(size < protocol::MAX_MESSAGE - 50_000, "{size}");
+        }
+    }
 
     fn events() -> Events<Vec<u8>> {
         Events {

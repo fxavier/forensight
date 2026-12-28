@@ -81,6 +81,14 @@ const WHOLE: &str = "(
      AND NOT EXISTS (SELECT 1 FROM artifact_note AS n
                      WHERE n.job_number = b.job_number AND n.code = 'BACKUP_LIST_PARTIAL'))";
 
+/// O ficheiro de backup que está num objeto. Conta mais uma lista que se leu toda do que a última.
+pub(super) fn best_entry(select: &str, object_id: &str) -> String {
+    format!(
+        "SELECT {select} FROM backup_file AS f JOIN backup AS b ON b.job_number = f.job_number
+         WHERE f.object_id = {object_id} ORDER BY lost, {WHOLE} DESC, f.id DESC LIMIT 1"
+    )
+}
+
 impl CaseDb {
     /// Os objetos selados na mesma importação que este, com o caminho de cada um, pela ordem em que entraram: um
     /// iPhone pode enviar duas vezes o mesmo ficheiro, e é o último que conta.
@@ -168,7 +176,7 @@ impl CaseDb {
                ('content://com.android.contacts/data', 'content://sms', 'content://call_log/calls')
                AND NOT EXISTS (
                  SELECT 1 FROM job_input AS i JOIN processing_job AS j ON j.number = i.job_number
-                 WHERE i.object_id = e.id AND (j.status = 'COMPLETED' OR (j.status = 'INCOMPLETE'
+                 WHERE i.object_id = e.id AND i.role = 'DATABASE' AND (j.status = 'COMPLETED' OR (j.status = 'INCOMPLETE'
                    AND EXISTS (SELECT 1 FROM artifact AS a WHERE a.job_number = j.number))))
              ORDER BY e.source_path = 'content://call_log/calls', e.source_path = 'content://sms', e.id",
         )?;
@@ -304,16 +312,15 @@ impl CaseDb {
         Ok((total, found.collect::<Result<_, _>>()?))
     }
 
-    /// O ficheiro de backup que está neste objeto. Conta mais uma lista que se leu toda do que a última.
+    /// O ficheiro de backup que está neste objeto.
     pub(super) fn backup_entry(
         &self,
         object_id: &str,
     ) -> Result<Option<BackupEntry>, StorageError> {
         let found = self.connection.query_row(
-            &format!(
-                "SELECT f.job_number, domain, path, keys, hex(file_key), lost, {WHOLE} AS whole
-                 FROM backup_file AS f JOIN backup AS b ON b.job_number = f.job_number
-                 WHERE object_id = ?1 ORDER BY lost, whole DESC, f.id DESC LIMIT 1"
+            &best_entry(
+                &format!("f.job_number, domain, path, keys, hex(file_key), lost, {WHOLE}"),
+                "?1",
             ),
             [object_id],
             |row| {
@@ -379,15 +386,9 @@ impl CaseDb {
     /// Se este objeto é um ficheiro de um backup, pelo sítio e pelo nome que tem no disco. O nome no
     /// telefone, e os companheiros, só se sabem depois de o abrir.
     pub(super) fn is_in_backup(&self, object_id: &str, path: &str) -> Result<bool, StorageError> {
-        let mut parts = path.rsplitn(3, ['/', '\\']);
-        let (Some(name), Some(start), Some(folder)) = (parts.next(), parts.next(), parts.next())
-        else {
+        let Some(folder) = backup_folder(path) else {
             return Ok(false);
         };
-        let hashed = name.len() == 40 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
-        if !hashed || start.len() != 2 || !name.starts_with(start) {
-            return Ok(false);
-        }
         let found = self.connection.query_row(
             r"SELECT EXISTS (
                SELECT 1 FROM evidence_object
@@ -398,6 +399,14 @@ impl CaseDb {
         );
         Ok(found?)
     }
+}
+
+/// A pasta de um backup, se o caminho é o de um dos ficheiros dele: `<pasta>/ab/ab…`, com 40 algarismos.
+pub(super) fn backup_folder(path: &str) -> Option<&str> {
+    let mut parts = path.rsplitn(3, ['/', '\\']);
+    let (name, start, folder) = (parts.next()?, parts.next()?, parts.next()?);
+    let hashed = name.len() == 40 && name.bytes().all(|byte| byte.is_ascii_hexdigit());
+    (hashed && start.len() == 2 && name.starts_with(start)).then_some(folder)
 }
 
 /// `None` se o backup não está cifrado.

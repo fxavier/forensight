@@ -3,7 +3,7 @@ use parser_sqlite::{
 };
 use protocol::{OpenedCopy, PARSE_FINISHED, PARSE_OUTPUT, ParseFinished, ParseOutput, ParseStop};
 
-use storage_sqlite::{AnalysisChange, AnalysisEnd, Batch, CustodyEvent, NewAnalysis};
+use storage_sqlite::{AnalysisChange, AnalysisEnd, Batch, CustodyEvent, InputRole, NewAnalysis};
 
 use super::*;
 use crate::command::{
@@ -61,7 +61,7 @@ fn block_with(ended: bool, warning: Warn) -> Vec<u8> {
 }
 
 /// O mesmo, sem a marca do fim: `e`, seguida de quatro u32 e três u64.
-fn cut(mut block: Vec<u8>) -> Vec<u8> {
+pub(super) fn cut(mut block: Vec<u8>) -> Vec<u8> {
     let end = block.len() - 41;
     assert_eq!(block[end], b'e');
     block.truncate(end);
@@ -69,12 +69,12 @@ fn cut(mut block: Vec<u8>) -> Vec<u8> {
 }
 
 impl App {
-    fn parsing(&self) -> Id {
+    pub(super) fn parsing(&self) -> Id {
         lock(&self.broker).parses.last().unwrap().job_id
     }
 
     /// Envia o bloco em dois pedaços, como o broker faz com os grandes.
-    fn output(&self, job_id: Id, block: &[u8]) {
+    pub(super) fn output(&self, job_id: Id, block: &[u8]) {
         let (first, last) = block.split_at(block.len() / 2);
         for (more, part) in [(true, first), (false, last)] {
             let data = part.to_vec();
@@ -82,7 +82,7 @@ impl App {
         }
     }
 
-    fn finish(&self, job_id: Id, stop: Option<ParseStop>) {
+    pub(super) fn finish(&self, job_id: Id, stop: Option<ParseStop>) {
         self.event(
             PARSE_FINISHED,
             &ParseFinished {
@@ -95,14 +95,14 @@ impl App {
         self.end(job_id);
     }
 
-    fn jobs(&self, case_id: &str) -> Vec<JobView> {
+    pub(super) fn jobs(&self, case_id: &str) -> Vec<JobView> {
         match self.core.dispatch(Command::ListJobs(case(case_id))) {
             Ok(Reply::Jobs(jobs)) => jobs,
             other => panic!("unexpected {other:?}"),
         }
     }
 
-    fn job(&self, case_id: &str, job_id: &str) -> ParsedView {
+    pub(super) fn job(&self, case_id: &str, job_id: &str) -> ParsedView {
         let input = JobInput {
             case_id: case_id.to_owned(),
             job_id: job_id.to_owned(),
@@ -883,7 +883,7 @@ fn a_finished_analysis_that_never_looked_for_messages_is_not_complete() {
             parser_name: "sqlite",
             parser_version: "0.1.0",
             module_hash: "x",
-            images: false,
+            role: InputRole::Database,
             source: &source,
         });
         file.change_analysis(&started, &event("e1")).unwrap();
@@ -981,7 +981,7 @@ fn messages_without_their_conversations_say_so() {
 }
 
 /// Um telefone que respondeu tudo, extraído por quem pode analisar.
-fn answered() -> (App, String) {
+pub(super) fn answered() -> (App, String) {
     let (app, id) = App::with_case();
     let plan = answering(&app, &id);
     for item in 0..3 {
@@ -992,7 +992,7 @@ fn answered() -> (App, String) {
 }
 
 /// Uma extração que ainda não acabou.
-fn answering(app: &App, id: &str) -> protocol::ImportPlan {
+pub(super) fn answering(app: &App, id: &str) -> protocol::ImportPlan {
     let names = [
         "content://call_log/calls",
         "content://sms",
@@ -1020,7 +1020,7 @@ fn answering(app: &App, id: &str) -> protocol::ImportPlan {
 
 impl App {
     /// Quantas análises já se mandaram fazer, depois de mais uma volta do relógio.
-    fn analysing(&self) -> usize {
+    pub(super) fn analysing(&self) -> usize {
         self.core.tick();
         lock(&self.broker).parses.len()
     }

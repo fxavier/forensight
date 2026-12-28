@@ -98,6 +98,7 @@ fn any_member_verifies_the_whole_case_and_sees_the_result() {
         Some(Activity {
             kind: ActivityKind::Verification,
             percent,
+            case_id: Some(id.clone()),
         })
     };
     assert_eq!(app.core.status().activity, running(0));

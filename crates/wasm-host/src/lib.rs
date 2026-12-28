@@ -35,6 +35,8 @@ pub const STRUCTURED_TEXT: &[u8] = include_bytes!(env!("PARSER_STRUCTURED_TEXT")
 pub const EXIF: &[u8] = include_bytes!(env!("PARSER_EXIF"));
 /// O conversor de imagens.
 pub const IMAGE: &[u8] = include_bytes!(env!("PARSER_IMAGE"));
+/// O que diz o formato de cada ficheiro.
+pub const SIGNATURE: &[u8] = include_bytes!(env!("PARSER_SIGNATURE"));
 
 const TICK: Duration = Duration::from_millis(10);
 /// Mais do que qualquer parser usa. Só serve para que um módulo não peça tabelas sem fim.
@@ -88,6 +90,22 @@ impl Limits {
             instructions: bytes.saturating_mul(20_000).saturating_add(100_000_000_000),
             time: Duration::from_secs(600_u64.saturating_add(bytes >> 17)),
             output: bytes.saturating_mul(4).saturating_add(256 << 20),
+        }
+    }
+
+    /// Dizer o que são muitos ficheiros. De cada um lê-se só uma parte, por maior que seja: conta quantos
+    /// são, e não o que somam. O pior que se fez para isto gasta 66 milhões de instruções e 8 ms, e um
+    /// normal 160 mil; a sua linha ocupa uns 100 bytes. Aqui há mais de quinze vezes isso, e tempo para uma máquina
+    /// lenta.
+    #[must_use]
+    pub const fn for_files(count: u64) -> Self {
+        Self {
+            memory: 64 << 20,
+            instructions: count
+                .saturating_mul(1_000_000_000)
+                .saturating_add(10_000_000_000),
+            time: Duration::from_secs(600_u64.saturating_add(count)),
+            output: count.saturating_mul(1 << 10).saturating_add(1 << 20),
         }
     }
 
@@ -549,7 +567,7 @@ mod tests {
 
     #[test]
     fn the_product_modules_import_only_the_three_functions() {
-        for module in [SQLITE, STRUCTURED_TEXT, EXIF, IMAGE] {
+        for module in [SQLITE, STRUCTURED_TEXT, EXIF, IMAGE, SIGNATURE] {
             let module = Module::new(&Engine::default(), module).unwrap();
             let mut imports: Vec<_> = module
                 .imports()
@@ -596,6 +614,67 @@ mod tests {
                 written.len(),
                 &written[..written.len().min(16)]
             );
+        }
+    }
+
+    /// FILE-001: o ficheiro mais caro que se conhece cabe à larga na parte de cada um. Muitos juntos não param o
+    /// trabalho.
+    #[test]
+    fn the_worst_file_fits_its_share_of_the_limits() {
+        let mut pdf = b"%PDF-1.4\nxref\n0 1\ntrailer<<".to_vec();
+        let end = b"\nstartxref\n9\n%%EOF";
+        // Tudo o que se lê de um ficheiro, nem mais um byte: maior, só se lia o princípio e o fim.
+        pdf.extend(b"/A 1".repeat(((192 << 10) - pdf.len() - end.len()) / 4));
+        pdf.extend(end);
+        let module = Compiled::new(SIGNATURE).unwrap();
+        let limits = Limits::for_files(1);
+        let sources: Sources = vec![Some(Box::new(Bytes(pdf.leak())))];
+        let (started, mut left) = (std::time::Instant::now(), 0);
+        let result = counted(&module, sources, limits, Box::new(|_| true), &mut left);
+        assert_eq!(result, Ok(()));
+        let spent = limits.instructions - left;
+        println!("{spent} instruções, {:?}", started.elapsed());
+        let share = Limits::for_files(2).instructions - limits.instructions;
+        assert!(spent > 0 && spent * 4 < share, "{spent} de {share}");
+    }
+
+    /// Medição, e não verificação: `FORENSIGHT_FILES` é uma pasta com ficheiros por identificar. Cada um vai
+    /// sozinho, para se saber quanto gasta o pior; o que se gasta sem nenhum desconta-se.
+    #[test]
+    #[ignore = "precisa de ficheiros"]
+    fn measure_files() {
+        let module = Compiled::new(SIGNATURE).unwrap();
+        let limits = Limits::for_files(1);
+        let spent = |sources: Sources| {
+            let written = Arc::new(Mutex::new(0));
+            let copy = Arc::clone(&written);
+            let output = move |block: &[u8]| {
+                *copy.lock().unwrap() += block.len();
+                true
+            };
+            let mut left = 0;
+            let started = std::time::Instant::now();
+            let result = counted(&module, sources, limits, Box::new(output), &mut left);
+            assert_eq!(result, Ok(()));
+            let written = *written.lock().unwrap();
+            (limits.instructions - left, written, started.elapsed())
+        };
+        let (alone, header, _) = spent(Vec::new());
+        println!("sem ficheiros: {alone} instruções, saem {header} bytes");
+        let folder = std::env::var_os("FORENSIGHT_FILES").unwrap();
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let bytes: &'static [u8] = std::fs::read(&path).unwrap().leak();
+            let (instructions, written, took) = spent(vec![Some(Box::new(Bytes(bytes)))]);
+            found.push((instructions - alone, written - header, took, path));
+        }
+        found.sort_unstable();
+        let whole: u64 = found.iter().map(|(instructions, ..)| instructions).sum();
+        println!("em média, {} instruções", whole / found.len() as u64);
+        for (instructions, written, took, path) in found.iter().rev().take(20) {
+            let name = path.file_name().unwrap().display();
+            println!("{name}: {instructions} instruções, {took:?}, saem {written} bytes");
         }
     }
 

@@ -3,7 +3,6 @@ import { type KeyboardEvent, type ReactNode, useCallback, useId, useState } from
 import { BackupFiles } from "./backup";
 import { Compare } from "./compare";
 import { hasTalks } from "./conversations";
-import { Progress } from "./evidence";
 import { CredentialsForm } from "./form";
 import { hasImages } from "./gallery";
 import type { Activity, ArtifactKind, ArtifactView, JobView, ParsedView } from "./generated";
@@ -11,6 +10,7 @@ import { Inspector } from "./inspector";
 import { JobAlerts, Missing, Unread } from "./job";
 import { hasRecords, messages } from "./messages";
 import { KIND_ICON, KINDS, Records } from "./records";
+import { Progress } from "./progress";
 import type { Run } from "./run";
 import { Tables } from "./tables";
 import { Badge, Empty, Icon, Workbench } from "./ui";
@@ -352,8 +352,9 @@ export function AnalysisPanel(props: {
   const [tab, setTab] = useState<Tab | null>(null);
   // Por análise: a resposta que chega depois de se mudar para outra não fica ao lado dela.
   const [picks, setPicks] = useState<Record<string, Picked>>({});
-  // A lista vem da mais recente para a mais antiga.
-  const job = useChosenJob("analyses", jobs, jobId, setJobId, jobs[0]);
+  // A lista vem da mais recente para a mais antiga. Uma identificação tem muitas partes, e o que diz está na Evidência.
+  const proposed = jobs.find(({ parser }) => parser !== "signature") ?? jobs[0];
+  const job = useChosenJob("analyses", jobs, jobId, setJobId, proposed);
   const seen = job?.id ?? "";
   const picked = picks[seen] ?? {};
   const { view, error, retry } = useJob("analyses", caseId, job, run);
@@ -365,8 +366,7 @@ export function AnalysisPanel(props: {
   );
 
   const running =
-    activity?.kind === "ANALYSIS" &&
-    jobs.some(({ status }) => status === "RUNNING");
+    (activity?.kind === "ANALYSIS" || activity?.kind === "IDENTIFICATION") && activity.caseId === caseId;
   // Sem outro escolhido, é o primeiro separador que se vê.
   const first: Tab = view && !view.backup && hasRecords(view.job.parser) ? "artifacts" : "summary";
   const chosen = picked[tab ?? first];

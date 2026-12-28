@@ -21,13 +21,14 @@ mod artifacts;
 mod backups;
 mod bookmarks;
 mod checkpoints;
+mod files;
 mod images;
 mod imports;
 mod verifications;
 
 pub use analyses::{
-    AnalysisChange, AnalysisEnd, AnalysisRecord, AnalysisSource, Batch, BesideRecord, NewAnalysis,
-    NewRow, NewTable, NewWarning, RowRecord, SourceObject, TableRecord, WarningRecord,
+    AnalysisChange, AnalysisEnd, AnalysisRecord, AnalysisSource, Batch, BesideRecord, InputRole,
+    NewAnalysis, NewRow, NewTable, NewWarning, RowRecord, SourceObject, TableRecord, WarningRecord,
 };
 pub use artifacts::{
     ArtifactCount, ArtifactMedia, ArtifactNote, ArtifactRecord, ContactName, ConversationRecord,
@@ -36,6 +37,7 @@ pub use artifacts::{
 pub use backups::{BackupFileRecord, BackupRecord, NewBackupFile, ObjectCipher};
 pub use bookmarks::{Bookmark, MarkedArtifact};
 pub use checkpoints::{AnchorRecord, CheckpointRecord, NewCheckpoint};
+pub use files::{FileData, FileGroup, FileTotals};
 pub use images::{ImageCounts, ImageData, ImageRecord, is_image};
 pub use imports::{
     EvidenceRecord, FullItemRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord,
@@ -63,6 +65,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/case/015.sql"),
     include_str!("../migrations/case/016.sql"),
     include_str!("../migrations/case/017.sql"),
+    include_str!("../migrations/case/018.sql"),
 ];
 
 /// Pasta com uma pasta por caso.
@@ -449,8 +452,8 @@ fn read_link(row: &Row<'_>) -> rusqlite::Result<Link> {
 mod tests {
     use super::*;
 
-    const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
-    const CASE: &str = "0194f2c0-7a8a-7b00-a000-00000000000c";
+    pub(super) const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    pub(super) const CASE: &str = "0194f2c0-7a8a-7b00-a000-00000000000c";
 
     pub(super) fn event(id: &str) -> CustodyEvent {
         CustodyEvent {

@@ -215,6 +215,9 @@ fn a_mistaken_import_is_voided_and_restored() {
     let mark = after[0].voided.take().unwrap();
     assert_eq!(mark.reason, "Pasta errada");
     assert!(mark.by.contains("(rui)"), "{}", mark.by);
+    // Os totais dos ficheiros não se dizem de uma importação anulada.
+    assert_eq!(after[0].files, None);
+    after[0].files.clone_from(&before[0].files);
     assert_eq!(after, before);
 
     // Quem importou vê a marca, mas não a tira.

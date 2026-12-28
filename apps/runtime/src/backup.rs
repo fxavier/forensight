@@ -32,12 +32,8 @@ impl Input {
         reader: ObjectReader<File>,
         key: Option<BackupFileKey>,
     ) -> Result<Self, VaultError> {
-        let mut input = Self {
-            size: reader.size(),
-            reader,
-            key,
-            tails: HashMap::new(),
-        };
+        let size = reader.size();
+        let mut input = Self::sized(reader, key, size);
         if input.key.is_some() {
             // O que sobra de um bloco não se decifra.
             input.size -= input.size % BLOCK;
@@ -46,21 +42,48 @@ impl Input {
         Ok(input)
     }
 
+    /// De um que já se abriu com [`Input::new`], e que deu este tamanho: não se volta a ler o fim.
+    fn sized(reader: ObjectReader<File>, key: Option<BackupFileKey>, size: u64) -> Self {
+        Self {
+            reader,
+            key,
+            size,
+            tails: HashMap::new(),
+        }
+    }
+
     /// Bytes a mais no fim. Zero se não estiver como a Apple o deixa: então não se corta nada.
     fn padding(&mut self) -> Result<u64, VaultError> {
         let Some(last) = self.size.checked_sub(1) else {
             return Ok(0);
         };
         let index = u32::try_from(last / SEGMENT).map_err(|_| VaultError::Integrity)?;
-        let segment = self.segment(index)?;
-        let count = segment.last().copied().unwrap_or_default();
+        let end = self.end(index)?;
+        let count = end.last().copied().unwrap_or_default();
         let padded = (1..=BACKUP_BLOCK).contains(&usize::from(count))
-            && segment
+            && end
                 .iter()
                 .rev()
                 .take(count.into())
                 .all(|byte| *byte == count);
         Ok(if padded { count.into() } else { 0 })
+    }
+
+    /// O fim decifrado, de que só conta o último bloco. Ele só precisa do anterior, que quase sempre está no
+    /// mesmo segmento: então não se lê outro.
+    fn end(&mut self, index: u32) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        let segment = self.reader.segment(index)?;
+        let left = self.size.saturating_sub(u64::from(index) * SEGMENT);
+        let whole = usize::try_from(left)
+            .ok()
+            .and_then(|left| segment.get(..left));
+        let blocks = whole.and_then(<[u8]>::last_chunk::<{ 2 * BACKUP_BLOCK }>);
+        let (Some(blocks), Some(key)) = (blocks, &self.key) else {
+            return self.segment(index);
+        };
+        let mut end = Zeroizing::new(blocks.to_vec());
+        key.decrypt(&[0; BACKUP_BLOCK], &mut end);
+        Ok(end)
     }
 
     pub(crate) const fn size(&self) -> u64 {
@@ -114,6 +137,27 @@ impl CaseVault<'_> {
 
     /// Abre um objeto, e o que o decifra se for de um backup cifrado.
     pub(crate) fn open(&self, source: &ParseSource) -> Result<Input, ParseStop> {
+        let (reader, key) = self.parts(source)?;
+        Input::new(reader, key).map_err(parse::lost)
+    }
+
+    /// Volta a abrir um que já se abriu, e que deu este tamanho.
+    pub(crate) fn reopen(&self, source: &ParseSource, size: u64) -> Result<Input, ParseStop> {
+        let (reader, key) = self.parts(source)?;
+        Ok(Input::sized(reader, key, size))
+    }
+
+    /// O tamanho decifrado de um ficheiro. `None` se não se consegue abrir, ou se está selado com alguma coisa
+    /// e não há nada para decifrar: esse não está vazio. Um vazio cifrado é só um bloco de enchimento.
+    pub(crate) fn plain_size(&self, source: &ParseSource) -> Option<u64> {
+        let size = self.open(source).ok()?.size();
+        (size > 0 || matches!(source.size_bytes, 0 | BLOCK)).then_some(size)
+    }
+
+    fn parts(
+        &self,
+        source: &ParseSource,
+    ) -> Result<(ObjectReader<File>, Option<BackupFileKey>), ParseStop> {
         let reader = self.reader(source)?;
         let key = match &source.cipher {
             None => None,
@@ -126,7 +170,7 @@ impl CaseVault<'_> {
                 Some(keys.file_key(&file_key).ok_or(ParseStop::KeyMissing)?)
             }
         };
-        Input::new(reader, key).map_err(parse::lost)
+        Ok((reader, key))
     }
 
     /// Lê o `Manifest.plist`, abre as chaves se o backup estiver cifrado, e abre o `Manifest.db`. Se o
@@ -312,6 +356,9 @@ mod tests {
                 let mut input = input(&sealed, true);
                 assert_eq!(input.size(), size as u64);
                 assert!(read(&mut input, order) == plain, "{size}");
+                // Aberto outra vez, sem procurar o fim.
+                let mut again = Input::sized(input.reader, input.key, size as u64);
+                assert!(read(&mut again, order) == plain, "{size}");
             }
         }
         // Sem o enchimento da Apple não se corta nada.

@@ -4,6 +4,7 @@
 
 mod apple;
 mod contacts;
+pub mod files;
 pub mod images;
 pub mod links;
 mod mms;

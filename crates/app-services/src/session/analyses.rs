@@ -16,8 +16,8 @@ use protocol::{
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use storage_sqlite::{
-    AnalysisChange, AnalysisEnd, AnalysisRecord, AnalysisSource, Batch, CaseDb, NewAnalysis,
-    NewRow, NewTable, NewWarning, RowRecord, SourceObject, StorageError, TableRecord,
+    AnalysisChange, AnalysisEnd, AnalysisRecord, AnalysisSource, Batch, CaseDb, InputRole,
+    NewAnalysis, NewRow, NewTable, NewWarning, RowRecord, SourceObject, StorageError, TableRecord,
     WarningRecord, is_image,
 };
 
@@ -25,16 +25,17 @@ use super::{
     Core, Work, action, artifacts,
     backups::{self, Opening},
     cases::{change_error, person},
+    files::{self, Files, Span},
     images,
-    imports::{Job, Running, new_id, parse_id},
+    imports::{Job, Running, Shown, new_id, parse_id},
     report,
 };
 use crate::{
     broker::RequestError,
     command::{
         BesideState, CaseInput, CellKind, CellView, Command, CommandError, CommandErrorCode,
-        JobInput, JobStatus, JobView, ParsedView, RowView, RowsInput, StartProcessingInput,
-        TableView, VersionView, WarningView,
+        ImportInput, JobInput, JobStatus, JobView, ParsedView, RowView, RowsInput,
+        StartProcessingInput, TableView, VersionView, WarningView,
     },
     keys::ask,
 };
@@ -51,14 +52,22 @@ const FLUSH: usize = 4 << 20;
 /// Mais do que um parser consegue ter na memória.
 const MAX_BLOCK: usize = 64 << 20;
 
-/// As respostas de telefones que se analisam sozinhas, uma a uma, em nome de quem extraiu ou de quem as pediu.
-/// Só em memória: se a aplicação fechar, o resumo do caso diz o que falta.
+/// O que se analisa sozinho, um trabalho a seguir ao outro, em nome de quem extraiu ou de quem o pediu.
+/// Só em memória: se a aplicação fechar, o caso diz o que falta.
 pub(super) struct Follow {
-    case_id: String,
-    user_id: String,
-    /// Só as desta importação, que acabou agora. `None` se alguém pediu as do caso todo.
-    session_id: Option<String>,
-    tried: Vec<String>,
+    pub(super) case_id: String,
+    pub(super) user_id: String,
+    pub(super) next: Next,
+}
+
+pub(super) enum Next {
+    /// As respostas de telefones, uma a uma.
+    Answers {
+        /// Só as desta importação, que acabou agora. `None` se alguém pediu as do caso todo.
+        session_id: Option<String>,
+        tried: Vec<String>,
+    },
+    Files(Files),
 }
 
 impl Follow {
@@ -71,14 +80,49 @@ impl Follow {
         Some(Self {
             case_id: String::from(running.case_id),
             user_id: running.operator_id.clone(),
-            session_id: Some(session_id),
-            tried: Vec::new(),
+            next: Next::Answers {
+                session_id: Some(session_id),
+                tried: Vec::new(),
+            },
         })
     }
 
     pub(super) fn is_for(&self, case_id: &str) -> bool {
         self.case_id == case_id
     }
+
+    /// O que se diz enquanto o próximo lote não começa. `None` se é de outra pessoa.
+    pub(super) fn waiting(&self, user_id: &str) -> Option<Shown> {
+        match &self.next {
+            Next::Files(files) if self.user_id == user_id => {
+                Some(Shown::waiting(&self.case_id, user_id, files))
+            }
+            _ => None,
+        }
+    }
+
+    /// O comando de quem o pedisse agora.
+    fn command(&self) -> Command {
+        let case_id = self.case_id.clone();
+        match &self.next {
+            Next::Answers { .. } => Command::AnalyseAnswers(CaseInput { case_id }),
+            Next::Files(files) => Command::IdentifyFiles(ImportInput {
+                case_id,
+                session_id: files.session_id.clone(),
+            }),
+        }
+    }
+}
+
+/// Como se pediu uma análise.
+#[derive(Default)]
+pub(super) struct Asked<'a> {
+    pub(super) password: Option<&'a Secret>,
+    pub(super) key_object_id: Option<&'a String>,
+    /// Ninguém a pediu: seguiu-se à extração.
+    pub(super) automatic: bool,
+    /// Sem ele, quem lê o ficheiro escolhe-se pelo nome.
+    pub(super) parser: Option<Parser>,
 }
 
 /// O que uma análise em curso já leu.
@@ -100,6 +144,8 @@ pub(super) struct Analysis {
     backup: Option<Opening>,
     /// A base que estava numa cópia do WhatsApp.
     copy: Option<OpenedCopy>,
+    /// Só a que identifica ficheiros: que parte é do que se pediu.
+    pub(super) files: Option<Span>,
 }
 
 impl Analysis {
@@ -116,6 +162,7 @@ impl Analysis {
             cancelled_by: None,
             backup,
             copy: None,
+            files: None,
         }
     }
 
@@ -193,8 +240,12 @@ impl Core {
         work: &mut Work,
         input: &StartProcessingInput,
     ) -> Result<(), CommandError> {
-        let (password, key_file) = (input.password.as_ref(), input.key_object_id.as_ref());
-        self.start_analysis(work, &input.case_id, password, key_file, false, |file| {
+        let asked = Asked {
+            password: input.password.as_ref(),
+            key_object_id: input.key_object_id.as_ref(),
+            ..Asked::default()
+        };
+        self.start_analysis(work, &input.case_id, &asked, |file| {
             file.analysis_source(&input.object_id)
         })
     }
@@ -211,10 +262,12 @@ impl Core {
         let mut follow = Follow {
             case_id: input.case_id,
             user_id: self.session()?.user_id,
-            session_id: None,
-            tried: Vec::new(),
+            next: Next::Answers {
+                session_id: None,
+                tried: Vec::new(),
+            },
         };
-        self.next_answer(work, &mut follow)?;
+        self.next_job(work, &mut follow)?;
         work.follow.push(follow);
         Ok(())
     }
@@ -228,17 +281,17 @@ impl Core {
         let Some(session) = self.session().ok().filter(|session| !session.locked) else {
             return;
         };
-        let mut waiting = work.follow.iter();
-        let Some(index) = waiting.position(|follow| follow.user_id == session.user_id) else {
+        let own = work.follow.iter().enumerate();
+        let own = own.filter(|(_, follow)| follow.user_id == session.user_id);
+        // As mensagens primeiro: identificar os ficheiros pode demorar horas.
+        let first = own.min_by_key(|(_, follow)| matches!(follow.next, Next::Files(_)));
+        let Some((index, _)) = first else {
             return;
         };
         let mut follow = work.follow.remove(index);
-        let input = CaseInput {
-            case_id: follow.case_id.clone(),
-        };
         let next = self
-            .permits(&Command::AnalyseAnswers(input))
-            .and_then(|()| self.next_answer(work, &mut follow));
+            .permits(&follow.command())
+            .and_then(|()| self.next_job(work, &mut follow));
         match next {
             Ok(()) => work.follow.insert(index, follow),
             // Não sobrar nada, ou quem extraiu não poder analisar, não é uma falha.
@@ -247,20 +300,23 @@ impl Core {
                     error.code,
                     CommandErrorCode::NothingToAnalyse | CommandErrorCode::Forbidden
                 ) => {}
-            Err(error) => report("answers not analysed", &error),
+            Err(error) => report("analysis not followed", &error),
         }
+        self.rest(work);
     }
 
     /// Cada resposta só se tenta uma vez: a que falha não impede as outras.
-    fn next_answer(&self, work: &mut Work, follow: &mut Follow) -> Result<(), CommandError> {
-        let Follow {
-            case_id,
-            session_id,
-            tried,
-            ..
-        } = follow;
-        let automatic = session_id.is_some();
-        self.start_analysis(work, case_id, None, None, automatic, |file| {
+    fn next_job(&self, work: &mut Work, follow: &mut Follow) -> Result<(), CommandError> {
+        let case_id = &follow.case_id;
+        let (session_id, tried) = match &mut follow.next {
+            Next::Answers { session_id, tried } => (session_id, tried),
+            Next::Files(files) => return self.next_files(work, case_id, files),
+        };
+        let asked = Asked {
+            automatic: session_id.is_some(),
+            ..Asked::default()
+        };
+        self.start_analysis(work, case_id, &asked, |file| {
             let unread = file.unread_answers(session_id.as_deref())?;
             let next = unread.into_iter().find(|id| !tried.contains(id));
             let Some(next) = next else { return Ok(None) };
@@ -270,16 +326,20 @@ impl Core {
         })
     }
 
-    /// Começa a analisar o que `source` encontrar no caso. `automatic` se ninguém o pediu.
+    /// Começa a analisar o que `source` encontrar no caso.
     pub(super) fn start_analysis(
         &self,
         work: &mut Work,
         case_id: &str,
-        password: Option<&Secret>,
-        key_object_id: Option<&String>,
-        automatic: bool,
+        asked: &Asked<'_>,
         source: impl FnOnce(&CaseDb) -> Result<Option<AnalysisSource>, StorageError>,
     ) -> Result<(), CommandError> {
+        let &Asked {
+            password,
+            key_object_id,
+            automatic,
+            parser: chosen,
+        } = asked;
         if work.running.is_some() {
             return Err(CommandErrorCode::ImportRunning.into());
         }
@@ -297,8 +357,13 @@ impl Core {
         let (wal, journal) = (source.wal.sealed(), source.journal.sealed());
         // O conteúdo só o parser o vê: quem diz o que é, por agora, é o nome.
         let name = source.original.as_deref().unwrap_or(&source.path);
-        let parser = parser(name);
-        let is_copy = is_copy(name);
+        let parser = chosen.unwrap_or_else(|| parser(name));
+        let is_copy = chosen.is_none() && is_copy(name);
+        let role = match parser {
+            Parser::Exif => InputRole::Image,
+            Parser::Signature => InputRole::File,
+            _ => InputRole::Database,
+        };
         let keyless = source.manifest.is_none() && !is_copy;
         if password.is_some() && keyless || key_object_id.is_some() && !is_copy {
             return Err(CommandErrorCode::NotABackup.into());
@@ -394,7 +459,8 @@ impl Core {
             // Ninguém a pediu: seguiu-se à extração.
             "automatic": automatic,
             "object": object(&source.object),
-            "images": images_detail(&source),
+            "images": list_detail(&source).filter(|_| role == InputRole::Image),
+            "files": list_detail(&source).filter(|_| role == InputRole::File),
             "wal": wal.map(object),
             "walState": source.wal.as_str(),
             "journal": journal.map(object),
@@ -419,7 +485,7 @@ impl Core {
             parser_name: parser.as_str(),
             parser_version: &parser_version,
             module_hash: module_sha256.as_str(),
-            images: parser == Parser::Exif,
+            role,
             source: &source,
         });
         let recorded = self
@@ -488,10 +554,11 @@ impl Core {
         }
     }
 
-    /// Regista como acabou. Só está completa se o parser o disse, e se tudo ficou guardado.
-    pub(super) fn analysis_ended(&self, running: &mut Running) {
+    /// Regista como acabou. Só está completa se o parser o disse, e se tudo ficou guardado. Devolve porque não
+    /// está.
+    pub(super) fn analysis_ended(&self, running: &mut Running) -> Result<(), &'static str> {
         let Job::Analysis(analysis) = &mut running.job else {
-            return;
+            return Ok(());
         };
         let batch = std::mem::take(&mut analysis.batch);
         let summary = analysis
@@ -508,6 +575,7 @@ impl Core {
         let layouts = std::mem::take(&mut analysis.decoder.tables);
         let read = analysis.finished && analysis.stop != Some("NOT_STORED");
         let backup = analysis.backup.take();
+        let identifies = analysis.files.is_some();
         let id = String::from(running.session_id);
         // As linhas ficam primeiro: é delas que se tiram as mensagens, e sem elas não há nenhuma.
         let stored = running.file.add_parsed(&id, &batch).map_err(change_error);
@@ -526,6 +594,9 @@ impl Core {
                     };
                     let derived = notes.and_then(|notes| {
                         images::derive(file, &id, &layouts)?;
+                        if identifies {
+                            files::derive(file, &id, &layouts)?;
+                        }
                         artifacts::derive(file, &id, &layouts, notes)
                     });
                     if let Err(error) = derived {
@@ -540,7 +611,9 @@ impl Core {
             }
         };
         let recorded = self.record_analysis(running, &batch, result, &hash, cancelled_by.as_ref());
-        let Err(error) = recorded else { return };
+        let Err(error) = recorded else {
+            return result.map(|_| ());
+        };
         report("analysis not stored", &error);
         // Sem espaço para as linhas, pode ainda haver para dizer que faltam.
         let empty = Batch::default();
@@ -549,6 +622,7 @@ impl Core {
             // Fica sem fim, e é como interrompida que se mostra.
             report("analysis end not recorded", &error);
         }
+        Err("NOT_STORED")
     }
 
     fn record_analysis(
@@ -706,9 +780,9 @@ fn parser(name: &str) -> Parser {
     }
 }
 
-/// Com muitas imagens, uma lista delas não cabia num evento: fica o SHA-256 dela, com uma linha por imagem,
+/// Com muitos ficheiros, uma lista deles não cabia num evento: fica o SHA-256 dela, com uma linha por ficheiro,
 /// «identificador, espaço, SHA-256», pela ordem em que se leram. A lista está na base do caso.
-fn images_detail(source: &AnalysisSource) -> Option<Value> {
+fn list_detail(source: &AnalysisSource) -> Option<Value> {
     if source.more.is_empty() {
         return None;
     }
@@ -810,6 +884,7 @@ fn job_view(
         path: record.path,
         original: record.original,
         images: record.images,
+        files: record.files,
         status,
         stop_reason: record.stop_reason,
         parser: record.parser_name,

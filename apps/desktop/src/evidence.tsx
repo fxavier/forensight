@@ -3,22 +3,14 @@ import { flushSync } from "react-dom";
 
 import { ChoiceField, CredentialsForm, TextField } from "./form";
 import type { Activity, BackupSource, CaseView, ImportItemView, ImportView } from "./generated";
+import { type Identification, Identify, isIdentifying } from "./identify";
 import { Picture, PicturesSwitch } from "./media";
 import { messages } from "./messages";
+import { Progress } from "./progress";
 import type { Run } from "./run";
 import { Badge, Empty, Facts, Icon, type Tone, Workbench } from "./ui";
 
 const text = messages.evidence;
-export function Progress({ activity }: { activity: Activity }) {
-  const { name, running } = text.activities[activity.kind];
-  return (
-    <p>
-      <progress max={100} value={activity.percent} aria-label={name} />{" "}
-      {running(activity.percent)} {text.keepOpen}
-    </p>
-  );
-}
-
 /** O que não se pode deixar de ver, seja qual for o ecrã do caso. */
 export function EvidenceAlerts(props: {
   view: CaseView;
@@ -417,6 +409,8 @@ interface EvidenceActions {
   ) => Promise<string | null>;
   /** Ler o EXIF das imagens de uma importação. Só com `onAnalyse`. */
   onReadImages: (sessionId: string) => void;
+  /** Identificar os ficheiros pelo conteúdo. Só começa e para com `onAnalyse`. */
+  identification: Identification;
   /** Tirar a palavra-passe que ficou no iPhone. Devolve o erro, ou `null`. `null` se esta pessoa não extrai. */
   onRemovePassword: ((sessionId: string) => Promise<string | null>) | null;
   /** Só para o responsável, que é quem pode anular. */
@@ -425,9 +419,15 @@ interface EvidenceActions {
 
 /** Uma importação, e o que falta fazer com o que ela trouxe. */
 function ImportDetail(
-  props: EvidenceActions & { item: ImportView; imports: ImportView[]; active: boolean },
+  props: EvidenceActions & {
+    caseId: string;
+    item: ImportView;
+    imports: ImportView[];
+    activity: Activity | null;
+  },
 ) {
-  const { item, imports, active } = props;
+  const { item, imports, activity, identification } = props;
+  const active = activity !== null;
   const options = (files: BackupSource[]) =>
     files.map(({ objectId, path }) => ({ id: objectId, label: path }));
   return (
@@ -492,6 +492,16 @@ function ImportDetail(
           </button>
           <p>{text.readImagesHint}</p>
         </>
+      )}
+      {item.files && (
+        <Identify
+          sessionId={item.sessionId}
+          files={item.files}
+          caseId={props.caseId}
+          activity={activity}
+          onStart={props.onAnalyse && identification.onStart}
+          onStop={identification.onStop}
+        />
       )}
       {!active &&
         props.onAnalyse &&
@@ -566,6 +576,7 @@ function ImportDetail(
 /** A bancada da evidência: as importações, os ficheiros da escolhida e o pormenor. */
 export function EvidenceBench(
   props: EvidenceActions & {
+    caseId: string;
     imports: ImportView[];
     /** Os ficheiros adquiridos que já se leram, por importação. */
     acquired: Record<string, ImportItemView[]>;
@@ -598,6 +609,22 @@ export function EvidenceBench(
     if (was.current !== kind) void onSettled();
     was.current = kind;
   }, [kind, onSettled]);
+
+  // A identificação tem muitas partes, e os totais mudam com cada uma. Ler tudo a cada consulta seria pesado num
+  // caso grande: lê-se a cada 10%, e nunca duas vezes ao mesmo tempo.
+  const step = isIdentifying(props.caseId, activity) ? Math.floor(activity.percent / 10) : null;
+  const seen = useRef(step);
+  const reading = useRef(false);
+  useEffect(() => {
+    const last = seen.current;
+    if (reading.current && step !== null) return;
+    seen.current = step;
+    if (step === null || last === null || step === last) return;
+    reading.current = true;
+    void onSettled().finally(() => {
+      reading.current = false;
+    });
+  }, [step, onSettled]);
 
   const whole = useRef<HTMLDivElement>(null);
   const item = pickedImport(imports, picked);
@@ -671,7 +698,7 @@ export function EvidenceBench(
             )}
             {/* Fica montada: o que se está a escrever nela não se perde por se ver um ficheiro. */}
             <div ref={whole} tabIndex={-1} className="detail" hidden={file !== null}>
-              <ImportDetail {...props} item={item} active={active} />
+              <ImportDetail {...props} item={item} />
             </div>
           </Fragment>
         ),

@@ -25,11 +25,11 @@ use crate::{
     broker::{BrokerState, Channel, RequestError},
     clock::{Clock, Moment},
     command::{
-        Activity, AppStatus, BootstrapInput, Command, CommandError, CommandErrorCode,
-        CreateUserInput, ExportKind, KeyStatus, KeyVerification, LoginInput, PasswordIssued,
-        ReauthenticateInput, RecoveryKeyCreated, RecoveryKeyStatus, Reply, SessionState,
-        SessionStatus, SetPasswordInput, SetUserRoleInput, StorageState, TestRecoveryKeyInput,
-        UserDisabled, UserInput, UserSummary, VerifyUserKeyInput, VoidImportInput,
+        AppStatus, BootstrapInput, Command, CommandError, CommandErrorCode, CreateUserInput,
+        ExportKind, KeyStatus, KeyVerification, LoginInput, PasswordIssued, ReauthenticateInput,
+        RecoveryKeyCreated, RecoveryKeyStatus, Reply, SessionState, SessionStatus,
+        SetPasswordInput, SetUserRoleInput, StorageState, TestRecoveryKeyInput, UserDisabled,
+        UserInput, UserSummary, VerifyUserKeyInput, VoidImportInput,
     },
     keys,
 };
@@ -130,6 +130,7 @@ mod cases;
 mod checkpoints;
 mod device;
 mod exports;
+mod files;
 mod images;
 mod imports;
 mod licence;
@@ -198,7 +199,7 @@ impl Issued {
 struct View {
     storage: StorageState,
     session: Option<Session>,
-    activity: Option<Activity>,
+    activity: Option<imports::Shown>,
     licensing: Option<licence::Licensing>,
 }
 
@@ -244,6 +245,9 @@ struct Work {
     running: Option<imports::Running>,
     /// O que se analisa sozinho a seguir ao que está a correr. O de uma pessoa não apaga o de outra.
     follow: Vec<analyses::Follow>,
+    /// De cada importação, o último ficheiro a que a identificação chegou quando desistiu.
+    // Só em memória: sem isto recomeça-se do princípio, e os maus voltam a contar.
+    gave_up: HashMap<String, String>,
     /// Objetos que já se tentou apurar desde que o broker arrancou.
     attempted: HashSet<Id>,
     /// Casos cuja última verificação não se conseguiu registar, e os objetos que não passaram.
@@ -296,6 +300,7 @@ impl Core {
                 draft: None,
                 running: None,
                 follow: Vec::new(),
+                gave_up: HashMap::new(),
                 attempted: HashSet::new(),
                 unrecorded: HashMap::new(),
             }),
@@ -432,6 +437,7 @@ impl Core {
             Command::StartProcessing(input) => self.start_processing(&mut work, &input)?,
             Command::AnalyseAnswers(input) => self.analyse_answers(&mut work, input)?,
             Command::ReadImages(input) => self.read_images(&mut work, &input)?,
+            Command::IdentifyFiles(input) => self.identify_files(&mut work, input)?,
             Command::Bookmark(input) => {
                 return Ok(Reply::Bookmark(self.bookmark(&mut work, &input)?));
             }
@@ -627,7 +633,10 @@ impl Core {
             version: env!("CARGO_PKG_VERSION"),
             broker: self.broker.state(),
             storage: view.storage,
-            activity: view.activity,
+            activity: view
+                .activity
+                .as_ref()
+                .and_then(|shown| shown.to(view.session.as_ref())),
             licence: view
                 .licensing
                 .as_ref()

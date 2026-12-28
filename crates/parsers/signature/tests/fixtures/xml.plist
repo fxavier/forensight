@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>lista</key>
+	<array>
+		<integer>1</integer>
+		<real>2.5</real>
+		<true/>
+	</array>
+	<key>nome</key>
+	<string>inventado</string>
+</dict>
+</plist>

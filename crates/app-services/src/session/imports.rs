@@ -27,10 +27,12 @@ use storage_sqlite::{
 use uuid::Uuid;
 
 use super::{
-    Core, Work, action,
+    Core, Session, Work, action,
     analyses::{Analysis, Follow},
     cases::{change_error, custody_event, person},
-    device, lock,
+    device,
+    files::{self, Span},
+    lock,
     packages::Outgoing,
     report,
     scan::Source,
@@ -91,6 +93,54 @@ pub(super) enum Job {
     Analysis(Box<Analysis>),
 }
 
+/// O trabalho que corre, para dizer a quem perguntar.
+#[derive(Clone)]
+pub(super) struct Shown {
+    pub(super) kind: ActivityKind,
+    pub(super) percent: u8,
+    case_id: String,
+    /// Quem é membro do caso: só a estes se diz qual é.
+    members: Vec<String>,
+    /// Ainda não começou: só se diz a quem o pediu, e com a sessão aberta, porque de outra maneira não começa.
+    waiting: bool,
+}
+
+impl Shown {
+    /// O próximo lote de `files`, que quem o pediu ainda espera.
+    pub(super) fn waiting(case_id: &str, user_id: &str, files: &files::Files) -> Self {
+        Self {
+            kind: ActivityKind::Identification,
+            percent: files.percent(),
+            case_id: case_id.to_owned(),
+            members: vec![user_id.to_owned()],
+            waiting: true,
+        }
+    }
+
+    /// Alguém entrou no caso, ou saiu dele, com o trabalho a meio.
+    pub(super) fn member(&mut self, case_id: &str, user_id: &str, member: bool) {
+        if self.case_id == case_id {
+            self.members.retain(|id| id != user_id);
+            // O que ainda espera é só de quem o pediu.
+            if member && !self.waiting {
+                self.members.push(user_id.to_owned());
+            }
+        }
+    }
+
+    pub(super) fn to(&self, session: Option<&Session>) -> Option<Activity> {
+        let member = session.filter(|session| self.members.contains(&session.user_id));
+        if self.waiting && member.is_none_or(|session| session.locked) {
+            return None;
+        }
+        Some(Activity {
+            kind: self.kind,
+            percent: self.percent,
+            case_id: member.map(|_| self.case_id.clone()),
+        })
+    }
+}
+
 /// Um trabalho em curso. Mantém a base do caso aberta: a sessão da pessoa pode bloquear ou
 /// acabar, e o que já foi confirmado prossegue.
 pub(super) struct Running {
@@ -106,6 +156,14 @@ pub(super) struct Running {
 impl Running {
     pub(super) fn is_for(&self, case_id: &str) -> bool {
         String::from(self.case_id) == case_id
+    }
+
+    /// Que parte é do que se pediu, se se pediu mais do que cabe num trabalho.
+    fn span(&self) -> Option<Span> {
+        match &self.job {
+            Job::Analysis(analysis) => analysis.files,
+            _ => None,
+        }
     }
 
     /// Se o caso está a receber evidência.
@@ -389,9 +447,16 @@ impl Core {
     }
 
     pub(super) fn begin(&self, work: &mut Work, running: Running) {
-        lock(&self.view).activity = Some(Activity {
+        let members = running.file.members().unwrap_or_else(|error| {
+            report("members not listed", &change_error(error));
+            Vec::new()
+        });
+        lock(&self.view).activity = Some(Shown {
             kind: running.kind(),
             percent: 0,
+            case_id: String::from(running.case_id),
+            members,
+            waiting: false,
         });
         work.running = Some(running);
     }
@@ -563,46 +628,20 @@ impl Core {
             PACKAGE_FINISHED => Self::package_finished(running, parse(payload)?),
             INGEST_PROGRESS => {
                 let progress: IngestProgress = parse(payload)?;
-                if progress.session_id == running.session_id {
-                    lock(&self.view).activity = Some(Activity {
-                        kind: running.kind(),
-                        percent: percentage(&progress),
-                    });
+                if progress.session_id == running.session_id
+                    && let Some(shown) = &mut lock(&self.view).activity
+                {
+                    shown.percent = percentage(&progress, running.span());
                 }
             }
             INGEST_FINISHED => {
                 let IngestFinished { session_id } = parse(payload)?;
                 if session_id == running.session_id
-                    && let Some(mut running) = work.running.take()
+                    && let Some(running) = work.running.take()
                 {
-                    lock(&self.view).activity = None;
-                    match running.job {
-                        // Agora só sobra o que não se conseguiu ler.
-                        Job::Recovery => self.sweep(&mut running).map(|_| ())?,
-                        Job::Verification(_) => self.verification_ended(work, &mut running)?,
-                        Job::Export(_) => self.export_ended(&mut running),
-                        Job::Analysis(_) => self.analysis_ended(&mut running),
-                        Job::Import {
-                            cancelled,
-                            unrecorded,
-                            ..
-                        } => {
-                            let counts = running.file.import_counts(&String::from(session_id));
-                            // Sem se saber o que ficou, não se diz que acabou.
-                            let counts = counts.ok().filter(|_| !unrecorded);
-                            let status = counts.map_or(SessionStatus::Interrupted, |counts| {
-                                let cancelled = cancelled && counts.stopped > 0;
-                                SessionStatus::finished(counts.acquired, counts.total, cancelled)
-                            });
-                            self.finish(&mut running, status);
-                            self.sign_after(&mut running.file, &String::from(running.case_id));
-                            let ended =
-                                matches!(status, SessionStatus::Completed | SessionStatus::Partial);
-                            if ended && !cancelled {
-                                work.follow.extend(Follow::after(&running));
-                            }
-                        }
-                    }
+                    let ended = self.ended(work, running);
+                    self.rest(work);
+                    ended?;
                 }
             }
             _ => return Err(CommandErrorCode::InternalError.into()),
@@ -746,17 +785,68 @@ impl Core {
             .is_ok()
     }
 
+    /// Um trabalho chegou ao fim: guarda-se como acabou, e o que se lhe segue.
+    fn ended(&self, work: &mut Work, mut running: Running) -> Result<(), CommandError> {
+        match running.job {
+            // Agora só sobra o que não se conseguiu ler.
+            Job::Recovery => self.sweep(&mut running).map(|_| ())?,
+            Job::Verification(_) => self.verification_ended(work, &mut running)?,
+            Job::Export(_) => self.export_ended(&mut running),
+            Job::Analysis(_) => {
+                let ended = self.analysis_ended(&mut running);
+                files::batch_ended(work, &running, ended.err());
+            }
+            Job::Import {
+                cancelled,
+                unrecorded,
+                ..
+            } => {
+                let counts = running
+                    .file
+                    .import_counts(&String::from(running.session_id));
+                // Sem se saber o que ficou, não se diz que acabou.
+                let counts = counts.ok().filter(|_| !unrecorded);
+                let status = counts.map_or(SessionStatus::Interrupted, |counts| {
+                    let cancelled = cancelled && counts.stopped > 0;
+                    SessionStatus::finished(counts.acquired, counts.total, cancelled)
+                });
+                self.finish(&mut running, status);
+                self.sign_after(&mut running.file, &String::from(running.case_id));
+                let ended = matches!(status, SessionStatus::Completed | SessionStatus::Partial);
+                if ended && !cancelled {
+                    work.follow.extend(Follow::after(&running));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Já nada corre: o ecrã deixa de o dizer, a não ser que falte identificar ficheiros a quem está na sessão.
+    pub(super) fn rest(&self, work: &Work) {
+        if work.running.is_some() {
+            return;
+        }
+        let user_id = self.session().ok().map(|session| session.user_id);
+        let mut waiting = work.follow.iter();
+        let waiting = waiting.find_map(|follow| follow.waiting(user_id.as_deref()?));
+        lock(&self.view).activity = waiting;
+    }
+
     /// O broker morreu ou a aplicação vai fechar: o que faltava fica por apurar, ou por verificar.
     pub(super) fn interrupt_import(&self, work: &mut Work) {
         work.attempted.clear();
         work.follow.clear();
-        if let Some(mut running) = work.running.take() {
-            lock(&self.view).activity = None;
+        let running = work.running.take();
+        self.rest(work);
+        if let Some(mut running) = running {
             match running.job {
                 Job::Import { .. } => self.finish(&mut running, SessionStatus::Interrupted),
                 Job::Recovery => {}
                 Job::Export(_) => self.export_ended(&mut running),
-                Job::Analysis(_) => self.analysis_ended(&mut running),
+                Job::Analysis(_) => {
+                    // Já ficou na custódia, e nada se segue.
+                    let _ = self.analysis_ended(&mut running);
+                }
                 Job::Verification(_) => {
                     if let Err(error) = self.verification_ended(work, &mut running) {
                         report("verification end not recorded", &error);
@@ -1100,10 +1190,15 @@ fn readable(items: &[PlanItem]) -> (u32, u64) {
     })
 }
 
-fn percentage(progress: &IngestProgress) -> u8 {
-    let done = u128::from(progress.done_bytes) * 100;
-    let percent = done.checked_div(progress.total_bytes.into()).unwrap_or(0);
-    u8::try_from(percent.min(100)).unwrap_or(100)
+/// Com `span`, do que se pediu todo, e não só deste trabalho.
+fn percentage(progress: &IngestProgress, span: Option<Span>) -> u8 {
+    let alone = Span {
+        before: 0,
+        own: 1,
+        whole: 1,
+    };
+    let span = span.unwrap_or(alone);
+    span.percent(progress.done_bytes, progress.total_bytes)
 }
 
 pub(super) fn status(text: &str, is_current: bool) -> Result<SessionStatus, CommandError> {
@@ -1164,6 +1259,7 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
         answers: sources(import.answers),
         images: import.images,
         unread_images: import.unread_images,
+        files: import.files.map(files::view),
         voided: import.voided.map(|mark| VoidView {
             by: mark.voided_by,
             at: mark.voided_at,

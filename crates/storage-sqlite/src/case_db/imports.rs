@@ -2,7 +2,7 @@
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
-use super::{CaseDb, CustodyEvent, IncidentRecord, backups::ORIGINAL};
+use super::{CaseDb, CustodyEvent, FileTotals, IncidentRecord, backups::ORIGINAL};
 use crate::connection::StorageError;
 
 /// Uma importação que o operador acabou de confirmar.
@@ -144,6 +144,8 @@ pub struct ImportRecord {
     pub images: u64,
     /// Imagens de que falta ler a data, o local e a câmara.
     pub unread_images: u64,
+    /// `None` se foi anulada, ou se não se pediram itens.
+    pub files: Option<FileTotals>,
     pub voided: Option<VoidRecord>,
     /// A palavra-passe temporária do backup, e o que lhe aconteceu.
     pub backup_password: Option<(String, String)>,
@@ -633,6 +635,7 @@ impl CaseDb {
                     answers: Vec::new(),
                     images: 0,
                     unread_images: 0,
+                    files: None,
                     backup_password: None,
                     voided: match row.get(10)? {
                         Some(voided_by) => Some(VoidRecord {
@@ -660,6 +663,7 @@ impl CaseDb {
                 (record.copies, record.key_files) = self.copy_sources(&record.session_id)?;
                 record.answers = self.answer_sources(&record.session_id)?;
                 (record.images, record.unread_images) = self.import_images(&record.session_id)?;
+                record.files = Some(self.totals(&record.session_id, record.counts.acquired)?);
             }
         }
         Ok(records)
@@ -1158,6 +1162,9 @@ pub(super) mod tests {
             (&*mark.voided_by, &*mark.reason),
             ("Ana Sitoe", "Pasta errada")
         );
+        // O que se sabia dos ficheiros não se mostra enquanto estiver anulada.
+        assert_eq!(voided[0].files, None);
+        voided[0].files.clone_from(&before[0].files);
         assert_eq!(voided, before);
         // O primeiro motivo não se troca por outro.
         assert!(db.change_import(&void("Outro"), &event("8")).is_err());

@@ -49,7 +49,7 @@ impl Lab {
         }
     }
 
-    fn plan_device(&self, areas: &[DeviceArea]) -> ImportPlanView {
+    pub(super) fn plan_device(&self, areas: &[DeviceArea]) -> ImportPlanView {
         let (source, _) = self.select_device().unwrap();
         let prepare = Command::PrepareImport(PrepareImportInput {
             case_id: self.case_id.clone(),

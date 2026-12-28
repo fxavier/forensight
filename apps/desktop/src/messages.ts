@@ -412,6 +412,7 @@ const readers = new Map([
   ["xml", "XML"],
   ["exif", "EXIF"],
   ["content", "respostas do Android"],
+  ["signature", "formatos de ficheiro"],
 ]);
 
 /** Os leitores que dão mensagens, chamadas e contactos. */
@@ -555,6 +556,7 @@ const problems = new Map([
   ["IMAGE_UNREADABLE", "Uma imagem não se conseguiu ler do cofre, e as outras leram-se. Verifique a integridade dela"],
   ["IMAGE_BROKEN", "Uma imagem está estragada, e só se leu uma parte do que ela diz"],
   ["IMAGE_UNKNOWN", "Um ficheiro com nome de imagem não é uma imagem que se saiba ler"],
+  ["FILE_UNREADABLE", "Um ficheiro não se conseguiu ler do cofre, e os outros leram-se. Verifique a integridade dele"],
   ["FILE_TOO_LARGE", "O ficheiro é grande de mais para este leitor, e não se leu"],
   ["JSON_BROKEN", "Não é um ficheiro JSON, ou está estragado a partir de certo sítio. O que se mostra é o que se leu antes disso"],
   ["XML_BROKEN", "Não é um ficheiro XML, ou está estragado a partir de certo sítio. O que se mostra é o que se leu antes disso"],
@@ -1279,6 +1281,10 @@ export const messages = {
         running: (percent) =>
           `Há uma análise a correr: já leu ${String(percent)}%.`,
       },
+      IDENTIFICATION: {
+        name: "A identificar ficheiros",
+        running: (percent) => `Há uma identificação de ficheiros a correr: ${String(percent)}%.`,
+      },
     } satisfies Record<
       ActivityKind,
       { name: string; running: (percent: number) => string }
@@ -1344,6 +1350,68 @@ export const messages = {
       `Ler data, local e câmara de ${number.format(count)} ${count === 1 ? "imagem" : "imagens"}`,
     readImagesHint:
       "Lê o EXIF das imagens desta importação que ainda não se leram. Se forem muitas, leem-se por partes, e volta a aparecer este botão.",
+    identify: {
+      title: "Tipos de ficheiro, pelo conteúdo",
+      none: "Ainda não se identificou nenhum ficheiro desta importação.",
+      incomplete: "Estes números ainda não são de todos os ficheiros.",
+      identified: "Identificados",
+      pending: "Por identificar",
+      pendingHint:
+        "Se um pedido chegou ao fim e ainda restam aqui, fora os que não se leram, o leitor falhou com eles, ou parou antes de lá chegar. Pedir outra vez continua.",
+      count: (count: number) => number.format(count),
+      files: (count: number) => files(count),
+      categories: new Map([
+        ["IMAGE", "Imagens"],
+        ["VIDEO", "Vídeos, e som em MP4 ou 3GP"],
+        ["AUDIO", "Áudio"],
+        ["DOCUMENT", "Documentos"],
+        ["ARCHIVE", "Arquivos, como ZIP"],
+        ["DATABASE", "Bases de dados e listas de propriedades"],
+        ["TEXT", "Texto"],
+        ["APP", "Aplicações Android"],
+        ["UNKNOWN", "Não reconhecidos"],
+      ]),
+      empty: "Vazios",
+      mismatched: "Extensão diferente",
+      mismatchedHint: (count: number) =>
+        `A extensão não condiz com o conteúdo. Acontece também quando uma aplicação guarda ${count === 1 ? "o ficheiro" : "os ficheiros"} com outro nome.`,
+      noExtension: "Sem extensão",
+      encrypted: "Cifrados",
+      encryptedHint:
+        "Vê-se na própria estrutura do ficheiro. Num arquivo, pode ser só uma parte do que lá está.",
+      possible: "Possível cifra",
+      possibleHint:
+        "Não se reconhece o formato, e os dados parecem ao acaso. Pode ser cifra, ou só compressão.",
+      cipher: "Cifra",
+      notSeen: "Sem sinais vistos",
+      notSeenHint: "Não quer dizer que não haja.",
+      partial: "Vistos em parte",
+      partialHint: (count: number) =>
+        `Reconheceu-se o formato, mas ${count === 1 ? "ao ficheiro falta" : "aos ficheiros falta"} uma parte, ou não se leu tudo o que podia dizer mais.`,
+      unreadable: "Não se leram",
+      unreadableHint: (count: number) =>
+        `O cofre não ${count === 1 ? "o" : "os"} deu. ${count === 1 ? "Conta" : "Contam"} em «Por identificar», e ${count === 1 ? "volta a tentar-se" : "voltam a tentar-se"} quando se pedir outra vez. Verifique a integridade ${count === 1 ? "dele" : "deles"}.`,
+      notOpened: "Backup por abrir",
+      notOpenedHint: (count: number) =>
+        `${count === 1 ? "É" : "São"} de um backup de iPhone por abrir ou incompleto. Sem o abrir, não se sabe se ${count === 1 ? "está cifrado" : "estão cifrados"}, e por isso não se ${count === 1 ? "identifica" : "identificam"}.`,
+      noKey: "Sem chave",
+      noKeyHint: (count: number) =>
+        `${count === 1 ? "É" : "São"} de um backup de iPhone já aberto, mas não há chave para ${count === 1 ? "o" : "os"} ler aqui. Não se ${count === 1 ? "identifica" : "identificam"}.`,
+      start: (count: number) => `Identificar ${files(count)} pelo conteúdo`,
+      startHint:
+        "Vê o que cada ficheiro é pelo que tem dentro, e não pelo nome. Se forem muitos, lê-os por partes, umas a seguir às outras, até ao fim.",
+      startLimits:
+        "Só corre um trabalho de cada vez: até acabar, não se pode importar, verificar nem analisar outra coisa. Pode parar quando quiser. Pedir outra vez continua: só os últimos ficheiros podem ter de se ler de novo.",
+      startWaits:
+        "Se a sessão se bloquear (10 minutos sem uso), a parte em curso acaba, e o resto espera que a mesma pessoa volte.",
+      elsewhere:
+        "Está a correr um trabalho noutro caso. Só depois de ele acabar se podem identificar os ficheiros desta importação.",
+      /** Ao contrário dos outros trabalhos, este tem partes, e a seguinte só começa com a pessoa cá. */
+      waits:
+        "Pode ver o resto do caso. Se a sessão se bloquear (10 minutos sem uso) ou sair dela, a parte em curso acaba, e o resto espera que a mesma pessoa volte. Não feche a aplicação.",
+      stop: "Parar a identificação",
+      stopHint: "Pedir outra vez continua: só os últimos ficheiros podem ter de se ler de novo.",
+    },
     status: "Estado",
     counts: (item: ImportView) =>
       [
@@ -1412,7 +1480,7 @@ export const messages = {
             ? { tone: "warn", label: "Com avisos" }
             : { tone: "ok", label: "Completa" },
     title: (job: JobView) =>
-      `${job.images > 1 ? `${number.format(job.images)} imagens` : (job.original ?? job.path)}, ${dateTime.format(new Date(job.startedAt))}`,
+      `${job.parser === "signature" ? `Identificação de ${files(job.files)}` : job.images > 1 ? `${number.format(job.images)} imagens` : (job.original ?? job.path)}, ${dateTime.format(new Date(job.startedAt))}`,
     statusOf: (job: JobView) => {
       const by = `Começada por ${job.startedBy}.`;
       switch (job.status) {

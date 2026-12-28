@@ -1,3 +1,5 @@
 # Ficheiros gerados e exemplos, comparados byte a byte pelos testes.
 contracts/** text eol=lf
 apps/desktop/src/generated.ts text eol=lf
+# Amostras de formatos: um byte mudado já é outro ficheiro.
+crates/parsers/signature/tests/fixtures/** -text
