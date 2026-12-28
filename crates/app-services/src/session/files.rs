@@ -1,16 +1,350 @@
 //! O que é cada ficheiro da evidência, pelos bytes e não pelo nome.
+//!
+//! Podem ser centenas de milhares: vão em lotes, um a seguir ao outro, até não faltar nenhum ou até alguém parar.
+//! Um ficheiro que faça falhar o parser não impede os outros.
 
-use super::{Core, Work};
-use crate::command::{CommandError, ImportInput};
+use std::collections::BTreeMap;
+
+use domain_processing::files::{self as rules, Category, NameMatch};
+use parser_sqlite::wire::{Layout, Owned};
+use protocol::Parser;
+use storage_sqlite::{CaseDb, FileData, FileTotals};
+
+use super::{
+    Core, Work,
+    analyses::{Asked, Follow, Next},
+    artifacts::{content, each_batch},
+    cases::change_error,
+    imports::{Job, Running},
+    lock, report,
+};
+use crate::command::{CommandError, FileCategoryView, FileTotalsView, ImportInput};
+
+/// Ficheiros num lote (poucos nos testes, para haver mais do que um), e bytes que cabem num pedido ao broker, com folga para o resto da mensagem.
+const BATCH: usize = if cfg!(test) { 4 } else { 5_000 };
+const REQUEST: usize = 800_000;
+
+/// O que um parser pode dizer que prova a cifra.
+const PROOFS: [&str; 8] = [
+    "ZIP_ENTRY",
+    "ZIP_DIRECTORY",
+    "OFFICE_PACKAGE",
+    "PDF_TRAILER",
+    "RAR_FILE",
+    "RAR_HEADERS",
+    "SEVENZIP_HEADERS",
+    "ODF_MANIFEST",
+];
+
+/// As paragens do parser: outro lote, mais pequeno, pode correr bem.
+const PARSER_STOPS: [&str; 8] = [
+    "CRASHED",
+    "MEMORY",
+    "INSTRUCTIONS",
+    "TIME",
+    "OUTPUT",
+    "WORKER_FAILED",
+    "MALFORMED",
+    "NO_END",
+];
+
+/// Que parte de um pedido é um lote, em ficheiros.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Span {
+    pub(super) before: u64,
+    pub(super) own: u64,
+    pub(super) whole: u64,
+}
+
+impl Span {
+    /// A percentagem do pedido todo, com `done` de `total` deste lote.
+    pub(super) fn percent(self, done: u64, total: u64) -> u8 {
+        let [before, own, whole, done, total] =
+            [self.before, self.own, self.whole, done, total].map(u128::from);
+        let passed = before * total + own * done.min(total);
+        let percent = (passed * 100).checked_div(whole * total).unwrap_or(0);
+        u8::try_from(percent.min(100)).unwrap_or(100)
+    }
+}
+
+/// Os ficheiros de uma importação que alguém pediu para identificar, e até onde já se chegou.
+pub(super) struct Files {
+    pub(super) session_id: String,
+    /// O último a que já se chegou, pelo identificador: cada um só se tenta uma vez em cada pedido.
+    after: Option<String>,
+    /// Quantos já passaram, e quantos eram.
+    done: u64,
+    whole: u64,
+    /// Quantos vão no próximo lote.
+    most: usize,
+    /// O último lote era de um só, e falhou.
+    failed_alone: bool,
+    sent: Option<Sent>,
+}
+
+/// O lote que está a correr.
+struct Sent {
+    job_id: String,
+    count: usize,
+    last: String,
+}
+
+impl Files {
+    const fn new(session_id: String) -> Self {
+        Self {
+            session_id,
+            after: None,
+            done: 0,
+            whole: 0,
+            most: BATCH,
+            failed_alone: false,
+            sent: None,
+        }
+    }
+
+    /// Prepara o lote a seguir ao que acabou. `done` diz quantos desse se identificaram sem falhar nenhum, e o
+    /// último deles. `false` se não vale a pena continuar.
+    fn goes_on(&mut self, stop: Option<&str>, done: Option<(usize, String)>) -> bool {
+        let Some(sent) = self.sent.take() else {
+            return false;
+        };
+        let (passed, last) = match stop {
+            // Acabou bem, e nada se guardou.
+            None if done.is_none() => return false,
+            None => {
+                self.most = self.most.saturating_mul(2).min(BATCH);
+                self.failed_alone = false;
+                (sent.count, Some(sent.last))
+            }
+            Some(stop) if !PARSER_STOPS.contains(&stop) => return false,
+            Some(_) => match done {
+                Some((passed, last)) => {
+                    self.most = (sent.count / 2).max(1);
+                    self.failed_alone = false;
+                    (passed, Some(last))
+                }
+                None if sent.count > 1 => {
+                    self.most = sent.count / 2;
+                    (0, None)
+                }
+                // Dois seguidos: o problema não é dos ficheiros.
+                None if self.failed_alone => return false,
+                None => {
+                    self.most = BATCH;
+                    self.failed_alone = true;
+                    (1, Some(sent.last))
+                }
+            },
+        };
+        self.after = last.or(self.after.take());
+        self.done = self.done.saturating_add(passed as u64);
+        true
+    }
+}
 
 impl Core {
-    /// Começa a identificar os ficheiros de uma importação que ainda não se identificaram.
+    /// Começa a identificar os ficheiros de uma importação que ainda não se identificaram. O primeiro lote começa
+    /// já, e os outros seguem-se.
     pub(super) fn identify_files(
         &self,
         work: &mut Work,
-        input: &ImportInput,
+        input: ImportInput,
     ) -> Result<(), CommandError> {
-        // Por fazer.
-        self.start_analysis(work, &input.case_id, None, None, false, |_| Ok(None))
+        let user_id = self.session()?.user_id;
+        let mut files = Files::new(input.session_id);
+        self.next_files(work, &input.case_id, &mut files)?;
+        // Um pedido novo toma o lugar do que esperava: também volta aos que falharam.
+        work.follow.retain(|follow| {
+            follow.user_id != user_id
+                || !matches!(&follow.next, Next::Files(old) if old.session_id == files.session_id)
+        });
+        work.follow.push(Follow {
+            case_id: input.case_id,
+            user_id,
+            next: Next::Files(files),
+        });
+        Ok(())
     }
+
+    /// Começa o próximo lote.
+    pub(super) fn next_files(
+        &self,
+        work: &mut Work,
+        case_id: &str,
+        files: &mut Files,
+    ) -> Result<(), CommandError> {
+        let asked = Asked {
+            // Nunca pelo nome do primeiro: uma cópia ou um backup não se abrem aqui.
+            parser: Some(Parser::Signature),
+            ..Asked::default()
+        };
+        let mut chosen = None;
+        self.start_analysis(work, case_id, &asked, |file| {
+            if files.whole == 0 {
+                files.whole = file.file_totals(&files.session_id)?.pending;
+            }
+            // Sem procurar no fim da lista o que já se sabe que não há.
+            let left = usize::try_from(files.whole.saturating_sub(files.done));
+            let most = files.most.min(left.unwrap_or(usize::MAX));
+            if most == 0 {
+                return Ok(None);
+            }
+            let after = files.after.as_deref();
+            let found = file.file_source(&files.session_id, after, most, REQUEST)?;
+            chosen = found.as_ref().map(|source| {
+                let last = source.more.last().unwrap_or(&source.object);
+                (source.more.len() + 1, last.object_id.clone())
+            });
+            Ok(found)
+        })?;
+        if let Some((count, last)) = chosen
+            && let Some(running) = &mut work.running
+            && let Job::Analysis(analysis) = &mut running.job
+        {
+            let span = Span {
+                before: files.done,
+                own: count as u64,
+                whole: files.whole,
+            };
+            analysis.files = Some(span);
+            files.sent = Some(Sent {
+                job_id: String::from(running.session_id),
+                count,
+                last,
+            });
+            if let Some(activity) = &mut lock(&self.view).activity {
+                activity.percent = span.percent(0, 1);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Um lote acabou, e `stop` diz porque não chegou ao fim: decide-se o que vem a seguir. Se alguém cancelou, já
+/// ninguém espera por ele.
+pub(super) fn batch_ended(work: &mut Work, running: &Running, stop: Option<&str>) {
+    let id = String::from(running.session_id);
+    let mut waiting = work.follow.iter_mut().enumerate();
+    let found = waiting.find_map(|(index, follow)| match &mut follow.next {
+        Next::Files(files) if files.sent.as_ref().is_some_and(|sent| sent.job_id == id) => {
+            Some((index, files))
+        }
+        _ => None,
+    });
+    let Some((index, files)) = found else { return };
+    let done = running.file.files_done(&id).map_err(|error| {
+        report("identified files not counted", &change_error(error));
+    });
+    if !done.is_ok_and(|done| files.goes_on(stop, done)) {
+        work.follow.remove(index);
+    }
+}
+
+/// Guarda o que o parser disse de cada ficheiro, com o nome comparado. O que ele não viu fica por identificar.
+pub(super) fn derive(file: &mut CaseDb, id: &str, layouts: &[Layout]) -> Result<(), CommandError> {
+    let Some(table) = layouts.iter().position(|layout| layout.name == "files") else {
+        return Ok(());
+    };
+    let names = file.file_names(id).map_err(change_error)?;
+    let mut next = 0;
+    each_batch(file, id, table, false, |file, rows| {
+        let mut found = Vec::with_capacity(rows.len());
+        for row in rows {
+            let read = read(&content(&row)?, &names);
+            // Uma linha por ficheiro, pela ordem deles: um que viesse duas vezes contava duas vezes.
+            if let Some((position, data)) = read.filter(|(position, _)| *position >= next) {
+                next = position.saturating_add(1);
+                found.push((position, data));
+            }
+        }
+        file.add_files(id, &found).map_err(change_error)
+    })
+}
+
+/// O lugar do ficheiro e o que se percebeu dele. `None` se não for o que o parser pode dizer: não se guarda.
+fn read(values: &[Owned], names: &[String]) -> Option<(u32, FileData)> {
+    let [
+        Owned::Int(number),
+        format,
+        encryption,
+        proof,
+        entropy,
+        state,
+    ] = values
+    else {
+        return None;
+    };
+    let known = |value: &Owned, all: &[&'static str]| match value {
+        Owned::Text(text) => all.iter().find(|one| one.as_bytes() == &**text).copied(),
+        _ => None,
+    };
+    // Contam-se a partir de 1.
+    let position = u32::try_from(number.checked_sub(1)?).ok()?;
+    let name = names.get(usize::try_from(position).ok()?)?;
+    let state = known(state, &["READ", "PARTIAL", "UNREADABLE"])?;
+    let encryption = known(encryption, &["ENCRYPTED", "POSSIBLE", "NOT_SEEN"])?;
+    let format = match format {
+        Owned::Null => None,
+        Owned::Text(text) => Some(rules::known(std::str::from_utf8(text).ok()?)?),
+        _ => return None,
+    };
+    let proof = match proof {
+        Owned::Null => None,
+        proof => Some(known(proof, &PROOFS)?),
+    };
+    let entropy = match entropy {
+        Owned::Null => None,
+        Owned::Int(value) => Some(u16::try_from(*value).ok().filter(|value| *value <= 8_000)?),
+        _ => return None,
+    };
+    let encrypted = encryption == "ENCRYPTED";
+    let agrees = format.is_none() == (state == "UNREADABLE")
+        && encrypted == proof.is_some()
+        && (encryption != "POSSIBLE" || format == Some(rules::UNKNOWN))
+        && (format.is_some() || encryption == "NOT_SEEN");
+    let name_match = rules::name_match(format, state == "PARTIAL", encrypted, name);
+    agrees.then_some((
+        position,
+        FileData {
+            state,
+            format,
+            encryption,
+            proof,
+            entropy,
+            name_match: name_match.as_str(),
+        },
+    ))
+}
+
+pub(super) fn view(totals: FileTotals) -> FileTotalsView {
+    let mut view = FileTotalsView {
+        pending: totals.pending,
+        unreadable: totals.unreadable,
+        not_opened: totals.not_opened,
+        no_key: totals.no_key,
+        ..FileTotalsView::default()
+    };
+    let mut categories: BTreeMap<Category, u64> = BTreeMap::new();
+    for group in totals.groups {
+        let count = group.count;
+        let category = rules::category(&group.format).unwrap_or(Category::Unknown);
+        *categories.entry(category).or_default() += count;
+        view.identified += count;
+        let add = |found: bool, total: &mut u64| *total += if found { count } else { 0 };
+        add(category == Category::Empty, &mut view.empty);
+        let named = |name: NameMatch| group.name_match == name.as_str();
+        add(named(NameMatch::NoExtension), &mut view.no_extension);
+        add(named(NameMatch::Mismatch), &mut view.mismatched);
+        add(group.encryption == "ENCRYPTED", &mut view.encrypted);
+        add(group.encryption == "POSSIBLE", &mut view.possible);
+        add(group.partial, &mut view.partial);
+    }
+    let categories = categories.into_iter();
+    view.categories = categories
+        .map(|(category, count)| FileCategoryView {
+            category: category.as_str().to_owned(),
+            count,
+        })
+        .collect();
+    view
 }

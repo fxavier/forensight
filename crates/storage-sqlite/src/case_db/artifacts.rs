@@ -841,14 +841,15 @@ fn names_query() -> String {
     )
 }
 
+/// O nome no fim do caminho. Igual ao dos índices `evidence_object_name` e `backup_file_name`, ou não se usam.
+pub(super) fn last_part(column: &str) -> String {
+    let path = format!("replace({column}, '\\', '/')");
+    format!("replace({path}, rtrim({path}, replace({path}, '/', '')), '')")
+}
+
 /// O que está selado no caso com o nome `?2`, para a análise `?1`.
 fn media_query() -> String {
-    // Igual ao dos índices `evidence_object_name` e `backup_file_name`, ou não se usam.
-    let name = |column: &str| {
-        let path = format!("replace({column}, '\\', '/')");
-        format!("replace({path}, rtrim({path}, replace({path}, '/', '')), '')")
-    };
-    let (sealed, listed) = (name("e.source_path"), name("f.path"));
+    let (sealed, listed) = (last_part("e.source_path"), last_part("f.path"));
     format!(
         "SELECT e.id, e.source_path, e.source_path, e.hash_value, 0, e.session_id = {OWN_IMPORT}
          FROM evidence_object AS e

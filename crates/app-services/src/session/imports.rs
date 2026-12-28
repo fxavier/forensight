@@ -30,7 +30,9 @@ use super::{
     Core, Work, action,
     analyses::{Analysis, Follow},
     cases::{change_error, custody_event, person},
-    device, lock,
+    device,
+    files::{self, Span},
+    lock,
     packages::Outgoing,
     report,
     scan::Source,
@@ -106,6 +108,14 @@ pub(super) struct Running {
 impl Running {
     pub(super) fn is_for(&self, case_id: &str) -> bool {
         String::from(self.case_id) == case_id
+    }
+
+    /// Que parte é do que se pediu, se se pediu mais do que cabe num trabalho.
+    fn span(&self) -> Option<Span> {
+        match &self.job {
+            Job::Analysis(analysis) => analysis.files,
+            _ => None,
+        }
     }
 
     /// Se o caso está a receber evidência.
@@ -566,7 +576,7 @@ impl Core {
                 if progress.session_id == running.session_id {
                     lock(&self.view).activity = Some(Activity {
                         kind: running.kind(),
-                        percent: percentage(&progress),
+                        percent: percentage(&progress, running.span()),
                     });
                 }
             }
@@ -581,7 +591,10 @@ impl Core {
                         Job::Recovery => self.sweep(&mut running).map(|_| ())?,
                         Job::Verification(_) => self.verification_ended(work, &mut running)?,
                         Job::Export(_) => self.export_ended(&mut running),
-                        Job::Analysis(_) => self.analysis_ended(&mut running),
+                        Job::Analysis(_) => {
+                            let ended = self.analysis_ended(&mut running);
+                            files::batch_ended(work, &running, ended.err());
+                        }
                         Job::Import {
                             cancelled,
                             unrecorded,
@@ -756,7 +769,10 @@ impl Core {
                 Job::Import { .. } => self.finish(&mut running, SessionStatus::Interrupted),
                 Job::Recovery => {}
                 Job::Export(_) => self.export_ended(&mut running),
-                Job::Analysis(_) => self.analysis_ended(&mut running),
+                Job::Analysis(_) => {
+                    // Já ficou na custódia, e nada se segue.
+                    let _ = self.analysis_ended(&mut running);
+                }
                 Job::Verification(_) => {
                     if let Err(error) = self.verification_ended(work, &mut running) {
                         report("verification end not recorded", &error);
@@ -1100,10 +1116,15 @@ fn readable(items: &[PlanItem]) -> (u32, u64) {
     })
 }
 
-fn percentage(progress: &IngestProgress) -> u8 {
-    let done = u128::from(progress.done_bytes) * 100;
-    let percent = done.checked_div(progress.total_bytes.into()).unwrap_or(0);
-    u8::try_from(percent.min(100)).unwrap_or(100)
+/// Com `span`, do que se pediu todo, e não só deste trabalho.
+fn percentage(progress: &IngestProgress, span: Option<Span>) -> u8 {
+    let alone = Span {
+        before: 0,
+        own: 1,
+        whole: 1,
+    };
+    let span = span.unwrap_or(alone);
+    span.percent(progress.done_bytes, progress.total_bytes)
 }
 
 pub(super) fn status(text: &str, is_current: bool) -> Result<SessionStatus, CommandError> {
@@ -1164,7 +1185,7 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
         answers: sources(import.answers),
         images: import.images,
         unread_images: import.unread_images,
-        files: None,
+        files: import.files.map(files::view),
         voided: import.voided.map(|mark| VoidView {
             by: mark.voided_by,
             at: mark.voided_at,
