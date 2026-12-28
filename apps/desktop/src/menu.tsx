@@ -1,7 +1,8 @@
 import { createContext, type Dispatch, type ReactNode, type SetStateAction, use } from "react";
 
-import type { Activity, CaseStatus, Role } from "./generated";
+import type { ArtifactKind, CaseStatus, Role } from "./generated";
 import { messages } from "./messages";
+import { Icon, type IconName } from "./ui";
 
 const text = messages.menu;
 
@@ -9,19 +10,26 @@ const text = messages.menu;
 export const CREATORS: Role[] = ["OPERATOR", "LAB_MANAGER"];
 export const ANALYSTS: Role[] = ["EXAMINER", "LAB_MANAGER"];
 
-export type General = "cases" | "accounts" | "keys";
+export type General = "cases" | "accounts" | "keys" | "licence";
 /** As partes de um caso aberto. */
 export type Part =
   | "summary"
   | "extract"
   | "evidence"
-  | "analyses"
   | "search"
+  | "conversations"
+  | "images"
+  | "analyses"
   | "report"
   | "custody";
 export type Place = General | Part;
 
-const GENERAL: General[] = ["cases", "accounts", "keys"];
+/** Os que têm um desenho com outro nome. */
+const ICONS: Partial<Record<Place, IconName>> = { conversations: "message", images: "image" };
+const iconOf = (place: Place): IconName =>
+  ICONS[place] ?? (place as Exclude<Place, "conversations" | "images">);
+
+const GENERAL: General[] = ["cases", "accounts", "keys", "licence"];
 export const isPart = (place: Place): place is Part =>
   !(GENERAL as Place[]).includes(place);
 
@@ -34,15 +42,35 @@ export function home(role: Role, keyVerified: boolean): Place {
 export function partsOf(role: Role, status: CaseStatus): Part[] {
   const parts: Part[] = ["summary"];
   if (CREATORS.includes(role) && status === "OPEN") parts.push("extract");
-  parts.push("evidence", "analyses", "search");
+  parts.push("evidence", "search", "conversations", "images", "analyses");
   if (role !== "REVIEWER") parts.push("report");
   parts.push("custody");
   return parts;
 }
 
-const Current = createContext<{ place: Place; go: Dispatch<SetStateAction<Place>> }>({
+/** O que se pede ao explorador de artefactos a partir de outro sítio. O que falta fica sem filtro. */
+export interface Ask {
+  /** O caso a que pertence: noutro não vale. */
+  caseId: string;
+  text?: string;
+  kind?: ArtifactKind;
+  lost?: boolean;
+  marked?: boolean;
+  /** Muda a cada pedido: o mesmo outra vez também conta. */
+  turn: number;
+}
+
+const Current = createContext<{
+  place: Place;
+  go: Dispatch<SetStateAction<Place>>;
+  asked: Ask | null;
+  /** Leva ao explorador, já com isto pedido. */
+  look: (ask: Omit<Ask, "turn" | "caseId">) => void;
+}>({
   place: "cases",
   go: () => undefined,
+  asked: null,
+  look: () => undefined,
 });
 export const Navigation = Current.Provider;
 export const useNavigation = () => use(Current);
@@ -61,11 +89,10 @@ export function Screen(props: { place: Place | "case"; children: ReactNode }) {
   );
 }
 
-export function Menu(props: {
+export function Menu({ parts, number }: {
   parts: Part[];
   /** O número do caso aberto. */
   number: string | null;
-  activity: Activity | null;
 }) {
   const { place, go } = useNavigation();
   const list = (places: Place[]) => (
@@ -79,28 +106,22 @@ export function Menu(props: {
               go(item);
             }}
           >
+            <Icon name={iconOf(item)} />
             {text.places[item]}
           </button>
         </li>
       ))}
     </ul>
   );
-  const working = props.activity && messages.evidence.activities[props.activity.kind].name;
   return (
     <nav aria-label={text.label}>
+      <h2>{messages.shell.general}</h2>
       {list(GENERAL)}
-      {props.number !== null && (
+      {number !== null && (
         <>
-          <h2>{messages.cases.title(props.number, props.number)}</h2>
-          {list(props.parts)}
+          <h2>{messages.cases.title(number, number)}</h2>
+          {list(parts)}
         </>
-      )}
-      {/* Vê-se de qualquer ecrã que há trabalho a correr. */}
-      {props.activity && (
-        <p>
-          {text.working(working ?? "", props.activity.percent)}
-          <progress max={100} value={props.activity.percent} aria-label={text.progress} />
-        </p>
       )}
     </nav>
   );

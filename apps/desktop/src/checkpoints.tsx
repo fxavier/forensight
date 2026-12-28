@@ -9,6 +9,7 @@ import type {
 } from "./generated";
 import { messages } from "./messages";
 import type { Run } from "./run";
+import { Card } from "./ui";
 
 const text = messages.checkpoints;
 
@@ -100,7 +101,7 @@ export function CheckpointPanel(props: {
   );
 
   const list = (checkpoints: CheckpointView[]) => (
-    <ul className="free">
+    <ul className="free checkpoints">
       {checkpoints.map((checkpoint) => (
         <li key={checkpoint.id}>
           {text.checkpoint(checkpoint)}
@@ -113,8 +114,7 @@ export function CheckpointPanel(props: {
   const earlier = anchoring.checkpoints.slice(SHOWN);
 
   return (
-    <>
-      <h5>{text.heading}</h5>
+    <Card title={text.heading} icon="lock">
       <p>{text.unanchored(anchoring.unanchored, anchoring.since)}</p>
       {recent.length > 0 && list(recent)}
       {earlier.length > 0 && (
@@ -133,16 +133,16 @@ export function CheckpointPanel(props: {
       {compared && !compared.knownSigner && (
         <p role="alert">{text.unknownSigner}</p>
       )}
-      {props.canAnchor &&
-        anchoring.checkpoints[0]?.seq !== props.total &&
-        button(text.sign, async () => {
-          const failure = await run("create_checkpoint", { caseId });
-          if (failure === null) await props.onChanged();
-          return failure;
-        })}
-      {button(text.compare, () =>
-        run("verify_custody", { caseId }, setCompared),
-      )}
-    </>
+      <div className="actions">
+        {props.canAnchor &&
+          anchoring.checkpoints[0]?.seq !== props.total &&
+          button(text.sign, async () => {
+            const failure = await run("create_checkpoint", { caseId });
+            if (failure === null) await props.onChanged();
+            return failure;
+          })}
+        {button(text.compare, () => run("verify_custody", { caseId }, setCompared))}
+      </div>
+    </Card>
   );
 }

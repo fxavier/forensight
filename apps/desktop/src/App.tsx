@@ -8,7 +8,8 @@ import logoDark from "./logo-dark.png?inline";
 import logo from "./logo.png?inline";
 import { messages } from "./messages";
 import { type Run, run as runCommand } from "./run";
-import { BootstrapForm, LoginForm, SessionView, Workspace } from "./session";
+import { BootstrapForm, LoginForm, SessionView } from "./session";
+import { Workspace } from "./shell";
 
 const POLL_INTERVAL_MS = 2000;
 
@@ -70,14 +71,12 @@ export function StatusView({ state, run }: { state: StatusState; run: Run }) {
     return (
       <Workspace
         session={session}
-        activity={state.status.activity}
+        status={state.status}
         run={run}
         brand={brand}
+        licence={licence}
         notice={state.stale && <p role="alert">{messages.statusError}</p>}
-      >
-        {licence}
-        {footer}
-      </Workspace>
+      />
     );
   }
   return (

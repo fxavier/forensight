@@ -101,6 +101,8 @@ export function CredentialsForm(props: {
   keep?: boolean;
   /** O botão de desistir, depois do que avança. */
   cancel?: ReactNode;
+  /** O título já está à vista no painel, ou é igual ao botão: fica só para quem ouve o ecrã. */
+  untitled?: boolean;
 }) {
   const titleId = useId();
   const [busy, setBusy] = useState(false);
@@ -129,23 +131,33 @@ export function CredentialsForm(props: {
     }
   };
 
+  // `aria-disabled` e não `disabled`: o botão não perde o foco durante a espera.
+  const submitButton = (
+    <button type="submit" aria-disabled={busy}>
+      {busy ? messages.working : props.submit}
+    </button>
+  );
   return (
     <form
-      aria-labelledby={titleId}
+      aria-labelledby={props.untitled ? undefined : titleId}
+      aria-label={props.untitled ? props.title : undefined}
       noValidate
       onSubmit={(event: SubmitEvent<HTMLFormElement>) => {
         event.preventDefault();
         if (!busy) void submit(event.currentTarget);
       }}
     >
-      <h2 id={titleId}>{props.title}</h2>
+      {!props.untitled && <h2 id={titleId}>{props.title}</h2>}
       {props.children}
       {error !== null && <p role="alert">{error}</p>}
-      {/* `aria-disabled` e não `disabled`: o botão não perde o foco durante a espera. */}
-      <button type="submit" aria-disabled={busy}>
-        {busy ? messages.working : props.submit}
-      </button>
-      {props.cancel}
+      {props.cancel ? (
+        <div className="actions">
+          {submitButton}
+          {props.cancel}
+        </div>
+      ) : (
+        submitButton
+      )}
     </form>
   );
 }

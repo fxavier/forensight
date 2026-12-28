@@ -7,365 +7,49 @@ import {
   useState,
 } from "react";
 
-import { EvidenceAlerts, EvidenceList, ImportSourceForm, LastImport, VerificationPanel } from "./evidence";
-import { AnalysisPanel } from "./analysis";
-import { Bookmarking } from "./bookmark";
-import { Viewing } from "./media";
-import { SearchPanel } from "./search";
+import {
+  candidatesFor,
+  CreateCaseForm,
+  ManageCase,
+  type Preparation,
+  RecoverCase,
+  RestoreMember,
+} from "./case-forms";
+import { CustodyPanel } from "./custody";
+import {
+  beforeAcquired,
+  EvidenceAlerts,
+  EvidenceBench,
+  isMoving,
+  pick,
+  type Picked,
+  pickedImport,
+  VerificationPanel,
+} from "./evidence";
+import { Explorer } from "./explorer";
+import { ImportSourceForm, LastImport } from "./import";
 import { CheckpointPanel } from "./checkpoints";
 import { ExportPanel, type PackageCode, surelyFailed } from "./export";
-import { ChoiceField, CredentialsForm, OneTimeSecret, TextField, focus } from "./form";
+import { OneTimeSecret, focus } from "./form";
 import type {
   Activity,
   CaseSummary,
   CaseView,
-  CustodyEntry,
   CustodyView,
+  ImportItemView,
   ImportView,
   JobView,
   RecoverableCases,
-  Role,
   SessionStatus,
   UserSummary,
 } from "./generated";
 import { CaseOverview } from "./overview";
 import { ANALYSTS, CREATORS, isPart, Screen, useNavigation } from "./menu";
-import { hasRecords, messages } from "./messages";
+import { messages } from "./messages";
 import type { Run } from "./run";
+import { Badge, Card, Empty } from "./ui";
 
 const text = messages.cases;
-
-/** O que é preciso saber antes de mostrar o formulário. */
-interface Preparation {
-  /** Quem gerou a chave que também vai abrir o caso, ou porque ainda não se pode criar nenhum. */
-  recovery: string;
-  allowed: boolean;
-  candidates: UserSummary[];
-}
-
-/** Quem pode ser o segundo membro. O comando volta a confirmar tudo. */
-function candidatesFor(session: SessionStatus, users: UserSummary[]) {
-  return users.filter(
-    (user) =>
-      user.enabled &&
-      user.key?.verified &&
-      user.key.code !== session.key?.code &&
-      user.role !== "ADMIN" &&
-      (session.role === "LAB_MANAGER" || user.role === "LAB_MANAGER"),
-  );
-}
-
-function PersonField({
-  people,
-  ...props
-}: {
-  name: string;
-  label: string;
-  choose: string;
-  hint: string;
-  people: { id: string; name: string; role: Role }[];
-}) {
-  const options = people.map((person) => ({
-    id: person.id,
-    label: `${person.name}, ${messages.roles[person.role]}`,
-  }));
-  return <ChoiceField {...props} options={options} />;
-}
-
-const named = (user: UserSummary) => ({
-  id: user.id,
-  name: `${user.displayName} (${user.username})`,
-  role: user.role,
-});
-
-function CreateCaseForm(props: {
-  preparation: Preparation;
-  onCancel: () => void;
-  onValues: (values: Map<string, string>) => Promise<string | null>;
-}) {
-  const { recovery, candidates } = props.preparation;
-  return (
-    <CredentialsForm
-      title={text.create}
-      submit={text.create}
-      onValues={props.onValues}
-      cancel={
-        <button type="button" onClick={props.onCancel}>
-          {messages.users.cancel}
-        </button>
-      }
-    >
-      <p>{recovery}</p>
-      <TextField
-        name="reference"
-        label={text.reference}
-        hint={text.referenceHint}
-        autoFocus
-      />
-      <TextField name="title" label={text.description} />
-      <TextField
-        name="classification"
-        label={text.classification}
-        hint={text.classificationHint}
-      />
-      <TextField name="processNumber" label={text.processNumberOptional} />
-      <PersonField
-        name="secondMemberId"
-        label={text.secondMember}
-        choose={text.choose}
-        hint={text.secondMemberHint}
-        people={candidates.map(named)}
-      />
-    </CredentialsForm>
-  );
-}
-
-/** Voltar a abrir um caso com a chave de recuperação. */
-function RecoverCase(props: {
-  found: RecoverableCases;
-  candidates: UserSummary[];
-  run: Run;
-  onCancel: () => void;
-  onRecovered: (caseId: string) => Promise<void>;
-}) {
-  const { found, candidates, run } = props;
-  const possible = found.cases.length > 0 && candidates.length > 0;
-  const folder = (
-    <>
-      {found.unreadable > 0 && <p>{text.unreadableCopies(found.unreadable)}</p>}
-      <p className="free">{text.recoverFolder(found.folder)}</p>
-    </>
-  );
-  const cancel = (
-    <button type="button" onClick={props.onCancel}>
-      {messages.users.cancel}
-    </button>
-  );
-  if (!possible) {
-    return (
-      <>
-        <p role="status" tabIndex={-1} ref={focus}>
-          {found.cases.length === 0 ? text.noneRecoverable : text.noCandidates}
-        </p>
-        {folder}
-        {cancel}
-      </>
-    );
-  }
-  return (
-    <CredentialsForm
-      title={text.recover}
-      submit={text.recover}
-      cancel={cancel}
-      onValues={async (values) => {
-        const value = (name: string) => values.get(name) ?? "";
-        const caseId = value("caseId");
-        if (caseId === "") return text.chooseCase;
-        if (value("secondMemberId") === "") return text.choose;
-        // O código abre o caso sozinho: confirma-se antes quem está ao teclado.
-        const failure =
-          (await run("reauthenticate", { password: value("password") })) ??
-          (await run("recover_case_access", {
-            caseId,
-            code: value("code"),
-            secondMemberId: value("secondMemberId"),
-          }));
-        if (failure === null) await props.onRecovered(caseId);
-        return failure;
-      }}
-    >
-      <p tabIndex={-1} ref={focus}>
-        {text.recoverIntro}
-      </p>
-      <ChoiceField
-        name="caseId"
-        label={text.caseToRecover}
-        choose={text.chooseCase}
-        hint={text.caseToRecoverHint}
-        options={found.cases.map(({ id, number }) => ({ id, label: number }))}
-      />
-      <PersonField
-        name="secondMemberId"
-        label={text.secondMember}
-        choose={text.choose}
-        hint={text.secondMemberHint}
-        people={candidates.map(named)}
-      />
-      <TextField
-        name="code"
-        label={messages.recovery.code}
-        hint={messages.recovery.testHint}
-      />
-      <TextField
-        name="password"
-        label={messages.password}
-        password="current-password"
-      />
-      {folder}
-    </CredentialsForm>
-  );
-}
-
-interface CaseActions {
-  view: CaseView;
-  run: Run;
-  /** Mostra o caso como ficou. */
-  onChanged: () => Promise<void>;
-}
-
-/** Qualquer membro devolve o acesso a um colega com a conta reposta. */
-function RestoreMember({ view, run, onChanged }: CaseActions) {
-  const people = view.members.filter(
-    (member) => member.access === "RESTORABLE",
-  );
-  if (people.length === 0) return null;
-  return (
-    <CredentialsForm
-      title={text.restoreMember}
-      submit={text.restoreMember}
-      onValues={async (values) => {
-        const userId = values.get("userId") ?? "";
-        if (userId === "") return text.choosePerson;
-        const input = { caseId: view.id, userId };
-        const failure = await run("restore_case_member", input);
-        if (failure === null) await onChanged();
-        return failure;
-      }}
-    >
-      <PersonField
-        name="userId"
-        label={text.person}
-        choose={text.choosePerson}
-        hint={text.restoreMemberHint}
-        people={people}
-      />
-    </CredentialsForm>
-  );
-}
-
-/** Membros e estado, para o responsável de laboratório. Os comandos voltam a confirmar tudo. */
-function ManageCase(props: CaseActions & { users: UserSummary[] }) {
-  const { view, run } = props;
-  const caseId = view.id;
-  const outsiders = props.users.filter(
-    (user) =>
-      user.enabled &&
-      user.key?.verified &&
-      user.role !== "ADMIN" &&
-      !view.members.some((member) => member.id === user.id),
-  );
-  const change = async (work: Promise<string | null>) => {
-    const failure = await work;
-    if (failure === null) await props.onChanged();
-    return failure;
-  };
-  const setMember = (values: Map<string, string>, member: boolean) => {
-    const userId = values.get("userId") ?? "";
-    return userId === ""
-      ? Promise.resolve(text.choosePerson)
-      : change(run("set_case_member", { caseId, userId, member }));
-  };
-  const person = {
-    name: "userId",
-    label: text.person,
-    choose: text.choosePerson,
-  };
-  return (
-    <details>
-      <summary>{text.manage}</summary>
-      {outsiders.length === 0 ? (
-        <p>{text.noOneToAdd}</p>
-      ) : (
-        <CredentialsForm
-          title={text.addMember}
-          submit={text.addMember}
-          onValues={(values) => setMember(values, true)}
-        >
-          <PersonField
-            {...person}
-            hint={text.addMemberHint}
-            people={outsiders.map(named)}
-          />
-        </CredentialsForm>
-      )}
-      <CredentialsForm
-        title={text.removeMember}
-        submit={text.removeMember}
-        onValues={(values) => setMember(values, false)}
-      >
-        <PersonField
-          {...person}
-          hint={text.removeMemberHint}
-          people={view.members}
-        />
-      </CredentialsForm>
-      {view.status === "OPEN" ? (
-        <CredentialsForm
-          title={text.closeCase}
-          submit={text.closeCase}
-          onValues={() => change(run("close_case", { caseId }))}
-        >
-          <p>{text.closeCaseHint}</p>
-        </CredentialsForm>
-      ) : (
-        <CredentialsForm
-          title={text.reopenCase}
-          submit={text.reopenCase}
-          onValues={(values) =>
-            change(
-              run("reopen_case", {
-                caseId,
-                reason: values.get("reason") ?? "",
-              }),
-            )
-          }
-        >
-          <TextField name="reason" label={text.reason} hint={text.reasonHint} />
-        </CredentialsForm>
-      )}
-      {view.status === "CLOSED" && (
-        <CredentialsForm
-          title={text.archiveCase}
-          submit={text.archiveCase}
-          onValues={() => change(run("archive_case", { caseId }))}
-        >
-          <p>{text.archiveCaseHint}</p>
-        </CredentialsForm>
-      )}
-    </details>
-  );
-}
-
-const when = (event: CustodyEntry) =>
-  event.occurredAt === null ? text.unknown : messages.dateTime(event.occurredAt);
-
-/**
- * Eventos seguidos que dizem o mesmo, da mesma pessoa. Um telefone recusa centenas de pastas, uma por evento, e
- * escondiam os outros. Um ilegível fica sempre só, e uma linha nunca passa por cima de um que falte nem do sítio
- * onde a cadeia se parte.
- */
-function runs(
-  events: CustodyEntry[],
-  broken: number | undefined,
-): [CustodyEntry, ...CustodyEntry[]][] {
-  const found: [CustodyEntry, ...CustodyEntry[]][] = [];
-  for (const event of events) {
-    const last = found.at(-1);
-    if (
-      last &&
-      event.seq === last[0].seq + last.length &&
-      event.seq !== broken &&
-      last[0].seq !== broken &&
-      event.action !== null &&
-      last[0].actor === event.actor &&
-      text.action(last[0]) === text.action(event)
-    ) {
-      last.push(event);
-    } else found.push([event]);
-  }
-  return found;
-}
-
 function CaseDetails(props: {
   view: CaseView;
   /** O número na lista, que num caso recuperado pode ser outro. */
@@ -373,36 +57,20 @@ function CaseDetails(props: {
   custody: CustodyView;
   alerts: ReactNode;
   overview: ReactNode;
-  onEarlier: () => void;
   /** Os ecrãs do trabalho: extrair, evidência, análises e procura. */
   evidence: ReactNode;
-  checkpoints: ReactNode;
   exporting: ReactNode;
-  /** O que se pode fazer ao caso. */
-  children: ReactNode;
-  onClose: () => void;
+  custodyPanel: ReactNode;
 }) {
   const { view, custody } = props;
-  const facts: [string, string][] = [
-    [text.reference, view.reference],
-    [text.description, view.title],
-    [text.classification, view.classification],
-    [text.processNumber, view.processNumber ?? text.none],
-    [text.status, text.statuses[view.status]],
-    [text.createdAt, messages.dateTime(view.createdAt)],
-    [
-      text.members,
-      view.members
-        .map(
-          (member) =>
-            `${member.name}, ${messages.roles[member.role]}${text.access[member.access]}`,
-        )
-        .join("; "),
-    ],
-  ];
   return (
     <section className="panel">
-      <h4 tabIndex={-1} ref={focus}>
+      {/* O número está sempre no cabeçalho. Aqui só se vê se na lista tiver outro. */}
+      <h4
+        tabIndex={-1}
+        ref={focus}
+        className={view.number === props.listed ? "unseen" : undefined}
+      >
         {text.title(view.number, props.listed)}
       </h4>
       {/* Em todos os ecrãs do caso: ninguém trabalha nele sem os ver. */}
@@ -413,78 +81,75 @@ function CaseDetails(props: {
         <p role="alert">{messages.checkpoints.standing[custody.anchoring.signed]}</p>
       )}
       {props.alerts}
-      <Screen place="summary">
-        {props.overview}
-        <dl>
-          {facts.map(([name, value]) => (
-            <div key={name}>
-              <dt>{name}</dt>
-              <dd>{value}</dd>
-            </div>
-          ))}
-        </dl>
-        {props.children}
-        <button type="button" onClick={props.onClose}>
-          {text.close}
-        </button>
-      </Screen>
+      <Screen place="summary">{props.overview}</Screen>
       {props.evidence}
       <Screen place="report">{props.exporting}</Screen>
-      <Screen place="custody">
-        <h5>{text.custody}</h5>
-        {!custody.broken && <p>{text.intact(custody.total)}</p>}
-        {custody.events.some((event) => event.action === "CASE_RECOVERED") && (
-          <p>{text.recovered}</p>
-        )}
-        {props.checkpoints}
-        <h5>{text.events}</h5>
-        {custody.earlier && (
-          <button type="button" onClick={props.onEarlier}>
-            {text.earlier}
-          </button>
-        )}
-        <table>
-          <thead>
-            <tr>
-              <th scope="col">{text.event}</th>
-              <th scope="col">{text.when}</th>
-              <th scope="col">{text.who}</th>
-              <th scope="col">{text.what}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {runs(custody.events, custody.broken?.seq).map(([first, ...rest]) => {
-              const last = rest.at(-1);
-              return (
-                <tr key={first.seq}>
-                  <th scope="row">{last ? text.range(first.seq, last.seq) : first.seq}</th>
-                  <td>
-                    {last && when(last) !== when(first)
-                      ? `${when(first)} a ${when(last)}`
-                      : when(first)}
-                  </td>
-                  <td>{first.actor ?? text.unknown}</td>
-                  <td className="free">
-                    {last ? (
-                      <details>
-                        <summary>{text.equal(rest.length + 1, text.action(first))}</summary>
-                        <ul>
-                          {[first, ...rest].map((event) => (
-                            <li key={event.seq}>{`${String(event.seq)}, ${when(event)}`}</li>
-                          ))}
-                        </ul>
-                      </details>
-                    ) : (
-                      text.action(first)
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </Screen>
+      <Screen place="custody">{props.custodyPanel}</Screen>
     </section>
+  );
+}
+
+/** A lista dos casos. Um administrador só vê o número e o estado. */
+function CaseTable(props: {
+  cases: CaseSummary[];
+  isAdmin: boolean;
+  busy: boolean;
+  onOpen: (caseId: string) => void;
+}) {
+  const { isAdmin, onOpen } = props;
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">{text.number}</th>
+          <th scope="col">{text.status}</th>
+          {!isAdmin && (
+            <>
+              <th scope="col">{text.reference}</th>
+              <th scope="col">{text.description}</th>
+              <th scope="col">{text.open}</th>
+            </>
+          )}
+        </tr>
+      </thead>
+      <tbody>
+        {props.cases.map((item) => (
+          <tr
+            key={item.id}
+            onDoubleClick={(event) => {
+              // Dois cliques no botão já o abriram.
+              if (isAdmin || (event.target as Element).closest("button")) return;
+              onOpen(item.id);
+            }}
+          >
+            <th scope="row">{item.number}</th>
+            <td>
+              <Badge tone={item.status === "OPEN" ? "ok" : "quiet"}>
+                {text.statuses[item.status]}
+              </Badge>
+            </td>
+            {!isAdmin && (
+              <>
+                <td className="free">{item.header?.reference ?? text.unreadable}</td>
+                <td className="free">{item.header?.title}</td>
+                <td>
+                  <button
+                    type="button"
+                    aria-label={`${text.open} ${item.number}`}
+                    aria-disabled={props.busy}
+                    onClick={() => {
+                      onOpen(item.id);
+                    }}
+                  >
+                    {text.open}
+                  </button>
+                </td>
+              </>
+            )}
+          </tr>
+        ))}
+      </tbody>
+    </table>
   );
 }
 
@@ -494,6 +159,8 @@ export interface Opened {
   custody: CustodyView;
   users: UserSummary[];
   imports: ImportView[];
+  /** Por importação, os adquiridos que se pediram à parte: na lista vêm depois de todos os que falharam. */
+  acquired: Record<string, ImportItemView[]>;
   jobs: JobView[];
   /** Muda quando a pessoa o abre ou muda, e não quando se atualiza sozinho. */
   shown: number;
@@ -523,6 +190,8 @@ export function CasesPanel({
     candidates: UserSummary[];
   } | null>(null);
   const [left, setLeft] = useState(false);
+  /** Fica aqui: o caso volta a montar-se a cada mudança, e a escolha não se pode perder com isso. */
+  const [picked, setPicked] = useState<Picked | null>(null);
   const [codes, setCodes] = useState<PackageCode[]>([]);
   const isAdmin = session.role === "ADMIN";
 
@@ -545,6 +214,53 @@ export function CasesPanel({
     setError(failure);
   };
 
+  /** Lê páginas até ter tantos ficheiros. O que falhar fica por ler, e o botão volta a oferecê-lo. */
+  const readItems = async (
+    caseId: string,
+    sessionId: string,
+    items: ImportItemView[],
+    skipped: number,
+    until: number,
+  ) => {
+    let found = items;
+    while (found.length < until) {
+      let page: ImportItemView[] = [];
+      const input = { caseId, sessionId, offset: skipped + found.length };
+      const failure = await run("list_import_items", input, (reply) => {
+        page = reply;
+      });
+      if (failure !== null || page.length === 0) break;
+      found = [...found, ...page];
+    }
+    return found;
+  };
+
+  /** As páginas que já se tinham pedido da importação à vista: atualizar o caso não a encurta. */
+  const refill = async (next: Omit<Opened, "shown">): Promise<Omit<Opened, "shown">> => {
+    const caseId = next.view.id;
+    const item = pickedImport(next.imports, picked);
+    if (!item || opened?.view.id !== caseId || isMoving(item, next.view.verifying)) return next;
+    const { sessionId } = item;
+    const seen = opened.imports.find((other) => other.sessionId === sessionId)?.items.length ?? 0;
+    const items = await readItems(caseId, sessionId, item.items, 0, Math.min(seen, item.total));
+    const wanted =
+      picked?.sessionId === sessionId && picked.acquired
+        ? Math.max(1, opened.acquired[sessionId]?.length ?? 0)
+        : 0;
+    const acquired = await readItems(
+      caseId,
+      sessionId,
+      [],
+      beforeAcquired(item),
+      Math.min(wanted, item.acquired),
+    );
+    return {
+      ...next,
+      imports: next.imports.map((other) => (other === item ? { ...item, items } : other)),
+      acquired: acquired.length > 0 ? { [sessionId]: acquired } : {},
+    };
+  };
+
   /** Lê tudo de novo. Só no fim substitui o que está à vista. */
   const read = async (
     caseId: string,
@@ -554,7 +270,8 @@ export function CasesPanel({
     let users: UserSummary[] = [];
     let imports: ImportView[] = [];
     let jobs: JobView[] = [];
-    return (
+    let custody: CustodyView | undefined;
+    const failure =
       (await run("get_case", { caseId }, (reply) => {
         view = reply;
       })) ??
@@ -569,23 +286,24 @@ export function CasesPanel({
       (await run("list_jobs", { caseId }, (reply) => {
         jobs = reply;
       })) ??
-      (await run("list_custody", { caseId, before: null }, (custody) => {
+      (await run("list_custody", { caseId, before: null }, (reply) => {
+        custody = reply;
         // O código de um pacote que falhou não serve para nada.
         setCodes((last) =>
           last.filter(
             (code) =>
-              code.caseId !== caseId || !surelyFailed(custody.events, code.seq),
+              code.caseId !== caseId || !surelyFailed(reply.events, code.seq),
           ),
         );
-        if (view) onRead({ view, custody, users, imports, jobs });
-      }))
-    );
+      }));
+    if (failure !== null || !view || !custody) return failure;
+    onRead(await refill({ view, custody, users, imports, acquired: {}, jobs }));
+    return null;
   };
 
   const show = (next: Omit<Opened, "shown">) => {
     setOpened((last) => ({ ...next, shown: (last?.shown ?? 0) + 1 }));
   };
-  const open = (caseId: string) => read(caseId, show);
 
   /** Abrir um caso da lista, ou acabado de criar, leva ao resumo dele. */
   const enter = (caseId: string) =>
@@ -595,6 +313,11 @@ export function CasesPanel({
       // Se entretanto foi para outro lado, não se traz de volta.
       go((now) => (now === "cases" || isPart(now) ? "summary" : now));
     });
+
+  const seeImport = (from: Opened, sessionId: string) => {
+    setPicked(pick(from.imports, sessionId));
+    go("evidence");
+  };
 
   const seeAnalyses = () => {
     go((now) => (now === "evidence" ? "analyses" : now));
@@ -626,25 +349,24 @@ export function CasesPanel({
       },
     );
 
-  const showItems = (from: Opened, item: ImportView) =>
-    run(
-      "list_import_items",
-      {
-        caseId: from.view.id,
-        sessionId: item.sessionId,
-        offset: item.items.length,
-      },
-      (page) => {
-        extend(from, (last) => ({
-          ...last,
-          imports: last.imports.map((other) =>
-            other.sessionId === item.sessionId
-              ? { ...other, items: [...item.items, ...page] }
-              : other,
-          ),
-        }));
-      },
-    );
+  const showItems = (from: Opened, item: ImportView, onlyAcquired: boolean) => {
+    const { sessionId } = item;
+    const seen = onlyAcquired ? (from.acquired[sessionId] ?? []) : item.items;
+    const offset = seen.length + (onlyAcquired ? beforeAcquired(item) : 0);
+    return run("list_import_items", { caseId: from.view.id, sessionId, offset }, (page) => {
+      const items = [...seen, ...page];
+      extend(from, (last) =>
+        onlyAcquired
+          ? { ...last, acquired: { ...last.acquired, [sessionId]: items } }
+          : {
+              ...last,
+              imports: last.imports.map((other) =>
+                other.sessionId === sessionId ? { ...other, items } : other,
+              ),
+            },
+      );
+    });
+  };
 
   /** O fim de uma importação não tira o foco nem apaga o que se está a escrever. */
   const update = async (caseId: string) => {
@@ -658,6 +380,10 @@ export function CasesPanel({
 
   /** A mudança já está feita: o que falhar a seguir não pode parecer uma mudança falhada. */
   const reopen = async (caseId: string) => {
+    // Entretanto pode ter-se fechado, ou aberto outro: não se traz este de volta.
+    const change = (to: (last: Opened) => Opened | null) => {
+      setOpened((last) => (last?.view.id === caseId ? to(last) : last));
+    };
     let mine: CaseSummary[] = [];
     const failure = await run("list_cases", undefined, (next) => {
       setCases(next);
@@ -665,9 +391,11 @@ export function CasesPanel({
     });
     const left =
       failure === null && !mine.some((item) => item.id === caseId);
-    const unseen = left ? null : (failure ?? (await open(caseId)));
+    const unseen = left ? null : (failure ?? (await read(caseId, (next) => {
+          change((last) => ({ ...next, shown: last.shown + 1 }));
+        })));
     // Não se mostra o caso como estava antes da mudança.
-    if (left || unseen !== null) setOpened(null);
+    if (left || unseen !== null) change(() => null);
     setLeft(left);
     setError(unseen && text.changedButUnseen(unseen));
   };
@@ -763,6 +491,23 @@ export function CasesPanel({
     return null;
   };
 
+  const mayCreate = CREATORS.includes(session.role) && session.key?.verified;
+  const mayRecover = session.role === "LAB_MANAGER" && session.key?.verified;
+  const creating =
+    mayCreate && preparation?.allowed && preparation.candidates.length > 0 ? preparation : null;
+  const action = (label: string, work: () => Promise<string | null>, className?: string) => (
+    <button
+      type="button"
+      className={className}
+      aria-disabled={busy}
+      onClick={() => {
+        void execute(work);
+      }}
+    >
+      {label}
+    </button>
+  );
+
   return (
     <section className="panel">
       {error !== null && <p role="alert">{error}</p>}
@@ -785,94 +530,19 @@ export function CasesPanel({
         </p>
       )}
       <Screen place="cases">
-        <h3>{text.heading}</h3>
-        {cases?.length === 0 && <p>{isAdmin ? text.noneAdmin : text.empty}</p>}
-        {cases !== null && cases.length > 0 && (
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">{text.number}</th>
-                <th scope="col">{text.status}</th>
-                {!isAdmin && (
-                  <>
-                    <th scope="col">{text.reference}</th>
-                    <th scope="col">{text.description}</th>
-                    <th scope="col">{text.open}</th>
-                  </>
-                )}
-              </tr>
-            </thead>
-            <tbody>
-              {cases.map((item) => (
-                <tr key={item.id}>
-                  <th scope="row">{item.number}</th>
-                  <td>{text.statuses[item.status]}</td>
-                  {!isAdmin && (
-                    <>
-                      <td>{item.header?.reference ?? text.unreadable}</td>
-                      <td>{item.header?.title}</td>
-                      <td>
-                        <button
-                          type="button"
-                          aria-label={`${text.open} ${item.number}`}
-                          aria-disabled={busy}
-                          onClick={() => {
-                            void execute(() => enter(item.id));
-                          }}
-                        >
-                          {text.open}
-                        </button>
-                      </td>
-                    </>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        )}
-        <button
-          type="button"
-          aria-disabled={busy}
-          onClick={() => {
-            void execute(load);
-          }}
-        >
-          {text.refresh}
-        </button>
-        {CREATORS.includes(session.role) &&
-          (!session.key?.verified ? (
-            <p>{text.needsVerifiedKey}</p>
-          ) : preparation?.allowed && preparation.candidates.length > 0 ? (
+        {creating && (
+          <Card title={text.create} icon="cases">
             <CreateCaseForm
-              preparation={preparation}
+              preparation={creating}
               onCancel={() => {
                 setPreparation(null);
               }}
               onValues={create}
             />
-          ) : (
-            <>
-              {preparation && (
-                <p role="status">
-                  {preparation.allowed
-                    ? text.noCandidates
-                    : preparation.recovery}
-                </p>
-              )}
-              <button
-                type="button"
-                aria-disabled={busy}
-                onClick={() => {
-                  void execute(prepare);
-                }}
-              >
-                {text.create}
-              </button>
-            </>
-          ))}
-        {session.role === "LAB_MANAGER" &&
-          session.key?.verified &&
-          (recovering ? (
+          </Card>
+        )}
+        {recovering && (
+          <Card title={text.recover} icon="keys">
             <RecoverCase
               {...recovering}
               run={run}
@@ -881,17 +551,44 @@ export function CasesPanel({
               }}
               onRecovered={recovered}
             />
-          ) : (
-            <button
-              type="button"
-              aria-disabled={busy}
-              onClick={() => {
-                void execute(findRecoverable);
-              }}
-            >
-              {text.findRecoverable}
-            </button>
-          ))}
+          </Card>
+        )}
+        <div className="wide">
+          <Card
+            title={text.heading}
+            icon="cases"
+            note={cases?.length}
+            actions={
+              <>
+                {action(text.refresh, load)}
+                {mayRecover && !recovering && action(text.findRecoverable, findRecoverable)}
+                {mayCreate && !creating && action(text.create, prepare, "primary")}
+              </>
+            }
+          >
+            {CREATORS.includes(session.role) && !session.key?.verified && (
+              <p>{text.needsVerifiedKey}</p>
+            )}
+            {preparation && !creating && (
+              <p role="status">
+                {preparation.allowed ? text.noCandidates : preparation.recovery}
+              </p>
+            )}
+            {cases?.length === 0 && (
+              <Empty icon="cases">{isAdmin ? text.noneAdmin : text.empty}</Empty>
+            )}
+            {cases !== null && cases.length > 0 && (
+              <CaseTable
+                cases={cases}
+                isAdmin={isAdmin}
+                busy={busy}
+                onOpen={(caseId) => {
+                  void execute(() => enter(caseId));
+                }}
+              />
+            )}
+          </Card>
+        </div>
       </Screen>
       <Screen place="case">
         {opened && (
@@ -909,6 +606,11 @@ export function CasesPanel({
             }
             overview={
               <CaseOverview
+                view={opened.view}
+                custody={opened.custody}
+                onImport={(sessionId) => {
+                  seeImport(opened, sessionId);
+                }}
                 imports={opened.imports}
                 jobs={opened.jobs}
                 activity={activity}
@@ -924,23 +626,39 @@ export function CasesPanel({
                   extract: CREATORS.includes(session.role) && opened.view.status === "OPEN",
                   analyse: ANALYSTS.includes(session.role) && opened.view.status === "OPEN",
                 }}
-              />
+              >
+                <RestoreMember
+                  view={opened.view}
+                  run={run}
+                  onChanged={() => reopen(opened.view.id)}
+                />
+                {session.role === "LAB_MANAGER" && (
+                  <ManageCase
+                    view={opened.view}
+                    users={opened.users}
+                    run={run}
+                    onChanged={() => reopen(opened.view.id)}
+                  />
+                )}
+              </CaseOverview>
             }
-            onEarlier={() => {
-              void execute(() => showEarlier(opened));
-            }}
             evidence={
               <>
                 <Screen place="evidence">
-                  <VerificationPanel
-                    view={opened.view}
-                    sealed={opened.imports.some((item) => item.acquired > 0)}
-                    activity={activity}
-                    run={run}
-                    onStarted={() => reopen(opened.view.id)}
-                    onCancelled={() => update(opened.view.id)}
-                  />
-                  <EvidenceList
+                  <EvidenceBench
+                    acquired={opened.acquired}
+                    picked={picked}
+                    onPick={setPicked}
+                    verification={
+                      <VerificationPanel
+                        view={opened.view}
+                        sealed={opened.imports.some((item) => item.acquired > 0)}
+                        activity={activity}
+                        run={run}
+                        onStarted={() => reopen(opened.view.id)}
+                        onCancelled={() => update(opened.view.id)}
+                      />
+                    }
                     imports={opened.imports}
                     unresolved={opened.view.unresolved}
                     activity={activity}
@@ -998,44 +716,24 @@ export function CasesPanel({
                         : null
                     }
                     onSettled={() => update(opened.view.id)}
-                    onMore={(item) => {
-                      void execute(() => showItems(opened, item));
+                    onMore={(item, onlyAcquired) => {
+                      void execute(() => showItems(opened, item, onlyAcquired));
                     }}
                   />
                 </Screen>
-                <Bookmarking
+                <Explorer
                   caseId={opened.view.id}
-                  allowed={ANALYSTS.includes(session.role) && opened.view.status === "OPEN"}
+                  jobs={opened.jobs}
+                  imports={opened.imports}
+                  activity={activity}
+                  canAnalyse={ANALYSTS.includes(session.role)}
+                  open={opened.view.status === "OPEN"}
                   run={run}
-                >
-                <Viewing caseId={opened.view.id} run={run}>
-                <Screen place="analyses">
-                  <AnalysisPanel
-                    caseId={opened.view.id}
-                    jobs={opened.jobs}
-                    activity={activity}
-                    canAnalyse={ANALYSTS.includes(session.role)}
-                    onAnalyse={
-                      ANALYSTS.includes(session.role) &&
-                      opened.view.status === "OPEN"
-                        ? (objectId) => {
-                            void begin("start_processing", opened.view.id, objectId);
-                          }
-                        : null
-                    }
-                    run={run}
-                    onCancelled={() => update(opened.view.id)}
-                  />
-                </Screen>
-                <Screen place="search">
-                  {opened.jobs.some((job) => hasRecords(job.parser) && job.status !== "RUNNING") ? (
-                    <SearchPanel caseId={opened.view.id} imports={opened.imports} run={run} />
-                  ) : (
-                    <p>{messages.search.nothingYet}</p>
-                  )}
-                </Screen>
-                </Viewing>
-                </Bookmarking>
+                  onAnalyse={(objectId) => {
+                    void begin("start_processing", opened.view.id, objectId);
+                  }}
+                  onCancelled={() => update(opened.view.id)}
+                />
                 {CREATORS.includes(session.role) &&
                   opened.view.status === "OPEN" && (
                     <Screen place="extract">
@@ -1054,22 +752,30 @@ export function CasesPanel({
                       />
                       <LastImport
                         imports={opened.imports}
-                        onSee={() => {
-                          go("evidence");
+                        onSee={(sessionId) => {
+                          seeImport(opened, sessionId);
                         }}
                       />
                     </Screen>
                   )}
               </>
             }
-            checkpoints={
-              <CheckpointPanel
-                caseId={opened.view.id}
-                anchoring={opened.custody.anchoring}
-                total={opened.custody.total}
-                canAnchor={session.role !== "REVIEWER"}
-                run={run}
-                onChanged={() => update(opened.view.id)}
+            custodyPanel={
+              <CustodyPanel
+                custody={opened.custody}
+                onEarlier={() => {
+                  void execute(() => showEarlier(opened));
+                }}
+                checkpoints={
+                  <CheckpointPanel
+                    caseId={opened.view.id}
+                    anchoring={opened.custody.anchoring}
+                    total={opened.custody.total}
+                    canAnchor={session.role !== "REVIEWER"}
+                    run={run}
+                    onChanged={() => update(opened.view.id)}
+                  />
+                }
               />
             }
             exporting={
@@ -1088,24 +794,7 @@ export function CasesPanel({
                 />
               )
             }
-            onClose={() => {
-              setOpened(null);
-            }}
-          >
-            <RestoreMember
-              view={opened.view}
-              run={run}
-              onChanged={() => reopen(opened.view.id)}
-            />
-            {session.role === "LAB_MANAGER" && (
-              <ManageCase
-                view={opened.view}
-                users={opened.users}
-                run={run}
-                onChanged={() => reopen(opened.view.id)}
-              />
-            )}
-          </CaseDetails>
+          />
         )}
       </Screen>
     </section>

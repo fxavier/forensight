@@ -3,6 +3,7 @@ import { useState } from "react";
 import type { LicenceStatus } from "./generated";
 import { messages } from "./messages";
 import type { Run } from "./run";
+import { Card } from "./ui";
 
 const text = messages.licence;
 
@@ -30,8 +31,7 @@ export function LicencePanel(props: {
         <p role="alert">{text.clockBehind(licence.clockBehindMs)}</p>
       )}
       {props.canInstall && (
-        <details>
-          <summary>{text.heading}</summary>
+        <Card title={text.installTitle} icon="licence">
           <p>
             {text.installation} <output>{licence.installation}</output>
           </p>
@@ -46,7 +46,7 @@ export function LicencePanel(props: {
           >
             {text.install}
           </button>
-        </details>
+        </Card>
       )}
     </aside>
   );

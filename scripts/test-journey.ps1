@@ -231,7 +231,7 @@ try {
   Send-Text "referencia-$mark"; Send-Key '{TAB}'; Send-Text "descricao-$mark"; Send-Key '{TAB}'
   Send-Text 'Reservado'; Send-Key '{TAB}{TAB}'; Send-Text 'Eva'
   Press 'Criar caso'
-  [void](Wait-Page 'Fechar esta vista')
+  [void](Wait-Page 'Por onde começar')
   Press 'Evidência'
   [void](Wait-Page 'Ainda não foi importado nada')
   Save-Shot '2-caso'

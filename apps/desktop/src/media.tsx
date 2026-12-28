@@ -1,10 +1,10 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { createContext, type ReactNode, use, useEffect, useRef, useState } from "react";
+import { createContext, type ReactNode, type RefObject, use, useEffect, useRef, useState } from "react";
 
 import type { OpenedMedia, PreviewView } from "./generated";
-import { useNavigation } from "./menu";
 import { messages } from "./messages";
 import type { Run } from "./run";
+import { Badge, Icon } from "./ui";
 
 const text = messages.media;
 
@@ -79,23 +79,33 @@ export function Picture({ objectId, name }: { objectId: string; name: string }) 
   return shown ? <Near key={objectId} objectId={objectId} name={name} /> : null;
 }
 
+/** A mesma cópia, pequena e sem botão: na galeria, carregar nela é escolhê-la. */
+export function Thumbnail({ objectId }: { objectId: string }) {
+  const { shown } = use(Context);
+  const place = useRef<HTMLSpanElement>(null);
+  const near = useNear(place);
+  return (
+    <span ref={place} className="thumb">
+      {shown && near ? <Small key={objectId} objectId={objectId} /> : <Icon name="image" />}
+    </span>
+  );
+}
+
+function Small({ objectId }: { objectId: string }) {
+  const found = useConverted(objectId);
+  if (found === null) return <small>{text.loading}</small>;
+  if (typeof found === "string" || found.image === null)
+    return (
+      <Badge tone="warn">{text.notShown}</Badge>
+    );
+  return <img src={`data:image/jpeg;base64,${found.image.jpeg}`} alt="" draggable={false} />;
+}
+
 /** Só pede a imagem quando está perto de se ver, e larga-a quando se afasta: uma página pode ter centenas. */
 function Near(picture: { objectId: string; name: string }) {
   const place = useRef<HTMLDivElement>(null);
-  const [near, setNear] = useState(false);
+  const near = useNear(place);
   const [large, setLarge] = useState(false);
-  useEffect(() => {
-    const watch = new IntersectionObserver(
-      (entries) => {
-        setNear(entries.at(-1)?.isIntersecting ?? false);
-      },
-      { rootMargin: "600px 0px" },
-    );
-    if (place.current) watch.observe(place.current);
-    return () => {
-      watch.disconnect();
-    };
-  }, []);
   return (
     <div ref={place} className="place">
       {near && <Converted {...picture} large={large} onLarge={setLarge} />}
@@ -103,13 +113,26 @@ function Near(picture: { objectId: string; name: string }) {
   );
 }
 
-function Converted(props: {
-  objectId: string;
-  name: string;
-  large: boolean;
-  onLarge: (large: boolean) => void;
-}) {
-  const { objectId, name, large, onLarge } = props;
+function useNear(place: RefObject<HTMLElement | null>) {
+  const [near, setNear] = useState(false);
+  useEffect(() => {
+    const watch = new IntersectionObserver(
+      (entries) => {
+        setNear(entries.at(-1)?.isIntersecting ?? false);
+      },
+      // Cada painel desliza por si: sem a segunda, só contava o que já se vê nele.
+      { rootMargin: "600px 0px", scrollMargin: "600px 0px" },
+    );
+    if (place.current) watch.observe(place.current);
+    return () => {
+      watch.disconnect();
+    };
+  }, [place]);
+  return near;
+}
+
+/** A cópia, quando chegar a vez dela, ou porque não a há. */
+function useConverted(objectId: string) {
   const { load } = use(Context);
   const [found, setFound] = useState<PreviewView | string | null>(null);
   const loading = useRef(load);
@@ -122,6 +145,17 @@ function Converted(props: {
       wanted = false;
     };
   }, [objectId]);
+  return found;
+}
+
+function Converted(props: {
+  objectId: string;
+  name: string;
+  large: boolean;
+  onLarge: (large: boolean) => void;
+}) {
+  const { objectId, name, large, onLarge } = props;
+  const found = useConverted(objectId);
   if (found === null) return <p>{text.loading}</p>;
   if (typeof found === "string") return <p role="alert">{found}</p>;
   if (found.image === null) return <p role="alert">{text.failure(found.failure)}</p>;
@@ -166,11 +200,17 @@ export function Player({ objectId, name, audio }: { objectId: string; name: stri
   const [busy, setBusy] = useState(false);
   const [blind, setBlind] = useState(false);
   const [closed, setClosed] = useState(false);
-  const { place } = useNavigation();
   const around = useRef<HTMLDivElement>(null);
+  // Esconde-se com o ecrã, com o separador ou com o painel onde está.
   useEffect(() => {
-    pauseHidden(around.current?.querySelector("video"));
-  }, [place]);
+    const watch = new MutationObserver(() => {
+      pauseHidden(around.current?.querySelector("video"));
+    });
+    watch.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["hidden"] });
+    return () => {
+      watch.disconnect();
+    };
+  }, []);
 
   if (opened !== null && "source" in opened) {
     return (

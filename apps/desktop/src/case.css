@@ -1,0 +1,426 @@
+/* O resumo do caso, a evidência, a custódia e o relatório. */
+
+/* Tantas colunas quantas couberem. */
+.columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  align-items: start;
+  gap: var(--s2);
+}
+
+.columns.halves {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+}
+
+.stack {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.columns .card,
+.stack .card {
+  min-width: 0;
+}
+
+.dashboard dl > div {
+  grid-template-columns: 8.5rem 1fr;
+}
+
+.dashboard .badge,
+.detail .badge,
+.files .badge {
+  align-items: baseline;
+  white-space: normal;
+}
+
+:is(.dashboard, .detail, .files) .badge .icon {
+  position: relative;
+  top: 0.1rem;
+}
+
+.members,
+.sources,
+.categories {
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.members li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, max-content);
+  gap: var(--s2);
+  padding-block: var(--s1);
+  border-block-start: 1px solid var(--line);
+}
+
+.members small,
+.source small {
+  display: block;
+}
+
+/* Muitas importações não empurram o resto do painel para fora da vista. */
+.dashboard .sources {
+  max-height: 32rem;
+  overflow-y: auto;
+}
+
+.sources li {
+  border-block-start: 1px solid var(--line);
+}
+
+button.source {
+  align-items: flex-start;
+  gap: var(--s2);
+  width: 100%;
+  padding: var(--s2);
+  border-radius: 0;
+  color: var(--ink);
+  text-align: start;
+}
+
+button.source[aria-pressed="true"] {
+  box-shadow: inset 3px 0 var(--brand);
+}
+
+button.source[aria-pressed="true"] small {
+  color: inherit;
+}
+
+.source .icon {
+  color: var(--quiet);
+}
+
+.source .badge .icon {
+  color: inherit;
+}
+
+.partial {
+  color: var(--warn);
+}
+
+.partial .icon {
+  margin-inline-end: var(--s1);
+  vertical-align: -0.2em;
+}
+
+/* Uma categoria: o nome, uma barra e o número, alinhados com os das outras. */
+.category {
+  display: grid;
+  grid-template-columns: auto 9rem minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--s2);
+  width: 100%;
+  min-height: 1.75rem;
+  padding: 0.2rem var(--s1);
+  color: var(--ink);
+  text-align: start;
+}
+
+li.category {
+  box-sizing: border-box;
+  grid-template-columns: auto 9rem 1fr;
+  /* A moldura que um botão tem, sem se ver. */
+  border: 1px solid transparent;
+}
+
+.category .icon {
+  color: var(--quiet);
+}
+
+.category strong {
+  min-width: 4rem;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+
+.track {
+  height: 0.5rem;
+  background: var(--page);
+}
+
+.track > span {
+  display: block;
+  min-width: 2px;
+  height: 100%;
+  background: var(--brand);
+}
+
+.categories.lost {
+  padding-block-start: var(--s1);
+  border-block-start: 1px solid var(--line);
+}
+
+.lost .track > span {
+  background: var(--quiet);
+}
+
+.categories.lost li + li {
+  padding-inline-start: var(--s3);
+}
+
+@media (forced-colors: active) {
+  .track > span {
+    forced-color-adjust: none;
+  }
+}
+
+/* Uma tabela à largura do painel, encostada a ele. */
+:is(.wide, .custody) > .card > .body:has(> table) {
+  padding: 0;
+}
+
+:is(.wide, .custody) > .card > .body > :not(table, .empty) {
+  margin: var(--s2) var(--s3);
+}
+
+:is(.wide, .columns, .stack) .card > .body > .empty {
+  align-self: center;
+}
+
+.wide tbody :is(th, td) {
+  vertical-align: middle;
+}
+
+.wide tbody td > button {
+  min-height: 1.5rem;
+  padding-block: 0;
+}
+
+.number {
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+  white-space: nowrap;
+}
+
+/* Uma lista ou uma escolha comprida não sai do painel. */
+.columns .body > ul {
+  box-sizing: border-box;
+}
+
+:is(.columns, .detail) .field {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+:is(.columns, .detail) form {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* A evidência. */
+.detail:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: var(--s2);
+}
+
+.detail > :is(dl, form, details) {
+  width: 100%;
+}
+
+.detail > * {
+  margin-block: 0;
+}
+
+.detail dl > div {
+  grid-template-columns: 7rem 1fr;
+}
+
+.detail code {
+  font-size: var(--small);
+}
+
+.pane.left > .detail > :not(.sources) {
+  margin-inline: var(--s3);
+}
+
+.pane.left > .detail > h5 {
+  margin-block-start: var(--s2);
+}
+
+.pane.left > .detail > form {
+  width: auto;
+}
+
+.pane.left > .detail summary {
+  white-space: normal;
+}
+
+.listing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s2);
+  padding: var(--s1) var(--s3);
+}
+
+.listing > * {
+  margin: 0;
+}
+
+/* Uma linha por ficheiro: o caminho corta-se, e está inteiro no pormenor. */
+.files {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.files th:first-child {
+  width: 26%;
+}
+
+.files thead th:nth-child(3) {
+  width: 5rem;
+}
+
+.files thead th:nth-child(4) {
+  width: 10rem;
+}
+
+.files td:nth-child(2) {
+  overflow: hidden;
+  color: var(--quiet);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.files tr[aria-selected="true"] td:nth-child(2) {
+  color: inherit;
+}
+
+.files tbody tr {
+  cursor: default;
+  /* Com as setas, a linha não fica por baixo do cabeçalho. */
+  scroll-margin-block: 2rem;
+}
+
+.files tr:focus-visible {
+  outline-offset: -2px;
+}
+
+/* Extrair e importar. */
+.steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s4);
+  margin: 0;
+  padding: 0;
+  counter-reset: step;
+  color: var(--quiet);
+  list-style: none;
+}
+
+.steps li {
+  padding-block-end: 0.15rem;
+  border-block-end: 2px solid transparent;
+  counter-increment: step;
+}
+
+.steps li::before {
+  content: counter(step) ". ";
+}
+
+.steps li.done::before {
+  content: "✓ ";
+}
+
+.steps [aria-current] {
+  border-color: var(--brand);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.origins {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: var(--s2);
+}
+
+.origin {
+  position: relative;
+  display: grid;
+  justify-items: start;
+  align-content: start;
+  gap: var(--s2);
+  padding: var(--s4);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--round);
+}
+
+.origin:hover {
+  border-color: var(--brand);
+  background: var(--hover);
+}
+
+.origin > .icon {
+  width: 2rem;
+  height: 2rem;
+  color: var(--brand);
+  stroke-width: 0.9;
+}
+
+/* O botão é o quadro todo. */
+.origin button::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+
+/* A custódia: os eventos com a altura que sobrar, e o cabeçalho sempre à vista. */
+.custody {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: var(--s2);
+  min-height: 34rem;
+}
+
+.custody > .card {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-height: 16rem;
+}
+
+.custody > .card > .body {
+  display: block;
+  flex: 1 1 0;
+  overflow: auto;
+}
+
+.custody > .card table {
+  width: 100%;
+}
+
+.custody > .card :is(th, td):not(:last-child) {
+  white-space: nowrap;
+}
+
+.checkpoints {
+  display: grid;
+  gap: var(--s2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* As chaves, lado a lado se couberem. */
+.screen:not([hidden]):has(> .keys) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  align-content: start;
+  align-items: start;
+}
+
+.screen aside {
+  display: grid;
+  gap: var(--s2);
+}
+
+/* Repor e desativar não se podem confundir num clique. */
+.wide td details > button + button {
+  margin-inline-start: var(--s2);
+}

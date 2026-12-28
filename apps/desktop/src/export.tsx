@@ -14,6 +14,7 @@ import type {
 } from "./generated";
 import { messages } from "./messages";
 import type { Run } from "./run";
+import { Card, Empty } from "./ui";
 
 const text = messages.exports;
 
@@ -77,13 +78,25 @@ export function ExportPanel(props: {
   const [left, setLeft] = useState<string[]>([]);
   const [kind, setKind] = useState<ExportKind>("REPORT");
   const [clear, setClear] = useState(false);
-  const [preview, setPreview] = useState<ExportPreview | null>(null);
+  /** O que se viu, e para que escolha: outra escolha tem de se ver outra vez. */
+  const [seen, setSeen] = useState<{ choice: string; view: ExportPreview } | null>(null);
   const [done, setDone] = useState<Done | null>(null);
   // Uma anulada nunca sai: não se oferece, e a pré-visualização declara-a.
   const offered = props.imports.filter((item) => item.voided === null);
   const sessionIds = offered
     .map((item) => item.sessionId)
     .filter((id) => !left.includes(id));
+
+  const choice = [kind, ...sessionIds].join();
+  const preview = seen?.choice === choice ? seen.view : null;
+  const setPreview = (view: ExportPreview) => {
+    setSeen({ choice, view });
+  };
+  /** Voltar atrás, ou mudar a escolha, esquece também que ia sair sem cifra. */
+  const forget = () => {
+    setSeen(null);
+    setClear(false);
+  };
 
   // Um pacote pequeno pode começar e acabar entre duas consultas do estado.
   const unseen = view.exporting && activity === null;
@@ -131,8 +144,7 @@ export function ExportPanel(props: {
         if (reply.code !== null) {
           props.onCode({ caseId, code: reply.code, file: reply.file, seq: chosen.custodySeq });
         }
-        setPreview(null);
-        setClear(false);
+        forget();
       },
     );
     if (failure === null) {
@@ -146,7 +158,6 @@ export function ExportPanel(props: {
 
   return (
     <>
-      <h5>{text.heading}</h5>
       {activity?.kind === "EXPORT" && <Progress activity={activity} />}
       {done && ready && (
         <div role="status">
@@ -165,102 +176,118 @@ export function ExportPanel(props: {
       {done && unrecorded && <p role="alert">{text.unrecorded(done.file)}</p>}
       {done && !done.signed && <p role="alert">{text.unsigned}</p>}
       {view.exporting && props.packages ? (
-        <CredentialsForm
-          title={text.cancel}
-          submit={text.cancel}
-          onValues={async () => {
-            const failure = await run("cancel_export", { caseId });
-            if (failure === null) await onChanged();
-            return failure;
-          }}
-        >
-          <p>{text.cancelHint}</p>
-        </CredentialsForm>
-      ) : preview === null ? (
-        <CredentialsForm
-          title={text.choose}
-          submit={text.preview}
-          onValues={async () => {
-            setDone(null);
-            return run("preview_export", { caseId, kind, sessionIds }, setPreview);
-          }}
-        >
-          {props.packages && (
-            <Checkbox
-              checked={kind === "EVIDENCE_PACKAGE"}
-              onChange={(checked) => {
-                setKind(checked ? "EVIDENCE_PACKAGE" : "REPORT");
-              }}
-            >
-              {text.withFiles}
-            </Checkbox>
-          )}
-          <p>{text.intro[kind]}</p>
-          {offered.map((item) => (
-            <Checkbox
-              key={item.sessionId}
-              checked={!left.includes(item.sessionId)}
-              onChange={(checked) => {
-                setLeft((last) =>
-                  checked
-                    ? last.filter((id) => id !== item.sessionId)
-                    : [...last, item.sessionId],
-                );
-              }}
-            >
-              {messages.evidence.title(item.sourceDescription, item.createdAt)}
-            </Checkbox>
-          ))}
-        </CredentialsForm>
-      ) : (
-        <>
-          <h6 tabIndex={-1} ref={focus}>
-            {text.included}
-          </h6>
-          {preview.included.length === 0 ? (
-            <p>{text.nothing}</p>
-          ) : (
-            names(preview.included)
-          )}
-          <h6>{text.excluded}</h6>
-          {preview.excluded.length === 0 ? (
-            <p>{text.nothing}</p>
-          ) : (
-            names(preview.excluded)
-          )}
-          <p>{text.declares(preview.custodySeq, preview.unanchored)}</p>
+        <Card title={text.heading} icon="report">
           <CredentialsForm
-            title={text.confirm}
-            submit={text.submit}
-            onValues={(values) => send(preview, values.get("password") ?? "")}
-          >
-            {kind === "EVIDENCE_PACKAGE" && (
-              <>
-                <Checkbox checked={clear} onChange={setClear}>
-                  {text.clear}
-                </Checkbox>
-                <p role={clear ? "alert" : undefined}>
-                  {clear ? text.clearWarning : text.sealed}
-                </p>
-              </>
-            )}
-            <TextField
-              name="password"
-              label={messages.password}
-              hint={text.passwordHint[kind]}
-              password="current-password"
-            />
-          </CredentialsForm>
-          <button
-            type="button"
-            onClick={() => {
-              setPreview(null);
-              setClear(false);
+            untitled
+            title={text.cancel}
+            submit={text.cancel}
+            onValues={async () => {
+              const failure = await run("cancel_export", { caseId });
+              if (failure === null) await onChanged();
+              return failure;
             }}
           >
-            {text.back}
-          </button>
-        </>
+            <p>{text.cancelHint}</p>
+          </CredentialsForm>
+        </Card>
+      ) : (
+        <div className="columns halves">
+          <Card title={text.choose} icon="report">
+            <CredentialsForm
+              untitled
+              title={text.choose}
+              submit={text.preview}
+              onValues={async () => {
+                setDone(null);
+                return run("preview_export", { caseId, kind, sessionIds }, setPreview);
+              }}
+            >
+              {props.packages && (
+                <Checkbox
+                  checked={kind === "EVIDENCE_PACKAGE"}
+                  onChange={(checked) => {
+                    forget();
+                    setKind(checked ? "EVIDENCE_PACKAGE" : "REPORT");
+                  }}
+                >
+                  {text.withFiles}
+                </Checkbox>
+              )}
+              <p>{text.intro[kind]}</p>
+              {offered.map((item) => (
+                <Checkbox
+                  key={item.sessionId}
+                  checked={!left.includes(item.sessionId)}
+                  onChange={(checked) => {
+                    forget();
+                    setLeft((last) =>
+                      checked
+                        ? last.filter((id) => id !== item.sessionId)
+                        : [...last, item.sessionId],
+                    );
+                  }}
+                >
+                  {messages.evidence.title(item.sourceDescription, item.createdAt)}
+                </Checkbox>
+              ))}
+            </CredentialsForm>
+          </Card>
+          <Card
+            title={text.previewTitle}
+            icon="summary"
+            actions={
+              preview && (
+                <button type="button" onClick={forget}>
+                  {text.back}
+                </button>
+              )
+            }
+          >
+            {preview === null ? (
+              <Empty icon="report">{text.previewEmpty}</Empty>
+            ) : (
+              <>
+                <h6 tabIndex={-1} ref={focus}>
+                  {text.included}
+                </h6>
+                {preview.included.length === 0 ? (
+                  <p>{text.nothing}</p>
+                ) : (
+                  names(preview.included)
+                )}
+                <h6>{text.excluded}</h6>
+                {preview.excluded.length === 0 ? (
+                  <p>{text.nothing}</p>
+                ) : (
+                  names(preview.excluded)
+                )}
+                <p>{text.declares(preview.custodySeq, preview.unanchored)}</p>
+                <CredentialsForm
+                  title={text.confirm}
+                  submit={text.submit}
+                  onValues={(values) => send(preview, values.get("password") ?? "")}
+                >
+                  {kind === "EVIDENCE_PACKAGE" && (
+                    <>
+                      <Checkbox checked={clear} onChange={setClear}>
+                        {text.clear}
+                      </Checkbox>
+                      <p role={clear ? "alert" : undefined}>
+                        {clear ? text.clearWarning : text.sealed}
+                      </p>
+                    </>
+                  )}
+                  <TextField
+                    name="password"
+                    label={messages.password}
+                    hint={text.passwordHint[kind]}
+                    password="current-password"
+                  />
+                </CredentialsForm>
+              </>
+            )}
+          </Card>
+        </div>
       )}
     </>
   );
