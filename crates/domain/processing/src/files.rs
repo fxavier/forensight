@@ -87,7 +87,8 @@ const XML: &str = "xml html htm xhtml xht shtml svg rss atom gpx kml xsd xsl xsl
      mobileconfig webloc strings stringsdict storyboard xib";
 
 /// Outros programas dão estas extensões a ficheiros de outros formatos: nunca provam que o nome está errado.
-const SHARED: &str = "ai conf config db dot env gem key map msg mst nib pages pot properties pub strings thm webarchive";
+const SHARED: &str = "ai conf config db dot env fla gem key map msg mst nib pages pot properties pub storedata strings stw \
+                      sxc sxd sxi sxw thm webarchive";
 
 /// Cada formato que o parser diz, a categoria, o tipo MIME e as extensões que condizem com ele.
 const FORMATS: &[(&str, Category, &str, &[&str])] = &[
@@ -403,6 +404,12 @@ mod tests {
     fn an_extension_of_many_programs_never_proves_a_wrong_name() {
         for name in ["id_rsa.pub", "pt.pot", "logo.ai", "tls.key", "app.db"] {
             assert_eq!(whole("TEXT", name), Unknown, "{name}");
+        }
+        // Um arquivo do Core Data é uma base, um XML ou uma lista; um Flash antigo é um OLE, e um novo um ZIP.
+        for name in "a.storedata a.fla a.sxw a.sxc a.sxi a.sxd a.stw".split(' ') {
+            for format in ["PLIST", "XML", "ZIP", "OLE"] {
+                assert_ne!(whole(format, name), Mismatch, "{format} {name}");
+            }
         }
     }
 
