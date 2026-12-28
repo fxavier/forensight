@@ -153,6 +153,7 @@ impl Core {
         })?;
         // Quem cancela uma não quer que comece a seguinte.
         work.follow.retain(|follow| !follow.is_for(case_id));
+        self.rest(work);
         Ok(())
     }
 

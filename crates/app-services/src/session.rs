@@ -632,7 +632,7 @@ impl Core {
             activity: view
                 .activity
                 .as_ref()
-                .map(|shown| shown.to(view.session.as_ref())),
+                .and_then(|shown| shown.to(view.session.as_ref())),
             licence: view
                 .licensing
                 .as_ref()

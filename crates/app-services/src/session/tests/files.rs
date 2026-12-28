@@ -208,6 +208,72 @@ fn the_activity_names_its_case_only_to_the_members() {
     assert_eq!(seen(), shown(None));
 }
 
+/// Entre dois lotes o ecrã continua a dizer que se está a identificar, mas só a quem espera por isso.
+#[test]
+fn the_activity_lasts_until_the_last_batch() {
+    let (app, id, session, _) = many(9);
+    assert_eq!(app.code(identify(&id, &session)), None);
+    app.batch_read();
+    let running = || lock(&app.core.work).running.is_some();
+    let seen = || app.core.status().activity;
+    let waiting = Some(Activity {
+        kind: ActivityKind::Identification,
+        percent: 44,
+        case_id: Some(id.clone()),
+    });
+    assert!(!running());
+    assert_eq!(seen(), waiting);
+
+    // Bloqueada, ou com outra pessoa, não vai começar.
+    app.core.dispatch(Command::Lock).unwrap();
+    assert_eq!(seen(), None);
+    app.enter("ivo", PASSWORD);
+    assert_eq!(seen(), None);
+    app.core.tick();
+    assert!(!running());
+    app.enter("rui", PASSWORD);
+    app.core.tick();
+    assert_eq!(seen(), waiting);
+
+    // O que se faz entretanto diz-se, e depois volta-se ao que falta.
+    app.batch_read();
+    assert_eq!(app.percent(), Some(88));
+    assert_eq!(app.code(super::verifications::verify(&id, None)), None);
+    assert_eq!(seen().unwrap().kind, ActivityKind::Verification);
+    let (verify_id, _) = app.asked();
+    let finished = protocol::IngestFinished {
+        session_id: verify_id,
+    };
+    app.event(protocol::INGEST_FINISHED, &finished);
+    assert_eq!(app.percent(), Some(88));
+
+    // Acabou o último: não há mais nada.
+    app.core.tick();
+    assert!(running());
+    app.batch_read();
+    assert_eq!(seen(), None);
+    assert!(lock(&app.core.work).follow.is_empty());
+
+    // Também acaba quando se cancela, quando já não se pode, e quando o broker morre.
+    for end in ["cancel", "void", "broker"] {
+        let (app, id, session, _) = many(9);
+        assert_eq!(app.code(identify(&id, &session)), None);
+        app.batch_read();
+        assert_eq!(app.percent(), Some(44), "{end}");
+        match end {
+            "cancel" => assert_eq!(app.code(Command::CancelJob(case(&id))), None),
+            "void" => assert_eq!(app.code(void(&id, &session, "engano")), None),
+            _ => {
+                app.core.broker_lost("x");
+                app.core.dispatch(reauthenticate(PASSWORD)).unwrap();
+            }
+        }
+        app.core.tick();
+        assert_eq!(app.percent(), None, "{end}");
+        assert_eq!(app.analysing(), 1, "{end}");
+    }
+}
+
 /// O nome do primeiro ficheiro não decide como se leem todos.
 #[test]
 fn a_copy_or_a_backup_is_identified_like_any_other_file() {
@@ -427,6 +493,26 @@ fn an_identified_answer_is_still_analysed() {
     assert_eq!(app.code(Command::AnalyseAnswers(case(&id))), None);
 }
 
+/// Dois maus seguidos não prendem os que vêm depois.
+#[test]
+fn two_bad_neighbours_do_not_hold_the_others() {
+    let (app, id, session, objects) = many(9);
+    assert_eq!(app.code(identify(&id, &session)), None);
+    let mut sizes = Vec::new();
+    while sizes.len() < 20 && lock(&app.core.work).running.is_some() {
+        let batch = app.batch();
+        sizes.push(batch.len());
+        match batch.iter().position(|one| objects[..2].contains(one)) {
+            Some(at) => app.batch_ends(at.min(1), Some(ParseStop::Crashed)),
+            None => app.batch_read(),
+        }
+        app.core.tick();
+    }
+    assert_eq!(sizes, [4, 2, 1, 1, 1, 2, 4]);
+    let totals = app.totals(&id);
+    assert_eq!((totals.identified, totals.pending), (7, 2));
+}
+
 /// Um ficheiro que faz falhar o parser fica sozinho, salta-se, e os outros identificam-se.
 #[test]
 fn a_file_that_breaks_the_parser_does_not_stop_the_others() {
@@ -444,8 +530,8 @@ fn a_file_that_breaks_the_parser_does_not_stop_the_others() {
         }
         app.core.tick();
     }
-    // 0-3; 4-7 falha depois do 4; 5-6 falha; 5 falha sozinho; 6-8.
-    assert_eq!(sizes, [4, 4, 2, 1, 3]);
+    // 0-3; 4-7 falha depois do 4; 5-6 falha; 5 falha sozinho; 6; 7-8.
+    assert_eq!(sizes, [4, 4, 2, 1, 1, 2]);
     let totals = app.totals(&id);
     assert_eq!((totals.identified, totals.pending), (8, 1));
     assert!(lock(&app.core.work).follow.is_empty());
@@ -457,7 +543,7 @@ fn a_file_that_breaks_the_parser_does_not_stop_the_others() {
 /// Se falham todos, o problema não é dos ficheiros: não se fazem milhares de análises falhadas.
 #[test]
 fn a_parser_that_always_breaks_ends_the_chain() {
-    let (app, id, session, _) = many(9);
+    let (app, id, session, _) = many(12);
     assert_eq!(app.code(identify(&id, &session)), None);
     let mut sizes = Vec::new();
     while sizes.len() < 20 && lock(&app.core.work).running.is_some() {
@@ -465,8 +551,8 @@ fn a_parser_that_always_breaks_ends_the_chain() {
         app.finish(app.parsing(), Some(ParseStop::WorkerFailed));
         app.core.tick();
     }
-    assert_eq!(sizes, [4, 2, 1, 4, 2, 1]);
-    assert_eq!(app.totals(&id).pending, 9);
+    assert_eq!(sizes, [4, 2, 1, 1, 1, 1, 1, 1, 1, 1]);
+    assert_eq!(app.totals(&id).pending, 12);
 }
 
 /// Sem disco, ou com o cofre alterado, o lote seguinte acabava da mesma maneira.
