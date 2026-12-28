@@ -8,6 +8,7 @@ use storage_sqlite::{CaseDb, ImageData, ImageRecord};
 
 use super::{
     Core, Work,
+    analyses::Asked,
     artifacts::{borrowed, content, each_batch},
     cases::change_error,
 };
@@ -117,7 +118,7 @@ impl Core {
         work: &mut Work,
         input: &ReadImagesInput,
     ) -> Result<(), CommandError> {
-        self.start_analysis(work, &input.case_id, None, None, false, |file| {
+        self.start_analysis(work, &input.case_id, &Asked::default(), |file| {
             file.image_source(&input.session_id, REQUEST)
         })
     }

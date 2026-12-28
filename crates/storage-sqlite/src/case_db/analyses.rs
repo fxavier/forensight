@@ -14,7 +14,7 @@ use crate::connection::StorageError;
 pub struct AnalysisSource {
     pub path: String,
     pub object: SourceObject,
-    /// As outras imagens, se isto é uma e se leem muitas de uma vez.
+    /// Os outros ficheiros, se se leem muitos de uma vez: imagens, ou ficheiros por identificar.
     pub more: Vec<SourceObject>,
     pub wal: BesideRecord,
     pub journal: BesideRecord,
@@ -84,9 +84,16 @@ pub struct NewAnalysis<'a> {
     pub parser_name: &'a str,
     pub parser_version: &'a str,
     pub module_hash: &'a str,
-    /// O que se lê são imagens.
-    pub images: bool,
+    pub role: InputRole,
     pub source: &'a AnalysisSource,
+}
+
+/// O que se lê: uma base, ou outro ficheiro só; muitas imagens; ou muitos ficheiros de que se quer saber o formato.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputRole {
+    Database,
+    Image,
+    File,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -150,6 +157,8 @@ pub struct AnalysisRecord {
     pub original: Option<String>,
     /// Quantas imagens recebeu. Zero se não era de imagens.
     pub images: u32,
+    /// Quantos ficheiros recebeu para identificar.
+    pub files: u32,
     /// `RUNNING`, `COMPLETED` ou `INCOMPLETE`.
     pub status: String,
     pub stop_reason: Option<String>,
@@ -216,10 +225,10 @@ pub(super) const STILL_LIVE: &str = "(
        ON now.job_number = own.job_number AND now.name = own.name AND now.previous = 0
      WHERE own.job_number = r.job_number AND own.position = r.table_position)";
 
-/// Uma análise e o seu primeiro ficheiro; se são imagens, são todas da mesma importação. O que vem de uma
+/// Uma análise e o seu primeiro ficheiro; se são muitos, são todos da mesma importação. O que vem de uma
 /// importação anulada não se abre.
 pub(super) const VISIBLE: &str = "FROM processing_job AS j
-     JOIN job_input AS i ON i.job_number = j.number AND i.role IN ('DATABASE', 'IMAGE') AND i.position = 0
+     JOIN job_input AS i ON i.job_number = j.number AND i.role IN ('DATABASE', 'IMAGE', 'FILE') AND i.position = 0
      JOIN evidence_object AS e ON e.id = i.object_id
      JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL";
 
@@ -416,7 +425,9 @@ impl CaseDb {
                     j.finished_at, {ORIGINAL},
                     (SELECT COUNT(*) FROM job_input AS image
                      WHERE image.job_number = j.number AND image.role = 'IMAGE'),
-                    e.session_id
+                    e.session_id,
+                    (SELECT COUNT(*) FROM job_input AS file
+                     WHERE file.job_number = j.number AND file.role = 'FILE')
              {VISIBLE} WHERE ?1 IS NULL OR j.id = ?1 ORDER BY j.number DESC"
         ))?;
         let found = found.query_map([only], |row| {
@@ -438,6 +449,7 @@ impl CaseDb {
                 original: row.get(14)?,
                 images: row.get(15)?,
                 session_id: row.get(16)?,
+                files: row.get(17)?,
             })
         })?;
         Ok(found.collect::<Result<_, _>>()?)
@@ -591,7 +603,11 @@ fn start(
             .execute(params![number, role, position, object.object_id])
             .map(|_| ())
     };
-    let role = if analysis.images { "IMAGE" } else { "DATABASE" };
+    let role = match analysis.role {
+        InputRole::Database => "DATABASE",
+        InputRole::Image => "IMAGE",
+        InputRole::File => "FILE",
+    };
     let all = std::iter::once(&analysis.source.object).chain(&analysis.source.more);
     for (position, object) in all.enumerate() {
         input(role, position, object)?;
@@ -691,7 +707,7 @@ pub(super) mod tests {
             parser_name: "sqlite",
             parser_version: "0.1.0",
             module_hash: HASH,
-            images: false,
+            role: InputRole::Database,
             source: &source,
         };
         db.change_analysis(&AnalysisChange::Started(analysis), &event(at))
@@ -951,6 +967,8 @@ pub(super) mod tests {
             "INSERT INTO job_input SELECT job_number, 'WAL', 0, object_id FROM job_input",
             "INSERT INTO image (job_number, object_id, position, state, tags)
                SELECT number, 'o1', 0, 'READ', 0 FROM processing_job",
+            "INSERT INTO file_identity (job_number, object_id, position, state, format, encryption, name_match)
+               SELECT number, 'o1', 0, 'READ', 'JPEG', 'NOT_SEEN', 'MATCH' FROM processing_job",
             "INSERT OR REPLACE INTO parsed_table SELECT * FROM parsed_table",
             "INSERT INTO parsed_table VALUES (1, 9, 'x', 0, NULL)",
             "INSERT OR REPLACE INTO parsed_row (id, job_number, table_position, origin, page,

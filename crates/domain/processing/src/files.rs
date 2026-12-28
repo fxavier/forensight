@@ -235,7 +235,13 @@ fn row(
     FORMATS.iter().find(|row| row.0 == format)
 }
 
-/// `None` se não é um formato que o parser possa dizer.
+/// Um formato que o parser disse, se é um dos que se conhecem.
+#[must_use]
+pub fn known(format: &str) -> Option<&'static str> {
+    row(format).map(|row| row.0)
+}
+
+/// `None` se não é um dos que se conhecem.
 #[must_use]
 pub fn category(format: &str) -> Option<Category> {
     row(format).map(|row| row.1)
@@ -350,7 +356,11 @@ mod tests {
         }
         // Os formatos todos passaram por aqui, além de `UNKNOWN` e `EMPTY`.
         assert_eq!(FORMATS.len(), 39);
-        assert_eq!((category("EXE"), mime("EXE")), (None, None));
+        assert_eq!(
+            (category("EXE"), mime("EXE"), known("EXE")),
+            (None, None, None)
+        );
+        assert_eq!(known("JPEG"), Some("JPEG"));
     }
 
     #[test]

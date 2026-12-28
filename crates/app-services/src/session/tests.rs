@@ -36,6 +36,7 @@ mod cases;
 mod checkpoints;
 mod device;
 mod exports;
+mod files;
 mod imports;
 mod licence;
 mod packages;
