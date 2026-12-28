@@ -245,6 +245,9 @@ struct Work {
     running: Option<imports::Running>,
     /// O que se analisa sozinho a seguir ao que está a correr. O de uma pessoa não apaga o de outra.
     follow: Vec<analyses::Follow>,
+    /// De cada importação, o último ficheiro a que a identificação chegou quando desistiu.
+    // Só em memória: sem isto recomeça-se do princípio, e os maus voltam a contar.
+    gave_up: HashMap<String, String>,
     /// Objetos que já se tentou apurar desde que o broker arrancou.
     attempted: HashSet<Id>,
     /// Casos cuja última verificação não se conseguiu registar, e os objetos que não passaram.
@@ -297,6 +300,7 @@ impl Core {
                 draft: None,
                 running: None,
                 follow: Vec::new(),
+                gave_up: HashMap::new(),
                 attempted: HashSet::new(),
                 unrecorded: HashMap::new(),
             }),

@@ -155,7 +155,12 @@ fn seven_zip(file: &File) -> Result<Option<Proof>, Miss> {
     let number = |at| file.array(at).map(u64::from_le_bytes);
     let (offset, size) = (number(12)?, number(20)?);
     if size == 0 {
-        return Ok(None);
+        // Vazio, só se não houver mais nada: senão, ficou por acabar de escrever, e não se sabe o que lá está.
+        return if file.size() == 32 {
+            Ok(None)
+        } else {
+            Err(Miss::Unseen)
+        };
     }
     let header = file.get(offset.checked_add(32).ok_or(Miss::Unseen)?, size)?;
     match header {

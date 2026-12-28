@@ -279,7 +279,7 @@ pub fn name_match(format: Option<&str>, partial: bool, encrypted: bool, name: &s
     match *format {
         _ if among(&[SHARED]) => NameMatch::Unknown,
         // Sem o diretório não se sabe o que leva dentro, e um documento ou uma aplicação também são um ZIP.
-        "ZIP" if partial && (office || among(&[OPEN_DOCUMENT, "apk"])) => NameMatch::Match,
+        "ZIP" if partial && (office || among(&[OPEN_DOCUMENT, "apk"])) => NameMatch::Unknown,
         // Um documento novo do Office com palavra-passe guarda-se dentro de um OLE.
         "OLE" if office && encrypted => NameMatch::Match,
         "OLE" if office && partial => NameMatch::Unknown,
@@ -388,7 +388,11 @@ mod tests {
     #[test]
     fn a_document_seen_only_in_part_is_not_called_wrong() {
         for name in ["a.docx", "a.xlsx", "a.pptx", "a.odt", "a.apk"] {
-            assert_eq!(name_match(Some("ZIP"), true, false, name), Match, "{name}");
+            assert_eq!(
+                name_match(Some("ZIP"), true, false, name),
+                Unknown,
+                "{name}"
+            );
             assert_eq!(whole("ZIP", name), Mismatch, "{name}");
         }
         assert_eq!(name_match(Some("ZIP"), true, false, "a.jpg"), Mismatch);

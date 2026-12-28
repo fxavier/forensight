@@ -135,6 +135,7 @@ impl Files {
                 None => {
                     self.failed_alone += 1;
                     if self.failed_alone == GIVE_UP {
+                        self.after = Some(sent.last);
                         return false;
                     }
                     (1, Some(sent.last))
@@ -167,7 +168,16 @@ impl Core {
     ) -> Result<(), CommandError> {
         let user_id = self.session()?.user_id;
         let mut files = Files::new(input.session_id);
-        self.next_files(work, &input.case_id, &mut files)?;
+        // Depois dos que fizeram desistir: se voltassem a ser os primeiros, nunca se chegava aos outros.
+        files.after = work.gave_up.get(&files.session_id).cloned();
+        let mut started = self.next_files(work, &input.case_id, &mut files);
+        let ended = |error: &CommandError| error.code == crate::CommandErrorCode::NothingToAnalyse;
+        if files.after.is_some() && started.as_ref().is_err_and(ended) {
+            files = Files::new(files.session_id);
+            started = self.next_files(work, &input.case_id, &mut files);
+        }
+        started?;
+        work.gave_up.remove(&files.session_id);
         // Um pedido novo toma o lugar do que esperava: também volta aos que falharam.
         work.follow.retain(|follow| {
             follow.user_id != user_id
@@ -252,7 +262,16 @@ pub(super) fn batch_ended(work: &mut Work, running: &Running, stop: Option<&str>
         report("identified files not counted", &change_error(error));
     });
     if !done.is_ok_and(|done| files.goes_on(stop, done)) {
-        work.follow.remove(index);
+        let ended = work.follow.remove(index);
+        if let Next::Files(Files {
+            session_id,
+            after: Some(after),
+            failed_alone: GIVE_UP,
+            ..
+        }) = ended.next
+        {
+            work.gave_up.insert(session_id, after);
+        }
     }
 }
 

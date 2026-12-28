@@ -555,6 +555,45 @@ fn a_parser_that_always_breaks_ends_the_chain() {
     assert_eq!(app.totals(&id).pending, 12);
 }
 
+/// Oito maus seguidos fazem desistir, mas o pedido seguinte continua depois deles, e o outro volta a eles.
+#[test]
+fn many_bad_neighbours_only_hold_one_request() {
+    let (app, id, session, objects) = many(20);
+    let ask = || {
+        assert_eq!(app.code(identify(&id, &session)), None);
+        let first = app.batch()[0];
+        let mut batches = 0;
+        while batches < 60 && lock(&app.core.work).running.is_some() {
+            batches += 1;
+            let batch = app.batch();
+            match batch.iter().position(|one| objects[1..9].contains(one)) {
+                Some(at) => app.batch_ends(at.min(1), Some(ParseStop::Crashed)),
+                None => app.batch_read(),
+            }
+            app.core.tick();
+        }
+        let totals = app.totals(&id);
+        (first, totals.identified, totals.pending)
+    };
+    assert_eq!(ask(), (objects[0], 1, 19));
+    assert_eq!(ask(), (objects[9], 12, 8));
+    assert_eq!(ask(), (objects[1], 12, 8));
+}
+
+/// Com o trabalho a meio, quem sai do caso deixa de saber qual é, e quem entra passa a saber.
+#[test]
+fn the_activity_follows_the_members_of_the_case() {
+    let (app, id, session, _) = many(1);
+    assert_eq!(app.code(identify(&id, &session)), None);
+    for (name, member) in [("eva", true), ("ivo", false)] {
+        assert_eq!(app.code(set_member(&id, &app.id_of(name), member)), None);
+    }
+    for (name, told) in [("eva", Some(id.clone())), ("ivo", None)] {
+        app.enter(name, PASSWORD);
+        assert_eq!(app.core.status().activity.unwrap().case_id, told, "{name}");
+    }
+}
+
 /// Sem disco, ou com o cofre alterado, o lote seguinte acabava da mesma maneira.
 #[test]
 fn a_batch_that_was_not_stored_ends_the_chain() {

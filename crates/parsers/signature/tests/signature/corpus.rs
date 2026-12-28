@@ -343,6 +343,13 @@ fn archives() -> Vec<Sample> {
         sample("7z, headers encrypted", "7Z", fixture!("headers.7z")).proved("SEVENZIP_HEADERS"),
         sample("7z, content encrypted", "7Z", fixture!("content.7z")).part(),
         sample("7z, cut", "7Z", &fixture!("headers.7z")[..150]).part(),
+        // O cabeçalho escreve-se no fim: a zeros, com dados a seguir, ficou por acabar.
+        sample(
+            "7z, never finished",
+            "7Z",
+            with_noise(&[&b"7z\xbc\xaf\x27\x1c\0\x04"[..], &[0; 24]].concat()),
+        )
+        .part(),
         sample("gzip", "GZIP", fixture!("nota.gz")),
         sample("tar", "TAR", fixture!("ustar.tar")),
         sample("tar v7", "TAR", tar_v7()),

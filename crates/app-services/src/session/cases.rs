@@ -428,6 +428,7 @@ impl Core {
         // Primeiro o caso: a partir daqui a cópia já não serve, mesmo que não chegue a ser revogada.
         file.change(&CaseFileChange::RemoveMember(&person.id), &custody)
             .map_err(change_error)?;
+        self.shown_to(&input.case_id, &person.id, false);
         follow(db, &input.case_id, &CaseChange::Revoke(&person.id), &event);
         Ok(())
     }
@@ -474,8 +475,17 @@ impl Core {
             if let Err(error) = undone {
                 report("case copy not revoked", &error);
             }
+        } else {
+            self.shown_to(id, &person.id, true);
         }
         added.map_err(change_error)
+    }
+
+    /// O trabalho que corre só diz de que caso é aos membros dele.
+    fn shown_to(&self, case_id: &str, user_id: &str, member: bool) {
+        if let Some(shown) = &mut super::lock(&self.view).activity {
+            shown.member(case_id, user_id, member);
+        }
     }
 
     /// Volta a dar acesso a quem consta como membro e teve a conta reposta (ADR-021). Qualquer

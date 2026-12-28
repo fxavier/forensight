@@ -3863,7 +3863,7 @@ it("never takes the identification of another case for one of this case", async 
 });
 
 it("says what a file left behind by a finished request means", async () => {
-  const why = "foi porque fizeram falhar o leitor";
+  const why = "o leitor falhou com eles, ou parou antes de lá chegar";
   const left = { identified: 3, pending: 6, unreadable: 1 };
   imports = [{ ...sealed(), files: totals({ pending: 6 }) }];
   await openCase("REVIEWER");

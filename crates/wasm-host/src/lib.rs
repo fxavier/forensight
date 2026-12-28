@@ -94,8 +94,8 @@ impl Limits {
     }
 
     /// Dizer o que são muitos ficheiros. De cada um lê-se só uma parte, por maior que seja: conta quantos
-    /// são, e não o que somam. O pior que se fez para isto, um PDF, gasta 176 milhões de instruções e 19 ms, e um
-    /// normal 160 mil; a sua linha ocupa uns 100 bytes. Aqui há mais de cinco vezes isso, e tempo para uma máquina
+    /// são, e não o que somam. O pior que se fez para isto gasta 66 milhões de instruções e 8 ms, e um
+    /// normal 160 mil; a sua linha ocupa uns 100 bytes. Aqui há mais de quinze vezes isso, e tempo para uma máquina
     /// lenta.
     #[must_use]
     pub const fn for_files(count: u64) -> Self {

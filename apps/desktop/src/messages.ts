@@ -1357,7 +1357,7 @@ export const messages = {
       identified: "Identificados",
       pending: "Por identificar",
       pendingHint:
-        "Se um pedido chegou ao fim e ainda restam aqui, fora os que não se leram, foi porque fizeram falhar o leitor: saltaram-se, para os outros seguirem.",
+        "Se um pedido chegou ao fim e ainda restam aqui, fora os que não se leram, o leitor falhou com eles, ou parou antes de lá chegar. Pedir outra vez continua.",
       count: (count: number) => number.format(count),
       files: (count: number) => files(count),
       categories: new Map([

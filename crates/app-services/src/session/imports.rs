@@ -99,7 +99,7 @@ pub(super) struct Shown {
     pub(super) kind: ActivityKind,
     pub(super) percent: u8,
     case_id: String,
-    /// Quem era membro do caso quando começou: só a estes se diz qual é.
+    /// Quem é membro do caso: só a estes se diz qual é.
     members: Vec<String>,
     /// Ainda não começou: só se diz a quem o pediu, e com a sessão aberta, porque de outra maneira não começa.
     waiting: bool,
@@ -114,6 +114,16 @@ impl Shown {
             case_id: case_id.to_owned(),
             members: vec![user_id.to_owned()],
             waiting: true,
+        }
+    }
+
+    /// Alguém entrou no caso, ou saiu dele, com o trabalho a meio.
+    pub(super) fn member(&mut self, case_id: &str, user_id: &str, member: bool) {
+        if self.case_id == case_id {
+            self.members.retain(|id| id != user_id);
+            if member {
+                self.members.push(user_id.to_owned());
+            }
         }
     }
 
