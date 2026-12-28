@@ -50,6 +50,7 @@ Equipas de investigação necessitam de:
 - Explorar vulnerabilidades, usar exploits ou instalar componentes furtivos.
 - Prometer full-file-system ou physical acquisition.
 - Garantir a recuperação de dados eliminados.
+- Procurar ficheiros apagados em espaço livre (*carving*): nenhum método do produto traz esse espaço.
 - Aceder a contas ou dados na cloud a partir do dispositivo.
 - Intercetar comunicações.
 - Interpretar ou aplicar leis, validar autorizações ou controlar prazos legais.
@@ -147,8 +148,20 @@ Destinatários fora do sistema: quem recebe os relatórios e pacotes exportados,
 | FR-034 | Recuperar registos apagados onde o material o permite, sempre rotulados | P0 | 0.2 |
 | FR-035 | Abrir backups de iPhone, cifrados ou não, com a palavra-passe dada pelo utilizador | P0 | 0.2 |
 | FR-036 | 30 dias experimentais e licença anual, sem Internet | P0 | 0.3 |
+| FR-037 | Identificar cada ficheiro pelo conteúdo e assinalar os que não condizem com o nome | P1 | 0.4 |
+| FR-038 | Assinalar ficheiros cifrados, separando a prova do indício | P1 | 0.4 |
+| FR-039 | Catálogo dos ficheiros do caso, com filtros e cópias idênticas, sem juntar proveniências | P1 | 0.4 |
+| FR-040 | Marcar ficheiros, com nota, e incluí-los no relatório | P1 | 0.4 |
+| FR-041 | Extrair texto e metadados de PDF, Office e texto simples, e listar o conteúdo de arquivos ZIP | P1 | 0.4 |
+| FR-042 | Pesquisa e timeline com ficheiros, documentos e imagens | P1 | 0.4 |
+| FR-043 | Reconhecer texto em imagens, sempre rotulado como leitura automática | P2 | 1.x |
+| FR-044 | Ligações e frequência de comunicação entre pessoas e grupos | P2 | 1.x |
+| FR-045 | Encontrar imagens parecidas com uma escolhida | P2 | 1.x |
+| FR-046 | Comparar os ficheiros com uma lista de hashes SHA-256 conhecidos | P2 | 1.x |
 
 Os IDs FR-020, FR-029, FR-030 e FR-031 foram retirados na versão 2.1 e não são reutilizados.
+
+Os requisitos FR-037 a FR-046 foram acrescentados em 2026-12-28 (ADR-027). Nenhum bloqueia o MVP.
 
 ## 8. Requisitos não funcionais
 
@@ -221,8 +234,8 @@ Valores propostos, a confirmar com o hardware do cliente. Hardware mínimo: 16 G
 | **0.1** | Login, caso, importação, vault, custódia ancorada, relatório JSON, verificador |
 | **0.2** | Análise e organização: SMS, chamadas, WhatsApp, apagados, backups de iPhone, pesquisa, timeline, PDF |
 | **0.3** | Aquisição Android e iPhone, e licença. Fecha o MVP e permite piloto controlado |
-| **0.4** | Backup de caso, macOS e Linux certificados, retenção, pentest externo |
+| **0.4** | Backup de caso, análise de ficheiros (ADR-027), macOS e Linux certificados, retenção, pentest externo |
 | **1.0** | Estabilidade, documentação operacional, validação independente |
-| **1.x** | CASE/UCO |
+| **1.x** | CASE/UCO; OCR, ligações, imagens parecidas e hashes conhecidos (ADR-027) |
 
 Assinatura do instalador e SBOM existem desde a 0.1.

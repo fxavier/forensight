@@ -103,6 +103,21 @@ Wine results do not count as Windows certification. Windows 10 is not supported 
 - `TL-001`: timeline shows timezone source, precision and offset. Tested with `SEARCH-001`: the timeline is a search for nothing. The offset is always unknown until a device is connected (ADR-018). The counts by day and by hour are in UTC, say so, and open the records of the day; tested in the interface.
 - `LINK-001`: links equal those counted by hand in a fixture; members of a group are not linked to each other; recovered records are counted apart; no two people are joined because of a guess. Tested in `crates/domain/processing/src/links.rs`, with the real processes in `import/analysis.rs`, and in the interface.
 
+### File analysis (ADR-027; not implemented)
+- `FILE-001`: the format of each file equals that of an independent tool (`file`) over a corpus with every listed format, whatever its name; a truncated, empty or random file never gets a format it does not have; a wrong extension is `MISMATCH`, an unknown one is not. One damaged file does not stop the others.
+- `FILE-002`: `ENCRYPTED` only with structural proof (ZIP, OOXML, PDF, RAR), which is named; compressed media are never `POSSIBLE`; no sign is shown as "not seen", never as "not encrypted". Files of an encrypted iPhone backup that was not opened are counted, not classified.
+- `FILE-003`: the catalogue lists every sealed file once, with its own origin, and says how many were not identified; identical files are shown together and none is hidden; nothing of a voided import or of another case appears.
+- `FILE-004`: a database named as an image opens as a database, and an image without an extension is read as one; custody says whether the content or the name chose the parser.
+- `BOOK-003`: a marked file reaches the JSON and the PDF with its hash, origin and note, and nothing of an import left out; the verifier accepts the previous report version and the new one, and rejects every tampered variant of both.
+- `DOC-001`: text of each document equals that of an independent tool over the same corpus, with page, sheet or slide; what was cut, encrypted or has no text says so.
+- `DOC-002`: decompression bombs, entries with `..` or absolute names, circular references and overlapping entries end within the limits, write nothing to the disk and do not affect other files.
+- `SEARCH-002`: words in file names and documents are found with the rules of `SEARCH-001`, each with its source, and what could not be searched is said. Searches over messages alone give the same as before.
+- `SEARCH-003`: measured with 5 million artifacts. If there is an index, its results equal those of the full scan for generated queries, including one and two letters, accents and emoji, and with the index half built.
+- `TL-002`: an image without a time zone never gets a position in the timeline; the kind of each date is shown; file dates are off unless asked for.
+- `OCR-001`: recognised text is always labelled, never mixed with text of documents, and names the model and its hash; no network and no download.
+- `SIM-001`: false match and miss rates measured on reduced, recompressed and cropped images; the screen says "similar", never "the same".
+- `HASH-001`: matches equal the intersection computed independently; a list with other kinds of hash is refused; files of an encrypted iPhone backup are said not to be comparable.
+
 ### Operation
 - `OFFLINE-001`: complete workflow with network disabled; no egress and no listening TCP port. In CI, `scripts/test-installer.ps1` starts the product with the network adapters disabled, and `scripts/test-journey.ps1` runs the complete workflow with the network on while Windows audits connections and listening ports: none may be from the app, the broker or WebView2. On 2026-12-24 the complete workflow also passed on Windows 11 x64 with no network adapter.
 - `IPC-001`: malformed, oversized, out-of-order and wrong-version messages are rejected without state change.

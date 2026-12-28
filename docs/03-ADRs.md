@@ -378,3 +378,34 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 - Pôr a palavra-passe temporária é uma alteração no telefone, pequena e reversível, e a única que se faz de propósito. O iPhone pode pedir o código dele para a pôr e para a tirar.
 - O iPhone passa a confiar neste computador, até alguém repor «Localização e privacidade» no telefone.
 - Sem um iPhone real só se prova contra um simulado. O suporte de cada versão do iOS só se afirma depois de testado.
+
+## ADR-027 — Análise própria de ficheiros, com o IPED só como referência
+
+**Status:** Accepted (2026-12-28). Aceite por Xavier.
+
+**Contexto.** O produto lê bases de dados, imagens e alguns formatos de texto, e escolhe o leitor pelo nome do ficheiro. Não diz o que os outros ficheiros são, não abre documentos nem arquivos, e um ficheiro com a extensão trocada passa despercebido. O IPED faz isto e muito mais, mas é GPL-3.0, corre em Java e foi feito sobretudo para discos de computador. Avaliou-se integrá-lo, criar um motor de análise à parte, ou alargar o que já existe.
+
+**Decisão.**
+- O IPED não é uma dependência, nem de compilação nem de execução. Serve de referência pela documentação pública, e de comparador em testes, corrido à parte.
+- Ninguém abre o código-fonte dele para implementar algo aqui, agentes incluídos. Cada assinatura ou formato cita a especificação pública de onde veio.
+- Não se cria um motor novo. Cada família de formatos é mais um parser em WebAssembly (ADR-011), com o caminho que as imagens já usam: muitos ficheiros num só trabalho, sem chaves no worker (ADR-014).
+- O que a saída quer dizer decide-se em `crates/domain/processing`. Os resultados ficam na `case.db` cifrada, com o objeto, a versão e o hash do módulo, e nunca no cofre: podem refazer-se.
+- O tipo de um ficheiro vem dos bytes. O nome só serve para dizer que não condiz, ou quando ainda ninguém leu os bytes.
+- «Cifrado» só se diz com prova na estrutura do ficheiro. Entropia alta num formato desconhecido é «possível», e a falta de sinais nunca é «não cifrado».
+- O conteúdo de um arquivo lista-se e lê-se, mas não se sela como evidência nova.
+- O SHA-256 continua a ser o único hash que o produto calcula, também para comparar com listas de hashes conhecidos. O MD5 e o SHA-1 não se calculam: têm colisões conhecidas, e dois ficheiros diferentes podem ter o mesmo.
+- Uma biblioteca externa entra se passar no `cargo deny`, for só Rust e correr dentro do WebAssembly. Outra coisa precisa de um ADR.
+
+**Alternativas.**
+- Integrar o IPED: muitas funcionalidades de uma vez, mas com dois motores, dois modelos de resultados, uma JVM (contra o ADR-013) e uma licença que condiciona a distribuição.
+- Um motor à parte, em `crates/analysis/*`: nomes mais claros, mas duplicava os parsers, o `wasm-host` e os trabalhos que existem.
+- Identificar os ficheiros no broker, ao selar: quase sem custo, mas punha o processo das chaves a interpretar bytes hostis (ADR-011, ADR-022).
+- Bibliotecas nativas, como o Tesseract: mais maduras, mas fora do WebAssembly. O OCR decide-se depois do spike 003.
+
+**Consequências.**
+- Cada formato é trabalho nosso, com fuzzing e comparação com uma ferramenta independente. O produto não terá a cobertura do IPED, e não se diz que tem.
+- Ler o princípio de um ficheiro custa até 1 MiB, porque o cofre autentica segmentos inteiros. Com muitos ficheiros demora, e só corre um trabalho de cada vez.
+- Num backup cifrado de iPhone, o hash selado é o do ficheiro cifrado: ali não se encontram cópias nem hashes conhecidos.
+- Uma lista que só tenha MD5 ou SHA-1 não serve: quem a tem precisa de a pedir em SHA-256.
+- Carving de espaço livre, reconhecimento facial e nomes de entidades ficam fora (`12-NATIVE-ANALYSIS.md`, secção 6).
+- Não substitui nenhum ADR. Mantém o ADR-011, o ADR-013, o ADR-014, o ADR-018, o ADR-022 e o ADR-025.

@@ -1,0 +1,165 @@
+# Análise de ficheiros com o IPED como referência
+
+**Data:** 2026-12-28
+**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). Por implementar
+**Origem:** documento «Descrição detalhada», de 2026-12-28, que propõe um «Forensight Native Analysis Engine»
+
+Este documento corrige essa proposta à luz do código e dos ADRs que já existem. Os critérios de aceitação estão em `backlog/README.md` (DF-017 e DF-018) e os prompts em `backlog/PROMPTS-DF-017.md`.
+
+## 1. Conclusão
+
+A direção está certa: não integrar o IPED, manter tudo em Rust e usá-lo só como referência. **O motor proposto não se deve criar, porque já existe com outro nome:** parsers em WebAssembly (`crates/parsers`), execução com limites (`crates/wasm-host`), regras puras (`crates/domain/processing`) e trabalhos com custódia (`crates/app-services`). Uma camada `crates/analysis/*` duplicava-o.
+
+O que falta é outra coisa: **o produto lê bases de dados e imagens, mas não conhece os outros ficheiros.** Escolhe o leitor pelo nome, não abre documentos nem arquivos, e só leva ao relatório mensagens, chamadas e contactos. É isso que a DF-017 resolve.
+
+## 2. Correções à proposta
+
+| Na proposta | Problema | Decisão |
+|---|---|---|
+| Substituir o ADR-026 | O ADR-026 é a extração de iPhone por backup, e está aceite | ADR-027 |
+| Rever a decisão de integrar o IPED como `AnalysisProvider` | Essa decisão não está em nenhum ADR deste repositório | Nada a substituir |
+| Criar `docs/08-NATIVE-ANALYSIS-ENGINE.md` | O 08 é o plano de testes | Este documento, 12 |
+| ADR no estado *Accepted* | Só o Xavier aceita um ADR (`docs/agents/domain.md`) | Proposto, e aceite por ele em 2026-12-28 |
+| Oito crates em `analysis/` e três em `analysis-support/` | Duplica `parsers`, `domain/processing` e `app-services` | Um parser novo por família de formatos; as regras ficam em `domain/processing` |
+| Resultados derivados no cofre | O contrato diz o contrário (`06`, secção 9): duplicava o disco, e podem refazer-se | Ficam na `case.db` cifrada |
+| Indexação de texto como P1, com motor a escolher | O FTS5 já foi medido e posto de lado (`04`, *Indexes*) | Medir primeiro com 5 milhões de registos (DF-017.6) |
+| Tesseract | É código nativo; os parsers correm em WebAssembly sem WASI (ADR-011) | Spike 003 antes de escolher |
+| Reaproveitar o Exhume | Licença GPL (secção 5) | Rejeitado |
+| Carving em P2 | Nenhum método do produto traz espaço livre do telefone; a recuperação dentro do SQLite já existe | Fora, com condição de reabertura (secção 6) |
+| Reconhecimento facial e entidades em P3 | O PRD exclui reconhecimento facial e classificação por ML (secção 4) | Fora do plano |
+| 42 a 64 dias | Conta trabalho já feito, e não segue o método de `ESTIMATIVA-0.1.md` | Só tamanhos relativos; a estimativa congela-se antes de cada épico |
+
+## 3. O que já existe e o que falta
+
+| Funcionalidade | Hoje | Falta | História |
+|---|---|---|---|
+| Hash | SHA-256 de cada objeto ao selar, e verificação | Nada | — |
+| Tipo real do ficheiro | Só vídeo e áudio, ao abrir (`session/media.rs`); o resto é pelo nome (`analyses.rs`, `parser()`) | Todos os ficheiros, pelos bytes | DF-017.1 |
+| Deteção de cifra | Só backups de iPhone e cópias do WhatsApp | ZIP, PDF, Office e desconhecidos | DF-017.1 |
+| Duplicados | Índice por hash, sem ecrã | Mostrar as cópias, sem juntar nada | DF-017.2 |
+| Metadados | EXIF, com GPS e câmara | Documentos | DF-017.4 |
+| Arquivos ZIP | Nada | Lista do conteúdo | DF-017.4 |
+| Texto de documentos | JSON, XML e plist | PDF, Office e texto simples | DF-017.4 |
+| Pesquisa | Mensagens, chamadas e contactos, com filtros | Ficheiros e documentos | DF-017.5 |
+| Timeline | Mensagens e chamadas (a pesquisa sem texto) | Imagens e ficheiros | DF-017.5 |
+| Miniaturas | Cópia segura de cada imagem (ADR-025) | HEIC, já conhecido | — |
+| OCR | Nada | Depende do spike 003 | DF-017.7 |
+| Grafo de comunicação | Ligações e frequência, com `list_links` (#100) | Nada | DF-018.1, feita |
+| Imagens semelhantes | Nada | Hash percetual | DF-018.2 |
+| Hashes conhecidos | Nada. **A proposta não o refere** | Comparar com uma lista | DF-018.3 |
+| Marcar ficheiros e levá-los ao relatório | Só registos (`BOOKMARK.artifact_id`). **A proposta não o refere** | Sem isto, um documento encontrado não chega ao relatório | DF-017.3 |
+
+## 4. Desenho
+
+```text
+UI ─► app-services ─► broker ─► worker + Wasmtime ─► parser .wasm
+         │  ▲            (bytes autenticados, um segmento de 1 MiB de cada vez)
+         │  └── domain/processing: o que a saída quer dizer (puro)
+         └────► case.db: resultados, com objeto, módulo e versão + custódia
+```
+
+O caminho é o de `read_images`, que já lê milhares de ficheiros num só trabalho. Cada história reutiliza-o.
+
+**Regras que não mudam:**
+1. A interface só dá identificadores. Quem abre o cofre é o broker, e o worker não recebe chaves nem nomes.
+2. Um resultado aponta sempre para o objeto, a versão e o SHA-256 do módulo (`PROC-001`).
+3. O que não se leu é dito e contado. Nunca há uma lista vazia sem explicação.
+4. Um ficheiro estragado não pára os outros.
+5. O início e o fim de cada trabalho ficam na custódia. Ver não fica.
+6. Uma importação anulada desaparece de todos os ecrãs novos.
+
+**Crates novas:** `crates/parsers/signature` (DF-017.1) e `crates/parsers/documents` (DF-017.4). A do OCR só depois do spike 003.
+
+### Limites que o ecrã tem de dizer
+
+- **Backup cifrado de iPhone.** O hash selado é o do ficheiro cifrado, e cada ficheiro tem a sua chave. Duas fotografias iguais têm hashes diferentes: cópias e hashes conhecidos não se encontram ali por SHA-256.
+- **Cifra.** Só há certeza com prova na estrutura do ficheiro. Entropia alta num formato desconhecido é «possível». A ausência de sinais nunca é «não cifrado».
+- **Data de um ficheiro.** É a do sistema de ficheiros de onde veio, e muda com uma cópia. Não prova quando o conteúdo foi criado.
+- **Data de uma imagem sem fuso.** Não tem instante em UTC (ADR-018). Não se assume o fuso do telefone nem o deste computador.
+- **OCR.** É uma leitura feita por uma máquina, com erros. Nunca se mistura com texto do ficheiro.
+
+### Custo a vigiar
+
+O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até 1 MiB, e o fim de um ZIP ou PDF grande até mais 2 MiB. Com 100 000 fotografias, são dezenas de GiB. A DF-017.1 mede-o antes de se decidir correr sozinha depois de uma extração.
+
+**Alternativa rejeitada:** identificar durante a selagem, no broker, quando os bytes já passam por ele. Seria quase grátis, mas punha o processo das chaves a interpretar bytes hostis (ADR-011, ADR-022). Reabre-se se a medição for inaceitável no hardware mínimo.
+
+Só corre um trabalho de cada vez, em qualquer caso (`IMPORT_RUNNING`). Um trabalho longo atrasa os outros, e por isso tem de se poder parar sem perder o que já leu.
+
+## 5. Dependências avaliadas
+
+Consultado em 2026-12-28. Confirmar versão e licença ao adicionar; o `cargo deny` decide.
+
+| Opção | Factos | Decisão |
+|---|---|---|
+| [IPED](https://github.com/sepinf-inc/IPED) | GPL-3.0, em Java | Só referência, e comparador externo em testes |
+| [Exhume](https://docs.rs/exhume_filesystem/latest/exhume_filesystem/) | `exhume_filesystem` 0.7.0 é GPL-3.0-only; a 0.5.0 já era GPL | **Rejeitado.** O `deny.toml` também o recusa |
+| [Omniparse](https://docs.rs/omniparse) | Só Rust, MIT ou Apache-2.0 na 0.2; cobre PDF, Office, ODF e ZIP, e traz muitos formatos que não se usam | Não adotar. Serve de comparador em testes |
+| [lopdf](https://github.com/J-F-Liu/lopdf) | MIT, só Rust; abre sozinho os PDF cifrados com palavra-passe vazia | Candidato para o PDF, dentro do WebAssembly |
+| `miniz_oxide` | Já está no `Cargo.lock` | Para o ZIP |
+| [forensic-rs](https://docs.rs/crate/forensic-rs/latest) | MIT; uma estrutura para ferramentas de análise, com outro modelo | Não adotar: duplica `parser-api` |
+| [ocrs](https://github.com/robertknight/ocrs) | MIT/Apache-2.0; o projeto diz que está em pré-lançamento. O alfabeto por omissão do modelo, [segundo outra crate que o usa](https://docs.rs/crate/rlx-ocr/0.2.4/source/src/config.rs), não tem letras acentuadas | Motor a testar; o modelo por omissão não serve para português |
+| [PP-OCRv5 latin](https://paddlepaddle.github.io/PaddleOCR/main/en/version3.x/algorithm/PP-OCRv5/PP-OCRv5_multi_languages.html) | Inclui português; 84,7% de exatidão nos testes do autor; o PaddleOCR é Apache-2.0 | Modelo a testar com o motor em Rust do `ocrs` |
+| Tantivy | Motor de pesquisa com ficheiros próprios no disco | Não adotar: esses ficheiros teriam de ser cifrados (`07`, secção 7) |
+| [FTS5 trigram](https://sqlite.org/fts5.html) | Encontra pedaços de palavras, com um mínimo de 3 caracteres; fica dentro da `case.db` cifrada | Primeiro candidato, se a medição o exigir |
+
+### Uso do IPED sem copiar
+
+- Permitido: documentação pública, lista de funcionalidades, e correr o programa à parte para comparar resultados.
+- Proibido: abrir o código-fonte dele para implementar algo aqui, traduzir classes, ou copiar listas de assinaturas, expressões ou dados de teste. **Vale também para os agentes:** os prompts dizem-no.
+- Cada assinatura cita a especificação pública de onde veio.
+- Isto reduz o risco, mas não é um parecer jurídico. Convém uma revisão de licenças por um advogado antes da venda.
+
+## 6. Fora do plano
+
+| O quê | Porquê | O que o reabre |
+|---|---|---|
+| Carving de espaço livre | A extração por ADB e por backup não traz esse espaço | Importar imagens completas de armazenamento, com um ADR próprio |
+| Ficheiros de dentro de um ZIP como evidência selada | Exige objetos derivados, com selagem, custódia e exportação próprias | Um caso real em que a lista e o texto não cheguem |
+| Reconhecimento facial, nomes de entidades | Excluídos pelo PRD | Decisão do Xavier e alteração do PRD |
+| Transcrição de áudio | Modelos grandes, e línguas de Moçambique por avaliar | Pedido do cliente, depois do OCR |
+| Paridade com o IPED | Outro produto, para discos de computador | — |
+
+## 7. Ordem e condições
+
+**Primeiro, fechar a 0.3.** O que falta nela vale mais para o piloto do que qualquer funcionalidade daqui:
+- nenhum iPhone verdadeiro foi testado (DF-015);
+- faltam outros dois fabricantes de Android e um Windows real (spike 002);
+- faltam a comparação de hashes, o registo de cada interação e o relógio no fim (`ACQ-004`, `ACQ-005`, `TIME-001`);
+- falta o certificado definitivo do instalador (#21).
+
+Depois:
+
+| Ordem | História | Tamanho | Depende de |
+|---|---|---|---|
+| 1 | DF-017.1 Identificar pelo conteúdo | M | ADR-027 |
+| 2 | DF-017.2 Catálogo, cópias e escolha do leitor | M | 017.1 |
+| 3 | DF-017.3 Marcar ficheiros e levá-los ao relatório | M | 017.2 |
+| 4 | DF-017.4 Texto de documentos e lista de arquivos | L | 017.1 |
+| 5 | DF-017.5 Ficheiros na pesquisa e na timeline | L | 017.3, 017.4 |
+| 6 | DF-017.6 Pesquisa com 5 milhões de registos | S a M | Nenhuma: a medição pode ser feita já |
+| 7 | DF-000.3 Spike 003 e DF-017.7 OCR | M + M | Critérios congelados pelo Xavier |
+| 8 | DF-018.2 Semelhantes; DF-018.3 Hashes | M cada | 017.2 |
+
+As histórias 1 a 6 cabem na 0.4, **antes do pentest externo**: cada parser novo é superfície de ataque, e deve ser testado nele.
+
+## 8. Riscos
+
+| Risco | Mitigação |
+|---|---|
+| Identificar 100 000 ficheiros demora demais | Medir na DF-017.1; cancelar sem perder; alternativa na secção 4 |
+| Bombas de descompressão, PDF feitos para bloquear | Limites do Wasmtime, orçamento próprio por ficheiro, fuzzing de 1 milhão de casos por release |
+| A `case.db` cresce com o texto dos documentos | Limite por ficheiro, dito no ecrã; medir na DF-017.4 |
+| Dizer «cifrado» ou «extensão falsa» sem razão | Só com prova estrutural; os casos comuns (`.jpg` que é WebP) são testes |
+| Aumento do âmbito antes do piloto | Nada daqui bloqueia a 0.3 |
+
+## 9. Decisões
+
+Tomadas pelo Xavier em 2026-12-28:
+1. O ADR-027 está aceite.
+2. A DF-017 (1 a 6) entra na 0.4, antes do pentest externo.
+3. O SHA-256 mantém-se como único hash. Listas em MD5 ou SHA-1 são recusadas, com a razão.
+
+Por tomar:
+- Congelar os critérios do spike 003, se o OCR interessar ao cliente.
+- Saber se o cliente tem listas de hashes em SHA-256. Sem elas, a DF-018.3 não tem uso.

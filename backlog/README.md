@@ -33,7 +33,9 @@ Em [`ESTIMATIVA-0.1.md`](ESTIMATIVA-0.1.md), por história. Congelada em 2026-12
 | DF-015 iOS e interoperabilidade | 0.3 | P0 | Backup de iPhone; CASE/UCO fica para 1.x | DF-010, DF-011 |
 | DF-016 Licença | 0.3 | P0 | 30 dias experimentais e licença anual, sem Internet | DF-005 |
 | DF-013 PDF e backup | 0.2 / 0.4 | P0 / P1 | Relatório PDF (0.2); backup e restauro (0.4) | DF-008, DF-012 |
-| DF-014 Hardening e plataformas | 0.4 | P1 | macOS, Linux, sandbox do SO, retenção, pentest | DF-010, DF-013 |
+| DF-017 Análise de ficheiros | 0.4 | P1 | Tipo pelo conteúdo, catálogo, documentos, pesquisa e relatório | DF-011, DF-012, DF-013 (PDF) |
+| DF-018 Correlação | 1.x | P2 | Ligações, imagens parecidas, hashes conhecidos | DF-017 |
+| DF-014 Hardening e plataformas | 0.4 | P1 | macOS, Linux, sandbox do SO, retenção, pentest | DF-010, DF-013; o pentest, também DF-017 |
 
 **Ordem alterada em 2026-12-25 por Xavier:** análise, organização, extração Android, extração iPhone e licença.
 
@@ -51,6 +53,15 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 - Desligar o cabo a meio não bloqueia nem declara sucesso.
 - Nenhuma porta TCP aberta.
 - Decisão registada no ADR-016.
+
+### DF-000.3 Texto em imagens (spike 003)
+Só se o cliente quiser OCR. Antes do código, o Xavier congela os critérios em `spikes/003-ocr/CRITERIOS.md`.
+
+**Aceitação**
+- Critérios escritos e com hash registado antes do código: erro por carácter em português, com acentos, em capturas de ecrã, recibos fotografados e documentos; tempo e memória por imagem.
+- Motor em Rust dentro do Wasmtime, sem WASI, com pelo menos um modelo que conheça os acentos do português. O Tesseract mede-se só como comparação.
+- Licença do motor, do modelo e dos dados de treino verificada e escrita.
+- Decisão registada num ADR novo.
 
 ## DF-001 — Fundação
 
@@ -276,6 +287,97 @@ Regras no ADR-024.
 - A licença é um ficheiro assinado, verificado sem Internet.
 - Atrasar o relógio não prolonga o prazo.
 
+## DF-017 — Análise de ficheiros
+
+Decidida em 2026-12-28 (ADR-027), para a 0.4 e antes do pentest. Desenho, limites e ordem em `docs/12-NATIVE-ANALYSIS.md`; prompts em [`PROMPTS-DF-017.md`](PROMPTS-DF-017.md). Não bloqueia a 0.3.
+
+### DF-017.1 Identificar pelo conteúdo
+**Aceitação**
+- Um parser em WebAssembly diz o formato de cada ficheiro selado de uma importação pelos bytes. O nome não entra nele. Muitos ficheiros por trabalho, e os lotes seguem-se sozinhos até ao fim ou até alguém parar.
+- Reconhece JPEG, PNG, GIF, BMP, WebP, TIFF, HEIF e AVIF; MP4, MOV, 3GP, WebM, MP3, AAC, AMR, OGG, WAV, FLAC e CAF; PDF, DOCX, XLSX, PPTX, ODF, RTF e OLE; ZIP, APK, 7z, RAR, GZIP e TAR; SQLite, plist, JSON, XML e texto. O resto é `UNKNOWN`, e um ficheiro vazio é `EMPTY`.
+- O nome comparado com o conteúdo dá `MATCH`, `MISMATCH`, `NO_EXTENSION` ou `UNKNOWN`. Uma extensão que o programa não conhece nunca é `MISMATCH`.
+- A cifra dá `ENCRYPTED`, só com prova na estrutura e dizendo qual; `POSSIBLE`, num formato desconhecido com entropia alta; ou `NOT_SEEN`, que o ecrã nunca traduz por «não cifrado».
+- De cada ficheiro leem-se no máximo os primeiros 64 KiB e os últimos 128 KiB.
+- Os ficheiros de um backup cifrado de iPhone que ainda não se abriu não são analisados: contam-se à parte, com a razão.
+- Um ficheiro alterado, em falta ou ilegível não pára os outros, e volta a pedir-se.
+- Medido com 100 000 ficheiros: tempo, bytes lidos do cofre e memória, registados em `docs/12-NATIVE-ANALYSIS.md`.
+
+### DF-017.2 Catálogo, cópias e escolha do leitor
+**Aceitação**
+- Lista paginada dos ficheiros do caso, com filtros por importação, categoria, nome, extensão que não condiz e cifra. Diz quantos ficheiros ainda não foram identificados.
+- As cópias idênticas (mesmo SHA-256 e tamanho, no mesmo caso) veem-se juntas, cada uma com a sua origem. Nada se junta nem se esconde.
+- Num backup cifrado de iPhone diz que as cópias não se podem encontrar.
+- `start_processing` e `read_images` escolhem o leitor pelo conteúdo, se já se conhece, e pelo nome se não. A custódia diz qual dos dois decidiu. As cópias `crypt14` e `crypt15` continuam a escolher-se pelo nome.
+- Uma base SQLite com o nome `foto.jpg` abre-se como base.
+- Primeira página em menos de 1 s com 500 000 ficheiros.
+
+### DF-017.3 Marcar ficheiros e levá-los ao relatório
+**Aceitação**
+- Marcar um ficheiro, com nota, segue as regras das marcas de registos: histórico que só cresce, fora da custódia, e caso aberto.
+- O relatório JSON e o PDF têm os ficheiros marcados das importações escolhidas: nome, origem, SHA-256, tamanho, formato, se condiz com o nome, sinais de cifra, nota e autor.
+- O PDF não mostra o conteúdo do ficheiro.
+- `reportVersion` sobe, e o `forensight-verify` aceita a versão anterior e a nova.
+- Uma marca mudada depois da pré-visualização pára a exportação (`BOOK-002`).
+
+### DF-017.4 Texto de documentos e lista de arquivos
+**Aceitação**
+- Texto e metadados de PDF, DOCX, XLSX, PPTX e texto simples, com a página, a folha ou o diapositivo de cada pedaço.
+- Lista do conteúdo de um ZIP: nome, tamanho, data em bruto, se está cifrado. Nada se escreve no disco com esses nomes, e um arquivo dentro de outro lista-se mas não se abre.
+- Um PDF sem texto diz «sem texto, pode ser uma digitalização», e nunca que está vazio.
+- Um documento com palavra-passe diz-se cifrado. O programa não tenta nenhuma, nem a vazia sem o dizer.
+- O texto cortado por um limite é dito. Os limites são por ficheiro, e um ficheiro feito para os esgotar não afeta os outros.
+- DOC, XLS, PPT, RTF e ODF ficam fora, e o ecrã di-lo.
+
+### DF-017.5 Ficheiros na pesquisa e na timeline
+**Aceitação**
+- A pesquisa encontra palavras em nomes de ficheiros e no texto dos documentos, com as regras das mensagens (sem acentos nem maiúsculas, e dentro de palavras). Diz de onde vem cada resultado.
+- Diz o que não se pôde procurar: documentos por ler, cortados, cifrados ou sem texto.
+- A timeline junta, se se pedir, imagens com instante conhecido e ficheiros pela data de modificação, cada um com o tipo de data. Os ficheiros começam desligados.
+- Uma imagem com data e sem fuso não entra na ordem: conta-se à parte e pode ver-se, com a hora em bruto.
+- As mensagens e as chamadas dão os mesmos resultados de antes.
+
+### DF-017.6 Pesquisa com 5 milhões de registos
+**Aceitação**
+- Medir a pesquisa atual com 5 milhões de artefactos no hardware mínimo, ou num equivalente descrito. Meta do PRD: p95 até 1 s.
+- Se cumprir, fica como está, e o resultado regista-se em `docs/04-ERD.md`.
+- Se não cumprir, um índice dentro da `case.db`, feito depois da análise e sem a atrasar. Dá exatamente os mesmos resultados do que ler tudo, provado por comparação, incluindo palavras de 1 e 2 letras e emojis.
+- Enquanto o índice não está completo, lê-se tudo: nunca faltam resultados sem se dizer.
+
+### DF-017.7 Texto em imagens
+Só começa com o spike 003 aprovado e um ADR próprio.
+
+**Aceitação**
+- Corre a pedido, sobre as imagens escolhidas, sem rede e sem descarregar modelos.
+- O modelo vai dentro do executável, coberto pelo manifesto de componentes, e o seu hash fica com cada resultado.
+- O texto aparece sempre como «leitura automática», com a confiança, e à parte do texto de documentos na pesquisa e no relatório.
+
+## DF-018 — Correlação
+
+Decidida em 2026-12-28 (ADR-027), para depois da 1.0. Depende da DF-017.2.
+
+### DF-018.1 Ligações entre pessoas
+Feito em 2026-12-28 (#100), antes da DF-017: o comando `list_links` e os ecrãs Ligações e Linha do tempo.
+
+**Aceitação**
+- Tabela e desenho de quem comunicou com quem, com o número de mensagens e de chamadas, a primeira e a última, por aplicação e período.
+- As pessoas distinguem-se com as regras das conversas: nunca se juntam duas por um palpite.
+- Estar no mesmo grupo não é uma ligação entre duas pessoas: mostra-se como ligação de cada uma ao grupo.
+- Os registos recuperados ficam de fora e contam-se. Cada ligação abre os registos que a provam.
+- As horas do dia dizem que são UTC, e que o desvio do relógio pode ser desconhecido (ADR-018).
+
+### DF-018.2 Imagens parecidas
+**Aceitação**
+- A partir de uma imagem do caso, mostra as parecidas por ordem de distância. Diz «parecida», nunca «a mesma».
+- Usa os pontos de cor do conversor isolado (ADR-025). As que ele não converte, como as HEIC, contam-se.
+- Taxas de erro medidas com imagens reduzidas, recomprimidas e cortadas, e escritas na documentação.
+
+### DF-018.3 Hashes conhecidos
+**Aceitação**
+- Importar uma lista de SHA-256 para um caso, pelo diálogo nativo, com nome e origem. O hash da lista fica na custódia.
+- O catálogo mostra e filtra os ficheiros que estão numa lista. Uma coincidência diz o nome da lista, e nunca o que o ficheiro é.
+- Uma linha que não é um SHA-256 é contada e dita. Uma lista de MD5 ou SHA-1 é recusada com a razão.
+- Num backup cifrado de iPhone diz que não se pode comparar.
+
 ## Rastreabilidade
 
 | Requisito | Épico | Testes |
@@ -312,6 +414,16 @@ Regras no ADR-024.
 | FR-034 | DF-011 | SQL-002, SQL-003, ART-003, REC-001 |
 | FR-035 | DF-011, DF-015 | IOS-001 |
 | FR-036 | DF-016 | LIC-001, LIC-002 |
+| FR-037 | DF-017.1 | FILE-001 |
+| FR-038 | DF-017.1 | FILE-002 |
+| FR-039 | DF-017.2 | FILE-003, FILE-004 |
+| FR-040 | DF-017.3 | BOOK-003 |
+| FR-041 | DF-017.4 | DOC-001, DOC-002 |
+| FR-042 | DF-017.5, DF-017.6 | SEARCH-002, SEARCH-003, TL-002 |
+| FR-043 | DF-000.3, DF-017.7 | OCR-001 |
+| FR-044 | DF-018.1 | LINK-001 |
+| FR-045 | DF-018.2 | SIM-001 |
+| FR-046 | DF-018.3 | HASH-001 |
 | Não funcionais | DF-001, DF-002 | OFFLINE-001, IPC-001, PROC-003, INST-001, I18N-001 |
 
 ## Definition of Done
