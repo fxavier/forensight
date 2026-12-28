@@ -2,7 +2,7 @@
 
 use crate::{
     Found,
-    file::{File, Miss, array, be32, has, le16, le32},
+    file::{File, Miss, array, be32, find, has, le16, le32},
 };
 
 type Check = fn(&[u8], u64) -> Option<bool>;
@@ -258,7 +258,7 @@ fn bmp(head: &[u8], size: u64) -> Option<bool> {
 
 /// Comprimidos que se conhecem e não estão na lista: dizer «pode estar cifrado» seria falso. O Matroska vê-se
 /// com o WebM.
-fn other(head: &[u8], _: u64) -> Option<bool> {
+fn other(head: &[u8], size: u64) -> Option<bool> {
     let known = [
         // XZ File Format, 2.1.1.1.
         &b"\xfd7zXZ\0"[..],
@@ -274,5 +274,87 @@ fn other(head: &[u8], _: u64) -> Option<bool> {
         && has(head, 4, b"\x31\x41\x59\x26\x53\x59");
     // Microsoft, «AVI RIFF File Reference».
     let avi = head.starts_with(b"RIFF") && has(head, 8, b"AVI ");
-    Some(bzip2 || avi || known.iter().any(|bytes| head.starts_with(bytes)))
+    let more = [asf, flv, program, h264, woff, lz4, cab]
+        .iter()
+        .any(|check| check(head, size) == Some(true));
+    Some(bzip2 || avi || more || known.iter().any(|bytes| head.starts_with(bytes)))
+}
+
+/// Advanced Systems Format (Microsoft), 3.1: o WMV e o WMA começam pelo GUID do «Header Object».
+fn asf(head: &[u8], _: u64) -> Option<bool> {
+    let guid = b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\0\xaa\0\x62\xce\x6c";
+    Some(head.starts_with(guid))
+}
+
+/// Video File Format 10.1 (Adobe), E.2 e E.3: o cabeçalho de 9 bytes, e o primeiro «PreviousTagSize», que é 0.
+fn flv(head: &[u8], _: u64) -> Option<bool> {
+    let flags = *head.get(4)?;
+    Some(head.starts_with(b"FLV\x01") && flags & 0xfa == 0 && has(head, 5, b"\0\0\0\x09\0\0\0\0"))
+}
+
+/// O «program stream» do MPEG-2 (H.222.0, 2.5.3.3) ou do MPEG-1 (ISO 11172-1, que é paga e não se leu): o
+/// cabeçalho do primeiro pacote, com os seus bits de marca.
+fn program(head: &[u8], _: u64) -> Option<bool> {
+    let [a, _, c, _, e, f, _, _, i, _] = array(head, 4)?;
+    let second = a & 0xc4 == 0x44 && c & 4 != 0 && e & 4 != 0 && f & 1 != 0 && i & 3 == 3;
+    let first = a & 0xf1 == 0x21 && c & 1 != 0 && e & 1 != 0 && f & 0x80 != 0;
+    Some(head.starts_with(b"\0\0\x01\xba") && (first || second))
+}
+
+/// O «transport stream» do MPEG-2 (H.222.0, 2.4.3.2): pacotes de 188 bytes que começam por `G`. As câmaras
+/// põem mais quatro antes de cada um. Um só byte não prova nada: são precisos dez seguidos.
+pub(crate) fn transport(file: &File) -> Result<Option<Found>, Miss> {
+    let head = file.head();
+    let packets = |start: usize, length: usize| {
+        (0..10).all(|index| {
+            let packet: Option<[u8; 4]> = array(head, start + index * length);
+            // Nenhum com erro, e todos com alguma coisa dentro.
+            packet.is_some_and(|[sync, a, _, b]| sync == 0x47 && a & 0x80 == 0 && b & 0x30 != 0)
+        })
+    };
+    let found = packets(0, 188) || packets(4, 192);
+    Ok(found.then(|| Found::of(Found::OTHER)))
+}
+
+/// H.264, anexo B: um conjunto de parâmetros da sequência (7.3.2.1.1), que pode vir depois de um
+/// delimitador (7.3.2.4), e a seguir o da imagem (7.3.1).
+fn h264(head: &[u8], _: u64) -> Option<bool> {
+    let sequence = match head.strip_prefix(b"\0\0\0\x01\x09") {
+        Some(rest) => rest.get(1..)?,
+        None => head,
+    };
+    let [nal, profile, limits] = array(sequence.strip_prefix(b"\0\0\0\x01")?, 0)?;
+    // O tipo é o dos últimos cinco bits, e tem de servir de referência a outros.
+    let is = |nal: u8, kind: u8| nal & 0x9f == kind && nal & 0x60 != 0;
+    let known = matches!(
+        profile,
+        44 | 66 | 77 | 83 | 86 | 88 | 100 | 110 | 118 | 122 | 128 | 244
+    );
+    if !is(nal, 7) || !known || limits & 3 != 0 {
+        return Some(false);
+    }
+    // Um destes conjuntos tem poucas dezenas de bytes.
+    let rest = sequence.get(4..)?;
+    let next = find(rest.get(..rest.len().min(256))?, 0, b"\0\0\x01")?;
+    Some(is(*rest.get(next + 3)?, 8))
+}
+
+/// WOFF 1.0 e 2.0 (W3C): os tipos de letra da Web dizem o seu tamanho.
+fn woff(head: &[u8], size: u64) -> Option<bool> {
+    let length = u64::from(be32(head, 8)?);
+    let signed = head.starts_with(b"wOF2") || head.starts_with(b"wOFF");
+    Some(signed && length == size && has(head, 14, &[0, 0]))
+}
+
+/// LZ4 Frame Format: a versão é 1, e os bits reservados são 0.
+fn lz4(head: &[u8], _: u64) -> Option<bool> {
+    let [flags, block] = array(head, 4)?;
+    let sizes = matches!(block, 0x40 | 0x50 | 0x60 | 0x70);
+    Some(head.starts_with(b"\x04\x22\x4d\x18") && flags & 0xc2 == 0x40 && sizes)
+}
+
+/// Microsoft Cabinet Format, CFHEADER: a versão é 1.3, e há três campos reservados.
+fn cab(head: &[u8], _: u64) -> Option<bool> {
+    let empty = [4, 12, 20].iter().all(|at| has(head, *at, &[0; 4]));
+    Some(head.starts_with(b"MSCF") && empty && has(head, 24, &[3, 1]))
 }

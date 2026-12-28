@@ -103,6 +103,18 @@ fn media() -> Vec<Sample> {
         sample("old mov, cut", "MOV", mdat).part(),
         sample("m4a", "MP4", fixture!("som.m4a")),
         sample("3gp audio", "3GP", fixture!("som.3gp")),
+        sample("mp4 after free", "MP4", [atom(b"free", &[0; 30]), ftyp(b"isom", &[b"mp41"])].concat()),
+        sample("mov after wide", "MOV", [atom(b"wide", &[]), ftyp(b"qt  ", &[b"qt  "])].concat()),
+        sample("mp4 fragment, styp", "MP4", [atom(b"styp", b"msdh\0\0\0\0msdhmsix"), moof(), atom(b"mdat", &noise(8, 20_000))].concat()).part(),
+        sample("mp4 fragment, moof", "MP4", [moof(), atom(b"mdat", &noise(8, 20_000))].concat()).part(),
+        sample("asf", "UNKNOWN", with_noise(b"\x30\x26\xb2\x75\x8e\x66\xcf\x11\xa6\xd9\0\xaa\0\x62\xce\x6c\x1e\x02\0\0\0\0\0\0\x06\0\0\0\x01\x02")),
+        sample("flv", "UNKNOWN", with_noise(b"FLV\x01\x05\0\0\0\x09\0\0\0\0\x09\0\0\x30")),
+        sample("mpeg-ts", "UNKNOWN", packets(0)),
+        sample("mpeg-ts, 192 bytes", "UNKNOWN", packets(4)),
+        sample("mpeg-ps", "UNKNOWN", with_noise(b"\0\0\x01\xba\x44\0\x04\0\x04\x01\x01\x89\xc3\xf8\0\0\x01\xbb")),
+        sample("mpeg-ps of mpeg-1", "UNKNOWN", with_noise(b"\0\0\x01\xba\x21\0\x01\0\x01\x80\x1b\x91\0\0\x01\xbb")),
+        sample("h264", "UNKNOWN", with_noise(b"\0\0\0\x01\x67\x42\xc0\x1e\xd9\0\xa0\x47\xfe\xc8\0\0\0\x01\x68\xce\x3c\x80\0\0\0\x01\x65\x88")),
+        sample("h264 with a delimiter", "UNKNOWN", with_noise(b"\0\0\0\x01\x09\xf0\0\0\0\x01\x27\x64\0\x1f\xac\x2b\x40\0\0\0\x01\x28\xee\x3c\xb0\0\0\x01\x65")),
         sample("webm", "WEBM", ebml(b"webm")),
         sample("matroska", "UNKNOWN", ebml(b"matroska")),
         sample(
@@ -171,6 +183,8 @@ fn documents() -> Vec<Sample> {
         sample("pdf, cut", "PDF", &fixture!("rc4.pdf")[..300]).part(),
         sample("pdf after other bytes", "PDF", [b"lixo\n".repeat(20), fixture!("rc4.pdf").to_vec()].concat())
             .proved("PDF_TRAILER"),
+        // O dicionário lia-se duas vezes, e cada número procurava uma referência: era o ficheiro mais caro.
+        sample("pdf, endless keys", "PDF", [&b"%PDF-1.4\nxref\n0 1\ntrailer<<"[..], &b"/A 1".repeat(49_000), b"\nstartxref\n9\n%%EOF"].concat()).part(),
         sample("rtf", "RTF", fixture!("nota.rtf")),
         sample("doc", "OLE", fixture!("nota.doc")),
         sample("ole", "OLE", ole(word, &[])),
@@ -185,6 +199,10 @@ fn documents() -> Vec<Sample> {
         sample("odt", "ODF", fixture!("nota.odt")),
         sample("odt encrypted", "ODF", odf(b"<manifest:manifest><manifest:file-entry><manifest:encryption-data manifest:checksum=\"x\"/>"))
             .proved("ODF_MANIFEST"),
+        // O manifesto está comprimido. Um ficheiro cifrado fica sempre sem compressão: um destes não está, e do
+        // outro não se sabe.
+        sample("odt, manifest compressed", "ODF", odf_packed(8)),
+        sample("odt, manifest and content unknown", "ODF", odf_packed(0)).part(),
         sample("odt, only a comment", "ODF", odf(b"<manifest:manifest><!-- <manifest:encryption-data > --></manifest:manifest>")),
         sample("odt, first entry is another", "ODF", zip(&[
             entry("content.xml", b"<x/>"),
@@ -290,10 +308,40 @@ fn archives() -> Vec<Sample> {
             rar5(&[&rar5_main(), &rar5_file(&[])[..60]]),
         )
         .part(),
+        // Um APK com o bit da cifra só no diretório: o Android abre-o na mesma.
+        sample(
+            "apk, decoy",
+            "APK",
+            decoy(&zip(&[
+                entry("AndroidManifest.xml", b"1"),
+                entry("classes.dex", b"2"),
+            ])),
+        )
+        .part(),
         sample("7z", "7Z", fixture!("plain.7z")),
+        sample("7z of 7-zip, one file", "7Z", fixture!("one-7zip.7z")).proved("SEVENZIP_FILE"),
+        // Um cabeçalho comprimido diz se há cifra, mas só a quem o descomprimir.
+        sample("7z of 7-zip, two files", "7Z", fixture!("two-7zip.7z")).part(),
+        sample("7z of 7-zip, headers", "7Z", fixture!("headers-7zip.7z"))
+            .proved("SEVENZIP_HEADERS"),
+        // Só a segunda pasta é que está cifrada.
+        sample("7z of 7-zip, mixed", "7Z", fixture!("mixed-7zip.7z")).proved("SEVENZIP_FILE"),
+        sample(
+            "cab",
+            "UNKNOWN",
+            with_noise(
+                b"MSCF\0\0\0\0\x30\x4e\0\0\0\0\0\0\x2c\0\0\0\0\0\0\0\x03\x01\x01\0\x01\0\0\0",
+            ),
+        ),
+        sample(
+            "lz4",
+            "UNKNOWN",
+            with_noise(b"\x04\x22\x4d\x18\x64\x40\xa7\x10\x4e\0\0"),
+        ),
+        sample("woff2", "UNKNOWN", web_font(b"wOF2")),
+        sample("woff", "UNKNOWN", web_font(b"wOFF")),
         sample("7z, headers encrypted", "7Z", fixture!("headers.7z")).proved("SEVENZIP_HEADERS"),
-        // O conteúdo está cifrado, mas isso só se lê descomprimindo o cabeçalho.
-        sample("7z, content encrypted", "7Z", fixture!("content.7z")),
+        sample("7z, content encrypted", "7Z", fixture!("content.7z")).part(),
         sample("7z, cut", "7Z", &fixture!("headers.7z")[..150]).part(),
         sample("gzip", "GZIP", fixture!("nota.gz")),
         sample("tar", "TAR", fixture!("ustar.tar")),
@@ -325,9 +373,9 @@ fn texts() -> Vec<Sample> {
         sample("empty", "EMPTY", *b""),
         sample("text", "TEXT", "Olá, Moçambique\r\n"),
         sample("text, one letter", "TEXT", *b"a"),
-        sample("text, long", "TEXT", long.clone()),
+        sample("text, long", "TEXT", long.clone()).part(),
         // Cada corte cai num sítio diferente de uma letra.
-        sample("text, long, moved", "TEXT", format!("a{long}")),
+        sample("text, long, moved", "TEXT", format!("a{long}")).part(),
         sample(
             "text, utf-16le",
             "TEXT",
@@ -337,7 +385,8 @@ fn texts() -> Vec<Sample> {
             "text, utf-16be, long",
             "TEXT",
             wide(&"\u{1f600}a".repeat(50_000), u16::to_be_bytes),
-        ),
+        )
+        .part(),
         sample(
             "text about pdf",
             "TEXT",
@@ -361,12 +410,25 @@ fn texts() -> Vec<Sample> {
             "{\"a\": [1, -2.5e3, true, null, \"\\u00e1\\n\"], \"b\": {}}\n",
         ),
         sample("json, lines", "JSON", "{\"a\":1}\n{\"a\":2}\n"),
-        sample("json, long", "JSON", format!("[{many}0]")),
+        sample("json, long", "JSON", format!("[{}0]", "17,".repeat(40_000))),
         sample(
             "json, longer than what is read",
             "JSON",
             format!("[{many}{many}0]"),
-        ),
+        )
+        .part(),
+        sample(
+            "xml, long",
+            "XML",
+            format!("<?xml version=\"1.0\"?><a>{long}</a>"),
+        )
+        .part(),
+        sample(
+            "plist in xml, long",
+            "PLIST",
+            format!("<plist version=\"1.0\"><string>{long}</string></plist>"),
+        )
+        .part(),
         sample("latin-1", "UNKNOWN", *b"Mo\xe7ambique e Pal\xe1cio\n"),
     ]
 }
@@ -374,6 +436,66 @@ fn texts() -> Vec<Sample> {
 pub fn atom(kind: &[u8; 4], content: &[u8]) -> Vec<u8> {
     let size = (content.len() as u32 + 8).to_be_bytes();
     [&size[..], kind, content].concat()
+}
+
+fn moof() -> Vec<u8> {
+    atom(b"moof", &atom(b"mfhd", &[0, 0, 0, 0, 0, 0, 0, 1]))
+}
+
+/// O princípio de um formato comprimido, e muito do que lá vem dentro.
+fn with_noise(start: &[u8]) -> Vec<u8> {
+    [start, &noise(7, 20_000)].concat()
+}
+
+/// Os pacotes de um MPEG-TS, com estes bytes antes de cada um.
+fn packets(before: usize) -> Vec<u8> {
+    let packet = |at: u8| {
+        [
+            &noise(90 + u64::from(at), before)[..],
+            &[0x47, 0x01, 0, 0x10 | at & 15],
+            &noise(at.into(), 184),
+        ]
+        .concat()
+    };
+    (0..100).flat_map(packet).collect()
+}
+
+fn web_font(kind: &[u8; 4]) -> Vec<u8> {
+    let mut font = [
+        kind,
+        &[0, 1, 0, 0][..],
+        &20_000_u32.to_be_bytes(),
+        &[0, 12, 0, 0],
+    ]
+    .concat();
+    font.extend(noise(6, 20_000 - 16));
+    font
+}
+
+/// Um OpenDocument com o manifesto comprimido, e o texto gravado com este método.
+fn odf_packed(method: u16) -> Vec<u8> {
+    zip(&[
+        entry("mimetype", b"application/vnd.oasis.opendocument.text"),
+        Entry {
+            method,
+            ..entry("content.xml", b"\x01\x02\x03\x04")
+        },
+        Entry {
+            method: 8,
+            ..entry("META-INF/manifest.xml", b"\x05\x06")
+        },
+    ])
+}
+
+/// O bit da cifra em todas as entradas do diretório, e em mais nada.
+pub fn decoy(file: &[u8]) -> Vec<u8> {
+    let mut file = file.to_vec();
+    for at in 0..file.len() - 8 {
+        if file[at..].starts_with(b"PK\x01\x02") {
+            file[at + 8] |= 1;
+        }
+    }
+    file
 }
 
 /// Um vídeo inteiro só no nome: a caixa das marcas, e a dos dados.

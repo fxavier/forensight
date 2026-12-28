@@ -8,7 +8,10 @@ use crate::{
 pub(crate) fn read(file: &File) -> Result<Option<Found>, Miss> {
     let head = file.head();
     if let Some(format) = xml(head) {
-        return Ok(Some(Found::of(format)));
+        let mut found = Found::of(format);
+        // Para isto só se lê o princípio.
+        found.partial = !file.whole();
+        return Ok(Some(found));
     }
     if !is_text(head, true, file.whole()) {
         return Ok(None);
@@ -32,7 +35,10 @@ pub(crate) fn read(file: &File) -> Result<Option<Found>, Miss> {
         (head, false)
     };
     let json = !wide && json(data, whole);
-    Ok(Some(Found::of(if json { "JSON" } else { "TEXT" })))
+    let mut found = Found::of(if json { "JSON" } else { "TEXT" });
+    // Está certo nas duas pontas, mas o meio não se leu.
+    found.partial = !whole;
+    Ok(Some(found))
 }
 
 type Order = fn([u8; 2]) -> u16;

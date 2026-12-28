@@ -340,9 +340,35 @@ fn a_signature_alone_is_not_enough() {
         ("rar5", 13, &[3]),
         ("old mov", 12, b"xxxx"),
         ("webm", 4, &[0xff]),
+        ("mp4 fragment, moof", 12, b"xxxx"),
+        ("mp4 fragment, styp", 3, &[13]),
     ] {
         assert_eq!(changed(name, at, bytes).format, "UNKNOWN", "{name} {at}");
     }
+    // Os que se conhecem e não estão na lista: aqui, deixar de os reconhecer é passarem a parecer cifrados.
+    for (name, at, bytes) in [
+        ("asf", 15, &[0][..]),
+        ("flv", 4, &[2]),
+        ("mpeg-ts", 188, &[0x46]),
+        ("mpeg-ts", 1, &[0x80]),
+        ("mpeg-ts, 192 bytes", 196, &[0]),
+        ("mpeg-ps", 6, &[0]),
+        ("mpeg-ps of mpeg-1", 6, &[0]),
+        ("h264", 5, &[1]),
+        ("h264", 18, &[0x65]),
+        ("woff2", 8, &[1]),
+        ("lz4", 5, &[0x41]),
+        ("cab", 25, &[2]),
+    ] {
+        assert_eq!(
+            changed(name, at, bytes).encryption,
+            "POSSIBLE",
+            "{name} {at}"
+        );
+    }
+    // Um texto com um `G` de 188 em 188 letras é um texto.
+    let lines = format!("G{}\n", "a".repeat(186)).repeat(20);
+    assert_eq!(one(lines.as_bytes()).format, "TEXT");
     // Sem o fim, uma lista de propriedades não se lê, por mais que o princípio esteja certo.
     let end = include_bytes!("../fixtures/binary.plist").len() - 32;
     for (at, bytes) in [(6, &[0][..]), (8, &[0xff]), (16, &[9]), (24, &[9])] {
@@ -532,6 +558,32 @@ fn a_zip_with_lies_is_only_a_zip() {
     ];
     let row = one(&zip(&two));
     assert_eq!((&*row.format, &*row.state), ("ZIP", "PARTIAL"));
+    // O diretório e os ficheiros têm de dizer o mesmo da cifra. Aqui, só um deles é que está mesmo cifrado.
+    let files = [
+        entry("a", b"1"),
+        Entry {
+            flags: 1,
+            ..entry("b", b"2")
+        },
+    ];
+    let row = one(&corpus::decoy(&zip(&files)));
+    assert_eq!((&*row.proof, &*row.state), ("ZIP_ENTRY", "READ"));
+    let mut hidden = zip(&files[1..]);
+    let at = corpus::find(&hidden, b"PK\x01\x02");
+    hidden[at + 8] = 0;
+    let row = one(&hidden);
+    assert_eq!((&*row.proof, &*row.state), ("", "PARTIAL"));
+    // Se o princípio de um ficheiro não se vê, vale o que diz o diretório.
+    static LARGE: [u8; 400_000] = [7; 400_000];
+    let last = Entry {
+        flags: 1,
+        ..entry("c", b"3")
+    };
+    let mut far = zip(&[entry("a", &LARGE), last, entry("b", &LARGE)]);
+    let row = one(&far);
+    assert_eq!((&*row.proof, &*row.state), ("ZIP_ENTRY", "READ"));
+    far[400_031 + 6] = 0;
+    assert_eq!(one(&far), row);
     // Sem o diretório à vista, o primeiro ficheiro ainda o diz, e sem ele não se inventa.
     let many = |flags| {
         let one = Entry {

@@ -32,8 +32,9 @@ pub const HEAD: u64 = 64 << 10;
 pub const TAIL: u64 = 128 << 10;
 
 /// Uma linha por ficheiro. `file` conta a partir de 1, e é também a página de um aviso.
-/// `state` é `READ`, `PARTIAL` (sabe-se o que é, mas falta uma parte, ou o que diria mais não está no que se
-/// lê) ou `UNREADABLE`.
+/// `state` é `READ`, `UNREADABLE`, ou `PARTIAL`: sabe-se o que é, mas não tudo o que aqui se diria dele. Falta uma
+/// parte ao ficheiro; ou o que diz se está cifrado não está no que se lê, está comprimido ou contradiz-se; ou é
+/// um texto com o meio por ler. Num `PARTIAL`, `NOT_SEEN` quer dizer que não se sabe.
 pub const FILES: (&str, [&str; 6]) = (
     "files",
     ["file", "format", "encryption", "proof", "entropy", "state"],
@@ -54,6 +55,7 @@ enum Proof {
     PdfTrailer,
     RarFile,
     RarHeaders,
+    SevenZipFile,
     SevenZipHeaders,
     OdfManifest,
 }
@@ -67,6 +69,7 @@ impl Proof {
             Self::PdfTrailer => "PDF_TRAILER",
             Self::RarFile => "RAR_FILE",
             Self::RarHeaders => "RAR_HEADERS",
+            Self::SevenZipFile => "SEVENZIP_FILE",
             Self::SevenZipHeaders => "SEVENZIP_HEADERS",
             Self::OdfManifest => "ODF_MANIFEST",
         }
@@ -111,8 +114,9 @@ impl Found {
 
 type Reader = fn(&File) -> Result<Option<Found>, Miss>;
 
-/// Por esta ordem: primeiro o que tem uma assinatura, e no fim o texto, que não tem nenhuma.
-const READERS: [Reader; 7] = [
+/// Por esta ordem: primeiro o que tem uma assinatura, e no fim o texto, que não tem nenhuma. Os pacotes do
+/// MPEG vêm depois dele, porque o byte que os marca é uma letra.
+const READERS: [Reader; 8] = [
     magic::read,
     zip::read,
     ole::read,
@@ -120,6 +124,7 @@ const READERS: [Reader; 7] = [
     media::read,
     pdf::late,
     text::read,
+    magic::transport,
 ];
 
 /// `None` se não for nada do que se conhece.

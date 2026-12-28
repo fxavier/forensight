@@ -7,11 +7,16 @@ use crate::{
 
 pub(crate) fn read(file: &File) -> Result<Option<Found>, Miss> {
     let (head, size) = (file.head(), file.size());
-    if let Some(format) = brands(head, size)
+    let start = first_box(head);
+    let boxes = head.get(start..).unwrap_or_default();
+    if let Some(format) = brands(boxes, size - start as u64, b"ftyp")
         .or_else(|| webm(head))
         .or_else(|| raw_audio(head, size))
     {
         return Ok(Some(Found::of(format)));
+    }
+    if fragment(boxes, size - start as u64) == Some(true) {
+        return Ok(Some(Found::part("MP4")));
     }
     match tagged(file) {
         Ok(None) | Err(Miss::Unseen) => movie(file),
@@ -19,11 +24,34 @@ pub(crate) fn read(file: &File) -> Result<Option<Found>, Miss> {
     }
 }
 
+/// Onde está a primeira caixa que diz alguma coisa: antes dela pode haver espaço vazio.
+fn first_box(head: &[u8]) -> usize {
+    let mut at = 0;
+    for _ in 0..16 {
+        let empty: [&[u8]; 3] = [b"free", b"skip", b"wide"];
+        let length = be32(head, at).and_then(|length| usize::try_from(length).ok());
+        match length.filter(|length| (8..=head.len() - at).contains(length)) {
+            Some(length) if empty.iter().any(|kind| has(head, at + 4, kind)) => at += length,
+            _ => break,
+        }
+    }
+    at
+}
+
+/// Um pedaço de um vídeo que se recebe aos poucos (W3C, «ISO BMFF Byte Stream Format», 4): o `styp`, que é como
+/// o `ftyp`, ou logo o `moof`, com o `mfhd` à cabeça. O que diz como se lê ficou noutro ficheiro.
+fn fragment(head: &[u8], size: u64) -> Option<bool> {
+    let length = u64::from(be32(head, 0)?);
+    let moof = has(head, 4, b"moof") && has(head, 8, b"\0\0\0\x10mfhd");
+    let whole = length >= 24 && length <= size;
+    Some(moof && whole || brands(head, size, b"styp").is_some())
+}
+
 /// ISO 14496-12, 4.3 (`ftyp`); as marcas, de mp4ra.org, do HEIF (ISO 23008-12) e do AVIF (AOM).
-fn brands(head: &[u8], size: u64) -> Option<&'static str> {
+fn brands(head: &[u8], size: u64, kind: &[u8; 4]) -> Option<&'static str> {
     let length = be32(head, 0)?;
     let fits = (16..=4096).contains(&length) && length % 4 == 0 && u64::from(length) <= size;
-    if !has(head, 4, b"ftyp") || !fits {
+    if !has(head, 4, kind) || !fits {
         return None;
     }
     let brands = head.get(8..length as usize)?;

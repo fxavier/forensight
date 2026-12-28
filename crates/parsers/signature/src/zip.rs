@@ -26,6 +26,8 @@ pub(crate) fn read(file: &File) -> Result<Option<Found>, Miss> {
     if names.encrypted {
         found.proof = Some(Proof::ZipEntry);
     }
+    // Um dos dois mente, e não se sabe qual.
+    found.partial = names.disagree && !names.encrypted;
     match walked {
         Ok(moved) => {
             names.decide(&mut found);
@@ -60,13 +62,16 @@ fn says_odf(head: &[u8]) -> bool {
 #[derive(Default)]
 struct Names {
     encrypted: bool,
+    /// O diretório e o princípio de um ficheiro não dizem o mesmo da cifra.
+    disagree: bool,
     types: bool,
     relations: bool,
     word: bool,
     sheet: bool,
     slides: bool,
     mimetype: bool,
-    content: bool,
+    /// Se está sem compressão.
+    content: Option<bool>,
     android: bool,
     /// Uma biblioteca de Android, que não é uma aplicação.
     library: bool,
@@ -83,7 +88,7 @@ impl Names {
             b"AndroidManifest.xml" => self.android = true,
             b"classes.jar" => self.library = true,
             b"mimetype" => self.mimetype = true,
-            b"content.xml" => self.content = true,
+            b"content.xml" => self.content = Some(stored.is_some()),
             b"META-INF/manifest.xml" => self.manifest = Some(stored),
             _ => {
                 let is = |known: &[u8]| name.eq_ignore_ascii_case(known);
@@ -114,7 +119,7 @@ impl Names {
                 // É um pacote do mesmo género, mas não se sabe de quê.
                 None => found.partial = true,
             }
-        } else if self.mimetype && self.content && self.manifest.is_some() {
+        } else if self.mimetype && self.content.is_some() && self.manifest.is_some() {
             found.format = "ODF";
         }
     }
@@ -161,7 +166,16 @@ fn directory(file: &File, names: &mut Names) -> Result<u64, Miss> {
             return Err(Miss::Unseen);
         }
         // O método 99 sem este bit não é uma cifra (4.4.5).
-        names.encrypted |= le16(rest, 8).is_some_and(|flags| flags & ENCRYPTED != 0);
+        let encrypted = le16(rest, 8).is_some_and(|flags| flags & ENCRYPTED != 0);
+        // Há aplicações de Android com o bit posto só aqui, para enganar quem as abre: o Android não o vê. Se
+        // o princípio do ficheiro estiver à vista, tem de dizer o mesmo.
+        let local = le32(rest, 42).and_then(|at| file.array::<8>(moved + u64::from(at)).ok());
+        let same = local.is_none_or(|local| {
+            let flags = le16(&local, 6).unwrap_or(0);
+            local.starts_with(LOCAL) && (flags & ENCRYPTED != 0) == encrypted
+        });
+        names.encrypted |= encrypted && same;
+        names.disagree |= !same;
         let stored = (le16(rest, 10) == Some(0))
             .then(|| le32(rest, 42).zip(le32(rest, 20)))
             .flatten();
@@ -175,10 +189,12 @@ fn directory(file: &File, names: &mut Names) -> Result<u64, Miss> {
 }
 
 /// OpenDocument 1.4, parte 2, 3.4.1 e 4.4: a cifra de cada ficheiro vem no manifesto, que nunca se cifra. Está
-/// quase sempre comprimido, e então não se sabe.
+/// quase sempre comprimido. Mas um ficheiro cifrado fica sempre como «STORED»: se o `content.xml` estiver
+/// comprimido, não está cifrado. De outro modo não se sabe.
 fn manifest(file: &File, names: &Names, moved: u64) -> Result<Option<Proof>, Miss> {
     let Some(Some((at, size))) = names.manifest else {
-        return Ok(None);
+        let clear = names.manifest.is_some() && names.content == Some(false);
+        return clear.then_some(None).ok_or(Miss::Unseen);
     };
     let at = moved + u64::from(at);
     let local: [u8; 30] = file.array(at)?;

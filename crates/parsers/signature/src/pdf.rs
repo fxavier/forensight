@@ -38,8 +38,9 @@ fn encrypted(file: &File, base: u64) -> Result<Option<Proof>, Miss> {
     let at = base.saturating_add(offset);
     // O sítio pode não se ver, se a tabela for grande. O seu «trailer» está sempre logo antes do fim.
     let (keys, sure) = match file.from(at) {
-        Ok(section) => match table(section).or_else(|| stream(section)) {
-            Some(keys) => (Some(keys), true),
+        Ok(section) => match section_keys(section) {
+            // É mesmo este, ainda que esteja estragado: não se vai procurar outro.
+            Some(keys) => (keys, true),
             None => (trailer_before(end, start), false),
         },
         Err(Miss::Unseen) => (trailer_before(end, start), true),
@@ -91,16 +92,25 @@ struct Keys {
     references: bool,
 }
 
-/// Uma tabela de referências (7.5.4): só números, `n` e `f`, até ao `trailer`.
-fn table(section: &[u8]) -> Option<Keys> {
+/// As chaves da secção que começa aqui, se for uma: `Some(None)` se não se conseguirem ler.
+fn section_keys(section: &[u8]) -> Option<Option<Keys>> {
+    if let Some(mut words) = table(section) {
+        return Some(keys(&mut words));
+    }
+    let keys = keys(&mut stream(section)?);
+    Some(keys.filter(|keys| keys.references))
+}
+
+/// Uma tabela de referências (7.5.4): só números, `n` e `f`, até ao `trailer`. Devolve o que vem depois dele.
+fn table(section: &[u8]) -> Option<Words<'_>> {
     let rest = section.trim_ascii_start().strip_prefix(b"xref")?;
     let table = |byte: &u8| byte.is_ascii_digit() || b" \t\r\nnf".contains(byte);
     let end = rest.iter().position(|byte| !table(byte))?;
-    keys(&mut Words(rest.get(end..)?.strip_prefix(b"trailer")?))
+    rest.get(end..)?.strip_prefix(b"trailer").map(Words)
 }
 
-/// Um fluxo de referências (7.5.8.2): `12 0 obj << /Type /XRef … >>`.
-fn stream(section: &[u8]) -> Option<Keys> {
+/// Um fluxo de referências (7.5.8.2): `12 0 obj << /Type /XRef … >>`. Devolve o que vem depois de `obj`.
+fn stream(section: &[u8]) -> Option<Words<'_>> {
     let mut words = Words(section);
     let (Word::Number(_), Word::Number(_)) = (words.next()?, words.next()?) else {
         return None;
@@ -108,7 +118,7 @@ fn stream(section: &[u8]) -> Option<Keys> {
     let Word::Other(b"obj") = words.next()? else {
         return None;
     };
-    keys(&mut words).filter(|keys| keys.references)
+    Some(words)
 }
 
 /// O «trailer» que acaba mesmo antes do último `startxref`, e que vem depois de uma tabela.
@@ -152,10 +162,14 @@ fn keys(words: &mut Words) -> Option<Keys> {
         if reference {
             words.0 = after.0;
         }
-        match &key[..] {
+        match key {
             // `null` é o mesmo que não estar lá.
-            b"Encrypt" => keys.encrypt |= reference || matches!(value, Word::Open),
-            b"Type" => keys.references |= matches!(&value, Word::Name(name) if name == b"XRef"),
+            name if is_name(name, b"Encrypt") => {
+                keys.encrypt |= reference || matches!(value, Word::Open)
+            }
+            name if is_name(name, b"Type") => {
+                keys.references |= matches!(value, Word::Name(name) if is_name(name, b"XRef"));
+            }
             _ => {}
         }
         let mut depth = usize::from(matches!(value, Word::Open | Word::OpenList));
@@ -175,8 +189,8 @@ enum Word<'a> {
     Close,
     OpenList,
     CloseList,
-    /// Já com os `#xx` trocados pelo que querem dizer (7.3.5).
-    Name(Vec<u8>),
+    /// Tal como está escrito: ver [`is_name`].
+    Name(&'a [u8]),
     Number(u64),
     Text,
     Other(&'a [u8]),
@@ -211,7 +225,7 @@ impl<'a> Words<'a> {
             b'(' => (Word::Text, text(data)?),
             b'/' => {
                 let name = regular(data.get(1..)?);
-                (Word::Name(unescape(name)), 1 + name.len())
+                (Word::Name(name), 1 + name.len())
             }
             _ => {
                 let word = regular(data);
@@ -236,20 +250,27 @@ fn regular(data: &[u8]) -> &[u8] {
     data.get(..end.unwrap_or(data.len())).unwrap_or_default()
 }
 
-fn unescape(name: &[u8]) -> Vec<u8> {
-    let mut found = Vec::with_capacity(name.len());
-    let mut rest = name.iter();
-    while let Some(byte) = rest.next() {
-        let digit = |at: usize| Some((*rest.as_slice().get(at)? as char).to_digit(16)? as u8);
-        match digit(0).zip(digit(1)) {
-            Some((high, low)) if *byte == b'#' => {
-                found.push(high << 4 | low);
-                rest.nth(1);
+/// Se é este nome, depois de trocar cada `#xx` pelo que quer dizer (7.3.5).
+fn is_name(written: &[u8], name: &[u8]) -> bool {
+    let mut rest = written;
+    for letter in name {
+        let (first, after) = match rest {
+            [b'#', high, low, after @ ..] => {
+                let digit = |byte: u8| char::from(byte).to_digit(16);
+                let code = digit(*high)
+                    .zip(digit(*low))
+                    .map(|(high, low)| high << 4 | low);
+                (code, after)
             }
-            _ => found.push(*byte),
+            [first, after @ ..] => (Some(u32::from(*first)), after),
+            [] => return false,
+        };
+        if first != Some(u32::from(*letter)) {
+            return false;
         }
+        rest = after;
     }
-    found
+    rest.is_empty()
 }
 
 /// O tamanho de um texto entre parênteses, que podem estar uns dentro dos outros (7.3.4.2).

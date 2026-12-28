@@ -149,8 +149,8 @@ fn vint(data: &[u8]) -> Option<(u64, &[u8])> {
     None
 }
 
-/// `7zFormat.txt`, «SignatureHeader» e «HeaderInfo». O cabeçalho a sério vem no fim, quase sempre comprimido.
-/// Se só o conteúdo estiver cifrado, isso fica dentro do que está comprimido, e não se vê.
+/// `7zFormat.txt`, «SignatureHeader», «Header» e «HeaderInfo». O cabeçalho a sério vem no fim. Se estiver
+/// comprimido (0x17), a cifra do conteúdo fica lá dentro, e não se sabe dela.
 fn seven_zip(file: &File) -> Result<Option<Proof>, Miss> {
     let number = |at| file.array(at).map(u64::from_le_bytes);
     let (offset, size) = (number(12)?, number(20)?);
@@ -158,72 +158,108 @@ fn seven_zip(file: &File) -> Result<Option<Proof>, Miss> {
         return Ok(None);
     }
     let header = file.get(offset.checked_add(32).ok_or(Miss::Unseen)?, size)?;
-    let Some(streams) = header.strip_prefix(&[0x17]) else {
-        // 1 é o cabeçalho às claras.
-        return header.starts_with(&[1]).then_some(None).ok_or(Miss::Unseen);
-    };
-    let encrypted = header_is_encrypted(streams).ok_or(Miss::Unseen)?;
-    Ok(encrypted.then_some(Proof::SevenZipHeaders))
+    match header {
+        [0x17, streams @ ..] if has_aes(streams) == Some(true) => Ok(Some(Proof::SevenZipHeaders)),
+        // Às claras: os fluxos principais, se houver algum, são os dos ficheiros.
+        [1, 4, streams @ ..] => {
+            let encrypted = has_aes(streams).ok_or(Miss::Unseen)?;
+            Ok(encrypted.then_some(Proof::SevenZipFile))
+        }
+        // Só com ficheiros vazios, não há fluxos.
+        [1, 0 | 5, ..] => Ok(None),
+        _ => Err(Miss::Unseen),
+    }
 }
 
-/// «StreamsInfo» até aos métodos da primeira pasta, que é a do cabeçalho.
-fn header_is_encrypted(data: &[u8]) -> Option<bool> {
-    let mut data = data;
-    if let Some(pack) = data.strip_prefix(&[6]) {
-        let (_, rest) = number(pack)?;
-        let (count, mut rest) = number(rest)?;
-        loop {
-            let (kind, after) = rest.split_first()?;
-            rest = after;
-            match kind {
-                0 => break,
-                // Os tamanhos.
-                9 => {
-                    for _ in 0..count {
-                        rest = number(rest)?.1;
-                    }
-                }
-                // As somas de verificação, e quais existem.
-                10 => {
-                    let (all, after) = rest.split_first()?;
-                    let mut defined = count;
-                    rest = after;
-                    if *all == 0 {
-                        let length = usize::try_from(count.div_ceil(8)).ok()?;
-                        let (bits, after) = rest.split_at_checked(length)?;
-                        defined = bits.iter().map(|bits| u64::from(bits.count_ones())).sum();
-                        rest = after;
-                    }
-                    rest = rest.get(usize::try_from(defined.checked_mul(4)?).ok()?..)?;
-                }
-                _ => return None,
-            }
-        }
-        data = rest;
-    }
-    // «Coders Info»: pelo menos uma pasta, e aqui mesmo.
+/// «StreamsInfo»: se os métodos de alguma das pastas têm a cifra. `None` se não se souber lê-los todos.
+fn has_aes(data: &[u8]) -> Option<bool> {
+    let data = match data.strip_prefix(&[6]) {
+        Some(pack) => after_pack(pack)?,
+        None => data,
+    };
+    // «Coders Info»: as pastas têm de estar aqui mesmo.
     let (folders, rest) = number(data.strip_prefix(&[7, 11])?)?;
-    let (coders, mut rest) = number(rest.strip_prefix(&[0])?)?;
-    if folders == 0 {
-        return None;
+    let mut rest = rest.strip_prefix(&[0])?;
+    // Cada pasta gasta pelo menos um byte: não são mais do que os que há.
+    for _ in 0..folders {
+        match folder(rest)? {
+            Some(after) => rest = after,
+            None => return Some(true),
+        }
     }
+    Some(false)
+}
+
+/// O que vem depois de «PackInfo».
+fn after_pack(data: &[u8]) -> Option<&[u8]> {
+    let (_, rest) = number(data)?;
+    let (count, mut rest) = number(rest)?;
+    loop {
+        let (kind, after) = rest.split_first()?;
+        rest = after;
+        match kind {
+            0 => return Some(rest),
+            // Os tamanhos.
+            9 => rest = numbers(rest, count)?,
+            // As somas de verificação, e quais existem.
+            10 => {
+                let (all, after) = rest.split_first()?;
+                let mut defined = count;
+                rest = after;
+                if *all == 0 {
+                    let length = usize::try_from(count.div_ceil(8)).ok()?;
+                    let (bits, after) = rest.split_at_checked(length)?;
+                    defined = bits.iter().map(|bits| u64::from(bits.count_ones())).sum();
+                    rest = after;
+                }
+                rest = rest.get(usize::try_from(defined.checked_mul(4)?).ok()?..)?;
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// «Folder»: o que vem depois dela, ou `None` se um dos seus métodos for a cifra.
+fn folder(data: &[u8]) -> Option<Option<&[u8]>> {
+    let (coders, mut rest) = number(data)?;
+    let (mut inputs, mut outputs) = (0_u64, 0_u64);
     for _ in 0..coders {
         let (flags, after) = rest.split_first()?;
         let (id, after) = after.split_at_checked(usize::from(flags & 15))?;
         // AES-256 com SHA-256 (`Methods.txt` do 7-Zip).
         if id == [6, 0xf1, 7, 1] {
-            return Some(true);
+            return Some(None);
         }
         rest = after;
+        let mut streams = (1, 1);
         if flags & 0x10 != 0 {
-            rest = number(number(rest)?.1)?.1;
+            (streams.0, rest) = number(rest)?;
+            (streams.1, rest) = number(rest)?;
         }
+        inputs = inputs.checked_add(streams.0)?;
+        outputs = outputs.checked_add(streams.1)?;
         if flags & 0x20 != 0 {
             let (length, after) = number(rest)?;
             rest = after.get(usize::try_from(length).ok()?..)?;
         }
     }
-    Some(false)
+    // Como se ligam os métodos uns aos outros, e que fluxos ficam de fora.
+    let pairs = outputs.checked_sub(1)?;
+    rest = numbers(rest, pairs.checked_mul(2)?)?;
+    let packed = inputs.checked_sub(pairs)?;
+    Some(Some(if packed > 1 {
+        numbers(rest, packed)?
+    } else {
+        rest
+    }))
+}
+
+/// Passa à frente de `count` inteiros. Acaba com os bytes, por mais que se peçam.
+fn numbers(mut data: &[u8], count: u64) -> Option<&[u8]> {
+    for _ in 0..count {
+        data = number(data)?.1;
+    }
+    Some(data)
 }
 
 /// Um inteiro do 7z: os primeiros bits a 1 dizem quantos bytes vêm a seguir, os mais baixos primeiro.

@@ -72,6 +72,16 @@ const SAME: [(&str, &[&str]); 38] = [
         "UNKNOWN",
         &[
             "image/jp2",
+            "video/x-ms-asf",
+            "video/x-flv",
+            "video/mpeg",
+            "video/mp2t",
+            "video/MP2T",
+            "MPEG transport stream",
+            "JVT NAL sequence",
+            "Microsoft Cabinet archive",
+            "LZ4 compressed data",
+            "Web Open Font Format",
             "image/jxl",
             "video/x-matroska",
             "application/x-matroska",
@@ -88,7 +98,32 @@ const SAME: [(&str, &[&str]); 38] = [
 ];
 
 /// Onde se sabe que não dizem o mesmo, e porquê. Aqui não se compara mais nada.
-const APART: [(&str, &str); 12] = [
+const APART: [(&str, &str); 22] = [
+    (
+        "mp4 after free",
+        "o `file` só conhece o que começa pelo `ftyp`",
+    ),
+    ("mov after wide", "o mesmo"),
+    (
+        "mp4 fragment, styp",
+        "o `file` não conhece todos os pedaços de um vídeo",
+    ),
+    ("mp4 fragment, moof", "o mesmo"),
+    (
+        "mpeg-ts",
+        "o `file` quer ver as tabelas do MPEG, e aqui só há pacotes",
+    ),
+    ("mpeg-ts, 192 bytes", "o mesmo"),
+    (
+        "h264 with a delimiter",
+        "o `file` só o conhece sem delimitador",
+    ),
+    ("apk, decoy", "o mesmo que nos outros APK"),
+    (
+        "xml, long",
+        "algumas versões do `file` tomam as vírgulas do texto por CSV",
+    ),
+    ("plist in xml, long", "o mesmo"),
     (
         "png of an iphone app",
         "o `file` só conhece um PNG que comece pelo `IHDR`",
