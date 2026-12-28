@@ -1590,6 +1590,7 @@ fn links_count_who_talked_to_whom_without_joining_people_by_a_guess() {
             "PRAGMA secure_delete = off; {sms}
              INSERT INTO sms VALUES (2, 2, '+27841234567', 1700000300000, 2, 'dois'),
                (3, 1, '841234567', 0, 1, 'sem data'),
+               (5, 3, '+258869999999', 1700000100000, 3, 'rascunho'),
                (4, 1, '+258841234567', 1700000100000, 1, 'apagada');
              DELETE FROM sms WHERE _id = 4;"
         ),
@@ -1602,7 +1603,8 @@ fn links_count_who_talked_to_whom_without_joining_people_by_a_guess() {
            (1, '258841234567@s.whatsapp.net', 1, 1700010000000, 'privada', '0', NULL, 5),
            (2, '120@g.us', 0, 1700010001000, 'da Ana', '0', '258841234567@s.whatsapp.net', 0),
            (3, '120@g.us', 1, 1700010002000, 'minha', '0', NULL, 5),
-           (4, '120@g.us', 0, 1700010003000, 'de quem?', '0', NULL, 0);",
+           (4, '120@g.us', 0, 1700010003000, 'de quem?', '0', NULL, 0),
+           (5, '120@g.us', 0, 1700010004000, NULL, '0', '258843333333@s.whatsapp.net', 6);",
     );
     open(
         "wa.db",
@@ -1653,16 +1655,18 @@ fn links_count_who_talked_to_whom_without_joining_people_by_a_guess() {
     assert_eq!(seen(&view), expected);
     assert_eq!(
         (view.total, view.counts.messages, view.counts.calls),
-        (5, 7, 0)
+        (5, 9, 0)
     );
     assert_eq!((view.nobody, view.undated, view.lost_total), (1, 1, 1));
+    // O rascunho e quem entrou no grupo contam nos dias, e não ligam ninguém.
+    assert_eq!(view.no_contact, 2);
     assert_eq!((view.copies, view.repeated), (0, 0));
     let days: Vec<_> = (view.days.iter())
         .map(|one| (one.day, one.counts.messages))
         .collect();
-    assert_eq!((days, view.days_left), (vec![(19_675, 2), (19_676, 4)], 0));
+    assert_eq!((days, view.days_left), (vec![(19_675, 3), (19_676, 5)], 0));
     let hours: Vec<_> = view.hours.iter().map(|one| one.messages).collect();
-    assert_eq!((hours.len(), hours[22], hours[1]), (24, 2, 4));
+    assert_eq!((hours.len(), hours[22], hours[1]), (24, 3, 5));
     // A que tem mais vem primeiro, com o nome que lhe dão os contactos.
     let first = &view.links[0];
     assert_eq!(first.names[0].name, "Ana Sitoe");
@@ -1706,12 +1710,12 @@ fn links_count_who_talked_to_whom_without_joining_people_by_a_guess() {
         until_ms: Some(1_700_092_800_000),
         ..all()
     });
-    assert_eq!((day.counts.messages, day.undated, day.total), (4, 1, 3));
+    assert_eq!((day.counts.messages, day.undated, day.total), (5, 1, 3));
     let whatsapp = list(LinksInput {
         application: Some("WHATSAPP".to_owned()),
         ..all()
     });
-    assert_eq!((whatsapp.total, whatsapp.counts.messages), (3, 4));
+    assert_eq!((whatsapp.total, whatsapp.counts.messages), (3, 5));
 
     // Analisar outra vez a mesma base não conta a dobrar. Outra cópia conta, e é dito.
     lab.analysed("mmssms.db");
@@ -1720,14 +1724,16 @@ fn links_count_who_talked_to_whom_without_joining_people_by_a_guess() {
         (again.counts, again.repeated, again.copies),
         (view.counts, 1, 0)
     );
-    open("copia.db", sms);
+    // O que não tem data também se reconhece.
+    let undated = "INSERT INTO sms VALUES (3, 1, '841234567', 0, 1, 'sem data');";
+    open("copia.db", &format!("{sms} {undated}"));
     for name in ["mmssms.db", "msgstore.db", "wa.db"] {
         fs::remove_file(origin.join(name)).unwrap();
     }
     lab.import_all();
     lab.analysed("copia.db");
     let copied = list(all());
-    assert_eq!((copied.counts.messages, copied.copies), (8, 1));
+    assert_eq!((copied.counts.messages, copied.copies), (11, 2));
     // De outra importação: pode ser outro telefone, e não se juntam.
     assert_eq!(copied.total, 6);
 }

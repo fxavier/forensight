@@ -239,6 +239,7 @@ const periods = {
   month: [utcDate({ month: "long", year: "numeric" }), utcDate({ month: "2-digit", year: "numeric" })],
   year: [utcDate({ year: "numeric" }), utcDate({ year: "numeric" })],
 } as const;
+const utcTime = utcDate({ dateStyle: "short", timeStyle: "short" });
 const longDay = new Intl.DateTimeFormat("pt-PT", { dateStyle: "full" });
 
 /** Um texto que não seja uma data mostra-se como está. */
@@ -2090,12 +2091,12 @@ export const messages = {
     scope: "Que registos contar",
     submit: "Contar",
     utcHint: "Os dias são inteiros e em UTC, e não no fuso deste computador.",
-    nothing: "Ainda não há mensagens nem chamadas analisadas neste caso, ou nenhuma com estes filtros.",
+    nothing: "Ainda não há mensagens nem chamadas analisadas neste caso, ou nenhuma com estes filtros. Se entretanto acabou uma análise, conte outra vez.",
     counted: ({ messages: said, calls }: CountsView) =>
       `${number.format(said)} ${said === 1 ? "mensagem" : "mensagens"} e ${number.format(calls)} ${calls === 1 ? "chamada" : "chamadas"}`,
     total: ({ counts }: LinksView): string => `Na base: ${messages.when.counted(counts)}`,
     undated: (count: number, bounded: boolean) =>
-      `${number.format(count)} sem data: ${bounded ? "não contaram, porque se pediram datas" : "contaram no total, mas não estão nos gráficos"}.`,
+      `${number.format(count)} sem data: ${bounded ? "não contaram, porque se pediram datas" : "contaram, mas não têm dia nem hora"}.`,
     daysLeft: (count: number) => `${number.format(count)} de dias mais antigos não couberam no gráfico.`,
     lost: (count: number) => `${number.format(count)} apagadas ou antigas não contaram aqui.`,
     seeLost: "Ver as recuperadas",
@@ -2124,17 +2125,18 @@ export const messages = {
     phone: "Este telefone",
     from: "Entre",
     with: "E",
-    first: "Primeira",
-    last: "Última",
-    outgoing: "Saíram do telefone",
-    incoming: "Chegaram ao telefone",
+    first: "Primeira (UTC)",
+    last: "Última (UTC)",
+    outgoing: "Do telefone para fora",
+    incoming: "De fora para o telefone",
     unknownWay: "Sem se saber o sentido",
     application: (application: string | null): string =>
       application === null ? "Não se sabe" : (messages.search.applications[application] ?? application),
-    time: (ms: number | null) => (ms === null ? "sem data" : dateTime.format(new Date(ms))),
+    time: (ms: number | null) => (ms === null ? "sem data" : utcTime.format(new Date(ms))),
     list: (count: number) => `${number.format(count)} ${count === 1 ? "ligação" : "ligações"}`,
     title: (one: string, other: string) => `${one} e ${other}`,
-    nothing: "Nenhuma ligação. Ainda não há mensagens nem chamadas analisadas, ou nenhuma com estes filtros.",
+    nothing: "Nenhuma ligação. Ainda não há mensagens nem chamadas analisadas, ou nenhuma com estes filtros. Se entretanto acabou uma análise, conte outra vez.",
+    none: "Nenhuma ligação: o que contou não prova que alguém comunicou com alguém.",
     choose: "Escolha uma ligação.",
     inGroup: "Contam só as mensagens desta pessoa para o grupo. Estar no mesmo grupo não liga duas pessoas.",
     proof: (count: number) => `Ver os registos (${number.format(count)})`,
@@ -2143,9 +2145,11 @@ export const messages = {
     table: "Tabela",
     drawing: "Desenho",
     nobody: (count: number) =>
-      `${number.format(count)} sem pessoa conhecida: o número falta, ou não se sabe ao certo de quem é. Não estão em nenhuma ligação.`,
+      `${number.format(count)} sem pessoa conhecida: o número falta, não se sabe ao certo de quem é, ou são mais de 200 pessoas num só registo. Não estão em nenhuma ligação.`,
+    noContact: (count: number) =>
+      `${number.format(count)} ${count === 1 ? "não é uma comunicação e não está" : "não são comunicações e não estão"} em nenhuma ligação: rascunhos, mensagens que não saíram do telefone e avisos da própria conversa.`,
     about: "O que conta como ligação",
-    hint: "Cada mensagem ou chamada que está na base liga o telefone à outra pessoa, ou quem escreveu ao grupo. Uma mensagem enviada a várias pessoas conta em cada uma. Duas pessoas só são a mesma se o número for de certeza o mesmo: o nome não chega. Cada importação conta à parte, porque pode ser outro telefone.",
+    hint: "Cada mensagem ou chamada que está na base liga o telefone à outra pessoa, ou quem escreveu ao grupo. Uma chamada não atendida também conta, e uma mensagem que não se sabe se saiu do telefone também. Uma mensagem enviada a várias pessoas conta em cada uma. Duas pessoas só são a mesma se o número for de certeza o mesmo: o nome não chega. Cada importação conta à parte, porque pode ser outro telefone.",
     drawn: (shown: number, total: number) =>
       shown === total
         ? `Estão no desenho todas as ligações (${number.format(total)}).`

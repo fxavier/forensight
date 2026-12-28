@@ -94,13 +94,11 @@ export function TimelinePanel({ caseId, imports, run }: { caseId: string; import
               </h6>
               <Doubts
                 view={shown.view}
+                scope={shown.scope}
                 onLost={() => {
                   look({ lost: true });
                 }}
               />
-              {shown.view.undated > 0 && (
-                <p>{text.undated(shown.view.undated, shown.scope.fromMs !== null || shown.scope.untilMs !== null)}</p>
-              )}
               {shown.view.daysLeft > 0 && <p role="alert">{text.daysLeft(shown.view.daysLeft)}</p>}
               {periods.length > 0 && (
                 <>
@@ -112,7 +110,9 @@ export function TimelinePanel({ caseId, imports, run }: { caseId: string; import
                     onPick={(index) => {
                       const period = periods[index];
                       if (!period || sumOf(period.counts) === 0) return;
-                      const { fromMs, untilMs } = period;
+                      // O mês pode começar antes do dia que se pediu.
+                      const fromMs = Math.max(period.fromMs, shown.scope.fromMs ?? period.fromMs);
+                      const untilMs = Math.min(period.untilMs, shown.scope.untilMs ?? period.untilMs);
                       if (unit === "day") void read(period, shown.scope, null);
                       else void show({ ...shown.scope, fromMs, untilMs });
                     }}

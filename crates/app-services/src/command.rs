@@ -2122,6 +2122,9 @@ pub struct LinksView {
     /// Destes, os que não se sabe ao certo de quem são: não estão em nenhuma ligação.
     #[cfg_attr(test, ts(type = "number"))]
     pub nobody: u64,
+    /// Dos que contaram, os que não são uma comunicação: não chegaram a sair do telefone, ou são avisos da conversa.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub no_contact: u64,
     /// Os que não têm data. Não estão nos dias nem nas horas e, se se pediram datas, não contaram.
     #[cfg_attr(test, ts(type = "number"))]
     pub undated: u64,

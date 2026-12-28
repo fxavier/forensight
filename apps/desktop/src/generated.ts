@@ -1039,6 +1039,10 @@ counts: CountsView,
  */
 nobody: number, 
 /**
+ * Dos que contaram, os que não são uma comunicação: não chegaram a sair do telefone, ou são avisos da conversa.
+ */
+noContact: number, 
+/**
  * Os que não têm data. Não estão nos dias nem nas horas e, se se pediram datas, não contaram.
  */
 undated: number, 

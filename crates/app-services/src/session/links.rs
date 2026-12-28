@@ -9,7 +9,7 @@ use std::{
 };
 
 use domain_processing::{
-    links::{Said, Tie, is_group, ties},
+    links::{Said, Tie, is_group, is_no_contact, ties},
     records::Kind,
 };
 use storage_sqlite::ScannedArtifact;
@@ -57,6 +57,7 @@ fn said<'a>(found: &ScannedArtifact<'a>) -> Said<'a> {
             .filter(|_| found.lost || !found.number_recovered),
         recipients: found.recipients,
         outgoing: found.outgoing,
+        state: found.state,
     }
 }
 
@@ -118,36 +119,27 @@ impl Core {
                         view.lost_total += 1;
                         return;
                     }
-                    let Some(time) = found.time_ms else {
+                    if found.time_ms.is_none() {
                         view.undated += 1;
                         if bounded {
                             return;
                         }
-                        count(
-                            &mut view,
-                            &mut found_ties,
-                            &ties,
-                            &found,
-                            call,
-                            place,
-                            index,
-                        );
-                        proof.push((None, found.id, index));
-                        return;
-                    };
+                    }
                     let same = hasher.hash_one((
                         call,
-                        time,
+                        found.time_ms,
                         found.outgoing,
                         found.conversation,
                         found.number,
                         found.text,
                     ));
                     view.copies += u64::from(*seen.entry(same).or_insert(index) != index);
-                    add(days.entry(time.div_euclid(24 * HOUR)).or_default(), call);
-                    let hour = usize::try_from(time.div_euclid(HOUR).rem_euclid(24));
-                    if let Some(counts) = hour.ok().and_then(|hour| view.hours.get_mut(hour)) {
-                        add(counts, call);
+                    if let Some(time) = found.time_ms {
+                        add(days.entry(time.div_euclid(24 * HOUR)).or_default(), call);
+                        let hour = usize::try_from(time.div_euclid(HOUR).rem_euclid(24));
+                        if let Some(counts) = hour.ok().and_then(|hour| view.hours.get_mut(hour)) {
+                            add(counts, call);
+                        }
                     }
                     count(
                         &mut view,
@@ -158,7 +150,7 @@ impl Core {
                         place,
                         index,
                     );
-                    proof.push((Some(time), found.id, index));
+                    proof.push((found.time_ms, found.id, index));
                 };
                 let scan =
                     file.scan_artifacts(&place.record.id, &[kind.as_str()], true, false, visit);
@@ -228,7 +220,9 @@ fn count<'a>(
     index: usize,
 ) {
     add(&mut view.counts, call);
-    if ties.is_empty() {
+    if is_no_contact(found.state) {
+        view.no_contact += 1;
+    } else if ties.is_empty() {
         view.nobody += 1;
     }
     for tie in ties {

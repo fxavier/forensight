@@ -124,7 +124,7 @@ export function useLinks(caseId: string, run: Run) {
 }
 
 /** O que não contou, ou contou a mais. */
-export function Doubts({ view, onLost }: { view: LinksView; onLost: () => void }) {
+export function Doubts({ view, scope, onLost }: { view: LinksView; scope: Scope; onLost: () => void }) {
   return (
     <>
       <Gaps view={view} />
@@ -141,6 +141,7 @@ export function Doubts({ view, onLost }: { view: LinksView; onLost: () => void }
           </button>
         </p>
       )}
+      {view.undated > 0 && <p>{text.undated(view.undated, scope.fromMs !== null || scope.untilMs !== null)}</p>}
     </>
   );
 }

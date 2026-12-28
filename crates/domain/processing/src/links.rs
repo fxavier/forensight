@@ -15,6 +15,23 @@ pub struct Said<'a> {
     /// As pessoas que a receberam, se foram várias.
     pub recipients: Option<&'a str>,
     pub outgoing: bool,
+    /// Como em `Record::state`.
+    pub state: Option<&'a str>,
+}
+
+/// As pessoas a que um só registo pode ligar. Com mais, ou com um endereço maior do que o de um correio eletrónico, não é
+/// o que um telefone escreve.
+const PEOPLE: usize = 200;
+const ADDRESS: usize = 254;
+
+/// Se isto não foi de ninguém para ninguém: o que não chegou a sair do telefone, ou um aviso que a própria conversa tem.
+/// Do que não se sabe se saiu, não se diz que não.
+#[must_use]
+pub fn is_no_contact(state: Option<&str>) -> bool {
+    matches!(
+        state,
+        Some("DRAFT" | "WAITING" | "NOT_SENT" | "GROUP_EVENT" | "OTHER_EVENT" | "CALL_NOTICE")
+    )
 }
 
 /// Uma ligação entre dois.
@@ -42,19 +59,33 @@ pub fn is_group(address: &str) -> bool {
 fn people(all: Option<&str>) -> impl Iterator<Item = String> {
     all.into_iter()
         .flat_map(|all| all.split(", "))
-        .filter(|one| !one.is_empty() && !one.ends_with("@lid") && !is_group(one))
+        .filter(|one| {
+            !one.is_empty() && one.len() <= ADDRESS && !one.ends_with("@lid") && !is_group(one)
+        })
         .map(person_key)
 }
 
-/// As ligações que isto prova. Vazio se não se sabe ao certo de quem é.
+/// As ligações que isto prova. Vazio se não se sabe ao certo de quem é, ou se não foi uma comunicação.
 #[must_use]
 pub fn ties(said: &Said<'_>) -> Vec<Tie> {
+    let mut ties = some_ties(said);
+    if ties.len() > PEOPLE {
+        ties.clear();
+    }
+    ties
+}
+
+/// Para em `PEOPLE` e mais uma: uma só linha de uma base hostil pode ter milhares.
+fn some_ties(said: &Said<'_>) -> Vec<Tie> {
     let mut ties: Vec<Tie> = Vec::new();
     let mut add = |tie: Tie| {
-        if !ties.contains(&tie) {
+        if ties.len() <= PEOPLE && !ties.contains(&tie) {
             ties.push(tie);
         }
     };
+    if is_no_contact(said.state) {
+        return ties;
+    }
     let with = |other| Tie {
         person: None,
         other,
@@ -69,7 +100,7 @@ pub fn ties(said: &Said<'_>) -> Vec<Tie> {
         },
         None => return ties,
     };
-    if let Some(group) = address.filter(|address| is_group(address)) {
+    if let Some(group) = address.filter(|address| address.len() <= ADDRESS && is_group(address)) {
         let of = |person| Tie {
             person,
             other: group.to_lowercase(),
@@ -136,6 +167,7 @@ mod tests {
                 number,
                 recipients: Some("841234567, 851234567"),
                 outgoing,
+                state: None,
             })
         };
         let of = |person: Option<&str>| (person.map(str::to_owned), "12036@g.us".to_owned(), true);
@@ -165,12 +197,65 @@ mod tests {
     }
 
     #[test]
+    fn what_did_not_leave_the_phone_and_a_notice_link_nobody() {
+        let with = |state| {
+            found(&Said {
+                conversation: Some("=841234567"),
+                state,
+                ..Said::default()
+            })
+        };
+        for state in [
+            "DRAFT",
+            "WAITING",
+            "NOT_SENT",
+            "GROUP_EVENT",
+            "OTHER_EVENT",
+            "CALL_NOTICE",
+        ] {
+            assert_eq!(with(Some(state)), [], "{state}");
+        }
+        for state in [
+            None,
+            Some("MAYBE_NOT_SENT"),
+            Some("MISSED"),
+            Some("REVOKED"),
+        ] {
+            assert_eq!(with(state), [person("+258841234567")], "{state:?}");
+        }
+    }
+
+    #[test]
+    fn a_row_with_thousands_of_addresses_links_nobody_and_does_not_take_long() {
+        let list = |count: u32| -> String {
+            let all: Vec<_> = (0..count)
+                .map(|one| (10_000_000 + one).to_string())
+                .collect();
+            format!("={}", all.join(", "))
+        };
+        let count = |key: &str| {
+            found(&Said {
+                conversation: Some(key),
+                ..Said::default()
+            })
+            .len()
+        };
+        assert_eq!((count(&list(200)), count(&list(201))), (200, 0));
+        let started = std::time::Instant::now();
+        assert_eq!(count(&list(200_000)), 0);
+        assert!(started.elapsed().as_secs() < 5);
+        assert_eq!(count(&format!("={}", "9".repeat(300))), 0);
+        assert_eq!(count(&format!("={}@g.us", "9".repeat(300))), 0);
+    }
+
+    #[test]
     fn one_sent_to_several_is_for_each_and_one_received_is_only_from_who_wrote_it() {
         let said = |outgoing| Said {
             conversation: Some("#7"),
             number: Some("841234567"),
             recipients: Some("841234567, 851234567, 841234567"),
             outgoing,
+            state: None,
         };
         assert_eq!(
             found(&said(true)),

@@ -99,6 +99,7 @@ const unlinked: LinksView = {
   total: 0,
   counts: { messages: 0, calls: 0 },
   nobody: 0,
+  noContact: 0,
   undated: 0,
   lostTotal: 0,
   copies: 0,
@@ -4236,7 +4237,7 @@ it("counts by month, opens the days of one and then the records of a day, all in
     skip: 0,
   });
   expect(visible()).toContain("Na base: 42 mensagens e 6 chamadas");
-  expect(visible()).toContain("7 sem data: contaram no total, mas não estão nos gráficos");
+  expect(visible()).toContain("7 sem data: contaram, mas não têm dia nem hora");
   expect(visible()).toContain("3 apagadas ou antigas não contaram aqui");
   expect(visible()).toContain("1 tem um registo igual noutra base do caso");
   expect(visible()).toContain("1 análise ficou de fora");
@@ -4298,6 +4299,13 @@ it("counts by month, opens the days of one and then the records of a day, all in
   expect(bars()).toHaveLength(6);
   expect(records()).toHaveLength(0);
   expect(shownForm().querySelector<HTMLInputElement>("[name=from]")?.value).toBe("");
+
+  // Escolher um mês não traz os dias que se tinham deixado de fora.
+  fill("Contar", "from", "2026-03-15");
+  await pressHere("Contar");
+  expect(bars()[0]?.getAttribute("aria-label")).toBe("março de 2026: 2 mensagens e 1 chamada");
+  await pick(0);
+  expect(asked("list_links")).toMatchObject({ fromMs: Date.UTC(2026, 2, 15), untilMs: Date.UTC(2026, 3, 1) });
 });
 
 it("does not put the records of a day under a count that was asked for meanwhile", async () => {
@@ -4363,6 +4371,8 @@ it("shows who communicated with whom and the records that prove it", async () =>
     total: 23,
     counts: { messages: 80, calls: 2 },
     nobody: 4,
+    noContact: 6,
+    undated: 777,
     links: many,
     days: [{ day: dayOf("2026-03-01"), counts: { messages: 9, calls: 2 } }],
   };
@@ -4383,6 +4393,10 @@ it("shows who communicated with whom and the records that prove it", async () =>
   const rows = () => [...document.querySelectorAll<HTMLElement>(".ties tbody tr")];
   expect(visible()).toContain("23 ligações");
   expect(visible()).toContain("4 sem pessoa conhecida");
+  expect(visible()).toContain("6 não são comunicações");
+  expect(visible()).toContain("777 sem data");
+  // Em UTC, como os dias que se pedem.
+  expect(rows()[0]?.textContent).toContain("14/11/23, 22:13");
   expect(rows()[0]?.textContent).toContain("Este telefone Exemplo (+258841234567)");
   expect(rows()[1]?.textContent).toContain("+258840000001");
   expect(rows()[1]?.textContent).toContain("Grupo (1234@g.us)");
@@ -4412,6 +4426,7 @@ it("shows who communicated with whom and the records that prove it", async () =>
   expect(asked("list_links")).toMatchObject({ link: many[0]?.link, skip: 0 });
   expect(document.activeElement?.textContent).toBe("Este telefone e Exemplo (+258841234567)");
   expect(visible()).toContain("Na base: 9 mensagens e 2 chamadas");
+  expect(visible()).toContain("777 sem data");
   expect(records()).toHaveLength(1);
   await pressHere("Mostrar mais (faltam 10)");
   expect(asked("list_links")).toMatchObject({ skip: 1 });
@@ -4421,7 +4436,17 @@ it("shows who communicated with whom and the records that prove it", async () =>
   expect(rows()[0]?.getAttribute("aria-selected")).toBe("true");
 
   // Uma análise que acabou entretanto muda as contas: não se junta uma página de outras.
-  linked = () => ({ ...view, counts: { messages: 81, calls: 2 }, links: [] });
+  linked = (input) => ({ ...view, counts: { messages: 81, calls: 2 }, links: input.skip === 0 ? many : [] });
   await pressHere("Limpar filtros");
-  expect(visible()).toContain("Nenhuma ligação");
+  linked = () => ({ ...view, counts: { messages: 90, calls: 2 }, links: [link(null, "+258829999999")] });
+  await pressHere("Mostrar mais (faltam 1)");
+  expect(visible()).toContain("mudaram entretanto");
+  expect(rows()).toHaveLength(22);
+
+  // Contou, mas de ninguém que se conheça: diz-se, e não que não há nada analisado.
+  linked = () => ({ ...unlinked, counts: { messages: 500, calls: 0 }, nobody: 500 });
+  await pressHere("Limpar filtros");
+  expect(visible()).toContain("500 sem pessoa conhecida");
+  expect(visible()).toContain("não prova que alguém comunicou");
+  expect(visible()).not.toContain("Ainda não há mensagens");
 });

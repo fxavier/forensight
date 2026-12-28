@@ -216,6 +216,16 @@ function Drawing(props: {
   );
 }
 
+/** O que contou e não está em nenhuma ligação. */
+function Unlinked({ view }: { view: LinksView }) {
+  return (
+    <>
+      {view.nobody > 0 && <p role="alert" className="caution">{text.nobody(view.nobody)}</p>}
+      {view.noContact > 0 && <p>{text.noContact(view.noContact)}</p>}
+    </>
+  );
+}
+
 /** O que se sabe de uma ligação. */
 function Detail({ one, source, busy, onProof }: {
   one: LinkView;
@@ -334,11 +344,14 @@ export function LinksPanel({ caseId, imports, run }: { caseId: string; imports: 
           <>
             {shown && (
               <div className="pad">
-                <Doubts view={shown.view} onLost={lost} />
+                <Doubts view={shown.view} scope={shown.scope} onLost={lost} />
+                <Unlinked view={shown.view} />
               </div>
             )}
             <Empty icon="links">
-              <p role="status">{busy ? messages.working : text.nothing}</p>
+              <p role="status">
+                {busy ? messages.working : shown && sumOf(shown.view.counts) > 0 ? text.none : text.nothing}
+              </p>
             </Empty>
           </>
         ) : proof && proved ? (
@@ -358,7 +371,7 @@ export function LinksPanel({ caseId, imports, run }: { caseId: string; imports: 
                 {text.title(titleOf(proved, proved.link.person), titleOf(proved, proved.link.other))}
               </h6>
               <p>{messages.when.total(proof)}</p>
-              <Doubts view={proof} onLost={lost} />
+              <Doubts view={proof} scope={shown.scope} onLost={lost} />
               {proof.days.length > 0 && (
                 <>
                   <Columns
@@ -403,8 +416,8 @@ export function LinksPanel({ caseId, imports, run }: { caseId: string; imports: 
                   ))}
                 </div>
               </div>
-              <Doubts view={shown.view} onLost={lost} />
-              {shown.view.nobody > 0 && <p role="alert" className="caution">{text.nobody(shown.view.nobody)}</p>}
+              <Doubts view={shown.view} scope={shown.scope} onLost={lost} />
+              <Unlinked view={shown.view} />
               <details>
                 <summary>{text.about}</summary>
                 <p>{text.hint}</p>
