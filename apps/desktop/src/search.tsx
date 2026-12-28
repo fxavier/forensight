@@ -36,7 +36,7 @@ const taken = new WeakSet<Ask>();
 
 type Values = Partial<Record<"text" | "person" | "from" | "to" | "application" | "import", string>>;
 
-const fieldsOf = (form: HTMLFormElement) => [
+export const fieldsOf = (form: HTMLFormElement) => [
   ...form.querySelectorAll<HTMLInputElement | HTMLSelectElement>("input, select"),
 ];
 
@@ -78,11 +78,13 @@ interface Option {
 }
 
 /** Um filtro. A explicação dele está recolhida, por baixo da barra. */
-function Filter(props: {
+export function Filter(props: {
   name: keyof Values;
   label: string;
   hint: string;
   type?: "date";
+  /** O que tem escrito quando aparece. */
+  value?: string;
   /** Se só se pode escolher. */
   options?: Option[];
 }) {
@@ -102,13 +104,20 @@ function Filter(props: {
           ))}
         </select>
       ) : (
-        <input {...same} type={props.type ?? "text"} autoComplete="off" autoCapitalize="none" spellCheck={false} />
+        <input
+          {...same}
+          type={props.type ?? "text"}
+          defaultValue={props.value}
+          autoComplete="off"
+          autoCapitalize="none"
+          spellCheck={false}
+        />
       )}
     </div>
   );
 }
 
-const APPLICATIONS = Object.entries(text.applications).map(([id, label]) => ({ id, label }));
+export const APPLICATIONS = Object.entries(text.applications).map(([id, label]) => ({ id, label }));
 
 /** Os filtros, numa barra. */
 function Filters({ ref, imports, busy, onSearch, onClear }: {
@@ -238,8 +247,17 @@ interface Shown {
   follow: boolean;
 }
 
-/** O que ficou de fora, ou pode faltar. */
-function Gaps({ view }: { view: SearchView }) {
+/** As importações em que se pode procurar. */
+export const sourcesOf = (imports: ImportView[]): Option[] =>
+  imports
+    .filter((item) => item.voided === null && item.acquired > 0)
+    .map((item) => ({
+      id: item.sessionId,
+      label: messages.evidence.title(item.sourceDescription, item.createdAt),
+    }));
+
+/** As bases que não se leram todas, e as análises que não contaram. */
+export function Gaps({ view }: { view: Pick<SearchView, "partial" | "gaps" | "repeated"> }) {
   const lists = [
     { hint: text.partial, paths: view.partial },
     { hint: text.gaps, paths: view.gaps },
@@ -264,10 +282,18 @@ function Gaps({ view }: { view: SearchView }) {
             </div>
           ),
       )}
+      {view.repeated > 0 && <p>{text.repeated(view.repeated)}</p>}
+    </>
+  );
+}
+
+/** O que ficou de fora desta pesquisa. */
+function LeftOut({ view }: { view: SearchView }) {
+  return (
+    <>
       {view.anonymous > 0 && <p role="alert" className="caution">{text.anonymous(view.anonymous)}</p>}
       {view.unread > 0 && <p role="alert" className="caution">{text.unread(view.unread)}</p>}
       {view.undated > 0 && <p role="alert" className="caution">{text.undated(view.undated)}</p>}
-      {view.repeated > 0 && <p>{text.repeated(view.repeated)}</p>}
     </>
   );
 }
@@ -355,12 +381,7 @@ export function SearchPanel({ caseId, imports, jobs, run }: {
     if (turn !== undefined && follow) heading.current?.focus();
   }, [turn, follow]);
 
-  const sources = imports
-    .filter((item) => item.voided === null && item.acquired > 0)
-    .map((item) => ({
-      id: item.sessionId,
-      label: messages.evidence.title(item.sourceDescription, item.createdAt),
-    }));
+  const sources = sourcesOf(imports);
   const origins = new Map(shown?.view.found.map((one) => [one.artifact.id, one]));
   const total = shown ? counted(shown.view, shown.asked.lost) : 0;
   return (
@@ -425,6 +446,7 @@ export function SearchPanel({ caseId, imports, jobs, run }: {
                   {text.other(!shown.asked.lost, counted(shown.view, !shown.asked.lost))}
                 </button>
               </div>
+              <LeftOut view={shown.view} />
               <Gaps view={shown.view} />
               {shown.asked.lost && total > 0 && <p>{messages.analysis.lostArtifactsHint}</p>}
             </div>

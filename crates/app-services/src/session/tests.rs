@@ -26,7 +26,7 @@ use crate::command::{
     AnchorCheckpointInput, ArtifactKind, ArtifactsInput, BackupFilesInput, BookmarkInput,
     CaseCreated, CaseInput, CheckpointInput, CompareInput, ConversationInput, ConversationsInput,
     CreateCaseInput, CustodyInput, ExportKind, ExportPackageInput, ImagesInput, ImportInput,
-    ImportItemsInput, JobInput, MediaInput, PrepareImportInput, PreviewExportInput,
+    ImportItemsInput, JobInput, LinksInput, MediaInput, PrepareImportInput, PreviewExportInput,
     ReadImagesInput, RecoverCaseInput, ReopenCaseInput, RestoreCaseMemberInput, RowsInput,
     SearchInput, SetCaseMemberInput, StartImportInput, StartProcessingInput, VerifyEvidenceInput,
 };
@@ -886,7 +886,16 @@ fn every_command() -> Vec<Command> {
             marked: false,
             skip: 0,
         })),
-        Command::SearchArtifacts(_) => Some(Command::Bookmark(BookmarkInput {
+        Command::SearchArtifacts(_) => Some(Command::ListLinks(LinksInput {
+            case_id: "x".to_owned(),
+            session_id: None,
+            application: None,
+            from_ms: None,
+            until_ms: None,
+            link: None,
+            skip: 0,
+        })),
+        Command::ListLinks(_) => Some(Command::Bookmark(BookmarkInput {
             case_id: "x".to_owned(),
             artifact_id: 1,
             marked: true,
@@ -1009,7 +1018,7 @@ fn each_state_only_runs_its_commands() {
     // set_case_member, close_case, reopen_case, archive_case, reset_user, restore_case_member,
     // select_import_source, select_device, prepare_import, start_import, list_evidence, list_import_items,
     // cancel_import, remove_backup_password, verify_evidence, cancel_verification, start_processing, analyse_answers, read_images, cancel_job, list_jobs,
-    // get_job, list_job_rows, list_artifacts, compare_artifacts, list_conversations, search_artifacts, bookmark, get_conversation, list_backup_files, list_images, preview_media, open_media, read_media, create_checkpoint, anchor_checkpoint, save_checkpoint, verify_custody, void_import, restore_voided_import,
+    // get_job, list_job_rows, list_artifacts, compare_artifacts, list_conversations, search_artifacts, list_links, bookmark, get_conversation, list_backup_files, list_images, preview_media, open_media, read_media, create_checkpoint, anchor_checkpoint, save_checkpoint, verify_custody, void_import, restore_voided_import,
     // list_recoverable_cases, recover_case_access, preview_export, export_package, cancel_export, install_licence.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
@@ -1019,6 +1028,7 @@ fn each_state_only_runs_its_commands() {
             None,
             Some(CommandErrorCode::AlreadyInitialised),
             None,
+            no,
             no,
             no,
             no,
@@ -1090,7 +1100,7 @@ fn each_state_only_runs_its_commands() {
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no
+            no, no
         ]
     );
     let no = Some(SessionActive);
@@ -1124,6 +1134,7 @@ fn each_state_only_runs_its_commands() {
             never,
             never,
             missing,
+            never,
             never,
             never,
             never,
@@ -1228,6 +1239,7 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             absent,
+            absent,
             Some(CommandErrorCode::InvalidCheckpoint),
             never,
             never,
@@ -1296,6 +1308,7 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             absent,
+            absent,
             Some(CommandErrorCode::InvalidCheckpoint),
             absent,
             absent,
@@ -1314,7 +1327,7 @@ fn each_state_only_runs_its_commands() {
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no
+            no, no
         ]
     );
 }

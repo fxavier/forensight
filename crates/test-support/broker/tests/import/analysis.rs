@@ -3,8 +3,8 @@
 use app_services::{
     ArtifactKind, ArtifactView, ArtifactsInput, BesideState, BookmarkInput, CompareInput,
     ConversationInput, ConversationsInput, ConversationsView, ExportPreview, JobInput, JobStatus,
-    JobView, MediaState, ParsedView, PreviewExportInput, RowView, RowsInput, SearchInput,
-    SearchView, StartProcessingInput, TimePrecision, VoidImportInput,
+    JobView, LinkRef, LinksInput, LinksView, MediaState, ParsedView, PreviewExportInput, RowView,
+    RowsInput, SearchInput, SearchView, StartProcessingInput, TimePrecision, VoidImportInput,
 };
 use rusqlite::Connection;
 
@@ -1552,6 +1552,190 @@ fn measure_a_large_database() {
             started.elapsed()
         );
     }
+    let mut link = None;
+    for _ in 0..2 {
+        let input = LinksInput {
+            case_id: lab.case_id.clone(),
+            session_id: None,
+            application: None,
+            from_ms: None,
+            until_ms: None,
+            link: link.take(),
+            skip: 0,
+        };
+        let started = Instant::now();
+        let Ok(Reply::Links(found)) = lab.app.dispatch(Command::ListLinks(input)) else {
+            panic!("as ligações falharam");
+        };
+        println!("{} ligações em {:?}", found.total, started.elapsed());
+        link = found.links.into_iter().next().map(|one| one.link);
+    }
+}
+
+/// LINK-001 e TL-001: quem comunicou com quem e quando, com contagens iguais às feitas à mão.
+#[test]
+fn links_count_who_talked_to_whom_without_joining_people_by_a_guess() {
+    let lab = Lab::new();
+    let origin = lab.folder.join("origem");
+    let open = |name: &str, sql: &str| {
+        let db = Connection::open(origin.join(name)).unwrap();
+        db.execute_batch(sql).unwrap();
+    };
+    let sms = "CREATE TABLE sms (_id INTEGER PRIMARY KEY, thread_id INTEGER, address TEXT,
+           date INTEGER, type INTEGER, body TEXT);
+         INSERT INTO sms VALUES (1, 1, '+258841234567', 1700000000123, 1, 'um');";
+    open(
+        "mmssms.db",
+        &format!(
+            "PRAGMA secure_delete = off; {sms}
+             INSERT INTO sms VALUES (2, 2, '+27841234567', 1700000300000, 2, 'dois'),
+               (3, 1, '841234567', 0, 1, 'sem data'),
+               (5, 3, '+258869999999', 1700000100000, 3, 'rascunho'),
+               (4, 1, '+258841234567', 1700000100000, 1, 'apagada');
+             DELETE FROM sms WHERE _id = 4;"
+        ),
+    );
+    open(
+        "msgstore.db",
+        "CREATE TABLE messages (_id INTEGER PRIMARY KEY, key_remote_jid TEXT, key_from_me INTEGER,
+           timestamp INTEGER, data TEXT, media_wa_type TEXT, remote_resource TEXT, status INTEGER);
+         INSERT INTO messages VALUES
+           (1, '258841234567@s.whatsapp.net', 1, 1700010000000, 'privada', '0', NULL, 5),
+           (2, '120@g.us', 0, 1700010001000, 'da Ana', '0', '258841234567@s.whatsapp.net', 0),
+           (3, '120@g.us', 1, 1700010002000, 'minha', '0', NULL, 5),
+           (4, '120@g.us', 0, 1700010003000, 'de quem?', '0', NULL, 0),
+           (5, '120@g.us', 0, 1700010004000, NULL, '0', '258843333333@s.whatsapp.net', 6);",
+    );
+    open(
+        "wa.db",
+        "CREATE TABLE wa_contacts (_id INTEGER PRIMARY KEY, jid TEXT, number TEXT, display_name TEXT, wa_name TEXT);
+         INSERT INTO wa_contacts VALUES (1, '258841234567@s.whatsapp.net', '841234567', 'Ana Sitoe', NULL);",
+    );
+    lab.import_all();
+    for name in ["mmssms.db", "msgstore.db", "wa.db"] {
+        lab.analysed(name);
+    }
+    let all = || LinksInput {
+        case_id: lab.case_id.clone(),
+        session_id: None,
+        application: None,
+        from_ms: None,
+        until_ms: None,
+        link: None,
+        skip: 0,
+    };
+    let list = |input| match lab.app.dispatch(Command::ListLinks(input)) {
+        Ok(Reply::Links(found)) => found,
+        other => panic!("unexpected {other:?}"),
+    };
+    let seen = |view: &LinksView| -> Vec<_> {
+        let mut seen: Vec<_> = (view.links.iter())
+            .map(|one| {
+                let who = (one.link.person.clone(), one.link.other.clone());
+                (who, one.counts.messages, one.outgoing, one.incoming)
+            })
+            .collect();
+        seen.sort();
+        seen
+    };
+    let (ana, group) = ("+258841234567", "120@g.us");
+    let who = |person: Option<&str>, other: &str| (person.map(str::to_owned), other.to_owned());
+
+    let view = list(all());
+    let expected = [
+        (who(None, ana), 1, 1, 0),
+        (who(None, ana), 2, 0, 2),
+        (who(None, "+27841234567"), 1, 1, 0),
+        (who(None, group), 1, 1, 0),
+        // A Ana escreveu no grupo: liga-se a ele, e a mais ninguém.
+        (who(Some(ana), group), 1, 0, 1),
+    ];
+    let mut expected = expected.to_vec();
+    expected.sort();
+    assert_eq!(seen(&view), expected);
+    assert_eq!(
+        (view.total, view.counts.messages, view.counts.calls),
+        (5, 9, 0)
+    );
+    assert_eq!((view.nobody, view.undated, view.lost_total), (1, 1, 1));
+    // O rascunho e quem entrou no grupo contam nos dias, e não ligam ninguém.
+    assert_eq!(view.no_contact, 2);
+    assert_eq!((view.copies, view.repeated), (0, 0));
+    let days: Vec<_> = (view.days.iter())
+        .map(|one| (one.day, one.counts.messages))
+        .collect();
+    assert_eq!((days, view.days_left), (vec![(19_675, 3), (19_676, 5)], 0));
+    let hours: Vec<_> = view.hours.iter().map(|one| one.messages).collect();
+    assert_eq!((hours.len(), hours[22], hours[1]), (24, 3, 5));
+    // A que tem mais vem primeiro, com o nome que lhe dão os contactos.
+    let first = &view.links[0];
+    assert_eq!(first.names[0].name, "Ana Sitoe");
+    assert_eq!(
+        (first.first_ms, first.last_ms),
+        (Some(1_700_000_000_123), Some(1_700_000_000_123))
+    );
+
+    // Cada ligação abre os registos que a provam, e só esses.
+    for link in &view.links {
+        let one = list(LinksInput {
+            link: Some(link.link.clone()),
+            ..all()
+        });
+        assert_eq!(one.links, std::slice::from_ref(link));
+        assert_eq!(one.found.len() as u64, link.counts.messages);
+        assert_eq!(one.counts, link.counts);
+    }
+    let with_ana = LinkRef {
+        ..first.link.clone()
+    };
+    let proof = list(LinksInput {
+        link: Some(with_ana.clone()),
+        ..all()
+    });
+    let texts: Vec<_> = (proof.found.iter())
+        .map(|one| one.artifact.text.as_deref())
+        .collect();
+    assert_eq!(texts, [Some("um"), Some("sem data")]);
+    assert_eq!((proof.lost_total, proof.undated, proof.nobody), (1, 1, 0));
+    let rest = list(LinksInput {
+        link: Some(with_ana),
+        skip: 1,
+        ..all()
+    });
+    assert_eq!((rest.found.len(), rest.links.len()), (1, 1));
+
+    // Com datas, o que não tem uma fica de fora e é dito.
+    let day = list(LinksInput {
+        from_ms: Some(1_700_006_400_000),
+        until_ms: Some(1_700_092_800_000),
+        ..all()
+    });
+    assert_eq!((day.counts.messages, day.undated, day.total), (5, 1, 3));
+    let whatsapp = list(LinksInput {
+        application: Some("WHATSAPP".to_owned()),
+        ..all()
+    });
+    assert_eq!((whatsapp.total, whatsapp.counts.messages), (3, 5));
+
+    // Analisar outra vez a mesma base não conta a dobrar. Outra cópia conta, e é dito.
+    lab.analysed("mmssms.db");
+    let again = list(all());
+    assert_eq!(
+        (again.counts, again.repeated, again.copies),
+        (view.counts, 1, 0)
+    );
+    // O que não tem data também se reconhece.
+    let undated = "INSERT INTO sms VALUES (3, 1, '841234567', 0, 1, 'sem data');";
+    open("copia.db", &format!("{sms} {undated}"));
+    for name in ["mmssms.db", "msgstore.db", "wa.db"] {
+        fs::remove_file(origin.join(name)).unwrap();
+    }
+    lab.import_all();
+    lab.analysed("copia.db");
+    let copied = list(all());
+    assert_eq!((copied.counts.messages, copied.copies), (11, 2));
+    // De outra importação: pode ser outro telefone, e não se juntam.
+    assert_eq!(copied.total, 6);
 }
 
 fn kill(pid: &str) {

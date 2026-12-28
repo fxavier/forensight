@@ -29,6 +29,9 @@ import type {
   ImportView,
   IncidentView,
   JobView,
+  LinksInput,
+  LinksView,
+  LinkView,
   MediaView,
   ParsedView,
   RecoverableCases,
@@ -92,6 +95,24 @@ const nothing: SearchView = {
   found: [],
 };
 let searched = nothing;
+const unlinked: LinksView = {
+  total: 0,
+  counts: { messages: 0, calls: 0 },
+  nobody: 0,
+  noContact: 0,
+  undated: 0,
+  lostTotal: 0,
+  copies: 0,
+  days: [],
+  daysLeft: 0,
+  hours: Array.from({ length: 24 }, () => ({ messages: 0, calls: 0 })),
+  links: [],
+  found: [],
+  partial: [],
+  gaps: [],
+  repeated: 0,
+};
+let linked: (input: LinksInput) => LinksView | Promise<LinksView> = () => unlinked;
 let conversations: ConversationView[] = [];
 let copies: ComparisonView;
 let chosen = true;
@@ -215,6 +236,7 @@ beforeEach(async () => {
   exportPreview = { custodySeq: 7, marks: 0, included: [], excluded: [], unanchored: 3 };
   imports = [];
   jobs = [];
+  linked = () => unlinked;
   parsed = null;
   rows = [];
   chosen = true;
@@ -363,6 +385,7 @@ beforeEach(async () => {
     if (command === "get_conversation") return Promise.resolve(artifacts);
     if (command === "compare_artifacts") return Promise.resolve(copies);
     if (command === "search_artifacts") return Promise.resolve(searched);
+    if (command === "list_links") return Promise.resolve(linked((args as { input: LinksInput }).input));
     if (command === "bookmark") {
       const { marked, note } = (args as { input: BookmarkInput }).input;
       const mark = { note: note || null, by: "Ana (ana)", at: "2026-12-26T10:00:00Z" };
@@ -952,7 +975,7 @@ it("shows one screen at a time and only the parts that a person can use", async 
   expect(menu()).toEqual(general);
   imports = [sealed()];
   await openCase("REVIEWER");
-  const read = ["Evidência", "Artefactos e pesquisa", "Conversas", "Imagens", "Análises por ficheiro"];
+  const read = ["Evidência", "Artefactos e pesquisa", "Linha do tempo", "Ligações", "Conversas", "Imagens", "Análises por ficheiro"];
   expect(menu()).toEqual([...general, "Resumo do caso", ...read, "Cadeia de custódia"]);
   expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Resumo do caso");
   expect(visible()).toContain("Furto");
@@ -4169,4 +4192,261 @@ it("does not offer to analyse what was voided, nor to mark in a closed case", as
   await press("Análises por ficheiro");
   expect(inspected()).not.toBe("");
   expect(offers("Marcar")).toBe(0);
+});
+
+/** Os dias que estes registos têm, a contar de 1970. */
+const dayOf = (date: string) => Date.parse(`${date}T00:00:00Z`) / 86_400_000;
+const bars = () =>
+  [...document.querySelectorAll<HTMLButtonElement>("button.column")].filter((bar) => bar.closest("[hidden]") === null);
+const pick = (index: number) =>
+  act(async () => {
+    bars()[index]?.click();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+const asked = (command: string) => invoke.mock.calls.filter(([name]) => name === command).at(-1)?.[1]?.input;
+
+it("counts by month, opens the days of one and then the records of a day, all in UTC", async () => {
+  jobs = [analysis()];
+  imports = [sealed()];
+  const all = [
+    { day: dayOf("2026-03-01"), counts: { messages: 40, calls: 0 } },
+    { day: dayOf("2026-03-31"), counts: { messages: 2, calls: 1 } },
+    { day: dayOf("2026-08-10"), counts: { messages: 0, calls: 5 } },
+  ];
+  linked = ({ fromMs, untilMs }) => {
+    const days = all.filter(
+      ({ day }) => (fromMs === null || day * 86_400_000 >= fromMs) && (untilMs === null || day * 86_400_000 < untilMs),
+    );
+    const counts = { messages: 0, calls: 0 };
+    for (const one of days) {
+      counts.messages += one.counts.messages;
+      counts.calls += one.counts.calls;
+    }
+    return { ...unlinked, counts, days, undated: 7, lostTotal: 3, copies: 1, daysLeft: 0, repeated: 1 };
+  };
+  await openCase("REVIEWER");
+  expect(calls("list_links")).toBe(0);
+  await press("Linha do tempo");
+  expect(asked("list_links")).toEqual({
+    caseId: "c1",
+    sessionId: null,
+    application: null,
+    fromMs: null,
+    untilMs: null,
+    link: null,
+    skip: 0,
+  });
+  expect(visible()).toContain("Na base: 42 mensagens e 6 chamadas");
+  expect(visible()).toContain("7 sem data: contaram, mas não têm dia nem hora");
+  expect(visible()).toContain("3 apagadas ou antigas não contaram aqui");
+  expect(visible()).toContain("1 tem um registo igual noutra base do caso");
+  expect(visible()).toContain("1 análise ficou de fora");
+  expect(visible()).toContain("O desvio do relógio do telefone é desconhecido");
+  // De março a agosto: um mês sem nada também tem a sua coluna.
+  expect(bars().map((bar) => bar.getAttribute("aria-label"))).toEqual([
+    "março de 2026: 42 mensagens e 1 chamada",
+    "abril de 2026: 0 mensagens e 0 chamadas",
+    "maio de 2026: 0 mensagens e 0 chamadas",
+    "junho de 2026: 0 mensagens e 0 chamadas",
+    "julho de 2026: 0 mensagens e 0 chamadas",
+    "agosto de 2026: 0 mensagens e 5 chamadas",
+  ]);
+  // Só uma se alcança com o Tab; às outras chega-se com as setas.
+  expect(bars().map((bar) => bar.tabIndex)).toEqual([0, -1, -1, -1, -1, -1]);
+  act(() => {
+    bars()[0]?.focus();
+    bars()[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+  });
+  expect(document.activeElement).toBe(bars()[1]);
+  // Um período sem nada não tem o que mostrar.
+  await pick(1);
+  expect(calls("list_links")).toBe(1);
+
+  await pick(0);
+  expect(asked("list_links")).toMatchObject({ fromMs: Date.UTC(2026, 2, 1), untilMs: Date.UTC(2026, 3, 1) });
+  const shownForm = () => formOf("Contar");
+  expect(shownForm().querySelector<HTMLInputElement>("[name=from]")?.value).toBe("2026-03-01");
+  expect(shownForm().querySelector<HTMLInputElement>("[name=to]")?.value).toBe("2026-03-31");
+  expect(bars()).toHaveLength(31);
+  expect(visible()).toContain("7 sem data: não contaram, porque se pediram datas");
+
+  searched = { ...nothing, total: 3, found: [found({ id: 1, text: "bom dia" }), found({ id: 2 })] };
+  await pick(30);
+  expect(asked("search_artifacts")).toEqual({
+    caseId: "c1",
+    text: "",
+    person: "",
+    fromMs: Date.UTC(2026, 2, 31),
+    untilMs: Date.UTC(2026, 3, 1),
+    application: null,
+    sessionId: null,
+    kind: null,
+    lost: false,
+    marked: false,
+    skip: 0,
+  });
+  expect(document.activeElement?.textContent).toBe("31 de março de 2026, em UTC: 3");
+  expect(bars()[30]?.getAttribute("aria-pressed")).toBe("true");
+  expect(records()).toHaveLength(2);
+  expect(visible()).toContain("bom dia");
+  expect(visible()).not.toContain("mudaram entretanto");
+  searched = { ...nothing, total: 4, found: [found({ id: 3 })] };
+  await pressHere("Mostrar mais (faltam 1)");
+  expect(asked("search_artifacts")).toMatchObject({ skip: 2 });
+  expect(visible()).toContain("mudaram entretanto");
+
+  await pressHere("Limpar filtros");
+  expect(bars()).toHaveLength(6);
+  expect(records()).toHaveLength(0);
+  expect(shownForm().querySelector<HTMLInputElement>("[name=from]")?.value).toBe("");
+
+  // Escolher um mês não traz os dias que se tinham deixado de fora.
+  fill("Contar", "from", "2026-03-15");
+  await pressHere("Contar");
+  expect(bars()[0]?.getAttribute("aria-label")).toBe("março de 2026: 2 mensagens e 1 chamada");
+  await pick(0);
+  expect(asked("list_links")).toMatchObject({ fromMs: Date.UTC(2026, 2, 15), untilMs: Date.UTC(2026, 3, 1) });
+});
+
+it("does not put the records of a day under a count that was asked for meanwhile", async () => {
+  imports = [sealed()];
+  linked = () => ({
+    ...unlinked,
+    counts: { messages: 1, calls: 0 },
+    days: [{ day: dayOf("2026-03-01"), counts: { messages: 1, calls: 0 } }],
+  });
+  await openCase("REVIEWER");
+  await press("Linha do tempo");
+  let answer: (view: SearchView) => void = () => undefined;
+  searched = new Promise<SearchView>((done) => {
+    answer = done;
+  }) as unknown as SearchView;
+  await pick(0);
+  await pressHere("Limpar filtros");
+  await act(async () => {
+    answer({ ...nothing, total: 1, found: [found({ id: 1 })] });
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(records()).toHaveLength(0);
+  searched = nothing;
+});
+
+it("shows who communicated with whom and the records that prove it", async () => {
+  jobs = [analysis()];
+  imports = [sealed()];
+  const link = (person: string | null, other: string, changes: Partial<LinkView> = {}): LinkView => ({
+    link: { sessionId: "s1", application: "WHATSAPP", person, other },
+    group: false,
+    name: null,
+    names: [],
+    counts: { messages: 3, calls: 0 },
+    outgoing: 1,
+    incoming: 1,
+    firstMs: 1_700_000_000_000,
+    lastMs: null,
+    ...changes,
+  });
+  const many = [
+    link(null, "+258841234567", {
+      counts: { messages: 9, calls: 2 },
+      outgoing: 6,
+      incoming: 4,
+      names: [
+        {
+          number: "+258841234567",
+          name: "Exemplo",
+          own: false,
+          uncertain: false,
+          path: "/contacts2.db",
+          elsewhere: false,
+          more: false,
+        },
+      ],
+    }),
+    link("+258840000001", "1234@g.us", { group: true, name: "Grupo" }),
+    ...Array.from({ length: 20 }, (_, index) => link(null, `+2588200000${String(index + 10)}`)),
+  ];
+  const view: LinksView = {
+    ...unlinked,
+    total: 23,
+    counts: { messages: 80, calls: 2 },
+    nobody: 4,
+    noContact: 6,
+    undated: 777,
+    links: many,
+    days: [{ day: dayOf("2026-03-01"), counts: { messages: 9, calls: 2 } }],
+  };
+  linked = (input) => {
+    if (input.link !== null)
+      return {
+        ...view,
+        total: 1,
+        counts: { messages: 9, calls: 2 },
+        nobody: 0,
+        links: [many[0] ?? link(null, "")],
+        found: [found({ id: input.skip + 1, text: `registo ${String(input.skip)}` })],
+      };
+    return input.skip === 0 ? view : { ...view, links: [link(null, "+258829999999")] };
+  };
+  await openCase("REVIEWER");
+  await press("Ligações");
+  const rows = () => [...document.querySelectorAll<HTMLElement>(".ties tbody tr")];
+  expect(visible()).toContain("23 ligações");
+  expect(visible()).toContain("4 sem pessoa conhecida");
+  expect(visible()).toContain("6 não são comunicações");
+  expect(visible()).toContain("777 sem data");
+  // Em UTC, como os dias que se pedem.
+  expect(rows()[0]?.textContent).toContain("14/11/23, 22:13");
+  expect(rows()[0]?.textContent).toContain("Este telefone Exemplo (+258841234567)");
+  expect(rows()[1]?.textContent).toContain("+258840000001");
+  expect(rows()[1]?.textContent).toContain("Grupo (1234@g.us)");
+  expect(visible()).toContain("Sem se saber o sentido1");
+  act(() => {
+    rows()[0]?.focus();
+    rows()[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+  });
+  expect(document.activeElement).toBe(rows()[1]);
+  expect(rows()[1]?.getAttribute("aria-selected")).toBe("true");
+  expect(visible()).toContain("Contam só as mensagens desta pessoa para o grupo");
+  await pressHere("Mostrar mais (faltam 1)");
+  expect(asked("list_links")).toMatchObject({ skip: 22 });
+  expect(rows()).toHaveLength(23);
+
+  // O desenho diz quantas deixou de fora, e escolher nele é escolher na tabela.
+  await pressHere("Desenho");
+  expect(document.querySelectorAll(".tie")).toHaveLength(20);
+  expect(visible()).toContain("As 20 ligações com mais registos. Ficaram de fora 3, que estão na tabela.");
+  act(() => {
+    document.querySelector(".tie")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
+  await pressHere("Tabela");
+  expect(rows()[0]?.getAttribute("aria-selected")).toBe("true");
+
+  await pressHere("Ver os registos (11)");
+  expect(asked("list_links")).toMatchObject({ link: many[0]?.link, skip: 0 });
+  expect(document.activeElement?.textContent).toBe("Este telefone e Exemplo (+258841234567)");
+  expect(visible()).toContain("Na base: 9 mensagens e 2 chamadas");
+  expect(visible()).toContain("777 sem data");
+  expect(records()).toHaveLength(1);
+  await pressHere("Mostrar mais (faltam 10)");
+  expect(asked("list_links")).toMatchObject({ skip: 1 });
+  expect(records()).toHaveLength(2);
+  await pressHere("Voltar às ligações");
+  expect(document.activeElement?.textContent).toBe("23 ligações");
+  expect(rows()[0]?.getAttribute("aria-selected")).toBe("true");
+
+  // Uma análise que acabou entretanto muda as contas: não se junta uma página de outras.
+  linked = (input) => ({ ...view, counts: { messages: 81, calls: 2 }, links: input.skip === 0 ? many : [] });
+  await pressHere("Limpar filtros");
+  linked = () => ({ ...view, counts: { messages: 90, calls: 2 }, links: [link(null, "+258829999999")] });
+  await pressHere("Mostrar mais (faltam 1)");
+  expect(visible()).toContain("mudaram entretanto");
+  expect(rows()).toHaveLength(22);
+
+  // Contou, mas de ninguém que se conheça: diz-se, e não que não há nada analisado.
+  linked = () => ({ ...unlinked, counts: { messages: 500, calls: 0 }, nobody: 500 });
+  await pressHere("Limpar filtros");
+  expect(visible()).toContain("500 sem pessoa conhecida");
+  expect(visible()).toContain("não prova que alguém comunicou");
+  expect(visible()).not.toContain("Ainda não há mensagens");
 });

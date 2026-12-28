@@ -148,6 +148,12 @@ pub struct ScannedArtifact<'a> {
     /// Falta-lhe texto, ou pode faltar.
     pub incomplete: bool,
     pub outgoing: bool,
+    pub incoming: bool,
+    pub state: Option<&'a str>,
+    /// O número veio de uma linha apagada.
+    pub number_recovered: bool,
+    /// Como em [`NewArtifact`].
+    pub conversation: Option<&'a str>,
     pub number: Option<&'a str>,
     pub chat: Option<&'a str>,
     pub recipients: Option<&'a str>,
@@ -657,6 +663,10 @@ impl CaseDb {
                     scanned.subject = text(10)?;
                     scanned.files = text(11)?;
                     scanned.outgoing = row.get(12)?;
+                    scanned.incoming = row.get(13)?;
+                    scanned.number_recovered = row.get(14)?;
+                    scanned.conversation = text(15)?;
+                    scanned.state = text(16)?;
                 }
                 visit(scanned);
             }
@@ -924,7 +934,7 @@ fn scan_query(contents: bool) -> String {
             concat_ws(char(10), media_name, media_path, media_caption,
               (SELECT group_concat(concat_ws(char(10), f.name, f.path, f.caption), char(10))
                FROM artifact_file AS f WHERE f.artifact_id = artifact.id)) END,
-          direction IS 'OUTGOING'"
+          direction IS 'OUTGOING', direction IS 'INCOMING', number_recovered, conversation, state"
     } else {
         ""
     };

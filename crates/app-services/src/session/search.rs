@@ -6,7 +6,10 @@
 
 use std::collections::{HashMap, HashSet};
 
-use domain_processing::records::{self, Kind, Table, person_key};
+use domain_processing::{
+    links::is_group,
+    records::{self, Kind, Table, person_key},
+};
 use storage_sqlite::{AnalysisRecord, ArtifactCount, ArtifactNote, CaseDb, ScannedArtifact};
 
 use super::{Core, Work, analyses, artifacts, backups::fold, cases::change_error};
@@ -16,14 +19,14 @@ use crate::command::{
 };
 
 /// Resultados de cada vez no ecrã.
-const PAGE: usize = 50;
+pub(super) const PAGE: usize = 50;
 
 /// Uma análise em que se procura.
-struct Place {
-    record: AnalysisRecord,
-    application: Option<&'static str>,
+pub(super) struct Place {
+    pub record: AnalysisRecord,
+    pub application: Option<&'static str>,
     /// É da aplicação que se pediu, ou não se sabe de que aplicação é.
-    wanted: bool,
+    pub wanted: bool,
     /// Pode ter contactos.
     contacts: bool,
 }
@@ -85,15 +88,6 @@ impl Person {
 fn addresses<'a>(found: &ScannedArtifact<'a>) -> impl Iterator<Item = &'a str> {
     let lists = [found.number, found.chat, found.recipients];
     lists.into_iter().flatten().flat_map(|all| all.split(", "))
-}
-
-fn is_group(address: &str) -> bool {
-    let groups = ["@g.us", "@newsletter", "@broadcast"];
-    groups.iter().any(|end| address.ends_with(end))
-        // O iPhone.
-        || address.strip_prefix("chat").is_some_and(|rest| {
-            !rest.is_empty() && rest.bytes().all(|digit| digit.is_ascii_digit())
-        })
 }
 
 /// Se não se sabe ao certo de quem é: pode ser da pessoa que se procura, por nome ou por número.
@@ -159,7 +153,8 @@ impl Core {
         let case = self.open_case(db, &input.case_id)?;
         let file = &case.file;
         let mut view = SearchView::default();
-        let places = places(file, input, input.marked, &mut view)?;
+        let (session, application) = (input.session_id.as_ref(), input.application.as_ref());
+        let places = places(file, session, application, input.marked, &mut view.repeated)?;
 
         let text = (!input.text.trim().is_empty()).then(|| words(&input.text));
         let mut person =
@@ -190,11 +185,12 @@ impl Core {
             None
         };
         if !input.marked {
-            tell_what_is_missing(file, &places, input, &person, &mut view)?;
+            (view.partial, view.gaps) =
+                what_is_missing(file, &places, input.kind, by_name, person.is_some())?;
         } else if person.is_some() {
             // O que se marcou sabe-se todo, mas não de quem é.
-            let best = self::places(file, input, false, &mut SearchView::default())?;
-            tell_what_is_missing(file, &best, input, &person, &mut view)?;
+            let best = self::places(file, session, application, false, &mut 0)?;
+            (view.partial, view.gaps) = what_is_missing(file, &best, input.kind, by_name, true)?;
         }
         // A data, o `id` e a análise de cada um.
         let mut matched = Vec::new();
@@ -278,17 +274,16 @@ fn named(
     Ok(all)
 }
 
-/// Em que análises pode haver mais do que o que se encontra.
-fn tell_what_is_missing(
+/// As análises que não encontraram tudo, e as outras a que pode faltar alguma coisa. Com `by_name`, também os nomes têm
+/// de estar todos; com `people`, também de quem é cada registo.
+pub(super) fn what_is_missing(
     file: &CaseDb,
     places: &[Place],
-    input: &SearchInput,
-    person: &Option<Person>,
-    view: &mut SearchView,
-) -> Result<(), CommandError> {
-    let by_name = person
-        .as_ref()
-        .is_some_and(|person| !person.words.is_empty());
+    kind: Option<ArtifactKind>,
+    by_name: bool,
+    people: bool,
+) -> Result<(Vec<String>, Vec<String>), CommandError> {
+    let (mut all_partial, mut all_gaps) = (Vec::new(), Vec::new());
     for place in places {
         let id = &place.record.id;
         let without_names =
@@ -298,40 +293,40 @@ fn tell_what_is_missing(
             notes.map(|notes| notes.iter().any(|note| note.code == code))
         };
         let partial = place.wanted
-            && (!artifacts::whole(file, id, input.kind)?
+            && (!artifacts::whole(file, id, kind)?
             // Chamadas em que pode ter estado a pessoa que se procura.
             // De uma versão do programa que não conhecia tudo o que esta conhece, nem o dizia.
             || !has(artifacts::CONTACTS)?
-            || person.is_some() && has("GROUP_CALL_PEOPLE")?);
+            || people && has("GROUP_CALL_PEOPLE")?);
         let paths = if partial || without_names {
-            &mut view.partial
+            &mut all_partial
         } else if place.wanted && (analyses::has_gaps(file, id)? || has("ROWS_WITHOUT_TABLE")?) {
-            &mut view.gaps
+            &mut all_gaps
         } else {
             continue;
         };
         paths.push(shown_path(&place.record));
     }
-    Ok(())
+    Ok((all_partial, all_gaps))
 }
 
 pub(super) fn shown_path(record: &AnalysisRecord) -> String {
     record.original.as_ref().unwrap_or(&record.path).clone()
 }
 
-/// A análise mais completa de cada base, também das que só servem para os nomes. As outras contam-se em `view`: sem
+/// A análise mais completa de cada base, também das que só servem para os nomes. As outras contam-se em `repeated`: sem
 /// isto, cada mensagem aparecia tantas vezes quantas a base foi analisada. Com `all`, vêm todas.
-fn places(
+pub(super) fn places(
     file: &CaseDb,
-    input: &SearchInput,
+    session: Option<&String>,
+    application: Option<&String>,
     all: bool,
-    view: &mut SearchView,
+    repeated: &mut u32,
 ) -> Result<Vec<Place>, CommandError> {
     let mut places: Vec<Place> = Vec::new();
     let mut same: HashMap<String, usize> = HashMap::new();
     // Da mais recente para a mais antiga.
     for record in file.analyses(None).map_err(change_error)? {
-        let session = input.session_id.as_ref();
         if !matches!(record.parser_name.as_str(), "sqlite" | "content")
             || session.is_some_and(|only| *only != record.session_id)
         {
@@ -341,9 +336,9 @@ fn places(
             .get(&record.object_id)
             .and_then(|at| places.get_mut(*at))
         {
-            view.repeated += u32::from(place.wanted);
+            *repeated += u32::from(place.wanted);
             if completeness(file, &record)? > completeness(file, &place.record)? {
-                *place = self::place(file, record, input)?;
+                *place = self::place(file, record, application)?;
             }
             continue;
         }
@@ -351,7 +346,7 @@ fn places(
         if !all {
             same.insert(record.object_id.clone(), places.len());
         }
-        places.push(place(file, record, input)?);
+        places.push(place(file, record, application)?);
     }
     Ok(places)
 }
@@ -413,10 +408,9 @@ pub(super) fn application(
 fn place(
     file: &CaseDb,
     record: AnalysisRecord,
-    input: &SearchInput,
+    wanted: Option<&String>,
 ) -> Result<Place, CommandError> {
     let (application, contacts) = application(file, &record.id)?;
-    let wanted = input.application.as_ref();
     Ok(Place {
         // De uma que não se sabe de que aplicação é, só se diz se ficou por ler.
         wanted: wanted.is_none_or(|wanted| application.is_none_or(|found| found == wanted)),
@@ -438,7 +432,7 @@ pub(super) fn precision(artifact: &ArtifactView) -> Option<TimePrecision> {
 }
 
 /// O que se mostra de cada um, pela mesma ordem.
-fn found_views(
+pub(super) fn found_views(
     file: &CaseDb,
     places: &[Place],
     page: &[(Option<i64>, i64, usize)],

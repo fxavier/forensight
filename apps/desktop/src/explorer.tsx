@@ -5,11 +5,13 @@ import { Bookmarking } from "./bookmark";
 import { ConversationsPanel } from "./conversations";
 import { Gallery } from "./gallery";
 import type { Activity, ImportView, JobView } from "./generated";
+import { LinksPanel } from "./links";
 import { Viewing } from "./media";
 import { Screen, useNavigation } from "./menu";
 import { hasRecords, messages } from "./messages";
 import type { Run } from "./run";
 import { SearchPanel } from "./search";
+import { TimelinePanel } from "./timeline";
 import { Empty } from "./ui";
 
 /** Os ecrãs onde se vê o que as análises encontraram. */
@@ -42,6 +44,12 @@ export function Explorer(props: {
               <p>{messages.search.nothingYet}</p>
             </Empty>
           )}
+        </Screen>
+        <Screen place="timeline">
+          <TimelinePanel caseId={caseId} imports={props.imports} run={run} />
+        </Screen>
+        <Screen place="links">
+          <LinksPanel caseId={caseId} imports={props.imports} run={run} />
         </Screen>
         <Screen place="conversations">
           <ConversationsPanel caseId={caseId} jobs={jobs} jobId={talks} onJob={setTalks} run={run} />
