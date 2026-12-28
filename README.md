@@ -30,8 +30,10 @@ Plataforma desktop, offline, de aquisição autorizada e análise forense de dis
 | `docs/07-SECURITY.md` | Threat model, chaves e custódia |
 | `docs/08-TEST-PLAN.md` | Estratégia e matriz de testes |
 | `docs/10-RELEASE.md` | Como publicar uma versão: chaves, certificado, instalador e provas |
+| `docs/12-NATIVE-ANALYSIS.md` | Análise de ficheiros: o que falta face ao IPED, desenho e ordem |
 | `docs/09-ARCHITECTURE-REVIEW.md` | Revisão que originou a baseline 2.0 (registo histórico) |
 | `backlog/README.md` | Épicos, histórias, rastreabilidade e Definition of Done |
+| `backlog/PROMPTS-DF-017.md` | Prompts para implementar a DF-017 e a DF-018 |
 | `contracts/` | JSON Schemas e exemplos validados |
 | `spikes/` | Experiências descartáveis e respetivos resultados |
 | `docs/_historico/` | Baseline anterior |
