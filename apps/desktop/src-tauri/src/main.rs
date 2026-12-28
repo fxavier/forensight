@@ -287,6 +287,11 @@ fn read_images(dispatcher: State<'_, Dispatcher>, input: ReadImagesInput) -> Ans
 }
 
 #[tauri::command(async)]
+fn identify_files(dispatcher: State<'_, Dispatcher>, input: ImportInput) -> Answer {
+    dispatcher.dispatch(Command::IdentifyFiles(input))
+}
+
+#[tauri::command(async)]
 fn cancel_job(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
     dispatcher.dispatch(Command::CancelJob(input))
 }
@@ -519,6 +524,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             start_processing,
             analyse_answers,
             read_images,
+            identify_files,
             cancel_job,
             list_jobs,
             get_job,
@@ -640,6 +646,7 @@ mod tests {
                 "allow-start-processing",
                 "allow-analyse-answers",
                 "allow-read-images",
+                "allow-identify-files",
                 "allow-cancel-job",
                 "allow-list-jobs",
                 "allow-get-job",

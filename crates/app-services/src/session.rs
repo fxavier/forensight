@@ -130,6 +130,7 @@ mod cases;
 mod checkpoints;
 mod device;
 mod exports;
+mod files;
 mod images;
 mod imports;
 mod licence;
@@ -432,6 +433,7 @@ impl Core {
             Command::StartProcessing(input) => self.start_processing(&mut work, &input)?,
             Command::AnalyseAnswers(input) => self.analyse_answers(&mut work, input)?,
             Command::ReadImages(input) => self.read_images(&mut work, &input)?,
+            Command::IdentifyFiles(input) => self.identify_files(&mut work, &input)?,
             Command::Bookmark(input) => {
                 return Ok(Reply::Bookmark(self.bookmark(&mut work, &input)?));
             }
