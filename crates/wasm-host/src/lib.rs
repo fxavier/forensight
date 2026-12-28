@@ -94,7 +94,8 @@ impl Limits {
     }
 
     /// Dizer o que são muitos ficheiros. De cada um lê-se só uma parte, por maior que seja: conta quantos
-    /// são, e não o que somam.
+    /// são, e não o que somam. O pior que se fez para isto gasta 30 milhões de instruções e 7 ms, e um normal
+    /// 160 mil; a sua linha ocupa uns 100 bytes. Aqui há mais de seis vezes isso.
     #[must_use]
     pub const fn for_files(count: u64) -> Self {
         Self {
