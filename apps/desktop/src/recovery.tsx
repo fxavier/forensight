@@ -4,6 +4,7 @@ import { CredentialsForm, OneTimeSecret, TextField } from "./form";
 import type { RecoveryKeyStatus } from "./generated";
 import { messages } from "./messages";
 import type { Run } from "./run";
+import { Card } from "./ui";
 
 const text = messages.recovery;
 
@@ -75,73 +76,74 @@ export function RecoveryPanel({
 
   const pending = key !== undefined && !key?.testedAt;
   return (
-    <section className="panel">
-      <h3>{text.title}</h3>
-      <p role="status" tabIndex={-1} ref={status}>
-        {error === null && describe(key)}
-      </p>
-      {error !== null && (
-        <>
-          <p role="alert">{error}</p>
-          <button
-            type="button"
-            onClick={() => {
-              void load();
+    <section className="panel keys">
+      <Card title={text.title} icon="lock">
+        <p role="status" tabIndex={-1} ref={status}>
+          {error === null && describe(key)}
+        </p>
+        {error !== null && (
+          <>
+            <p role="alert">{error}</p>
+            <button
+              type="button"
+              onClick={() => {
+                void load();
+              }}
+            >
+              {messages.users.refresh}
+            </button>
+          </>
+        )}
+        {isManager && pending && !keyVerified && <p>{text.needsVerifiedKey}</p>}
+        {/* O teste só aparece depois de o código sair do ecrã: tem de vir da cópia guardada. */}
+        {code !== null && (
+          <OneTimeSecret
+            title={text.code}
+            secret={code}
+            instructions={text.store}
+            done={text.stored}
+            onDone={() => {
+              setCode(null);
+              setStored(true);
             }}
-          >
-            {messages.users.refresh}
-          </button>
-        </>
-      )}
-      {isManager && pending && !keyVerified && <p>{text.needsVerifiedKey}</p>}
-      {/* O teste só aparece depois de o código sair do ecrã: tem de vir da cópia guardada. */}
-      {code !== null && (
-        <OneTimeSecret
-          title={text.code}
-          secret={code}
-          instructions={text.store}
-          done={text.stored}
-          onDone={() => {
-            setCode(null);
-            setStored(true);
-          }}
-        />
-      )}
-      {isManager && pending && keyVerified && code === null && (
-        <>
-          {key === null ? (
-            createForm
-          ) : (
-            <>
-              <CredentialsForm
-                title={text.test}
-                submit={text.test}
-                onValues={async (values) => {
-                  const failure = await run("test_recovery_key", {
-                    code: values.get("code") ?? "",
-                  });
-                  if (failure === null) {
-                    await load();
-                    status.current?.focus();
-                  }
-                  return failure;
-                }}
-              >
-                <TextField
-                  name="code"
-                  label={text.code}
-                  hint={text.testHint}
-                  autoFocus={stored}
-                />
-              </CredentialsForm>
-              <details>
-                <summary>{text.lost}</summary>
-                {createForm}
-              </details>
-            </>
-          )}
-        </>
-      )}
+          />
+        )}
+        {isManager && pending && keyVerified && code === null && (
+          <>
+            {key === null ? (
+              createForm
+            ) : (
+              <>
+                <CredentialsForm
+                  title={text.test}
+                  submit={text.test}
+                  onValues={async (values) => {
+                    const failure = await run("test_recovery_key", {
+                      code: values.get("code") ?? "",
+                    });
+                    if (failure === null) {
+                      await load();
+                      status.current?.focus();
+                    }
+                    return failure;
+                  }}
+                >
+                  <TextField
+                    name="code"
+                    label={text.code}
+                    hint={text.testHint}
+                    autoFocus={stored}
+                  />
+                </CredentialsForm>
+                <details>
+                  <summary>{text.lost}</summary>
+                  {createForm}
+                </details>
+              </>
+            )}
+          </>
+        )}
+      </Card>
     </section>
   );
 }

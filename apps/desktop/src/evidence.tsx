@@ -1,39 +1,12 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 
-import { Checkbox, ChoiceField, CredentialsForm, TextField, focus } from "./form";
-import type {
-  Activity,
-  BackupSource,
-  CaseView,
-  DeviceArea,
-  DeviceView,
-  IphoneView,
-  ImportPlanView,
-  ImportSource,
-  ImportView,
-} from "./generated";
+import { ChoiceField, CredentialsForm, TextField } from "./form";
+import type { Activity, BackupSource, CaseView, ImportItemView, ImportView } from "./generated";
 import { messages } from "./messages";
 import type { Run } from "./run";
+import { Badge, Empty, Facts, Icon, type Tone, Workbench } from "./ui";
 
 const text = messages.evidence;
-/** Com cerca de 200 000 ficheiros, um relatório passa os 256 MiB que o verificador aceita. */
-const LARGE = 150_000;
-/** Uma lista destas vê-se toda de uma vez. */
-const SHORT = 20;
-
-function Facts({ facts }: { facts: [string, string][] }) {
-  return (
-    <dl>
-      {facts.map(([name, value]) => (
-        <div key={name}>
-          <dt>{name}</dt>
-          <dd>{value}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
 export function Progress({ activity }: { activity: Activity }) {
   const { name, running } = text.activities[activity.kind];
   return (
@@ -101,6 +74,7 @@ export function VerificationPanel(props: {
       {activity?.kind === "VERIFICATION" && <Progress activity={activity} />}
       {activity !== null && view.verifying && (
         <CredentialsForm
+          untitled
           title={text.cancelVerification}
           submit={text.cancelVerification}
           onValues={async () => {
@@ -116,6 +90,7 @@ export function VerificationPanel(props: {
       )}
       {activity === null && props.sealed && (
         <CredentialsForm
+          untitled
           title={text.verifyCase}
           submit={text.verifyCase}
           onValues={async () => {
@@ -132,330 +107,16 @@ export function VerificationPanel(props: {
   );
 }
 
-/** O que o telefone diz de si, com os dois relógios. */
-const deviceFacts = (device: DeviceView): [string, string][] => [
-  [text.device, `${device.manufacturer} ${device.model}`.trim() || text.notGiven],
-  [text.system, text.systemOf(device)],
-  [text.serial, device.serial || text.notGiven],
-  [text.clock, text.clockOf(device)],
-];
-
-/** Um Android pode ter mais do que o utilizador principal, e o resto não sai. */
-function OtherUsers({ device: { iphone, otherUsers } }: { device: DeviceView }) {
-  return iphone || otherUsers === 0 ? null : <p role="alert">{text.otherUsers(otherUsers)}</p>;
-}
-
-/** O que é preciso saber antes de pedir um backup a um iPhone. */
-function IphoneNotes({ iphone, password }: { iphone: IphoneView; password: boolean }) {
-  return (
-    <>
-      <p role={iphone.encryptsBackup === false ? undefined : "alert"}>
-        {password ? text.temporaryAccepted : text.iphonePassword(iphone)}
-      </p>
-      <p>{text.iphoneSize(iphone)}</p>
-      <p>{text.iphoneCode}</p>
-    </>
-  );
-}
-
-/** Escolher um ficheiro, uma pasta ou um telefone, descrevê-los, ver o plano e confirmá-lo. */
-export function ImportSourceForm(props: {
-  caseId: string;
-  /** O que está a correr, em qualquer caso. */
-  activity: Activity | null;
-  /** A que está a correr neste caso. */
-  current: ImportView | undefined;
-  /** Esta pessoa pode analisar: o que o telefone responder analisa-se logo a seguir. */
-  analyses: boolean;
-  run: Run;
-  /** A importação começou. */
-  onStarted: () => Promise<void>;
-  /** Pediu-se para a parar. */
-  onCancelled: () => Promise<void>;
-}) {
-  const { caseId, run } = props;
-  const [source, setSource] = useState<ImportSource | null>(null);
-  const [plan, setPlan] = useState<ImportPlanView | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState<"FILES" | "DEVICE" | null>(null);
-  /** As partes do telefone que ficam nele. */
-  const [left, setLeft] = useState<DeviceArea[]>([]);
-  /** Aceitou-se pôr no iPhone uma palavra-passe temporária. Nunca por omissão. */
-  const [password, setPassword] = useState(false);
-
-  const cancel = (
-    <button
-      type="button"
-      onClick={() => {
-        setSource(null);
-        setPlan(null);
-      }}
-    >
-      {messages.users.cancel}
-    </button>
-  );
-
-  // Só uma de cada vez, em qualquer caso. Só se cancela no caso a que pertence.
-  if (props.activity !== null) {
-    return (
-      <>
-        <Progress activity={props.activity} />
-        {props.current?.backupPassword?.state === "ON" && (
-          <p role="status">{text.temporaryOn}</p>
-        )}
-        {props.current?.status === "CANCELLING" && (
-          <p role="status">{text.cancelling}</p>
-        )}
-        {props.current?.status === "RUNNING" && (
-          <CredentialsForm
-            title={text.cancel}
-            submit={text.cancel}
-            onValues={async () => {
-              const failure = await run("cancel_import", { caseId });
-              if (failure === null) await props.onCancelled();
-              return failure;
-            }}
-          >
-            <p>{text.cancelHint}</p>
-          </CredentialsForm>
-        )}
-      </>
-    );
-  }
-
-  if (plan) {
-    return (
-      <CredentialsForm
-        title={text.plan}
-        submit={text.confirm}
-        cancel={cancel}
-        onValues={async () => {
-          const input = { caseId, planHash: plan.planHash };
-          const failure = await run("start_import", input);
-          if (failure === null) await props.onStarted();
-          return failure;
-        }}
-      >
-        <p tabIndex={-1} ref={focus}>
-          {text.planHint}
-        </p>
-        <Facts
-          facts={[
-            ...(plan.device ? deviceFacts(plan.device) : ([[text.path, plan.path]] as [string, string][])),
-            [
-              text.content,
-              plan.device?.iphone
-                ? text.wholeBackup
-                : `${text.files(plan.files)}, ${text.bytes(plan.sizeBytes)}`,
-            ],
-            [text.source, plan.sourceDescription],
-            [text.purpose, plan.purpose ?? text.notGiven],
-            [text.reference, plan.authorizationReference ?? text.notGiven],
-            [text.planHash, plan.planHash],
-          ]}
-        />
-        {plan.device && (
-          <>
-            {plan.device.iphone ? (
-              <IphoneNotes iphone={plan.device.iphone} password={plan.temporaryPassword} />
-            ) : (
-              <p>{text.sizeLater}</p>
-            )}
-            <OtherUsers device={plan.device} />
-            <p>{text.keepConnected}</p>
-            {props.analyses &&
-              plan.device.areas.some(
-                ({ area, chosen, files }) => area === "RECORDS" && chosen && files > 0,
-              ) && <p>{text.analysedAfter}</p>}
-            {plan.device.areas.some(({ chosen, files, rejected }) => !chosen && files + rejected > 0) && (
-              <div role="alert">
-                <p>{text.leftBehind}</p>
-                <ul className="free">
-                  {plan.device.areas
-                    .filter(({ chosen, files, rejected }) => !chosen && files + rejected > 0)
-                    .map((item) => (
-                      <li key={item.area}>{text.areaOf(item)}</li>
-                    ))}
-                </ul>
-              </div>
-            )}
-          </>
-        )}
-        {plan.files > LARGE && <p role="alert">{text.planLarge}</p>}
-        {plan.groups > 0 && <p>{text.groups(plan.groups)}</p>}
-        {plan.rejected > 0 && (
-          <div role="alert">
-            <p>{text.rejected(plan.rejected)}</p>
-            <ul className="free">
-              {plan.rejectedItems.map((item, index) => (
-                <li key={index}>
-                  {`${item.path}: ${text.reason(item.reasonCode)}`}
-                </li>
-              ))}
-            </ul>
-            {plan.rejected > plan.rejectedItems.length && (
-              <p>
-                {text.rejectedMore(plan.rejected - plan.rejectedItems.length)}
-              </p>
-            )}
-          </div>
-        )}
-      </CredentialsForm>
-    );
-  }
-
-  if (source) {
-    const found = source.device?.areas.filter(({ files, rejected }) => files + rejected > 0) ?? [];
-    const areas = found.map(({ area }) => area).filter((area) => !left.includes(area));
-    return (
-      <CredentialsForm
-        title={text.describe}
-        submit={text.review}
-        cancel={cancel}
-        onValues={(values) => {
-          const value = (name: string) => values.get(name) ?? "";
-          if (source.device && !source.device.iphone && areas.length === 0) return Promise.resolve(text.noArea);
-          return run(
-            "prepare_import",
-            {
-              caseId,
-              selectionId: source.selectionId,
-              sourceDescription: value("sourceDescription"),
-              purpose: value("purpose"),
-              authorizationReference: value("authorizationReference"),
-              areas,
-              temporaryPassword: password && source.device?.iphone?.encryptsBackup === false,
-            },
-            setPlan,
-          );
-        }}
-      >
-        {source.device ? (
-          <>
-            <Facts facts={deviceFacts(source.device)} />
-            <OtherUsers device={source.device} />
-            {source.device.iphone ? (
-              <>
-                <IphoneNotes iphone={source.device.iphone} password={false} />
-                {source.device.iphone.encryptsBackup === false && (
-                  <>
-                    <Checkbox checked={password} onChange={setPassword}>
-                      {text.temporaryPassword}
-                    </Checkbox>
-                    <p>{text.temporaryHint}</p>
-                  </>
-                )}
-                <p>{text.iphoneLimits}</p>
-              </>
-            ) : (
-              <>
-                <fieldset>
-                  <legend>{text.areas}</legend>
-                  {found.map((item) => (
-                    <Checkbox
-                      key={item.area}
-                      checked={!left.includes(item.area)}
-                      onChange={(checked) => {
-                        setLeft((before) =>
-                          checked
-                            ? before.filter((area) => area !== item.area)
-                            : [...before, item.area],
-                        );
-                      }}
-                    >
-                      {text.areaOf(item)}
-                    </Checkbox>
-                  ))}
-                </fieldset>
-                <p>{text.deviceLimits}</p>
-              </>
-            )}
-          </>
-        ) : (
-          <p>{text.chosen(source.name, source.files, source.sizeBytes)}</p>
-        )}
-        <TextField
-          name="sourceDescription"
-          label={text.source}
-          hint={text.sourceHint}
-          autoFocus
-        />
-        <TextField name="purpose" label={text.purposeOptional} />
-        <TextField
-          name="authorizationReference"
-          label={text.referenceOptional}
-          hint={text.freeHint}
-        />
-      </CredentialsForm>
-    );
-  }
-
-  const choose = async (what: "FILES" | "DEVICE", select: () => Promise<string | null>) => {
-    if (busy) return;
-    setError(null);
-    setLeft([]);
-    setPassword(false);
-    setBusy(what);
-    const failure = await select();
-    setBusy(null);
-    setError(failure);
-  };
-  return (
-    <>
-      {error !== null && <p role="alert">{error}</p>}
-      {busy && (
-        <p role="status">{busy === "DEVICE" ? text.connecting : text.choosing}</p>
-      )}
-      {[false, true].map((folder) => (
-        <button
-          key={String(folder)}
-          type="button"
-          aria-disabled={busy !== null}
-          onClick={() => {
-            void choose("FILES", () => run("select_import_source", { folder }, setSource));
-          }}
-        >
-          {folder ? text.chooseFolder : text.choose}
-        </button>
-      ))}
-      <button
-        type="button"
-        aria-disabled={busy !== null}
-        onClick={() => {
-          void choose("DEVICE", () => run("select_device", undefined, setSource));
-        }}
-      >
-        {text.chooseDevice}
-      </button>
-      <details>
-        <summary>{text.deviceHelp}</summary>
-        {(
-          [
-            [text.androidHelp, text.deviceSteps],
-            [text.iphoneHelp, text.iphoneSteps],
-          ] as const
-        ).map(([title, steps]) => (
-          <Fragment key={title}>
-            <p>{title}</p>
-            <ol>
-              {steps.map((step) => (
-                <li key={step}>{step}</li>
-              ))}
-            </ol>
-          </Fragment>
-        ))}
-      </details>
-    </>
-  );
-}
-
 /** São partes de uma base, e não se analisam sozinhos. O `-wal` vai com ela. */
 export const COMPANION = /-(wal|shm|journal)$/i;
 /** O que o telefone diz de si e das suas aplicações: é texto, sem mensagens nem chamadas. */
 const DESCRIPTION = /^shell:\/\//;
 
-const isRunning = ({ status }: ImportView) =>
+export const isRunning = ({ status }: ImportView) =>
   status === "RUNNING" || status === "CANCELLING";
+
+/** A ordem dos ficheiros ainda pode mudar: juntar páginas repetiria uns e esconderia outros. */
+export const isMoving = (item: ImportView, verifying: boolean) => isRunning(item) || verifying;
 
 /** Anular uma importação feita por engano, ou desfazer a anulação. */
 function VoidForm(props: {
@@ -501,46 +162,230 @@ function VoidForm(props: {
 }
 
 /** Porque falharam os que falharam, juntos por razão: num telefone são centenas. */
-const problems = (item: ImportView): [string, string][] =>
+export const problems = (item: ImportView): [string, string][] =>
   item.problems.length === 0
     ? []
     : [[text.problems, item.problems.map(text.problem).join("; ")]];
 
-/** Como ficou a última importação, no ecrã onde se começou. */
-export function LastImport({ imports, onSee }: { imports: ImportView[]; onSee: () => void }) {
-  // A lista vem da mais recente para a mais antiga.
-  const [last] = imports;
-  if (!last || isRunning(last)) return null;
+const TONES: Record<ImportView["status"], Tone> = {
+  RUNNING: "info",
+  COMPLETED: "ok",
+  PARTIAL: "warn",
+  FAILED: "bad",
+  CANCELLING: "info",
+  CANCELLED: "warn",
+  INTERRUPTED: "warn",
+};
+
+/** Uma importação numa lista: abre-a. */
+export function ImportButton(props: {
+  item: ImportView;
+  /** Escolhida, onde a lista escolhe. */
+  chosen?: boolean;
+  /** Também quem a fez. */
+  operator?: boolean;
+  onOpen: () => void;
+}) {
+  const { item } = props;
   return (
-    <section>
-      <h5>{text.last}</h5>
-      <p className="free">{text.title(last.sourceDescription, last.createdAt)}</p>
-      <Facts
-        facts={[
-          [text.status, text.statusOf(last)],
-          [text.content, text.counts(last)],
-          ...problems(last),
-        ]}
-      />
-      <button type="button" onClick={onSee}>
-        {text.seeLast}
-      </button>
-    </section>
+    <button type="button" className="plain source" aria-pressed={props.chosen} onClick={props.onOpen}>
+      <Icon name="evidence" />
+      <span>
+        <strong className="free">{item.sourceDescription}</strong>
+        <small>{messages.dateTime(item.createdAt)}</small>
+        {props.operator && <small className="free">{`${text.operator} ${item.operator}`}</small>}
+        <small>{text.counts(item)}</small>
+        {item.voided ? (
+          <Badge tone="quiet">{text.shortVoided}</Badge>
+        ) : (
+          <Badge tone={TONES[item.status]}>{text.short[item.status]}</Badge>
+        )}
+      </span>
+    </button>
   );
 }
 
-/** As importações do caso, com o resultado de cada ficheiro. */
-export function EvidenceList(props: {
-  imports: ImportView[];
+/** O que se está a ver no ecrã da evidência. */
+export interface Picked {
+  sessionId: string;
+  /** A mais recente quando se escolheu: uma que chegue depois passa a ser a escolhida. */
+  newest: string | undefined;
+  /** Só os adquiridos, que numa lista vêm depois de todos os que falharam. */
+  acquired: boolean;
+  /** Tal como se viu: pode não estar nas páginas que se voltaram a ler. */
+  file: ImportItemView | null;
+  /** O lugar na lista. Dois podem ter o mesmo caminho, se o nome não se conseguiu guardar inteiro. */
+  index: number;
+}
+
+export function pickedImport(imports: ImportView[], picked: Picked | null): ImportView | undefined {
+  // A lista vem da mais recente para a mais antiga.
+  const [newest] = imports;
+  if (!picked || picked.newest !== newest?.sessionId) return newest;
+  return imports.find((item) => item.sessionId === picked.sessionId) ?? newest;
+}
+
+export const pick = (imports: ImportView[], sessionId: string): Picked => ({
+  sessionId,
+  newest: imports[0]?.sessionId,
+  acquired: false,
+  file: null,
+  index: -1,
+});
+
+/** Onde começam os adquiridos na ordem em que os ficheiros se leem. */
+export const beforeAcquired = (item: ImportView) => item.total - item.acquired;
+
+function toneOf(status: ImportView["status"], file: ImportItemView): Tone {
+  if (file.evidence?.incident) return "bad";
+  if (file.evidence && !file.evidence.quarantined) return "ok";
+  if (file.reasonCode !== null) return "bad";
+  return status === "RUNNING" ? "info" : "warn";
+}
+
+/** Os ficheiros de uma importação. Escolhe-se uma linha com o rato, ou com as setas. */
+function FileTable(props: {
+  item: ImportView;
+  files: ImportItemView[];
+  chosen: number;
+  onPick: (file: ImportItemView, index: number) => void;
+}) {
+  const { files, chosen } = props;
+  const move = (event: KeyboardEvent<HTMLTableRowElement>, index: number) => {
+    const to = {
+      ArrowDown: index + 1,
+      ArrowUp: index - 1,
+      Home: 0,
+      End: files.length - 1,
+      Enter: index,
+      " ": index,
+    }[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    const file = files[to];
+    if (!file) return;
+    props.onPick(file, to);
+    const row = event.currentTarget.parentElement?.children[to];
+    if (row instanceof HTMLElement) row.focus();
+  };
+  return (
+    <table role="grid" className="files" aria-label={text.list(props.item.total)}>
+      <thead>
+        <tr>
+          <th scope="col">{text.name}</th>
+          <th scope="col">{text.pathOf}</th>
+          <th scope="col" className="number">
+            {text.size}
+          </th>
+          <th scope="col">{text.result}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {files.map((file, index) => {
+          const path = file.original ?? file.path;
+          return (
+            <tr
+              key={index}
+              aria-selected={index === chosen}
+              // Uma só paragem com Tab: dentro da lista anda-se com as setas.
+              tabIndex={index === Math.max(chosen, 0) ? 0 : -1}
+              onClick={() => {
+                props.onPick(file, index);
+              }}
+              onKeyDown={(event) => {
+                move(event, index);
+              }}
+            >
+              <th scope="row" className="free">
+                {text.nameOf(path)}
+              </th>
+              <td title={path}>{path}</td>
+              <td className="number">{text.about(file.sizeBytes)}</td>
+              <td>
+                <Badge tone={toneOf(props.item.status, file)}>
+                  {text.outcome(props.item.status, file)}
+                </Badge>
+              </td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+/** Um ficheiro, e o que se lhe pode fazer. */
+function FileDetail(props: {
+  item: ImportView;
+  file: ImportItemView;
+  active: boolean;
+  onBack: () => void;
+  onVerify: (objectId: string) => void;
+  onAnalyse: ((objectId: string) => void) | null;
+}) {
+  const { item, file, onAnalyse } = props;
+  const { evidence } = file;
+  const path = file.original ?? file.path;
+  const usable = evidence !== null && !evidence.quarantined && !props.active;
+  const facts: [string, ReactNode][] = [
+    ...(file.original === null ? [] : ([[text.original, file.original]] as [string, string][])),
+    [text.pathOf, <code key="path">{text.query(file.path)}</code>],
+    [text.size, text.bytes(file.sizeBytes)],
+    [
+      text.result,
+      <Badge key="result" tone={toneOf(item.status, file)}>
+        {text.outcome(item.status, file)}
+      </Badge>,
+    ],
+  ];
+  if (evidence?.sha256) {
+    facts.push([
+      "SHA-256",
+      <code key="hash" className="hash">
+        {evidence.sha256}
+      </code>,
+    ]);
+  }
+  if (evidence) facts.push([text.acquiredAt, messages.dateTime(evidence.acquiredAt)]);
+  if (evidence?.incident) facts.push([text.incidentName, text.incident(evidence.incident)]);
+  return (
+    <div className="detail">
+      <button type="button" className="plain" onClick={props.onBack}>
+        {text.backToImport}
+      </button>
+      <h5 className="free">{text.nameOf(path)}</h5>
+      <Facts facts={facts} />
+      {usable && (
+        <div className="actions">
+          <button
+            type="button"
+            aria-label={`${text.verify} ${path}`}
+            onClick={() => {
+              props.onVerify(evidence.objectId);
+            }}
+          >
+            {text.verify}
+          </button>
+          {!item.voided && onAnalyse && !COMPANION.test(path) && !DESCRIPTION.test(file.path) && (
+            <button
+              type="button"
+              aria-label={`${messages.analysis.analyse} ${path}`}
+              onClick={() => {
+                onAnalyse(evidence.objectId);
+              }}
+            >
+              {messages.analysis.analyse}
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface EvidenceActions {
   /** Objetos do cofre que não se conseguiram apurar. `null` se não se sabe. */
   unresolved: number | null;
-  activity: Activity | null;
-  /** Este caso estava a ser verificado quando se abriu. */
-  verifying: boolean;
-  /** Já não há nada a correr. */
-  onSettled: () => Promise<void>;
-  /** Mostrar mais ficheiros desta. */
-  onMore: (item: ImportView) => void;
   /** Verificar só este objeto. */
   onVerify: (objectId: string) => void;
   /** Analisar este objeto. `null` se esta pessoa não o pode fazer neste caso. */
@@ -557,12 +402,170 @@ export function EvidenceList(props: {
   onRemovePassword: ((sessionId: string) => Promise<string | null>) | null;
   /** Só para o responsável, que é quem pode anular. */
   voiding: { caseId: string; run: Run; onChanged: () => Promise<void> } | null;
-}) {
-  const { imports, onSettled } = props;
-  const kind = props.activity?.kind ?? null;
+}
+
+/** Uma importação, e o que falta fazer com o que ela trouxe. */
+function ImportDetail(
+  props: EvidenceActions & { item: ImportView; imports: ImportView[]; active: boolean },
+) {
+  const { item, imports, active } = props;
+  const options = (files: BackupSource[]) =>
+    files.map(({ objectId, path }) => ({ id: objectId, label: path }));
+  return (
+    <>
+      <h5 className="free">{text.title(item.sourceDescription, item.createdAt)}</h5>
+      {item.voided && <p className="free">{text.voided(item.voided)}</p>}
+      <Facts
+        facts={[
+          [text.status, text.statusOf(item)],
+          [text.content, text.counts(item)],
+          ...problems(item),
+          [text.operator, item.operator],
+          [text.purpose, item.purpose ?? text.notGiven],
+          [text.reference, item.authorizationReference ?? text.notGiven],
+          ...(item.backupPassword
+            ? ([[text.temporaryShown, item.backupPassword.password]] as [string, string][])
+            : []),
+        ]}
+      />
+      {item.backupPassword?.state === "MAYBE_ON" && (
+        <p role="alert">{text.temporaryLeft}</p>
+      )}
+      {!active && props.onRemovePassword && item.backupPassword?.state === "MAYBE_ON" && (
+        <CredentialsForm
+          untitled
+          title={text.removePassword}
+          submit={text.removePassword}
+          onValues={() => props.onRemovePassword?.(item.sessionId) ?? Promise.resolve(null)}
+        >
+          <p>{text.removePasswordHint}</p>
+        </CredentialsForm>
+      )}
+      {/* Na lista ficam depois de todos os que falharam, que podem ser milhares. */}
+      {!active && props.onAnalyse && item.answers.length > 0 && (
+        <>
+          <h6>{text.answers}</h6>
+          <p>{text.answersHint}</p>
+          <div className="actions">
+            {item.answers.map(({ objectId, path }) => (
+              <button
+                key={objectId}
+                type="button"
+                onClick={() => {
+                  props.onAnalyse?.(objectId);
+                }}
+              >
+                {text.analyseAnswer(path)}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      {!active && props.onAnalyse && item.unreadImages > 0 && (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              props.onReadImages(item.sessionId);
+            }}
+          >
+            {text.readImages(item.unreadImages)}
+          </button>
+          <p>{text.readImagesHint}</p>
+        </>
+      )}
+      {!active &&
+        props.onAnalyse &&
+        item.backups.map(({ objectId, path }) => (
+          <CredentialsForm
+            key={objectId}
+            title={text.backup}
+            submit={text.openBackup}
+            onValues={(values) => {
+              // Vazia é não a ter: um backup sem cifra não a pede.
+              const password = values.get("password") ?? "";
+              return props.onOpenBackup(objectId, password === "" ? null : password, null);
+            }}
+          >
+            <p className="free">{text.backupHint(path)}</p>
+            {item.backupPassword ? (
+              <p>{text.temporaryUsed}</p>
+            ) : (
+              <TextField
+                name="password"
+                label={text.backupPassword}
+                hint={text.backupPasswordHint}
+                password="off"
+              />
+            )}
+          </CredentialsForm>
+        ))}
+      {!active && props.onAnalyse && item.copies.length > 0 && (
+        <CredentialsForm
+          title={text.copy}
+          submit={text.openCopy}
+          onValues={(values) => {
+            const get = (name: string) => values.get(name) || null;
+            const copy = get("copy");
+            if (copy === null) return Promise.resolve(text.chooseCopy);
+            const [digits, file] = [get("key"), get("keyFile")];
+            // Uma das duas: dizer qual conta seria escolher por quem a deu.
+            if ((digits === null) === (file === null)) return Promise.resolve(text.oneKey);
+            return props.onOpenBackup(copy, digits, file);
+          }}
+        >
+          <p>{text.copyHint}</p>
+          <ChoiceField
+            name="copy"
+            label={text.copyFile}
+            choose={text.chooseCopy}
+            hint={text.copyFileHint}
+            options={options(item.copies)}
+          />
+          <ChoiceField
+            name="keyFile"
+            label={text.keyFile}
+            choose={text.noKeyFile}
+            hint={text.keyFileHint}
+            options={options(imports.flatMap(({ keyFiles }) => keyFiles))}
+          />
+          <TextField name="key" label={text.key} hint={text.keyHint} password="off" />
+        </CredentialsForm>
+      )}
+      {/* Sem nada selado não há o que anular. Uma interrompida que ainda não se conciliou é
+          recusada: só se oferece depois. */}
+      {props.voiding &&
+        !isRunning(item) &&
+        (item.status !== "INTERRUPTED" || props.unresolved !== null) &&
+        (item.acquired > 0 || item.voided) && (
+          <VoidForm {...props.voiding} item={item} />
+        )}
+    </>
+  );
+}
+
+/** A bancada da evidência: as importações, os ficheiros da escolhida e o pormenor. */
+export function EvidenceBench(
+  props: EvidenceActions & {
+    imports: ImportView[];
+    /** Os ficheiros adquiridos que já se leram, por importação. */
+    acquired: Record<string, ImportItemView[]>;
+    picked: Picked | null;
+    onPick: (picked: Picked) => void;
+    /** O que verifica todo o caso. */
+    verification: ReactNode;
+    activity: Activity | null;
+    /** Este caso estava a ser verificado quando se abriu. */
+    verifying: boolean;
+    /** Já não há nada a correr. */
+    onSettled: () => Promise<void>;
+    /** Ler mais ficheiros desta. */
+    onMore: (item: ImportView, acquired: boolean) => void;
+  },
+) {
+  const { imports, picked, onPick, onSettled, activity } = props;
+  const kind = activity?.kind ?? null;
   const active = kind !== null;
-  const moving = (item: ImportView) =>
-    isRunning(item) || (active && props.verifying);
   // Pode ter acabado enquanto se abria o caso: a lista ainda diz que corre.
   const was = useRef<Activity["kind"] | "BEFORE" | null>(
     kind ??
@@ -577,228 +580,130 @@ export function EvidenceList(props: {
     was.current = kind;
   }, [kind, onSettled]);
 
-  const options = (files: BackupSource[]) =>
-    files.map(({ objectId, path }) => ({ id: objectId, label: path }));
+  const item = pickedImport(imports, picked);
+  const left = {
+    label: text.sources,
+    children: (
+      <div className="detail">
+        <h5>{text.sources}</h5>
+        <ul className="sources">
+          {imports.map((other) => (
+            <li key={other.sessionId}>
+              <ImportButton
+                item={other}
+                chosen={other === item}
+                onOpen={() => {
+                  onPick(pick(imports, other.sessionId));
+                }}
+              />
+            </li>
+          ))}
+        </ul>
+        {props.verification}
+      </div>
+    ),
+  };
+  if (!item) {
+    return (
+      <Workbench left={left}>
+        <Empty icon="evidence">
+          <p>{text.empty}</p>
+        </Empty>
+      </Workbench>
+    );
+  }
 
+  const now = picked?.sessionId === item.sessionId ? picked : pick(imports, item.sessionId);
+  const moving = isMoving(item, active && props.verifying);
+  const only = now.acquired && !moving ? props.acquired[item.sessionId] : undefined;
+  const files = only ?? item.items;
+  const total = only ? item.acquired : item.total;
+  // O mesmo ficheiro, depois de a lista se voltar a ler: o que se sabe dele pode ter mudado.
+  const chosen =
+    now.file === null || files[now.index]?.path === now.file.path
+      ? now.index
+      : files.findIndex(({ path }) => path === now.file?.path);
+  const file =
+    files[chosen] ?? item.items.find(({ path }) => path === now.file?.path) ?? now.file;
+  const back = () => {
+    onPick({ ...now, file: null, index: -1 });
+  };
   return (
-    <>
-      <h5>{text.heading}</h5>
-      {imports.length === 0 && <p>{text.empty}</p>}
-      {imports.map((item) => (
-        <section key={item.sessionId}>
-          <h6>{text.title(item.sourceDescription, item.createdAt)}</h6>
-          {item.voided && <p className="free">{text.voided(item.voided)}</p>}
-          <Facts
-            facts={[
-              [text.status, text.statusOf(item)],
-              [text.content, text.counts(item)],
-              ...problems(item),
-              [text.operator, item.operator],
-              [text.purpose, item.purpose ?? text.notGiven],
-              [text.reference, item.authorizationReference ?? text.notGiven],
-              ...(item.backupPassword
-                ? ([[text.temporaryShown, item.backupPassword.password]] as [string, string][])
-                : []),
-            ]}
-          />
-          {item.backupPassword?.state === "MAYBE_ON" && (
-            <p role="alert">{text.temporaryLeft}</p>
-          )}
-          {!active && props.onRemovePassword && item.backupPassword?.state === "MAYBE_ON" && (
-            <CredentialsForm
-              title={text.removePassword}
-              submit={text.removePassword}
-              onValues={() => props.onRemovePassword?.(item.sessionId) ?? Promise.resolve(null)}
-            >
-              <p>{text.removePasswordHint}</p>
-            </CredentialsForm>
-          )}
-          {/* Na lista ficam depois de todos os que falharam, que podem ser milhares. */}
-          {!active && props.onAnalyse && item.answers.length > 0 && (
-            <>
-              <h6>{text.answers}</h6>
-              <p>{text.answersHint}</p>
-              <div className="actions">
-                {item.answers.map(({ objectId, path }) => (
-                  <button
-                    key={objectId}
-                    type="button"
-                    onClick={() => {
-                      props.onAnalyse?.(objectId);
-                    }}
-                  >
-                    {text.analyseAnswer(path)}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-          {!active && props.onAnalyse && item.unreadImages > 0 && (
-            <>
+    <Workbench
+      left={left}
+      right={{
+        label: text.detail,
+        children: (
+          <Fragment key={item.sessionId}>
+            {file && (
+              <FileDetail
+                item={item}
+                file={file}
+                active={active}
+                onBack={back}
+                onVerify={props.onVerify}
+                onAnalyse={props.onAnalyse}
+              />
+            )}
+            {/* Fica montada: o que se está a escrever nela não se perde por se ver um ficheiro. */}
+            <div className="detail" hidden={file !== null}>
+              <ImportDetail {...props} item={item} active={active} />
+            </div>
+          </Fragment>
+        ),
+      }}
+    >
+      <div className="listing">
+        <h5>{text.list(item.total)}</h5>
+        {/* Os que falharam vêm primeiro, e podem ser milhares. */}
+        {!moving && item.acquired > 0 && beforeAcquired(item) > 0 && (
+          <div className="actions" role="group" aria-label={text.view}>
+            {[false, true].map((acquired) => (
               <button
+                key={String(acquired)}
                 type="button"
+                aria-pressed={(only !== undefined) === acquired}
                 onClick={() => {
-                  props.onReadImages(item.sessionId);
+                  onPick({ ...now, acquired });
+                  if (acquired && !props.acquired[item.sessionId]) props.onMore(item, true);
                 }}
               >
-                {text.readImages(item.unreadImages)}
+                {acquired ? text.viewAcquired(item.acquired) : text.viewAll(item.total)}
               </button>
-              <p>{text.readImagesHint}</p>
-            </>
-          )}
-          {!active &&
-            props.onAnalyse &&
-            item.backups.map(({ objectId, path }) => (
-              <CredentialsForm
-                key={objectId}
-                title={text.backup}
-                submit={text.openBackup}
-                onValues={(values) => {
-                  // Vazia é não a ter: um backup sem cifra não a pede.
-                  const password = values.get("password") ?? "";
-                  return props.onOpenBackup(objectId, password === "" ? null : password, null);
-                }}
-              >
-                <p className="free">{text.backupHint(path)}</p>
-                {item.backupPassword ? (
-                  <p>{text.temporaryUsed}</p>
-                ) : (
-                  <TextField
-                    name="password"
-                    label={text.backupPassword}
-                    hint={text.backupPasswordHint}
-                    password="off"
-                  />
-                )}
-              </CredentialsForm>
             ))}
-          {!active && props.onAnalyse && item.copies.length > 0 && (
-            <CredentialsForm
-              title={text.copy}
-              submit={text.openCopy}
-              onValues={(values) => {
-                const get = (name: string) => values.get(name) || null;
-                const copy = get("copy");
-                if (copy === null) return Promise.resolve(text.chooseCopy);
-                const [digits, file] = [get("key"), get("keyFile")];
-                // Uma das duas: dizer qual conta seria escolher por quem a deu.
-                if ((digits === null) === (file === null)) return Promise.resolve(text.oneKey);
-                return props.onOpenBackup(copy, digits, file);
-              }}
-            >
-              <p>{text.copyHint}</p>
-              <ChoiceField
-                name="copy"
-                label={text.copyFile}
-                choose={text.chooseCopy}
-                hint={text.copyFileHint}
-                options={options(item.copies)}
-              />
-              <ChoiceField
-                name="keyFile"
-                label={text.keyFile}
-                choose={text.noKeyFile}
-                hint={text.keyFileHint}
-                options={options(imports.flatMap(({ keyFiles }) => keyFiles))}
-              />
-              <TextField name="key" label={text.key} hint={text.keyHint} password="off" />
-            </CredentialsForm>
-          )}
-          {/* Num telefone são milhares: só se abre a quem a pedir. */}
-          <details open={item.total <= SHORT}>
-          <summary>{text.list(item.total)}</summary>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">{text.file}</th>
-                <th scope="col">{text.result}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {item.items.map((file, index) => (
-                <tr key={index}>
-                  <th scope="row" className="free">
-                    {file.original !== null && (
-                      <>
-                        {file.original}
-                        <br />
-                      </>
-                    )}
-                    {text.query(file.path)}
-                    <br />
-                    <small>{text.bytes(file.sizeBytes)}</small>
-                  </th>
-                  <td className="free">
-                    {text.outcome(item.status, file)}
-                    {file.evidence?.sha256 && (
-                      <p>
-                        {"SHA-256: "}
-                        <code className="hash">{file.evidence.sha256}</code>
-                      </p>
-                    )}
-                    {file.evidence?.incident && (
-                      <p>{text.incident(file.evidence.incident)}</p>
-                    )}
-                    {file.evidence && !file.evidence.quarantined && !active && (
-                      <button
-                        type="button"
-                        aria-label={`${text.verify} ${file.original ?? file.path}`}
-                        onClick={() => {
-                          if (file.evidence) props.onVerify(file.evidence.objectId);
-                        }}
-                      >
-                        {text.verify}
-                      </button>
-                    )}
-                    {file.evidence &&
-                      !file.evidence.quarantined &&
-                      !active &&
-                      !item.voided &&
-                      props.onAnalyse &&
-                      !COMPANION.test(file.original ?? file.path) &&
-                      !DESCRIPTION.test(file.path) && (
-                        <button
-                          type="button"
-                          aria-label={`${messages.analysis.analyse} ${file.original ?? file.path}`}
-                          onClick={() => {
-                            if (file.evidence) {
-                              props.onAnalyse?.(file.evidence.objectId);
-                            }
-                          }}
-                        >
-                          {messages.analysis.analyse}
-                        </button>
-                      )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          {/* A correr, a ordem muda a cada resultado: juntar páginas repetiria uns e esconderia outros. */}
-          {item.items.length < item.total && moving(item) && (
-            <p>{text.moreLater(item.total - item.items.length)}</p>
-          )}
-          {item.items.length < item.total && !moving(item) && (
+          </div>
+        )}
+      </div>
+      {files.length === 0 ? (
+        <Empty icon="file">
+          <p>{text.noFiles}</p>
+        </Empty>
+      ) : (
+        <FileTable
+          item={item}
+          files={files}
+          chosen={now.file === null ? -1 : chosen}
+          onPick={(picked, index) => {
+            onPick({ ...now, file: picked, index });
+          }}
+        />
+      )}
+      {files.length < total && (
+        <div className="listing">
+          {moving ? (
+            <p>{text.moreLater(total - files.length)}</p>
+          ) : (
             <button
               type="button"
               onClick={() => {
-                props.onMore(item);
+                props.onMore(item, only !== undefined);
               }}
             >
-              {text.more(item.total - item.items.length)}
+              {text.more(total - files.length)}
             </button>
           )}
-          </details>
-          {/* Sem nada selado não há o que anular. Uma interrompida que ainda não se conciliou é
-              recusada: só se oferece depois. */}
-          {props.voiding &&
-            !isRunning(item) &&
-            (item.status !== "INTERRUPTED" || props.unresolved !== null) &&
-            (item.acquired > 0 || item.voided) && (
-              <VoidForm {...props.voiding} item={item} />
-            )}
-        </section>
-      ))}
-    </>
+        </div>
+      )}
+    </Workbench>
   );
 }

@@ -610,7 +610,10 @@ export const messages = {
     progress: "Progresso do trabalho em curso",
   },
   overview: {
-    heading: "O que este caso já tem",
+    caseCard: "Caso",
+    sources: "Fontes de evidência",
+    start: "Por onde começar",
+    integrity: "Integridade",
     imports: "Importações",
     importsOf: (count: number, sealed: number, voided: number) =>
       [
@@ -622,8 +625,32 @@ export const messages = {
     messages: "Mensagens",
     calls: "Chamadas",
     contacts: "Contactos, por número",
+    found: "O que se encontrou",
     lost: "Recuperados",
+    lostHint: "Vieram de zonas livres ou de versões antigas das bases. Contam à parte do que lá está.",
     images: "Imagens",
+    marked: "Ver os registos marcados",
+    lastVerification: "Última verificação",
+    unrecorded: "A última não ficou registada: veja o aviso em cima. Antes dessa:",
+    incidents: "Incidentes",
+    incidentsOf: (count: number) =>
+      count === 0
+        ? "Nenhum registado"
+        : `${number.format(count)} ${count === 1 ? "objeto não passou" : "objetos não passaram"} numa verificação`,
+    custody: "Custódia",
+    custodyOk: (events: number) =>
+      `${number.format(events)} ${events === 1 ? "evento" : "eventos"}, sem alterações detetadas`,
+    custodyBad: "Há um problema: veja o aviso em cima",
+    unanchored: "Eventos por ancorar",
+    unanchoredOf: (count: number, since: string | null) =>
+      `${number.format(count)}${since === null ? "" : `, desde ${when(since)}`}`,
+    lastAnchor: "Último ponto guardado fora",
+    anchorOf: (seq: number | null) =>
+      seq === null ? "Nenhum declarado" : `Até ao evento ${number.format(seq)}, segundo o que se declarou`,
+    claim:
+      "As alterações à custódia são detetáveis até ao último ponto de controlo guardado fora deste computador.",
+    goVerify: "Ir para a verificação",
+    goCustody: "Ir para a custódia",
     records: "Mensagens e chamadas",
     notAnalysed: "Ainda não se analisou nada que as tenha",
     number: (count: number) => number.format(count),
@@ -698,6 +725,7 @@ export const messages = {
     installation: "Identificador desta instalação:",
     instructions:
       "Envie-o a quem lhe fornece o ForenSight, que devolve um ficheiro de licença. A licença só serve nesta instalação.",
+    installTitle: "Instalar uma licença",
     install: "Instalar licença…",
   },
   working: "Aguarde…",
@@ -798,9 +826,9 @@ export const messages = {
     removeMemberHint:
       "Deixa de abrir o caso, mas isso não apaga o que já tenha copiado. Se se retirar a si, só outro responsável o pode voltar a incluir.",
     access: {
-      ACTIVE: "",
-      RESTORABLE: " (sem acesso: a conta foi reposta)",
-      NONE: " (sem acesso: conta desativada, ou reposta e ainda sem chave verificada)",
+      ACTIVE: "Com acesso",
+      RESTORABLE: "Sem acesso: a conta foi reposta",
+      NONE: "Sem acesso: conta desativada, ou reposta e ainda sem chave verificada",
     },
     restoreMember: "Restaurar acesso",
     restoreMemberHint:
@@ -849,9 +877,11 @@ export const messages = {
       number === listed ? `Caso ${number}` : `Caso ${number} (na lista: ${listed})`,
     custody: "Cadeia de custódia",
     intact: (events: number) =>
-      `${events === 1 ? "1 evento, sem alterações detetadas" : `${String(events)} eventos, sem alterações detetadas`}. Só os eventos são verificados, e não os dados do caso mostrados acima. Isto também não prova que não faltem os últimos: só um ponto de controlo guardado fora deste computador o mostra.`,
+      `${events === 1 ? "1 evento, sem alterações detetadas" : `${number.format(events)} eventos, sem alterações detetadas`}. Só os eventos são verificados, e não os outros dados do caso. Isto também não prova que não faltem os últimos: só um ponto de controlo guardado fora deste computador o mostra.`,
     broken,
+    standing: { ok: "Sem alterações detetadas", bad: "Há um problema: veja o aviso em cima" },
     events: "Eventos",
+    shown: (shown: number, total: number) => `${number.format(shown)} de ${number.format(total)}`,
     event: "Evento",
     when: "Data",
     who: "Quem",
@@ -890,6 +920,8 @@ export const messages = {
         "O pacote leva os ficheiros selados das importações que escolher, o relatório com os registos que marcou nelas (sem o PDF, que sai ao exportar o relatório), a custódia e a sua assinatura. Quem o recebe verifica-o com o forensight-verify, sem precisar deste programa. Um ficheiro em quarentena não sai, e o relatório di-lo.",
     } satisfies Record<ExportKind, string>,
     preview: "Ver o que sai",
+    previewTitle: "O que sai",
+    previewEmpty: "Escolha o que sai e peça para o ver. Só depois se exporta.",
     included: "Sai",
     excluded: "Fica de fora, e o relatório declara-o",
     nothing: "Nada.",
@@ -1023,11 +1055,47 @@ export const messages = {
     openCopy: "Abrir a cópia",
     heading: "Evidência",
     empty: "Ainda não foi importado nada.",
+    noFiles: "Ainda não há ficheiros nesta importação.",
+    sources: "Importações",
+    detail: "Pormenor",
+    theImport: "Importação",
     file: "Ficheiro",
+    name: "Nome",
+    pathOf: "Caminho",
+    original: "Nome no telefone",
+    size: "Tamanho",
+    acquiredAt: "Adquirido em",
+    incidentName: "Incidente",
+    backToImport: "Ver a importação",
+    /** O nome curto: o fim do caminho, ou o que se perguntou ao telefone. */
+    nameOf: (path: string) =>
+      queries.get(path) ?? path.replace(/[/\\]+$/, "").split(/[/\\]/).at(-1) ?? path,
+    view: "Que ficheiros se veem",
+    viewAll: (count: number) => `Todos (${number.format(count)})`,
+    viewAcquired: (count: number) => `Só os adquiridos (${number.format(count)})`,
+    /** Em poucas letras, para uma lista. O texto inteiro é `statusOf`. */
+    short: {
+      RUNNING: "A importar",
+      COMPLETED: "Completa",
+      PARTIAL: "Parcial",
+      FAILED: "Falhou",
+      CANCELLING: "A cancelar",
+      CANCELLED: "Cancelada",
+      INTERRUPTED: "Interrompida",
+    } satisfies Record<ImportStatus, string>,
+    shortVoided: "Anulada",
     result: "Resultado",
     bytes,
+    /** Para uma coluna estreita: os bytes certos estão no pormenor. */
+    about,
     choose: "Importar ficheiro",
     chooseFolder: "Importar pasta",
+    origins: "De onde vem a evidência",
+    fileHint: "Um ficheiro deste computador, de um disco ou de uma pen.",
+    folderHint: "Uma pasta e o que está dentro dela, como a de um backup de iPhone.",
+    deviceHint: "Um Android ou um iPhone, ligado a este computador por cabo USB.",
+    steps: "Passos",
+    stepNames: ["Escolher a origem", "Descrever", "Rever o plano", "Importar"],
     choosing: "A ver o que há para importar…",
     chooseDevice: "Extrair de um telefone",
     connecting:

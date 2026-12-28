@@ -907,6 +907,24 @@ const visible = () =>
     .filter((item) => item.closest("[hidden]") === null)
     .map((item) => item.textContent)
     .join("\n");
+/** Escolhe uma linha dos ficheiros da importação à vista, pelo caminho. */
+const pickFile = (path: string) =>
+  act(() => {
+    const row = [...document.querySelectorAll<HTMLElement>(".files tbody tr")].find(
+      (item) => item.querySelector("td")?.textContent === path,
+    );
+    if (!row) throw new Error(`no file ${path}`);
+    row.click();
+    return Promise.resolve();
+  });
+/** Escolhe uma importação na lista da evidência, pela ordem. */
+const pickImport = (index: number) =>
+  act(() => {
+    const found = document.querySelectorAll<HTMLElement>(".pane.left .source")[index];
+    if (!found) throw new Error(`no import ${String(index)}`);
+    found.click();
+    return Promise.resolve();
+  });
 const menu = () => [...document.querySelectorAll("nav button")].map((item) => item.textContent);
 
 it("shows one screen at a time and only the parts that a person can use", async () => {
@@ -1395,8 +1413,9 @@ it("shows the end of an import by itself, without taking the focus", async () =>
   await wait(4000);
   expect(calls("list_evidence")).toBe(before + 1);
   expect(document.body.textContent).toContain("Selada");
-  expect(document.body.textContent).toContain("ab".repeat(32));
   expect(document.activeElement).toBe(button("Evidência"));
+  await pickFile("/origem/chat.db");
+  expect(document.body.textContent).toContain("ab".repeat(32));
   expect(document.body.textContent).toContain("Importar ficheiro");
 });
 
@@ -1420,11 +1439,19 @@ it("never calls something sealed when it is not", async () => {
     },
   ];
   await openCase("OPERATOR");
-  const text = document.body.textContent;
-  expect(text).toContain("ficou em quarentena");
-  expect(text).toContain("Interrompida antes de acabar");
-  expect(text).toContain("o ficheiro mudou");
-  expect(text).not.toContain("Selada");
+  for (const [index, said] of [
+    "ficou em quarentena",
+    "Interrompida antes de acabar",
+    "o ficheiro mudou",
+  ].entries()) {
+    await pickImport(index);
+    const listed = document.querySelector(".files tbody")?.textContent;
+    expect(listed).toContain(said);
+    await pickFile("/origem/chat.db");
+    expect(document.body.textContent).not.toContain("Selada");
+    // Nem se oferece verificar o que não foi selado.
+    expect(document.querySelector("button[aria-label^='Verificar ']")).toBeNull();
+  }
 });
 
 it("lets only the manager void an import, with a reason, and undo it", async () => {
@@ -1663,14 +1690,19 @@ it("offers to analyse what the phone answered, but not its description", async (
     },
   ];
   await openCase("LAB_MANAGER");
-  const labels = [...document.querySelectorAll("button[aria-label^=Analisar]")];
-  expect(labels.map((item) => item.getAttribute("aria-label"))).toEqual([
-    "Analisar content://sms",
-  ]);
+  const labels = () =>
+    [...document.querySelectorAll("button[aria-label^=Analisar]")].map((item) =>
+      item.getAttribute("aria-label"),
+    );
+  await pickFile("shell://getprop");
+  expect(labels()).toEqual([]);
+  expect(document.querySelector("button[aria-label='Verificar shell://getprop']")).not.toBeNull();
+  await pickFile("content://sms");
+  expect(labels()).toEqual(["Analisar content://sms"]);
   expect(document.body.textContent).toContain("Mensagens SMS (content://sms)");
 });
 
-it("offers the messages of a phone above a list that starts with what failed", async () => {
+it("offers the messages of a phone beside a list that starts with what failed", async () => {
   imports = [
     {
       ...imported("CANCELLED"),
@@ -1684,10 +1716,9 @@ it("offers the messages of a phone above a list that starts with what failed", a
   expect(document.body.textContent).not.toContain("Analisar: Contactos");
   await openCase("LAB_MANAGER");
   const first = button("Analisar: Contactos");
-  const list = first.closest("section")?.querySelector("table");
-  if (!list) throw new Error("no list");
-  const above = first.compareDocumentPosition(list);
-  expect(above & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // Num painel próprio, que não desce com a lista.
+  expect(first.closest(".pane")?.querySelector("table")).toBeNull();
+  expect(first.closest("[hidden]")).toBe(first.closest(".screen"));
   await press("Analisar: Mensagens SMS");
   expect(invoke).toHaveBeenCalledWith("start_processing", {
     input: { caseId: "c1", objectId: "o3", password: null, keyObjectId: null },
@@ -1893,6 +1924,7 @@ it("verifies the whole case for any member and shows what it found", async () =>
   );
   expect(seen()).toContain("3 objetos de 3; 1 com incidente; 2 em quarentena não");
   expect(seen()).toContain("Selada, com um incidente");
+  await pickFile("/origem/chat.db");
   expect(seen()).toContain("já não é o que foi selado");
 });
 
@@ -1900,6 +1932,7 @@ it("verifies one object, and never shows a stopped check as complete", async () 
   imports = [{ ...sealed(), acquired: 1 }];
   await openCase("EXAMINER");
   const seen = () => document.body.textContent;
+  await pickFile("/origem/chat.db");
   await press("Verificar");
   expect(invoke).toHaveBeenCalledWith("verify_evidence", {
     input: { caseId: "c1", objectId: "o1" },
@@ -1960,6 +1993,7 @@ it("says what an interruption left, and what could not be settled", async () => 
   await openCase("REVIEWER");
   const seen = () => document.body.textContent;
   expect(seen()).toContain("foi interrompida, mas todos os ficheiros ficaram selados");
+  await pickImport(1);
   expect(seen()).toContain("pararam antes de este ficheiro ficar selado");
   expect(seen()).toContain("2 objetos do cofre estão por apurar");
   unresolved = null;
@@ -2315,13 +2349,15 @@ it("lets only those who may analyse start and stop an analysis", async () => {
   await openCase("OPERATOR");
   expect(document.body.textContent).not.toContain("Analisar");
   await openCase("EXAMINER");
-  const starts = [...document.querySelectorAll("button")].filter(
-    (item) => item.textContent === "Analisar",
-  );
+  const starts = () =>
+    [...document.querySelectorAll("button")]
+      .filter((item) => item.textContent === "Analisar")
+      .map((item) => item.getAttribute("aria-label"));
   // O `-wal` vai com a sua base, e não sozinho.
-  expect(starts.map((item) => item.getAttribute("aria-label"))).toEqual([
-    "Analisar /origem/chat.db",
-  ]);
+  await pickFile("/origem/chat.db-wal");
+  expect(starts()).toEqual([]);
+  await pickFile("/origem/chat.db");
+  expect(starts()).toEqual(["Analisar /origem/chat.db"]);
   activity = { kind: "ANALYSIS", percent: 40 };
   jobs = [analysis({ status: "RUNNING", finishedAt: null })];
   await press("Analisar");
@@ -3402,4 +3438,200 @@ it("shows the clock before the first account, and follows it", async () => {
   vi.setSystemTime(new Date(2027, 0, 5, 11, 30));
   await wait(1000);
   expect(document.body.textContent).toContain("Este computador marca 05/01/27, 11:30.");
+});
+
+const selected = () =>
+  [...document.querySelectorAll(".files tr[aria-selected=true]")].map(
+    (row) => row.querySelector("td")?.textContent,
+  );
+
+it("chooses a file with the arrows and keeps it when the list is read again", async () => {
+  const first = sealed();
+  const [item] = first.items;
+  if (!item) throw new Error("no file");
+  const items = ["a.db", "b.db", "c.db"].map((name) => ({ ...item, path: `/origem/${name}` }));
+  imports = [{ ...first, items, total: 3, acquired: 3 }];
+  await openCase("EXAMINER");
+  await press("Evidência");
+  // Sem ficheiro escolhido, vê-se a importação.
+  expect(selected()).toEqual([]);
+  const importShown = () => document.querySelector(".pane.right [hidden]") === null;
+  expect(importShown()).toBe(true);
+  const key = (name: string) =>
+    act(() => {
+      document.activeElement?.dispatchEvent(new KeyboardEvent("keydown", { key: name, bubbles: true }));
+      return Promise.resolve();
+    });
+  const stops = document.querySelectorAll<HTMLElement>(".files tbody tr[tabindex='0']");
+  expect(stops).toHaveLength(1);
+  stops[0]?.focus();
+  await key("Enter");
+  expect(selected()).toEqual(["/origem/a.db"]);
+  await key("ArrowDown");
+  await key("ArrowDown");
+  await key("ArrowDown");
+  expect(selected()).toEqual(["/origem/c.db"]);
+  await key("ArrowUp");
+  expect(selected()).toEqual(["/origem/b.db"]);
+  expect(document.activeElement?.querySelector("td")?.textContent).toBe("/origem/b.db");
+  expect(importShown()).toBe(false);
+
+  // Uma verificação encontrou um incidente: a ordem mudou, e o ficheiro é o mesmo.
+  const incident = { reasonCode: "ALTERED", detectedBy: "Noa (noa)", detectedAt: "2026-12-23T10:03:00Z" };
+  const evidence = item.evidence && { ...item.evidence, incident };
+  imports = [
+    { ...first, total: 3, acquired: 3, items: [items[1], items[0], items[2]].flatMap((file, index) => (file ? [index === 0 ? { ...file, evidence } : file] : [])) },
+  ];
+  activity = { kind: "ANALYSIS", percent: 5 };
+  await wait(2000);
+  expect(selected()).toEqual(["/origem/b.db"]);
+  expect(document.querySelector(".pane.right")?.textContent).toContain("já não é o que foi selado");
+  await press("Ver a importação");
+  expect(selected()).toEqual([]);
+  expect(importShown()).toBe(true);
+});
+
+it("finds what was acquired behind thousands that failed", async () => {
+  const [file] = sealed().items;
+  if (!file) throw new Error("no file");
+  const refused = { ...file, path: "/origem/fechada", outcome: "FAILED", reasonCode: "PERMISSION_DENIED", evidence: null };
+  const item = { ...sealed(), status: "PARTIAL" as const, total: 5000, acquired: 2, failed: 4998, items: [refused] };
+  imports = [item];
+  await openCase("REVIEWER");
+  moreItems = [{ ...file, path: "/origem/boa.db" }];
+  await press("Só os adquiridos (2)");
+  const asked = { caseId: "c1", sessionId: "i1" };
+  expect(invoke).toHaveBeenCalledWith("list_import_items", { input: { ...asked, offset: 4998 } });
+  const listed = () => document.querySelector(".files tbody")?.textContent;
+  expect(listed()).toContain("/origem/boa.db");
+  expect(listed()).not.toContain("/origem/fechada");
+  await pickFile("/origem/boa.db");
+  await press("Mostrar mais (faltam 1)");
+  expect(invoke).toHaveBeenCalledWith("list_import_items", { input: { ...asked, offset: 4999 } });
+
+  // Quando o caso se atualiza sozinho, nem a lista nem a escolha se perdem.
+  activity = { kind: "ANALYSIS", percent: 5 };
+  await wait(2000);
+  expect(selected()).toEqual(["/origem/boa.db"]);
+  expect(document.querySelectorAll(".files tbody tr")).toHaveLength(2);
+  // A correr uma verificação, a ordem muda: vê-se só a primeira página, com o que está errado.
+  activity = { kind: "VERIFICATION", percent: 5 };
+  verifying = true;
+  await wait(2000);
+  expect(listed()).toContain("/origem/fechada");
+  expect(document.body.textContent).not.toContain("Só os adquiridos");
+});
+
+it("opens an import from the summary, and chooses a new one by itself", async () => {
+  const old = { ...sealed(), sessionId: "i0", sourceDescription: "Pen", acquired: 1 };
+  imports = [{ ...sealed(), acquired: 1 }, old];
+  await openCase("LAB_MANAGER");
+  const pressed = () =>
+    [...document.querySelectorAll(".source[aria-pressed=true] strong")].map((item) => item.textContent);
+  expect(pressed()).toEqual(["Telemóvel"]);
+  const [, pen] = document.querySelectorAll<HTMLElement>(".dashboard .source");
+  await act(() => {
+    pen?.click();
+    return Promise.resolve();
+  });
+  expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Evidência");
+  expect(pressed()).toEqual(["Pen"]);
+  // O caso volta a montar-se a cada mudança, e a escolha fica.
+  await press("Verificar todo o caso");
+  expect(pressed()).toEqual(["Pen"]);
+  imports = [{ ...sealed(), sessionId: "i2", sourceDescription: "Nova" }, ...imports];
+  activity = null;
+  verifying = false;
+  await wait(2000);
+  expect(pressed()).toEqual(["Nova"]);
+});
+
+it("takes each kind of record from the summary to the explorer", async () => {
+  const none = analysis().artifacts;
+  imports = [{ ...sealed(), acquired: 1 }];
+  jobs = [analysis({ artifacts: { ...none, messages: 1200, lostMessages: 5, lostCalls: 2, calls: 3 } })];
+  await openCase("EXAMINER");
+  const category = async (text: string) => {
+    await press("Resumo do caso");
+    const found = [...document.querySelectorAll<HTMLElement>("button.category")].find(
+      (item) => item.textContent === text,
+    );
+    if (!found) throw new Error(`no category ${text}`);
+    await act(() => {
+      found.click();
+      return Promise.resolve();
+    });
+    expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Artefactos e pesquisa");
+  };
+  // Os recuperados nunca se juntam aos que estão nas bases.
+  await category("Chamadas3");
+  await category("Recuperados7");
+  await category("Mensagens5");
+  await category("Chamadas2");
+  expect(visible()).not.toContain("Contactos, por número0");
+});
+
+it("says how the case stands without promising more than it knows", async () => {
+  await openCase("REVIEWER");
+  expect(visible()).toContain("Ainda não foi feita nenhuma verificação");
+  expect(visible()).toContain("Último ponto guardado foraNenhum declarado");
+  expect(visible()).toContain("detetáveis até ao último ponto de controlo guardado fora deste computador");
+  expect(visible()).toContain("1 evento, sem alterações detetadas");
+  custody = { ...custody, anchoring: { ...anchoring, signed: "UNKNOWN" } };
+  unrecorded = 0;
+  await openCase("REVIEWER");
+  expect(visible()).not.toContain("sem alterações detetadas");
+  expect(visible()).toContain("A última não ficou registada");
+});
+
+it("opens a case with two clicks on its row, but not for an administrator", async () => {
+  await openCase("OPERATOR");
+  await press("Casos");
+  const before = calls("get_case");
+  const twice = () =>
+    act(async () => {
+      document
+        .querySelector(".wide tbody td")
+        ?.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+  await twice();
+  expect(calls("get_case")).toBe(before + 1);
+  expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Resumo do caso");
+  role = "ADMIN";
+  await press("Casos");
+  await wait(2000);
+  await twice();
+  expect(calls("get_case")).toBe(before + 1);
+});
+
+it("asks to see again what leaves when the choice changes", async () => {
+  imports = [{ ...sealed(), acquired: 1 }];
+  await openCase("EXAMINER");
+  await tick("Incluir os ficheiros");
+  await press("Ver o que sai");
+  await tick("Exportar sem cifra");
+  await tick("Telemóvel");
+  expect(document.body.textContent).not.toContain("Escolher a pasta e exportar");
+  await tick("Telemóvel");
+  expect(document.body.textContent).not.toContain("Escolher a pasta e exportar");
+  await press("Ver o que sai");
+  expect(document.body.textContent).toContain("O pacote sai cifrado");
+});
+
+it("says in which step of an import one is", async () => {
+  await openCase("OPERATOR");
+  const step = () => document.querySelector("[aria-current=step]")?.textContent;
+  expect(step()).toBe("Escolher a origem");
+  await press("Importar pasta");
+  expect(step()).toBe("Descrever");
+  await press("Continuar: rever o plano");
+  expect(step()).toBe("Rever o plano");
+  await press("Confirmar e importar");
+  expect(step()).toBe("Importar");
+  // O trabalho é outro: não é passo nenhum desta importação.
+  imports = [];
+  activity = { kind: "ANALYSIS", percent: 1 };
+  await openCase("OPERATOR");
+  expect(step()).toBeUndefined();
 });

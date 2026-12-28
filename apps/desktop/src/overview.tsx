@@ -1,6 +1,11 @@
-import type { Activity, ImportView, JobView } from "./generated";
+import type { ReactNode } from "react";
+
+import { isIntact } from "./custody";
+import { ImportButton, isRunning } from "./evidence";
+import type { Activity, ArtifactKind, CaseView, CustodyView, ImportView, JobView } from "./generated";
 import { type Part, useNavigation } from "./menu";
 import { hasRecords, messages } from "./messages";
+import { Badge, Card, Empty, Facts, Icon, type IconName, type Tone } from "./ui";
 
 const text = messages.overview;
 
@@ -41,7 +46,7 @@ function counted(jobs: JobView[]): Map<string, JobView> {
 export function nextStep(
   imports: ImportView[],
   jobs: JobView[],
-  can: { extract: boolean; analyse: boolean },
+  can: Can,
 ): Step | null {
   const usable = imports.filter((item) => item.voided === null);
   if (!usable.some((item) => item.acquired > 0)) return can.extract ? "extract" : null;
@@ -71,13 +76,19 @@ export function totals(imports: ImportView[], jobs: JobView[]) {
   const messages = sum((counts) => counts.messages);
   const calls = sum((counts) => counts.calls);
   const contacts = sum((counts) => counts.contacts);
-  const lost = sum((counts) => counts.lostMessages + counts.lostCalls + counts.lostContacts);
+  const lostOf = {
+    messages: sum((counts) => counts.lostMessages),
+    calls: sum((counts) => counts.lostCalls),
+    contacts: sum((counts) => counts.lostContacts),
+  };
+  const lost = lostOf.messages + lostOf.calls + lostOf.contacts;
   const usable = imports.filter((item) => item.voided === null);
   return {
     messages,
     calls,
     contacts,
     lost,
+    lostOf,
     any: messages + calls + contacts + lost > 0,
     /** Quantos ficheiros se analisaram à procura de mensagens. */
     analysed: read.length,
@@ -88,79 +99,349 @@ export function totals(imports: ImportView[], jobs: JobView[]) {
   };
 }
 
-/** O que o caso já tem, e o botão com o que se segue. */
+type Can = { extract: boolean; analyse: boolean };
+
+/** A importação de que trata o passo, para se abrir já nela. */
+function importOf(step: Step, imports: ImportView[], jobs: JobView[]): ImportView | undefined {
+  if (step !== "copies" && step !== "backups") return undefined;
+  const analysed = counted(jobs);
+  return imports.find(
+    (item) =>
+      item.voided === null &&
+      item[step].length > 0 &&
+      !item[step].some(({ objectId }) => analysed.has(objectId)),
+  );
+}
+
+const ACCESS: Record<CaseView["members"][0]["access"], Tone> = {
+  ACTIVE: "ok",
+  RESTORABLE: "warn",
+  NONE: "warn",
+};
+
+/** Os dados do caso, quem lá está e o que se lhe pode fazer. */
+function CaseCard({ view, children }: { view: CaseView; children: ReactNode }) {
+  const names = messages.cases;
+  return (
+    <Card title={text.caseCard} icon="cases">
+      <Facts
+        facts={[
+          [names.reference, view.reference],
+          [names.description, view.title],
+          [names.classification, view.classification],
+          [names.processNumber, view.processNumber ?? names.none],
+          [
+            names.status,
+            <Badge key="status" tone={view.status === "OPEN" ? "ok" : "quiet"}>
+              {names.statuses[view.status]}
+            </Badge>,
+          ],
+          [names.createdAt, messages.dateTime(view.createdAt)],
+        ]}
+      />
+      <h6>{names.members}</h6>
+      <ul className="members">
+        {view.members.map((member) => (
+          <li key={member.id}>
+            <Icon name="accounts" />
+            <span>
+              <strong className="free">{member.name}</strong>
+              <small>{messages.roles[member.role]}</small>
+            </span>
+            <Badge tone={ACCESS[member.access]}>{names.access[member.access]}</Badge>
+          </li>
+        ))}
+      </ul>
+      {children}
+    </Card>
+  );
+}
+
+/** Quantos há de uma categoria. Se houver algum, leva a eles. */
+function Category(props: {
+  icon: IconName;
+  name: string;
+  count: number;
+  /** O que se diz quando não há nenhum. */
+  none: string;
+  /** A maior de todas: as barras comparam-se umas com as outras. */
+  most: number;
+  onOpen: () => void;
+}) {
+  const { count } = props;
+  if (count === 0) {
+    return (
+      <li className="category">
+        <Icon name={props.icon} />
+        <span>{props.name}</span>
+        <small>{props.none}</small>
+      </li>
+    );
+  }
+  return (
+    <li>
+      <button type="button" className="plain category" onClick={props.onOpen}>
+        <Icon name={props.icon} />
+        <span>{props.name}</span>
+        <span className="track" aria-hidden="true">
+          <span style={{ width: `${String((count / props.most) * 100)}%` }} />
+        </span>
+        <strong>{text.number(count)}</strong>
+      </button>
+    </li>
+  );
+}
+
+const KINDS = [
+  ["messages", "message", "MESSAGE", "noneF"],
+  ["calls", "call", "CALL", "noneF"],
+  ["contacts", "contact", "CONTACT", "noneM"],
+] as const satisfies [string, IconName, ArtifactKind, string][];
+
+/** O que se encontrou, por categorias. O recuperado fica à parte do que está nas bases. */
+function Categories({ found }: { found: ReturnType<typeof totals> }) {
+  const { go, look } = useNavigation();
+  const most = Math.max(found.messages, found.calls, found.contacts, found.images, found.lost);
+  return (
+    <>
+      <h6>{text.found}</h6>
+      {/* No mesmo sítio dos números: um número incompleto não pode parecer completo. */}
+      {found.partial && (
+        <p className="partial">
+          <Icon name="warn" />
+          {text.partial}
+        </p>
+      )}
+      <ul className="categories">
+        {found.analysed > 0 &&
+          KINDS.map(([name, icon, kind, none]) => (
+            <Category
+              key={name}
+              icon={icon}
+              name={text[name]}
+              count={found[name]}
+              none={text[none]}
+              most={most}
+              onOpen={() => {
+                look({ kind, lost: false });
+              }}
+            />
+          ))}
+        {found.images > 0 && (
+          <Category
+            icon="image"
+            name={text.images}
+            count={found.images}
+            none={text.noneF}
+            most={most}
+            onOpen={() => {
+              go("analyses");
+            }}
+          />
+        )}
+      </ul>
+      {found.analysed === 0 ? (
+        <Facts facts={[[text.records, text.notAnalysed]]} />
+      ) : (
+        <>
+          <ul className="categories lost">
+            <Category
+              icon="lost"
+              name={text.lost}
+              count={found.lost}
+              none={text.noneM}
+              most={most}
+              onOpen={() => {
+                look({ lost: true });
+              }}
+            />
+            {KINDS.filter(([name]) => found.lostOf[name] > 0).map(([name, icon, kind, none]) => (
+              <Category
+                key={name}
+                icon={icon}
+                name={text[name]}
+                count={found.lostOf[name]}
+                none={text[none]}
+                most={most}
+                onOpen={() => {
+                  look({ kind, lost: true });
+                }}
+              />
+            ))}
+          </ul>
+          {found.lost > 0 && <small>{text.lostHint}</small>}
+          <button
+            type="button"
+            onClick={() => {
+              look({ marked: true });
+            }}
+          >
+            <Icon name="flag" />
+            {text.marked}
+          </button>
+        </>
+      )}
+      {found.analysed > 1 && <small>{text.repeated}</small>}
+    </>
+  );
+}
+
+/** O que se sabe da evidência e da custódia. Nada disto prova mais do que o que está escrito. */
+function IntegrityCard({ view, custody }: { view: CaseView; custody: CustodyView }) {
+  const { go } = useNavigation();
+  const { anchoring } = custody;
+  const [last] = view.verifications;
+  // Os pontos vêm do mais avançado para o mais antigo.
+  const anchored = anchoring.checkpoints.find(({ anchor }) => anchor !== null);
+  const intact = isIntact(custody);
+  return (
+    <Card title={text.integrity} icon="custody">
+      <Facts
+        facts={[
+          [
+            text.lastVerification,
+            [
+              view.unrecorded !== null && text.unrecorded,
+              last ? messages.evidence.verified(last) : messages.evidence.neverVerified,
+            ]
+              .filter(Boolean)
+              .join(" "),
+          ],
+          [
+            text.incidents,
+            <Badge key="incidents" tone={view.incidents > 0 ? "bad" : "quiet"}>
+              {text.incidentsOf(view.incidents)}
+            </Badge>,
+          ],
+          [
+            text.custody,
+            <Badge key="custody" tone={intact ? "ok" : "bad"}>
+              {intact ? text.custodyOk(custody.total) : text.custodyBad}
+            </Badge>,
+          ],
+          [text.unanchored, text.unanchoredOf(anchoring.unanchored, anchoring.since)],
+          [text.lastAnchor, text.anchorOf(anchored?.seq ?? null)],
+        ]}
+      />
+      <small>{text.claim}</small>
+      <div className="actions">
+        <button
+          type="button"
+          onClick={() => {
+            go("evidence");
+          }}
+        >
+          {text.goVerify}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            go("custody");
+          }}
+        >
+          {text.goCustody}
+        </button>
+      </div>
+    </Card>
+  );
+}
+
+/** O painel do caso: o que é, de onde veio a evidência, o que se segue e se está íntegro. */
 export function CaseOverview(props: {
+  view: CaseView;
+  custody: CustodyView;
   imports: ImportView[];
   jobs: JobView[];
   activity: Activity | null;
-  can: { extract: boolean; analyse: boolean };
+  can: Can;
   /** Analisa as respostas do telefone que faltam, umas atrás das outras. */
   onAnswers: () => void;
+  /** Abre uma importação no ecrã da evidência. */
+  onImport: (sessionId: string) => void;
+  /** O que se pode fazer ao caso. */
+  children: ReactNode;
 }) {
   const { go } = useNavigation();
   const { imports, jobs, can } = props;
   const found = totals(imports, jobs);
   // Só se trabalha numa coisa de cada vez: até acabar, não há botão que sirva.
   // O estado consulta-se de tempos a tempos: a lista pode já dizer que corre.
-  const working =
-    props.activity !== null ||
-    imports.some(({ status }) => status === "RUNNING" || status === "CANCELLING");
+  const working = props.activity !== null || imports.some(isRunning);
   const step = working ? null : nextStep(imports, jobs, can);
-  const facts: [string, string][] = [
-    [text.imports, text.importsOf(found.imports, found.sealed, imports.length - found.imports)],
-  ];
-  if (found.images > 0) facts.push([text.images, text.number(found.images)]);
-  if (found.analysed === 0) facts.push([text.records, text.notAnalysed]);
-  else {
-    const soFar = (count: number, none: string) => (count === 0 ? none : text.number(count));
-    facts.push(
-      [text.messages, soFar(found.messages, text.noneF)],
-      [text.calls, soFar(found.calls, text.noneF)],
-      [text.contacts, soFar(found.contacts, text.noneM)],
-      [text.lost, soFar(found.lost, text.noneM)],
-    );
-  }
+  const take = (step: Step) => {
+    if (step === "answers") {
+      props.onAnswers();
+      return;
+    }
+    const item = importOf(step, imports, jobs);
+    if (item) props.onImport(item.sessionId);
+    else go(WHERE[step]);
+  };
   return (
-    <section>
-      <h5>{text.heading}</h5>
-      <dl>
-        {facts.map(([name, value]) => (
-          <div key={name}>
-            <dt>{name}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
-      {found.partial && <p>{text.partial}</p>}
-      {found.analysed > 1 && <p>{text.repeated}</p>}
-      {imports.some((item) => item.backups.length > 0) && <p>{text.backupList}</p>}
-      {working && <p>{text.waiting}</p>}
-      {step !== null && (
-        <>
-          <p>{text.steps[step].why}</p>
-          <button
-            type="button"
-            className="primary"
-            onClick={() => {
-              if (step === "answers") props.onAnswers();
-              else go(WHERE[step]);
-            }}
-          >
-            {text.steps[step].do}
-          </button>
-          {/* Sem a chave de uma cópia, o que já se analisou não fica à espera dela. */}
-          {found.any && step !== "look" && (
-            <button
-              type="button"
-              onClick={() => {
-                go("analyses");
-              }}
-            >
-              {text.steps.look.do}
-            </button>
-          )}
-        </>
-      )}
-    </section>
+    <div className="columns dashboard">
+      <div className="stack">
+        <CaseCard view={props.view}>{props.children}</CaseCard>
+        <IntegrityCard view={props.view} custody={props.custody} />
+      </div>
+      <Card title={text.sources} icon="evidence">
+        <Facts
+          facts={[
+            [
+              text.imports,
+              text.importsOf(found.imports, found.sealed, imports.length - found.imports),
+            ],
+          ]}
+        />
+        {imports.length === 0 ? (
+          <Empty icon="evidence">{messages.evidence.empty}</Empty>
+        ) : (
+          <ul className="sources">
+            {imports.map((item) => (
+              <li key={item.sessionId}>
+                <ImportButton
+                  item={item}
+                  operator
+                  onOpen={() => {
+                    props.onImport(item.sessionId);
+                  }}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+      <Card title={text.start} icon="summary">
+        {working && <p>{text.waiting}</p>}
+        {step !== null && (
+          <>
+            <p>{text.steps[step].why}</p>
+            <div className="actions">
+              <button
+                type="button"
+                className="primary"
+                onClick={() => {
+                  take(step);
+                }}
+              >
+                {text.steps[step].do}
+              </button>
+              {/* Sem a chave de uma cópia, o que já se analisou não fica à espera dela. */}
+              {found.any && step !== "look" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    go("analyses");
+                  }}
+                >
+                  {text.steps.look.do}
+                </button>
+              )}
+            </div>
+          </>
+        )}
+        <Categories found={found} />
+        {imports.some((item) => item.backups.length > 0) && <small>{text.backupList}</small>}
+      </Card>
+    </div>
   );
 }

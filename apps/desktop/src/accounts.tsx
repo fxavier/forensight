@@ -4,42 +4,57 @@ import { CredentialsForm, OneTimeSecret, TextField } from "./form";
 import type { KeyStatus, Role, UserSummary } from "./generated";
 import { messages } from "./messages";
 import type { Run } from "./run";
+import { Badge, Card, type Tone } from "./ui";
 
 /** A chave do dono da sessão e a sua verificação presencial. */
 export function KeyPanel({ status, run }: { status: KeyStatus; run: Run }) {
   return (
-    <section className="panel">
-      <h3>{messages.key.title}</h3>
-      <p>
-        {messages.key.code}: <code>{status.code}</code>
-      </p>
-      <p>{status.verified ? messages.key.verified : messages.key.unverified}</p>
-      {!status.verified && (
-        <details>
-          <summary>{messages.key.verify}</summary>
-          <CredentialsForm
-            title={messages.key.verify}
-            submit={messages.key.submit}
-            onValues={(values) =>
-              run("verify_user_key", {
-                username: values.get("username") ?? "",
-                password: values.get("password") ?? "",
-              })
-            }
-          >
-            <p>{messages.key.verifyIntro(status.code)}</p>
-            <TextField name="username" label={messages.username} />
-            <TextField
-              name="password"
-              label={messages.password}
-              password="current-password"
-            />
-          </CredentialsForm>
-        </details>
-      )}
+    <section className="panel keys">
+      <Card
+        title={messages.key.title}
+        icon="keys"
+        note={
+          <Badge tone={status.verified ? "ok" : "warn"}>
+            {status.verified ? messages.users.verified : messages.users.unverified}
+          </Badge>
+        }
+      >
+        <p>
+          {messages.key.code}: <code>{status.code}</code>
+        </p>
+        <p>{status.verified ? messages.key.verified : messages.key.unverified}</p>
+        {!status.verified && (
+          <details>
+            <summary>{messages.key.verify}</summary>
+            <CredentialsForm
+              untitled
+              title={messages.key.verify}
+              submit={messages.key.submit}
+              onValues={(values) =>
+                run("verify_user_key", {
+                  username: values.get("username") ?? "",
+                  password: values.get("password") ?? "",
+                })
+              }
+            >
+              <p>{messages.key.verifyIntro(status.code)}</p>
+              <TextField name="username" label={messages.username} />
+              <TextField
+                name="password"
+                label={messages.password}
+                password="current-password"
+              />
+            </CredentialsForm>
+          </details>
+        )}
+      </Card>
     </section>
   );
 }
+
+/** Só está em ordem uma conta ativa com a chave verificada. */
+const keyTone = (user: UserSummary): Tone =>
+  !user.enabled ? "quiet" : user.key?.verified ? "ok" : "warn";
 
 function keyText(user: UserSummary, isAdmin: boolean) {
   if (!user.enabled) return messages.users.disabled;
@@ -206,7 +221,6 @@ export function UsersPanel({
 
   return (
     <section className="panel">
-      <h3>{messages.users.title}</h3>
       {error !== null && <p role="alert">{error}</p>}
       {orphans.length > 0 && (
         <div role="alert">
@@ -222,70 +236,80 @@ export function UsersPanel({
           </button>
         </div>
       )}
-      <table>
-        <thead>
-          <tr>
-            <th scope="col">{messages.users.name}</th>
-            <th scope="col">{messages.username}</th>
-            <th scope="col">{messages.users.role}</th>
-            <th scope="col">{messages.users.key}</th>
-            {isAdmin && <th scope="col">{messages.users.manage}</th>}
-          </tr>
-        </thead>
-        <tbody>
-          {users.map((user) => (
-            <tr key={user.id}>
-              <th scope="row">{user.displayName}</th>
-              <td>{user.username}</td>
-              <td>{messages.roles[user.role]}</td>
-              <td>
-                {keyText(user, isAdmin)}
-                {user.verification &&
-                  ` ${messages.users.verifiedBy(user.verification.by, user.verification.at)}`}
-                {user.key && (
-                  <>
-                    <br />
-                    <code>{user.key.code}</code>
-                  </>
-                )}
-              </td>
-              {isAdmin && (
-                <td>
-                  {user.enabled && (
-                    <ManageUser
-                      user={user}
-                      // Outra palavra-passe tomaria o lugar da que ainda está por copiar.
-                      canReset={created === null}
-                      run={change}
-                      onDisabled={(numbers) => {
-                        // Um aviso anterior não se perde por desativar outra conta.
-                        setOrphans((known) => [
-                          ...new Set([...known, ...numbers]),
-                        ]);
-                      }}
-                      onReset={(password) => {
-                        setCreated({ name: user.displayName, password });
-                      }}
-                    />
+      <div className="wide">
+        <Card
+          title={messages.users.title}
+          icon="accounts"
+          note={users.length}
+          actions={
+            <button
+              type="button"
+              onClick={() => {
+                void load();
+              }}
+            >
+              {messages.users.refresh}
+            </button>
+          }
+        >
+          {isAdmin &&
+            // Sem chave, ainda não entrou ou já não consegue: não pode repor ninguém.
+            users.filter((user) => user.enabled && user.role === "ADMIN" && user.key)
+              .length === 1 && <p>{messages.users.oneAdministrator}</p>}
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">{messages.users.name}</th>
+                <th scope="col">{messages.username}</th>
+                <th scope="col">{messages.users.role}</th>
+                <th scope="col">{messages.users.key}</th>
+                {isAdmin && <th scope="col">{messages.users.manage}</th>}
+              </tr>
+            </thead>
+            <tbody>
+              {users.map((user) => (
+                <tr key={user.id}>
+                  <th scope="row">{user.displayName}</th>
+                  <td>{user.username}</td>
+                  <td>{messages.roles[user.role]}</td>
+                  <td>
+                    <Badge tone={keyTone(user)}>{keyText(user, isAdmin)}</Badge>
+                    {user.verification &&
+                      ` ${messages.users.verifiedBy(user.verification.by, user.verification.at)}`}
+                    {user.key && (
+                      <>
+                        <br />
+                        <code>{user.key.code}</code>
+                      </>
+                    )}
+                  </td>
+                  {isAdmin && (
+                    <td>
+                      {user.enabled && (
+                        <ManageUser
+                          user={user}
+                          // Outra palavra-passe tomaria o lugar da que ainda está por copiar.
+                          canReset={created === null}
+                          run={change}
+                          onDisabled={(numbers) => {
+                            // Um aviso anterior não se perde por desativar outra conta.
+                            setOrphans((known) => [
+                              ...new Set([...known, ...numbers]),
+                            ]);
+                          }}
+                          onReset={(password) => {
+                            setCreated({ name: user.displayName, password });
+                          }}
+                        />
+                      )}
+                    </td>
                   )}
-                </td>
-              )}
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      {isAdmin &&
-        // Sem chave, ainda não entrou ou já não consegue: não pode repor ninguém.
-        users.filter((user) => user.enabled && user.role === "ADMIN" && user.key)
-          .length === 1 && <p>{messages.users.oneAdministrator}</p>}
-      <button
-        type="button"
-        onClick={() => {
-          void load();
-        }}
-      >
-        {messages.users.refresh}
-      </button>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Card>
+      </div>
       {created && (
         <OneTimeSecret
           // Outra conta volta a receber o foco.
@@ -300,32 +324,35 @@ export function UsersPanel({
         />
       )}
       {isAdmin && !created && (
-        <CredentialsForm
-          title={messages.users.create}
-          submit={messages.users.create}
-          onValues={(values) => {
-            const name = values.get("displayName") ?? "";
-            return change(
-              "create_user",
-              {
-                displayName: name,
-                username: values.get("username") ?? "",
-                role: roleOf(values),
-              },
-              (reply) => {
-                setCreated({ name, password: reply.temporaryPassword });
-              },
-            );
-          }}
-        >
-          <TextField name="displayName" label={messages.displayName} />
-          <TextField
-            name="username"
-            label={messages.username}
-            hint={messages.usernameHint}
-          />
-          <RoleField />
-        </CredentialsForm>
+        <Card title={messages.users.create} icon="accounts">
+          <CredentialsForm
+            untitled
+            title={messages.users.create}
+            submit={messages.users.create}
+            onValues={(values) => {
+              const name = values.get("displayName") ?? "";
+              return change(
+                "create_user",
+                {
+                  displayName: name,
+                  username: values.get("username") ?? "",
+                  role: roleOf(values),
+                },
+                (reply) => {
+                  setCreated({ name, password: reply.temporaryPassword });
+                },
+              );
+            }}
+          >
+            <TextField name="displayName" label={messages.displayName} />
+            <TextField
+              name="username"
+              label={messages.username}
+              hint={messages.usernameHint}
+            />
+            <RoleField />
+          </CredentialsForm>
+        </Card>
       )}
     </section>
   );
