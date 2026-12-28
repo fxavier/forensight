@@ -43,6 +43,7 @@ import type {
   SessionStatus,
   UserSummary,
 } from "./generated";
+import { Viewing } from "./media";
 import { CaseOverview } from "./overview";
 import { ANALYSTS, CREATORS, isPart, Screen, useNavigation } from "./menu";
 import { messages } from "./messages";
@@ -643,7 +644,8 @@ export function CasesPanel({
               </CaseOverview>
             }
             evidence={
-              <>
+              // A Evidência também mostra imagens: um só botão e uma só fila para todo o caso.
+              <Viewing caseId={opened.view.id} run={run}>
                 <Screen place="evidence">
                   <EvidenceBench
                     acquired={opened.acquired}
@@ -758,7 +760,7 @@ export function CasesPanel({
                       />
                     </Screen>
                   )}
-              </>
+              </Viewing>
             }
             custodyPanel={
               <CustodyPanel

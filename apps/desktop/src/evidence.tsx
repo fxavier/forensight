@@ -3,6 +3,7 @@ import { flushSync } from "react-dom";
 
 import { ChoiceField, CredentialsForm, TextField } from "./form";
 import type { Activity, BackupSource, CaseView, ImportItemView, ImportView } from "./generated";
+import { Picture, PicturesSwitch } from "./media";
 import { messages } from "./messages";
 import type { Run } from "./run";
 import { Badge, Empty, Facts, Icon, type Tone, Workbench } from "./ui";
@@ -112,6 +113,8 @@ export function VerificationPanel(props: {
 export const COMPANION = /-(wal|shm|journal)$/i;
 /** O que o telefone diz de si e das suas aplicações: é texto, sem mensagens nem chamadas. */
 const DESCRIPTION = /^shell:\/\//;
+/** Só pelo nome, para oferecer o botão: o que o ficheiro é, vê-o quem o converte, e di-lo se não o souber mostrar. */
+const PICTURE = /\.(jpe?g|png|webp|gif|bmp|hei[cf]|hif|avif|tiff?|dng)$/i;
 
 export const isRunning = ({ status }: ImportView) =>
   status === "RUNNING" || status === "CANCELLING";
@@ -364,6 +367,12 @@ function FileDetail(props: {
         {text.backToImport}
       </button>
       <h5 className="free">{text.nameOf(path)}</h5>
+      {evidence !== null && !evidence.quarantined && !item.voided && PICTURE.test(path) && (
+        <>
+          <PicturesSwitch />
+          <Picture objectId={evidence.objectId} name={path} />
+        </>
+      )}
       <Facts facts={facts} />
       {usable && (
         <div className="actions">
