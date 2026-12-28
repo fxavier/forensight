@@ -93,6 +93,21 @@ impl Limits {
         }
     }
 
+    /// Dizer o que são muitos ficheiros. De cada um lê-se só uma parte, por maior que seja: conta quantos
+    /// são, e não o que somam. O pior que se fez para isto gasta 30 milhões de instruções e 7 ms, e um normal
+    /// 160 mil; a sua linha ocupa uns 100 bytes. Aqui há mais de seis vezes isso.
+    #[must_use]
+    pub const fn for_files(count: u64) -> Self {
+        Self {
+            memory: 64 << 20,
+            instructions: count
+                .saturating_mul(200_000_000)
+                .saturating_add(10_000_000_000),
+            time: Duration::from_secs(600_u64.saturating_add(count / 10)),
+            output: count.saturating_mul(1 << 10).saturating_add(1 << 20),
+        }
+    }
+
     /// Converter uma imagem. Aqui há quem espere: o tempo é curto, e a memória é a dos pontos de cor, que
     /// não se sabe pelo tamanho do ficheiro. As instruções chegam para uma fotografia de 108 milhões de pontos.
     #[must_use]
@@ -551,7 +566,7 @@ mod tests {
 
     #[test]
     fn the_product_modules_import_only_the_three_functions() {
-        for module in [SQLITE, STRUCTURED_TEXT, EXIF, IMAGE] {
+        for module in [SQLITE, STRUCTURED_TEXT, EXIF, IMAGE, SIGNATURE] {
             let module = Module::new(&Engine::default(), module).unwrap();
             let mut imports: Vec<_> = module
                 .imports()
@@ -598,6 +613,46 @@ mod tests {
                 written.len(),
                 &written[..written.len().min(16)]
             );
+        }
+    }
+
+    /// Medição, e não verificação: `FORENSIGHT_FILES` é uma pasta com ficheiros por identificar. Cada um vai
+    /// sozinho, para se saber quanto gasta o pior; o que se gasta sem nenhum desconta-se.
+    #[test]
+    #[ignore = "precisa de ficheiros"]
+    fn measure_files() {
+        let module = Compiled::new(SIGNATURE).unwrap();
+        let limits = Limits::for_files(1);
+        let spent = |sources: Sources| {
+            let written = Arc::new(Mutex::new(0));
+            let copy = Arc::clone(&written);
+            let output = move |block: &[u8]| {
+                *copy.lock().unwrap() += block.len();
+                true
+            };
+            let mut left = 0;
+            let started = std::time::Instant::now();
+            let result = counted(&module, sources, limits, Box::new(output), &mut left);
+            assert_eq!(result, Ok(()));
+            let written = *written.lock().unwrap();
+            (limits.instructions - left, written, started.elapsed())
+        };
+        let (alone, header, _) = spent(Vec::new());
+        println!("sem ficheiros: {alone} instruções, saem {header} bytes");
+        let folder = std::env::var_os("FORENSIGHT_FILES").unwrap();
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let bytes: &'static [u8] = std::fs::read(&path).unwrap().leak();
+            let (instructions, written, took) = spent(vec![Some(Box::new(Bytes(bytes)))]);
+            found.push((instructions - alone, written - header, took, path));
+        }
+        found.sort_unstable();
+        let whole: u64 = found.iter().map(|(instructions, ..)| instructions).sum();
+        println!("em média, {} instruções", whole / found.len() as u64);
+        for (instructions, written, took, path) in found.iter().rev().take(20) {
+            let name = path.file_name().unwrap().display();
+            println!("{name}: {instructions} instruções, {took:?}, saem {written} bytes");
         }
     }
 

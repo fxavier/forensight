@@ -9,6 +9,8 @@ mod backup;
 mod common;
 #[path = "import/copy.rs"]
 mod copy;
+#[path = "import/files.rs"]
+mod files;
 #[path = "import/images.rs"]
 mod images;
 #[path = "import/iphone.rs"]
