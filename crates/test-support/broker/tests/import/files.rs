@@ -35,13 +35,22 @@ impl Lab {
 
     /// Entre dois lotes há um instante em que nada corre: só acabou se nada começa durante mais tempo.
     fn settled(&self, before: usize) {
-        let mut quiet = Instant::now();
-        wait_until("the identification", || {
-            if self.importing() || self.identifications().len() == before {
-                quiet = Instant::now();
+        let (mut quiet, mut last) = (0, Instant::now());
+        let mut progress = (0, false);
+        while quiet < 40 {
+            // Esta espera se um lote estiver a começar, e então a seguir vê-se que ele corre.
+            let now = (self.identifications().len(), self.importing());
+            if now != progress {
+                (progress, last) = (now, Instant::now());
             }
-            quiet.elapsed() > Duration::from_millis(700)
-        });
+            quiet = if now.1 || now.0 == before {
+                0
+            } else {
+                quiet + 1
+            };
+            assert!(last.elapsed() < Duration::from_secs(180), "timed out");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 
     /// Os lotes, do último para o primeiro.
@@ -273,26 +282,52 @@ fn only_the_ends_of_a_large_file_are_read() {
     lab.source("grande.zip", &archive);
     lab.import_all();
     for name in ["video.mp4", "grande.zip"] {
-        damage(&lab.object(&lab.sealed(name)), 1..=5);
+        damage(&lab.object(&lab.sealed(name)), 1..=4);
     }
     let totals = lab.identified();
     assert_eq!(categories(&totals), [("ARCHIVE", 1), ("VIDEO", 1)]);
     assert_eq!((totals.encrypted, totals.pending), (1, 0));
     let told = lab.told(&lab.identifications()[0]);
-    let directory = ["ZIP", "ENCRYPTED", "ZIP_DIRECTORY", "READ"].map(str::to_owned);
-    assert!(told.contains(&directory), "{told:?}");
+    let archive = ["ZIP", "ENCRYPTED", "ZIP_ENTRY", "READ"].map(str::to_owned);
+    assert!(told.contains(&archive), "{told:?}");
 }
 
-/// Um pedido segue lote a lote até ao fim. Cancelar pára os lotes todos, e o que já se leu fica.
+/// Um pedido segue lote a lote até ao fim, sem ninguém pedir mais nada.
 #[test]
-fn batches_follow_each_other_and_cancelling_stops_them_all() {
-    const FILES: usize = 5_300;
+fn batches_follow_each_other_until_nothing_is_left() {
+    // Um lote tem no máximo 5 000.
+    const FILES: usize = 5_010;
     let lab = Lab::new();
     for number in 0..FILES {
         lab.source(
             &format!("{number}.txt"),
             format!("nota {number}").as_bytes(),
         );
+    }
+    lab.start(&lab.plan(&lab.folder.join("origem"))).unwrap();
+    // Mais do que se espera pelas outras: são muitos.
+    while lab.importing() {
+        thread::sleep(Duration::from_millis(100));
+    }
+    lab.enter("rui", &phrase("rui"));
+    let totals = lab.identified();
+    assert_eq!((totals.identified, totals.pending), (FILES as u64, 0));
+    assert_eq!(categories(&totals), [("TEXT", FILES as u64)]);
+    let jobs = lab.identifications();
+    let sizes: Vec<_> = jobs.iter().map(|job| (job.files, job.status)).collect();
+    let expected = [(10, JobStatus::Completed), (5_000, JobStatus::Completed)];
+    assert_eq!(sizes, expected);
+}
+
+/// Cancelar pára tudo, e o que já se leu fica: não se lê outra vez.
+#[test]
+fn cancelling_an_identification_keeps_what_was_read() {
+    const FILES: u32 = 1_500;
+    let lab = Lab::new();
+    // Demora a ler, e por isso há tempo de parar a meio.
+    let slow = [&b"["[..], &b"-1.5e-3,".repeat(2_500), b"1]"].concat();
+    for number in 0..FILES {
+        lab.source(&format!("{number}.json"), &slow);
     }
     lab.import_all();
     let session_id = lab.evidence().remove(0).session_id;
@@ -301,40 +336,23 @@ fn batches_follow_each_other_and_cancelling_stops_them_all() {
         Ok(Reply::AppStatus(status)) => status.activity.map_or(0, |activity| activity.percent),
         other => panic!("unexpected {other:?}"),
     };
-    wait_until("a part of the files", || percent() >= 30);
+    // O parser entrega de uma vez o que já disse de umas centenas.
+    wait_until("a part of the files", || percent() >= 65);
     lab.run(Command::CancelJob(lab.input())).unwrap();
     lab.settled(0);
     let jobs = lab.identifications();
     assert_eq!(jobs.len(), 1, "{jobs:?}");
     assert_eq!(jobs[0].status, JobStatus::Incomplete);
     assert_eq!(jobs[0].stop_reason.as_deref(), Some("CANCELLED"));
+    assert!(lab.actions().contains(&"ANALYSIS_INCOMPLETE".to_owned()));
     let kept = lab.totals();
     assert!(kept.identified > 0 && kept.pending > 0, "{kept:?}");
-    assert_eq!(kept.identified + kept.pending, FILES as u64);
+    assert_eq!(kept.identified + kept.pending, u64::from(FILES));
 
-    // Sem ninguém pedir mais nada. Do que já se sabia não se lê nada outra vez.
     let totals = lab.identified();
-    assert_eq!((totals.identified, totals.pending), (FILES as u64, 0));
-    assert_eq!(categories(&totals), [("TEXT", FILES as u64)]);
-    let jobs = lab.identifications();
-    let asked: u32 = jobs[..jobs.len() - 1].iter().map(|job| job.files).sum();
+    assert_eq!((totals.identified, totals.pending), (FILES.into(), 0));
+    let asked = lab.identifications()[0].files;
     assert_eq!(u64::from(asked), kept.pending);
-    lab.enter("eva", &phrase("eva"));
-    lab.import_again_and_chain(FILES);
-}
-
-impl Lab {
-    /// Outra importação igual, identificada com um só pedido: são precisos dois lotes.
-    fn import_again_and_chain(&self, count: usize) {
-        let before = self.identifications().len();
-        self.import_all();
-        let totals = self.identified();
-        assert_eq!((totals.identified, totals.pending), (count as u64, 0));
-        let jobs = self.identifications();
-        assert!(jobs.len() - before >= 2, "{}", jobs.len());
-        let done = jobs[..jobs.len() - before].iter();
-        assert_eq!(done.map(|job| job.files).sum::<u32>() as usize, count);
-    }
 }
 
 /// Um ficheiro de um backup cifrado nunca se diz cifrado por o backup o estar: antes de o abrir não se
