@@ -121,7 +121,8 @@ impl Shown {
     pub(super) fn member(&mut self, case_id: &str, user_id: &str, member: bool) {
         if self.case_id == case_id {
             self.members.retain(|id| id != user_id);
-            if member {
+            // O que ainda espera é só de quem o pediu.
+            if member && !self.waiting {
                 self.members.push(user_id.to_owned());
             }
         }

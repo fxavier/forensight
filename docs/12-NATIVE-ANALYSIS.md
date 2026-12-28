@@ -80,7 +80,22 @@ O caminho é o de `read_images`, que já lê milhares de ficheiros num só traba
 
 ### Custo a vigiar
 
-O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até 1 MiB, e o fim de um ZIP ou PDF grande até mais 2 MiB. Com 100 000 fotografias, são dezenas de GiB. A DF-017.1 mede-o antes de se decidir correr sozinha depois de uma extração.
+O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até 1 MiB, e o fim de um ZIP ou PDF grande até mais 2 MiB. Com 100 000 fotografias, são dezenas de GiB.
+
+**Medido em 2026-12-28 (DF-017.1)**, com 100 000 ficheiros sintéticos de 20 lotes (9,4 GiB, só 4% acima de 1 MiB), em release, num Mac com i9-9880H, 16 GB e SSD, com outra análise a ocupar um núcleo:
+
+| O quê | Resultado |
+|---|---|
+| Tempo total | 2 min 12 s, cerca de 1,3 ms por ficheiro |
+| Lido do cofre | entre 12,9 e 14,9 GiB (calculado) |
+| Memória máxima | broker 91 MiB, worker 21 MiB |
+| `case.db` | mais 38 MiB, cerca de 400 bytes por ficheiro |
+| `list_evidence` no fim | 1,8 a 1,9 s |
+
+- **Um telefone verdadeiro tem ficheiros maiores.** Um ficheiro acima de 1 MiB custa cerca de 5,5 ms, e um pequeno 0,9 ms (medido à parte, com 2 000). Com 40% de ficheiros grandes, 100 000 devem levar uns 4 a 5 minutos. É uma estimativa.
+- **Falta medir** num disco mecânico, em Windows, num computador básico como os do cliente, e com um backup de iPhone cifrado grande. Num disco mecânico, cada ficheiro obriga a cabeça do disco a mover-se, e pode levar muito mais.
+
+**Recomendação:** correr sozinha depois de uma extração, a seguir à análise de contactos, SMS e chamadas, e podendo parar-se. O tempo é pequeno ao lado do da extração. **Antes de a ligar, medir num computador como os do cliente,** porque enquanto corre não se pode importar nem analisar outra coisa. A decisão é do Xavier; por agora só corre a pedido.
 
 **Alternativa rejeitada:** identificar durante a selagem, no broker, quando os bytes já passam por ele. Seria quase grátis, mas punha o processo das chaves a interpretar bytes hostis (ADR-011, ADR-022). Reabre-se se a medição for inaceitável no hardware mínimo.
 
@@ -147,7 +162,7 @@ As histórias 1 a 6 cabem na 0.4, **antes do pentest externo**: cada parser novo
 
 | Risco | Mitigação |
 |---|---|
-| Identificar 100 000 ficheiros demora demais | Medir na DF-017.1; cancelar sem perder; alternativa na secção 4 |
+| Identificar 100 000 ficheiros demora demais | Medido (secção 4): minutos num SSD; falta um disco mecânico. Pode parar-se e continuar |
 | Bombas de descompressão, PDF feitos para bloquear | Limites do Wasmtime, orçamento próprio por ficheiro, fuzzing de 1 milhão de casos por release |
 | A `case.db` cresce com o texto dos documentos | Limite por ficheiro, dito no ecrã; medir na DF-017.4 |
 | Dizer «cifrado» ou «extensão falsa» sem razão | Só com prova estrutural; os casos comuns (`.jpg` que é WebP) são testes |
