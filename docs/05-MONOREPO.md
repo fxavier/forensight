@@ -38,7 +38,8 @@ forensight/
 │   │   ├── sqlite/
 │   │   ├── structured-text/      # JSON, XML, plist
 │   │   ├── exif/
-│   │   └── image/
+│   │   ├── image/
+│   │   └── signature/            # what a file is, from its bytes
 │   ├── wasm-host/                # Wasmtime embedding and limits
 │   ├── test-support/             # never shipped
 │   │   ├── broker/               # the real broker over a fake key store
