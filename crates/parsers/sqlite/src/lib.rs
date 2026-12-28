@@ -458,7 +458,7 @@ mod tests {
         assert_eq!(Warn::from_number(WARNINGS.len() as u8 + 1), None);
         assert_eq!(
             WARNINGS.last().map(|last| last.0),
-            Some(Warn::ContentIncomplete)
+            Some(Warn::FileUnreadable)
         );
     }
 }
