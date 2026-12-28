@@ -1,0 +1,580 @@
+//! O que é cada ficheiro, pelos bytes, com o broker e os workers verdadeiros (FILE-001, FILE-002).
+
+use app_services::{FileTotalsView, ImportInput, JobStatus, JobView, StartProcessingInput};
+
+use super::{
+    backup::{Backup, PASSWORD},
+    *,
+};
+
+/// Segmento de um objeto do cofre, com a sua marca, e o que está antes do primeiro.
+const STORED: usize = 1024 * 1024 + 16;
+const HEADER: usize = 40;
+
+impl Lab {
+    fn identify(&self, session_id: &str) -> Result<(), CommandErrorCode> {
+        self.run(Command::IdentifyFiles(ImportInput {
+            case_id: self.case_id.clone(),
+            session_id: session_id.to_owned(),
+        }))
+    }
+
+    /// O que se sabe dos ficheiros da última importação.
+    fn totals(&self) -> FileTotalsView {
+        self.evidence().remove(0).files.unwrap()
+    }
+
+    /// Identifica os ficheiros da última importação, e espera que os lotes acabem.
+    fn identified(&self) -> FileTotalsView {
+        let session_id = self.evidence().remove(0).session_id;
+        let before = self.identifications().len();
+        self.identify(&session_id).unwrap();
+        self.settled(before);
+        self.totals()
+    }
+
+    /// Entre dois lotes há um instante em que nada corre: só acabou se nada começa durante mais tempo.
+    fn settled(&self, before: usize) {
+        let mut quiet = Instant::now();
+        wait_until("the identification", || {
+            if self.importing() || self.identifications().len() == before {
+                quiet = Instant::now();
+            }
+            quiet.elapsed() > Duration::from_millis(700)
+        });
+    }
+
+    /// Os lotes, do último para o primeiro.
+    fn identifications(&self) -> Vec<JobView> {
+        let jobs = self.jobs().into_iter();
+        jobs.filter(|job| job.parser == "signature").collect()
+    }
+
+    /// Formato, cifra, prova e estado de cada ficheiro de um lote, pela ordem por que o parser os recebeu.
+    fn told(&self, job: &JobView) -> Vec<[String; 4]> {
+        let rows = self.rows(job, Some(0), false).into_iter();
+        let told = rows.enumerate().map(|(index, row)| {
+            assert_eq!(row.values[0].text, (index + 1).to_string());
+            [1, 2, 3, 5].map(|column| row.values[column].text.clone())
+        });
+        told.collect()
+    }
+}
+
+fn categories(totals: &FileTotalsView) -> Vec<(&str, u64)> {
+    let categories = totals.categories.iter();
+    let mut found: Vec<_> = categories
+        .map(|found| (&*found.category, found.count))
+        .collect();
+    found.sort_unstable();
+    found
+}
+
+/// Estraga os segmentos `lost` de um objeto selado.
+fn damage(path: &Path, lost: std::ops::RangeInclusive<usize>) {
+    let mut bytes = fs::read(path).unwrap();
+    for index in lost {
+        bytes[HEADER + index * STORED + 9] ^= 1;
+    }
+    replace(path, &bytes);
+}
+
+/// O cofre deixa os objetos só para leitura.
+fn replace(path: &Path, bytes: &[u8]) {
+    let _ = fs::remove_file(path);
+    fs::write(path, bytes).unwrap();
+}
+
+/// Um ZIP sem compressão. De cada ficheiro, o nome, o conteúdo e se diz que está cifrado.
+fn zip(entries: &[(&str, &[u8], bool)]) -> Vec<u8> {
+    let (mut body, mut directory) = (Vec::new(), Vec::new());
+    for (name, content, encrypted) in entries {
+        let start = body.len() as u32;
+        let size = (content.len() as u32).to_le_bytes();
+        let shared = [
+            &[20, 0, u8::from(*encrypted), 0, 0, 0, 0, 0, 0x21, 0x50][..],
+            &[1, 2, 3, 4],
+            &size,
+            &size,
+            &(name.len() as u16).to_le_bytes(),
+            &[0, 0],
+        ]
+        .concat();
+        body.extend([b"PK\x03\x04", &shared[..], name.as_bytes(), content].concat());
+        let place = [&[0; 10][..], &start.to_le_bytes()].concat();
+        directory.extend([b"PK\x01\x02\x14\0", &shared[..], &place, name.as_bytes()].concat());
+    }
+    let count = (entries.len() as u16).to_le_bytes();
+    let end = [
+        b"PK\x05\x06\0\0\0\0",
+        &count[..],
+        &count,
+        &(directory.len() as u32).to_le_bytes(),
+        &(body.len() as u32).to_le_bytes(),
+        &[0, 0],
+    ]
+    .concat();
+    [body, directory, end].concat()
+}
+
+/// Bytes sem forma nenhuma, sempre os mesmos.
+fn noise(size: usize) -> Vec<u8> {
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let bytes = std::iter::repeat_with(|| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 32) as u8
+    });
+    bytes.take(size).collect()
+}
+
+/// FILE-001, FILE-002: conta o que os ficheiros são, e não o que se chamam. Os que o cofre não dá não
+/// escondem os outros, e voltam a pedir-se.
+#[test]
+fn every_file_says_what_it_is_and_a_lost_one_hides_no_other() {
+    let lab = Lab::new();
+    let open = zip(&[("a.txt", b"texto", false)]);
+    let sealed = zip(&[("a.txt", &noise(40), true)]);
+    // Nome, conteúdo, e o que se espera: formato, cifra, prova e estado.
+    let noise = noise(100_000);
+    let files: [(&str, &[u8], [&str; 4]); 11] = [
+        ("foto.jpg", images::JPEG, ["JPEG", "NOT_SEEN", "", "READ"]),
+        // O WhatsApp faz disto.
+        ("figura.jpg", images::WEBP, ["WEBP", "NOT_SEEN", "", "READ"]),
+        ("semnome", images::JPEG, ["JPEG", "NOT_SEEN", "", "READ"]),
+        ("vazio.txt", b"", ["EMPTY", "NOT_SEEN", "", "READ"]),
+        ("nota.txt", MARK, ["TEXT", "NOT_SEEN", "", "READ"]),
+        ("aberto.zip", &open, ["ZIP", "NOT_SEEN", "", "READ"]),
+        (
+            "cortado.zip",
+            &open[..open.len() - 30],
+            ["ZIP", "NOT_SEEN", "", "PARTIAL"],
+        ),
+        (
+            "cifrado.zip",
+            &sealed,
+            ["ZIP", "ENCRYPTED", "ZIP_ENTRY", "READ"],
+        ),
+        ("acaso.bin", &noise, ["UNKNOWN", "POSSIBLE", "", "READ"]),
+        (
+            "mudada.jpg",
+            images::JPEG,
+            ["", "NOT_SEEN", "", "UNREADABLE"],
+        ),
+        (
+            "falta.jpg",
+            images::JPEG,
+            ["", "NOT_SEEN", "", "UNREADABLE"],
+        ),
+    ];
+    for (name, content, _) in files {
+        lab.source(name, content);
+    }
+    lab.import_all();
+    let lost = ["mudada.jpg", "falta.jpg"].map(|name| lab.object(&lab.sealed(name)));
+    let whole = lost.each_ref().map(|path| fs::read(path).unwrap());
+    damage(&lost[0], 0..=0);
+    fs::remove_file(&lost[1]).unwrap();
+    let before = lab.totals();
+    assert_eq!((before.identified, before.pending), (0, 11));
+
+    let totals = lab.identified();
+    let jobs = lab.identifications();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!((jobs[0].status, jobs[0].files), (JobStatus::Completed, 11));
+    let view = lab.job(&jobs[0].id);
+    let codes: Vec<_> = view.warnings.iter().map(|warning| &*warning.code).collect();
+    assert!(codes.iter().all(|code| *code == "FILE_UNREADABLE") && !codes.is_empty());
+    // A ordem é a dos identificadores: cada linha é a do seu ficheiro.
+    let mut expected: Vec<_> = files
+        .iter()
+        .map(|(name, _, told)| (lab.sealed(name), told.map(str::to_owned)))
+        .collect();
+    expected.sort_unstable();
+    let expected: Vec<_> = expected.into_iter().map(|(_, told)| told).collect();
+    assert_eq!(lab.told(&jobs[0]), expected);
+    let found = [
+        ("ARCHIVE", 3),
+        ("EMPTY", 1),
+        ("IMAGE", 3),
+        ("TEXT", 1),
+        ("UNKNOWN", 1),
+    ];
+    assert_eq!(categories(&totals), found);
+    let counts = FileTotalsView {
+        identified: 9,
+        pending: 2,
+        unreadable: 2,
+        empty: 1,
+        no_extension: 1,
+        mismatched: 1,
+        encrypted: 1,
+        possible: 1,
+        partial: 1,
+        categories: totals.categories.clone(),
+        ..FileTotalsView::default()
+    };
+    assert_eq!(totals, counts);
+
+    // Enquanto o cofre não os der, pede-se outra vez e não muda nada.
+    assert_eq!(lab.identified(), counts);
+    let jobs = lab.identifications();
+    assert_eq!((jobs.len(), jobs[0].files), (2, 2));
+    for (path, bytes) in lost.iter().zip(&whole) {
+        replace(path, bytes);
+    }
+    let totals = lab.identified();
+    assert_eq!(
+        (totals.identified, totals.pending, totals.unreadable),
+        (11, 0, 0)
+    );
+    let jobs = lab.identifications();
+    assert_eq!((jobs.len(), jobs[0].files), (3, 2));
+    let session_id = lab.evidence().remove(0).session_id;
+    let nothing = lab.identify(&session_id);
+    assert_eq!(nothing, Err(CommandErrorCode::NothingToAnalyse));
+
+    // Cada lote fica na custódia, com o princípio e o fim.
+    let actions = lab.actions();
+    let times = |name: &str| actions.iter().filter(|action| *action == name).count();
+    assert_eq!(
+        (times("ANALYSIS_STARTED"), times("ANALYSIS_COMPLETED")),
+        (3, 3)
+    );
+
+    // Quem só consulta vê os totais, e não os pede.
+    lab.enter("eva", &phrase("eva"));
+    assert_eq!(lab.totals(), totals);
+    let refused = lab.identify(&session_id);
+    assert_eq!(refused, Err(CommandErrorCode::Forbidden));
+
+    lab.enter("rui", &phrase("rui"));
+    lab.run(Command::VoidImport(app_services::VoidImportInput {
+        case_id: lab.case_id.clone(),
+        session_id: session_id.clone(),
+        reason: "Engano".to_owned(),
+    }))
+    .unwrap();
+    assert_eq!(lab.evidence()[0].files, None);
+    let nothing = lab.identify(&session_id);
+    assert_eq!(nothing, Err(CommandErrorCode::NothingToAnalyse));
+}
+
+/// De um ficheiro grande só se lê o princípio e o fim: com o meio todo estragado, nada muda.
+#[test]
+fn only_the_ends_of_a_large_file_are_read() {
+    let lab = Lab::new();
+    let middle = noise(6 << 20);
+    let video = [b"\0\0\0\x18ftypmp42\0\0\0\0mp42isom", &middle[..]].concat();
+    lab.source("video.mp4", &video);
+    // O primeiro ficheiro não está cifrado; o que está só se vê no fim.
+    let archive = zip(&[("a.bin", &middle, false), ("b.txt", &noise(40), true)]);
+    lab.source("grande.zip", &archive);
+    lab.import_all();
+    for name in ["video.mp4", "grande.zip"] {
+        damage(&lab.object(&lab.sealed(name)), 1..=5);
+    }
+    let totals = lab.identified();
+    assert_eq!(categories(&totals), [("ARCHIVE", 1), ("VIDEO", 1)]);
+    assert_eq!((totals.encrypted, totals.pending), (1, 0));
+    let told = lab.told(&lab.identifications()[0]);
+    let directory = ["ZIP", "ENCRYPTED", "ZIP_DIRECTORY", "READ"].map(str::to_owned);
+    assert!(told.contains(&directory), "{told:?}");
+}
+
+/// Um pedido segue lote a lote até ao fim. Cancelar pára os lotes todos, e o que já se leu fica.
+#[test]
+fn batches_follow_each_other_and_cancelling_stops_them_all() {
+    const FILES: usize = 5_300;
+    let lab = Lab::new();
+    for number in 0..FILES {
+        lab.source(
+            &format!("{number}.txt"),
+            format!("nota {number}").as_bytes(),
+        );
+    }
+    lab.import_all();
+    let session_id = lab.evidence().remove(0).session_id;
+    lab.identify(&session_id).unwrap();
+    let percent = || match lab.app.dispatch(Command::GetAppStatus) {
+        Ok(Reply::AppStatus(status)) => status.activity.map_or(0, |activity| activity.percent),
+        other => panic!("unexpected {other:?}"),
+    };
+    wait_until("a part of the files", || percent() >= 30);
+    lab.run(Command::CancelJob(lab.input())).unwrap();
+    lab.settled(0);
+    let jobs = lab.identifications();
+    assert_eq!(jobs.len(), 1, "{jobs:?}");
+    assert_eq!(jobs[0].status, JobStatus::Incomplete);
+    assert_eq!(jobs[0].stop_reason.as_deref(), Some("CANCELLED"));
+    let kept = lab.totals();
+    assert!(kept.identified > 0 && kept.pending > 0, "{kept:?}");
+    assert_eq!(kept.identified + kept.pending, FILES as u64);
+
+    // Sem ninguém pedir mais nada. Do que já se sabia não se lê nada outra vez.
+    let totals = lab.identified();
+    assert_eq!((totals.identified, totals.pending), (FILES as u64, 0));
+    assert_eq!(categories(&totals), [("TEXT", FILES as u64)]);
+    let jobs = lab.identifications();
+    let asked: u32 = jobs[..jobs.len() - 1].iter().map(|job| job.files).sum();
+    assert_eq!(u64::from(asked), kept.pending);
+    lab.enter("eva", &phrase("eva"));
+    lab.import_again_and_chain(FILES);
+}
+
+impl Lab {
+    /// Outra importação igual, identificada com um só pedido: são precisos dois lotes.
+    fn import_again_and_chain(&self, count: usize) {
+        let before = self.identifications().len();
+        self.import_all();
+        let totals = self.identified();
+        assert_eq!((totals.identified, totals.pending), (count as u64, 0));
+        let jobs = self.identifications();
+        assert!(jobs.len() - before >= 2, "{}", jobs.len());
+        let done = jobs[..jobs.len() - before].iter();
+        assert_eq!(done.map(|job| job.files).sum::<u32>() as usize, count);
+    }
+}
+
+/// Um ficheiro de um backup cifrado nunca se diz cifrado por o backup o estar: antes de o abrir não se
+/// pede, e depois lê-se decifrado, até ao seu fim verdadeiro.
+#[test]
+fn the_files_of_an_encrypted_backup_are_read_after_opening_it() {
+    let lab = Lab::new();
+    let folder = lab.folder.join("origem").join("cifrado");
+    let mut backup = Backup::new(folder.clone(), true);
+    // O diretório do ZIP está no fim, no terceiro segmento.
+    let archive = zip(&[
+        ("a.bin", &noise(2_500_000), false),
+        ("b.txt", &noise(40), true),
+    ]);
+    let exact = zip(&[("a.txt", b"x", false)]);
+    let files: [(&str, &[u8]); 6] = [
+        ("Media/DCIM/a.JPG", images::JPEG),
+        ("Media/DCIM/b.jpg", images::WEBP),
+        ("Documents/grande.zip", &archive),
+        ("Documents/pequeno.zip", &exact),
+        ("Documents/vazio.txt", b""),
+        ("Documents/mudada.jpg", images::JPEG),
+    ];
+    let mut names = Vec::new();
+    for (name, content) in files {
+        names.push(backup.add("CameraRollDomain", name, 1, Some(content)));
+    }
+    backup.finish();
+    // Está na pasta, e não na lista: não há chave para ele.
+    let stray = "ab".repeat(20);
+    fs::create_dir_all(folder.join("ab")).unwrap();
+    fs::write(folder.join("ab").join(&stray), noise(5_000)).unwrap();
+    lab.import_all();
+    damage(&lab.object(&lab.sealed(&names[5])), 0..=0);
+
+    // Só o `Manifest.plist` se pode ler. Os outros, e o `Manifest.db`, contam-se à parte.
+    let closed = lab.totals();
+    assert_eq!(
+        (closed.pending, closed.not_opened, closed.no_key),
+        (1, 8, 0)
+    );
+    let closed = lab.identified();
+    assert_eq!((closed.identified, closed.pending), (1, 0));
+    assert_eq!(categories(&closed), [("DATABASE", 1)]);
+    assert_eq!((closed.not_opened, closed.possible), (8, 0));
+    let session_id = lab.evidence().remove(0).session_id;
+    let nothing = lab.identify(&session_id);
+    assert_eq!(nothing, Err(CommandErrorCode::NothingToAnalyse));
+
+    lab.opened("cifrado", Some(PASSWORD));
+    let opened = lab.totals();
+    assert_eq!(
+        (opened.pending, opened.not_opened, opened.no_key),
+        (6, 0, 2)
+    );
+    let totals = lab.identified();
+    assert_eq!(
+        (totals.identified, totals.pending, totals.unreadable),
+        (6, 1, 1)
+    );
+    let found = [("ARCHIVE", 2), ("DATABASE", 1), ("EMPTY", 1), ("IMAGE", 2)];
+    assert_eq!(categories(&totals), found);
+    assert_eq!((totals.encrypted, totals.possible), (1, 0));
+    assert_eq!((totals.mismatched, totals.partial), (1, 0));
+    assert_eq!(totals.no_key, 2);
+}
+
+/// Identificar a resposta de um telefone não é lê-la: as mensagens continuam por analisar.
+#[test]
+fn the_answers_of_a_phone_are_still_analysed_after_being_identified() {
+    let lab = Lab::new();
+    lab.plug();
+    lab.select_device().unwrap();
+    // A `eva` extrai, e não pode analisar: nada começa sozinho.
+    let done = lab.extract(&lab.plan_device(&protocol::DeviceArea::ALL));
+    lab.enter("rui", &phrase("rui"));
+    let totals = lab.identified();
+    assert_eq!(totals.identified, u64::from(done.acquired));
+    assert_eq!(totals.pending, 0);
+    let answers = lab.evidence().remove(0).answers;
+    assert_eq!(answers.len(), 3);
+    lab.run(Command::AnalyseAnswers(lab.input())).unwrap();
+    let read = || {
+        let jobs = lab.jobs().into_iter();
+        let read = jobs.filter(|job| job.parser == "content" && job.status == JobStatus::Completed);
+        read.count()
+    };
+    wait_until("the answers", || read() == 3);
+    let nothing = lab.run(Command::AnalyseAnswers(lab.input()));
+    assert_eq!(nothing, Err(CommandErrorCode::NothingToAnalyse));
+
+    // E ao contrário: uma já analisada identifica-se à mesma.
+    lab.enter("eva", &phrase("eva"));
+    lab.extract(&lab.plan_device(&protocol::DeviceArea::ALL));
+    lab.enter("rui", &phrase("rui"));
+    let sms = lab.evidence().remove(0).items.into_iter();
+    let mut sms = sms.filter(|item| item.path == "content://sms");
+    lab.run(Command::StartProcessing(StartProcessingInput {
+        case_id: lab.case_id.clone(),
+        object_id: sms.next().unwrap().evidence.unwrap().object_id,
+        password: None,
+        key_object_id: None,
+    }))
+    .unwrap();
+    lab.wait();
+    assert_eq!(lab.identified().pending, 0);
+}
+
+/// O maior tamanho que cada processo do broker teve em memória, visto de fora de 50 em 50 ms.
+#[cfg(unix)]
+struct Watch {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    thread: thread::JoinHandle<(u64, u64)>,
+}
+
+#[cfg(unix)]
+impl Watch {
+    fn start(broker: u32) -> Self {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let thread = thread::spawn(move || {
+            let (mut own, mut worker) = (0, 0);
+            while !stopped.load(Ordering::Relaxed) {
+                let mut list = std::process::Command::new("ps");
+                let list = list.args(["-axo", "pid=,ppid=,rss="]).output().unwrap();
+                for line in String::from_utf8_lossy(&list.stdout).lines() {
+                    let mut numbers = line.split_whitespace().map(|it| it.parse().unwrap_or(0));
+                    let mut next = || numbers.next().unwrap_or(0_u64);
+                    let (pid, parent, size) = (next(), next(), next());
+                    if pid == u64::from(broker) {
+                        own = own.max(size);
+                    } else if parent == u64::from(broker) {
+                        worker = worker.max(size);
+                    }
+                }
+                thread::sleep(Duration::from_millis(50));
+            }
+            (own, worker)
+        });
+        Self { stop, thread }
+    }
+
+    /// Em MiB, o broker e o maior dos workers.
+    fn end(self) -> (u64, u64) {
+        self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let (own, worker) = self.thread.join().unwrap();
+        (own >> 10, worker >> 10)
+    }
+}
+
+/// Medição, e não verificação: `FORENSIGHT_LARGE_FILE` é uma pasta com milhares de ficheiros.
+#[cfg(unix)]
+#[test]
+#[ignore = "precisa de uma pasta grande e demora"]
+fn measure_many_files() {
+    const SEGMENT: u64 = 1024 * 1024;
+    let lab = Lab::new();
+    let path = PathBuf::from(std::env::var_os("FORENSIGHT_LARGE_FILE").unwrap());
+    let sizes = files(&path).into_iter();
+    let sizes: Vec<_> = sizes
+        .map(|file| fs::metadata(file).unwrap().len())
+        .collect();
+    println!(
+        "{} ficheiros, {} MiB, {} com mais de 1 MiB",
+        sizes.len(),
+        sizes.iter().sum::<u64>() >> 20,
+        sizes.iter().filter(|size| **size > SEGMENT).count()
+    );
+    // Abrir um objeto confirma o seu último segmento, e a seguir lê-se o primeiro. Quem precisa do fim volta a
+    // ler o último.
+    let last = |size: u64| size - size.saturating_sub(1) / SEGMENT * SEGMENT;
+    let least: u64 = sizes
+        .iter()
+        .map(|size| last(*size) + size.min(&SEGMENT))
+        .sum();
+    let ends: u64 = sizes
+        .iter()
+        .filter(|size| **size > SEGMENT)
+        .map(|size| last(*size))
+        .sum();
+    println!(
+        "do cofre leem-se pelo menos {} MiB, e {} se todos precisassem do fim",
+        least >> 20,
+        (least + ends) >> 20
+    );
+    let started = Instant::now();
+    lab.start(&lab.plan(&path)).unwrap();
+    while lab.importing() {
+        thread::sleep(Duration::from_secs(1));
+    }
+    println!("importados em {:?}", started.elapsed());
+    lab.enter("rui", &phrase("rui"));
+    let database = || {
+        let folder = fs::read_dir(lab.case_folder()).unwrap().flatten();
+        let own = folder.filter(|file| file.file_name().to_string_lossy().starts_with("case.db"));
+        own.map(|file| file.metadata().unwrap().len()).sum::<u64>()
+    };
+    let before = database();
+    let session_id = lab.evidence().remove(0).session_id;
+    let watch = Watch::start(lab.app.broker().pid().unwrap());
+    let started = Instant::now();
+    lab.identify(&session_id).unwrap();
+    println!("começou em {:?}", started.elapsed());
+    // Conta-se o que falta: entre dois lotes há um instante em que nada corre.
+    let (mut left, mut moved) = (u64::MAX, Instant::now());
+    let totals = loop {
+        let asked = Instant::now();
+        let totals = lab.totals();
+        if totals.pending != left {
+            (left, moved) = (totals.pending, Instant::now());
+            println!(
+                "{:?}: {left} por identificar, dito em {:?}",
+                started.elapsed(),
+                asked.elapsed()
+            );
+        }
+        // Os que o cofre não dá ficam sempre por identificar.
+        if left == totals.unreadable && !lab.importing() {
+            break totals;
+        }
+        assert!(moved.elapsed() < Duration::from_secs(1800), "{totals:?}");
+        thread::sleep(Duration::from_millis(500));
+    };
+    let took = started.elapsed();
+    let (broker, worker) = watch.end();
+    println!("identificados em {took:?}: {totals:?}");
+    println!("memória: broker {broker} MiB, worker {worker} MiB");
+    println!("case.db: de {} para {} KiB", before >> 10, database() >> 10);
+    for _ in 0..3 {
+        let started = Instant::now();
+        let jobs = lab.jobs().len();
+        let listed = started.elapsed();
+        lab.evidence();
+        println!(
+            "list_jobs, {jobs} trabalhos, em {listed:?}; list_evidence em {:?}",
+            started.elapsed() - listed
+        );
+    }
+}
