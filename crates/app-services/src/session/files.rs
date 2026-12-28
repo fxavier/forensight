@@ -48,6 +48,9 @@ const PARSER_STOPS: [&str; 8] = [
     "NO_END",
 ];
 
+/// Ficheiros seguidos que fazem falhar o parser sozinhos, até se desistir: o problema já não é deles.
+const GIVE_UP: u8 = 8;
+
 /// Que parte de um pedido é um lote, em ficheiros.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Span {
@@ -77,8 +80,8 @@ pub(super) struct Files {
     whole: u64,
     /// Quantos vão no próximo lote.
     most: usize,
-    /// O último lote era de um só, e falhou.
-    failed_alone: bool,
+    /// Quantos lotes seguidos eram de um só, e falharam.
+    failed_alone: u8,
     sent: Option<Sent>,
 }
 
@@ -97,7 +100,7 @@ impl Files {
             done: 0,
             whole: 0,
             most: BATCH,
-            failed_alone: false,
+            failed_alone: 0,
             sent: None,
         }
     }
@@ -113,32 +116,43 @@ impl Files {
             None if done.is_none() => return false,
             None => {
                 self.most = self.most.saturating_mul(2).min(BATCH);
-                self.failed_alone = false;
+                self.failed_alone = 0;
                 (sent.count, Some(sent.last))
             }
             Some(stop) if !PARSER_STOPS.contains(&stop) => return false,
             Some(_) => match done {
                 Some((passed, last)) => {
                     self.most = (sent.count / 2).max(1);
-                    self.failed_alone = false;
+                    self.failed_alone = 0;
                     (passed, Some(last))
                 }
                 None if sent.count > 1 => {
                     self.most = sent.count / 2;
                     (0, None)
                 }
-                // Dois seguidos: o problema não é dos ficheiros.
-                None if self.failed_alone => return false,
+                // O seguinte também vai sozinho: os maus costumam estar juntos.
                 None => {
-                    self.most = BATCH;
-                    self.failed_alone = true;
+                    self.failed_alone += 1;
+                    if self.failed_alone == GIVE_UP {
+                        return false;
+                    }
                     (1, Some(sent.last))
                 }
             },
         };
         self.after = last.or(self.after.take());
         self.done = self.done.saturating_add(passed as u64);
-        true
+        self.done < self.whole
+    }
+
+    /// A percentagem do pedido, entre dois lotes.
+    pub(super) fn percent(&self) -> u8 {
+        let span = Span {
+            before: self.done,
+            own: 0,
+            whole: self.whole,
+        };
+        span.percent(0, 1)
     }
 }
 

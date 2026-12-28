@@ -320,10 +320,10 @@ impl Core {
                 };
                 let _ = ask::<Payload>(&*self.broker, INGEST_CANCEL, &request);
                 let left = discard();
-                lock(&self.view).activity = None;
                 if let Some(mut running) = work.running.take() {
                     self.package_failed(&mut running, reason, None, left);
                 }
+                self.rest(&work);
                 if left {
                     return Err(CommandErrorCode::ExportLeftBehind.into());
                 }

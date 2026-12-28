@@ -27,7 +27,7 @@ use super::{
     cases::{change_error, person},
     files::{self, Files, Span},
     images,
-    imports::{Job, Running, new_id, parse_id},
+    imports::{Job, Running, Shown, new_id, parse_id},
     report,
 };
 use crate::{
@@ -89,6 +89,16 @@ impl Follow {
 
     pub(super) fn is_for(&self, case_id: &str) -> bool {
         self.case_id == case_id
+    }
+
+    /// O que se diz enquanto o próximo lote não começa. `None` se é de outra pessoa.
+    pub(super) fn waiting(&self, user_id: &str) -> Option<Shown> {
+        match &self.next {
+            Next::Files(files) if self.user_id == user_id => {
+                Some(Shown::waiting(&self.case_id, user_id, files))
+            }
+            _ => None,
+        }
     }
 
     /// O comando de quem o pedisse agora.
@@ -292,6 +302,7 @@ impl Core {
                 ) => {}
             Err(error) => report("analysis not followed", &error),
         }
+        self.rest(work);
     }
 
     /// Cada resposta só se tenta uma vez: a que falha não impede as outras.

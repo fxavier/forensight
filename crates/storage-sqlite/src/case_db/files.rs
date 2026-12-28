@@ -57,17 +57,18 @@ pub struct FileTotals {
 /// Porque não se envia um ficheiro ao parser: o que lá está podem ser bytes cifrados.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Held {
-    /// O backup de iPhone a que pertence ainda não se abriu.
+    /// O backup de iPhone a que pertence ainda não se abriu, ou não se pode abrir por lhe faltar uma parte.
     NotOpened,
     /// Já se abriu, está cifrado, e não há chave para este ficheiro.
     NoKey,
 }
 
-/// Uma pasta com um `Manifest.db`.
+/// Uma pasta com um `Manifest.db` ou um `Manifest.plist`, que é a de um backup de iPhone.
 #[derive(Default)]
 struct Folder {
-    /// Também tem o `Manifest.plist`: é um backup que se pode abrir.
-    whole: bool,
+    /// Tem o `Manifest.plist`, ou ficheiros com nome de hash. Um `Manifest.db` sem nada disto é um ficheiro como os
+    /// outros.
+    backup: bool,
     /// `None` se ainda não se abriu.
     encrypted: Option<bool>,
 }
@@ -173,16 +174,22 @@ fn unreadable_query() -> String {
     )
 }
 
+/// Os ficheiros com nome de hash, e mais alguns. O intervalo faz com que se veja o tamanho do nome só no índice.
+fn hashed_query() -> String {
+    let name = last_part("source_path");
+    format!(
+        "SELECT source_path FROM evidence_object
+         WHERE {name} >= '0' AND {name} < 'g' AND length({name}) = 40 AND +session_id = ?1 AND state = 'SEALED'"
+    )
+}
+
 /// `entry` diz se o ficheiro está na lista de um backup aberto, e se lhe falta a chave.
 fn held(folders: &Folders, path: &str, size: u64, entry: Option<bool>) -> Option<Held> {
     let folder = match entry {
         // Um ficheiro vazio não tem chave, nem precisa dela.
         Some(keyless) => return (keyless && size > 0).then_some(Held::NoKey),
         None => match path.strip_suffix(LIST) {
-            // Sem o outro ao lado não há nada para abrir: é um ficheiro como os outros.
-            Some(folder) => folders
-                .get(folder.trim_end_matches(['/', '\\']))
-                .filter(|folder| folder.whole),
+            Some(folder) => folders.get(folder.trim_end_matches(['/', '\\'])),
             None => folders.get(backup_folder(path)?),
         },
     };
@@ -204,23 +211,35 @@ impl CaseDb {
             last_part("e.source_path")
         ))?;
         let mut found = found.query([session_id])?;
-        let (mut folders, mut whole) = (Folders::new(), Vec::new());
+        let mut folders = Folders::new();
         while let Some(row) = found.next()? {
             let path: String = row.get(0)?;
             let Some((folder, name)) = path.rsplit_once(['/', '\\']) else {
                 continue;
             };
+            let folder = folders.entry(folder.to_owned()).or_default();
             if name == LIST {
-                let folder = folders.entry(folder.to_owned()).or_default();
                 folder.encrypted = folder.encrypted.max(row.get(1)?);
             } else {
-                whole.push(folder.to_owned());
+                folder.backup = true;
             }
         }
-        for name in whole {
-            if let Some(folder) = folders.get_mut(&name) {
-                folder.whole = true;
+        let mut lone = folders.values().filter(|folder| !folder.backup).count();
+        if lone > 0 {
+            // Uma só passagem por todas as pastas, até não faltar nenhuma.
+            let mut hashed = self.connection.prepare(&hashed_query())?;
+            let mut hashed = hashed.query([session_id])?;
+            while lone > 0
+                && let Some(row) = hashed.next()?
+            {
+                let path = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+                let folder = backup_folder(path).and_then(|folder| folders.get_mut(folder));
+                if let Some(folder) = folder.filter(|folder| !folder.backup) {
+                    folder.backup = true;
+                    lone -= 1;
+                }
             }
+            folders.retain(|_, folder| folder.backup);
         }
         Ok(folders)
     }
@@ -753,6 +772,40 @@ mod tests {
         }
     }
 
+    /// Sem uma das duas listas não se pode abrir, e não se sabe se os ficheiros estão cifrados.
+    #[test]
+    fn the_files_of_an_incomplete_backup_are_never_sent() {
+        let hashed = |start: &str| format!("/b/{start}/{}", start.repeat(20));
+        let [one, two] = ["aa", "bb"].map(hashed);
+        for (list, sent) in [
+            // A própria lista do outro lado lê-se: nunca está cifrada.
+            ("/b/Manifest.plist", vec!["/b/Manifest.plist", "/x.jpg"]),
+            ("/b/Manifest.db", vec!["/x.jpg"]),
+        ] {
+            // O da raiz e o de uma pasta sem nenhum ficheiro de backup são ficheiros como os outros.
+            for lone in ["/Manifest.db", "/c/Manifest.db"] {
+                let (_folder, mut db) = database();
+                let files = [(list, 5), (&*one, 5), (&*two, 0), ("/x.jpg", 5), (lone, 5)];
+                sealed(&db, &[&files]);
+                let mut sent = [&sent[..], &[lone]].concat();
+                sent.sort_unstable();
+                let held = (sent.len() as u64, 5 - sent.len() as u64);
+                let check = |db: &CaseDb| {
+                    assert_eq!(next(db, None, 99), sent, "{list} {lone}");
+                    let totals = db.file_totals("s0").unwrap();
+                    assert_eq!((totals.pending, totals.not_opened), held, "{list}");
+                    assert_eq!(totals.no_key, 0, "{list}");
+                };
+                check(&db);
+                // Ler o `Manifest.db` como uma base qualquer não o abre.
+                let source = db.analysis_source(lone).unwrap().unwrap();
+                start(&mut db, "j1", &source, InputRole::Database);
+                stop(&mut db, "j1", STOPPED);
+                check(&db);
+            }
+        }
+    }
+
     #[test]
     fn what_was_identified_does_not_change() {
         let (_folder, mut db) = database();
@@ -852,6 +905,11 @@ mod tests {
         assert!(
             keyless.starts_with("SEARCH own ") && keyless.contains("SCAN f\n"),
             "{keyless}"
+        );
+        let hashed = plan(&db, &hashed_query(), &["s0"]);
+        assert!(
+            hashed.contains("evidence_object_name (<expr>>? AND <expr><?)"),
+            "{hashed}"
         );
         let groups = plan(&db, &groups_query(), &["s0"]);
         assert!(
