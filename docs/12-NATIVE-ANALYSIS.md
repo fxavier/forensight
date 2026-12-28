@@ -1,7 +1,7 @@
 # Análise de ficheiros com o IPED como referência
 
 **Data:** 2026-12-28
-**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). Por implementar
+**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). A DF-017.1 está implementada; o resto da DF-017 está por implementar
 **Origem:** documento «Descrição detalhada», de 2026-12-28, que propõe um «Forensight Native Analysis Engine»
 
 Este documento corrige essa proposta à luz do código e dos ADRs que já existem. Os critérios de aceitação estão em `backlog/README.md` (DF-017 e DF-018) e os prompts em `backlog/PROMPTS-DF-017.md`.
@@ -34,8 +34,8 @@ O que falta é outra coisa: **o produto lê bases de dados e imagens, mas não c
 | Funcionalidade | Hoje | Falta | História |
 |---|---|---|---|
 | Hash | SHA-256 de cada objeto ao selar, e verificação | Nada | — |
-| Tipo real do ficheiro | Só vídeo e áudio, ao abrir (`session/media.rs`); o resto é pelo nome (`analyses.rs`, `parser()`) | Todos os ficheiros, pelos bytes | DF-017.1 |
-| Deteção de cifra | Só backups de iPhone e cópias do WhatsApp | ZIP, PDF, Office e desconhecidos | DF-017.1 |
+| Tipo real do ficheiro | Todos os ficheiros, pelos bytes, a pedido (`identify_files`) | Escolher o leitor pelo tipo real (DF-017.2) | DF-017.1 |
+| Deteção de cifra | Backups de iPhone, cópias do WhatsApp, ZIP, 7z, RAR, PDF, Office e ODF, com prova; «possível» nos desconhecidos | 7z com cabeçalhos comprimidos | DF-017.1 |
 | Duplicados | Índice por hash, sem ecrã | Mostrar as cópias, sem juntar nada | DF-017.2 |
 | Metadados | EXIF, com GPS e câmara | Documentos | DF-017.4 |
 | Arquivos ZIP | Nada | Lista do conteúdo | DF-017.4 |
@@ -73,7 +73,7 @@ O caminho é o de `read_images`, que já lê milhares de ficheiros num só traba
 ### Limites que o ecrã tem de dizer
 
 - **Backup cifrado de iPhone.** O hash selado é o do ficheiro cifrado, e cada ficheiro tem a sua chave. Duas fotografias iguais têm hashes diferentes: cópias e hashes conhecidos não se encontram ali por SHA-256.
-- **Cifra.** Só há certeza com prova na estrutura do ficheiro. Entropia alta num formato desconhecido é «possível». A ausência de sinais nunca é «não cifrado».
+- **Cifra.** Só há certeza com prova na estrutura do ficheiro. Entropia alta num formato desconhecido é «possível». A ausência de sinais nunca é «não cifrado». Num ficheiro lido em parte (um 7z com os cabeçalhos comprimidos, por exemplo), nem isso se sabe.
 - **Data de um ficheiro.** É a do sistema de ficheiros de onde veio, e muda com uma cópia. Não prova quando o conteúdo foi criado.
 - **Data de uma imagem sem fuso.** Não tem instante em UTC (ADR-018). Não se assume o fuso do telefone nem o deste computador.
 - **OCR.** É uma leitura feita por uma máquina, com erros. Nunca se mistura com texto do ficheiro.
