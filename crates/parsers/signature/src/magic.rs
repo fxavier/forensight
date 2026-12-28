@@ -52,9 +52,11 @@ fn jpeg(head: &[u8], _: u64) -> Option<bool> {
     Some([a, b, c] == [0xff, 0xd8, 0xff] && matches!(marker, 0xc0..=0xcf | 0xdb..=0xfe))
 }
 
-/// PNG (W3C), 5.2 e 11.2.1: a assinatura, e o IHDR, que tem 13 bytes e é sempre o primeiro.
+/// PNG (W3C), 5.2 e 11.2.1: a assinatura, e o IHDR, que tem 13 bytes e é sempre o primeiro. As aplicações de
+/// iPhone trazem-nos com um bloco da Apple antes, o `CgBI`, que nenhuma norma descreve.
 fn png(head: &[u8], _: u64) -> Option<bool> {
-    Some(head.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"))
+    let first = has(head, 8, b"\0\0\0\x0dIHDR") || has(head, 8, b"\0\0\0\x04CgBI");
+    Some(head.starts_with(b"\x89PNG\r\n\x1a\n") && first)
 }
 
 /// GIF89a, 17, 18 e apêndice A: o ecrã lógico, a tabela de cores, e um bloco que exista.
@@ -82,7 +84,8 @@ fn webp(head: &[u8], _: u64) -> Option<bool> {
     Some(head.starts_with(b"RIFF") && has(head, 8, b"WEBP") && known)
 }
 
-/// TIFF 6.0, secção 2. A primeira lista tem de caber no ficheiro.
+/// TIFF 6.0, secção 2. A primeira lista tem de caber no ficheiro. A norma manda-a começar num byte par, mas há
+/// quem não o faça.
 fn tiff(head: &[u8], size: u64) -> Option<bool> {
     let little = head.starts_with(b"II\x2a\0");
     if !little && !head.starts_with(b"MM\0\x2a") {
@@ -101,7 +104,7 @@ fn tiff(head: &[u8], size: u64) -> Option<bool> {
         u32::from_be_bytes
     });
     let list = four?;
-    if list < 8 || list % 2 != 0 || u64::from(list) + 6 > size {
+    if list < 8 || u64::from(list) + 6 > size {
         return Some(false);
     }
     let at = list as usize;

@@ -229,7 +229,7 @@ fn random_bytes_are_never_a_format() {
     assert_eq!((&*row.encryption, row.entropy), ("NOT_SEEN", Some(0)));
 }
 
-/// O princípio e o fim juntam-se sem contar nada duas vezes: este dá 8 certos só se for assim.
+/// O princípio e o fim juntam-se sem contar nada duas vezes.
 #[test]
 fn the_entropy_counts_each_byte_once() {
     // Só o princípio é ao acaso; contado duas vezes, os zeros pesavam menos.
@@ -299,6 +299,56 @@ fn a_file_that_cannot_be_read_says_so_and_the_others_are_read() {
         asked += usize::from(needs);
     }
     assert!(asked > 8, "{asked}");
+}
+
+/// A assinatura está certa, mas o que vem a seguir não pode ser desse formato.
+#[test]
+fn a_signature_alone_is_not_enough() {
+    let changed = |name: &str, at: usize, bytes: &[u8]| {
+        let mut data = samples()
+            .into_iter()
+            .find(|sample| sample.name == name)
+            .unwrap()
+            .data;
+        data[at..at + bytes.len()].copy_from_slice(bytes);
+        one(&data)
+    };
+    for (name, at, bytes) in [
+        ("jpeg", 3, &[0xd9][..]),
+        ("jpeg", 3, &[0]),
+        ("png", 12, b"IDAT"),
+        ("gif", 25, &[0]),
+        ("bmp", 26, &[2]),
+        ("bmp", 14, &[41]),
+        ("webp", 12, b"XXXX"),
+        ("tiff", 4, &[0xff; 4]),
+        ("mp4", 3, &[13]),
+        ("mp3", 417, &[0]),
+        ("aac", 0, &[0xfe]),
+        ("ogg", 5, &[0]),
+        ("wav", 12, &[1]),
+        ("flac", 7, &[35]),
+        ("caf", 8, b"data"),
+        ("sqlite", 16, &[3, 0]),
+        ("sqlite", 21, &[65]),
+        ("gzip", 3, &[0xe0]),
+        ("tar", 0, b"N"),
+        ("tar v7", 148, b"0000001"),
+        ("ole", 26, &[5]),
+        ("7z", 6, &[1]),
+        ("rar4", 9, &[0x74]),
+        ("rar5", 13, &[3]),
+        ("old mov", 12, b"xxxx"),
+        ("webm", 4, &[0xff]),
+    ] {
+        assert_eq!(changed(name, at, bytes).format, "UNKNOWN", "{name} {at}");
+    }
+    // Sem o fim, uma lista de propriedades não se lê, por mais que o princípio esteja certo.
+    let end = include_bytes!("../fixtures/binary.plist").len() - 32;
+    for (at, bytes) in [(6, &[0][..]), (8, &[0xff]), (16, &[9]), (24, &[9])] {
+        let row = changed("plist", end + at, bytes);
+        assert_eq!((&*row.format, &*row.state), ("PLIST", "PARTIAL"), "{at}");
+    }
 }
 
 fn proof(data: &[u8], format: &str) -> String {
@@ -413,8 +463,15 @@ fn an_office_document_is_encrypted_only_by_the_streams_of_its_root() {
         data[fat + 4 * (sector as usize % 128)..][..4]
             .copy_from_slice(&0xffff_fffe_u32.to_le_bytes());
         data[76 + 4 * (sector as usize / 128)..][..4].copy_from_slice(&(sector + 1).to_le_bytes());
-        one(&data)
+        let counted = Counted::new(&data);
+        let (rows, _) = read([&counted]);
+        assert_eq!(
+            counted.asked.borrow().len(),
+            if sector < 1000 { 1 } else { 2 }
+        );
+        rows[0].clone()
     };
+    // E o fim não se vai buscar para nada.
     let row = place(400, 1 << 20);
     assert_eq!((&*row.proof, &*row.state), ("", "PARTIAL"));
     let row = place(2000, 1 << 20);

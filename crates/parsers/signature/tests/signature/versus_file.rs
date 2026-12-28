@@ -88,7 +88,11 @@ const SAME: [(&str, &[&str]); 38] = [
 ];
 
 /// Onde se sabe que não dizem o mesmo, e porquê. Aqui não se compara mais nada.
-const APART: [(&str, &str); 11] = [
+const APART: [(&str, &str); 12] = [
+    (
+        "png of an iphone app",
+        "o `file` só conhece um PNG que comece pelo `IHDR`",
+    ),
     (
         "other main brand",
         "o `file` só olha para a marca principal",
