@@ -2147,7 +2147,7 @@ export const messages = {
     nobody: (count: number) =>
       `${number.format(count)} sem pessoa conhecida: o número falta, não se sabe ao certo de quem é, ou são mais de 200 pessoas num só registo. Não estão em nenhuma ligação.`,
     noContact: (count: number) =>
-      `${number.format(count)} ${count === 1 ? "não é uma comunicação e não está" : "não são comunicações e não estão"} em nenhuma ligação: rascunhos, mensagens que não saíram do telefone e avisos da própria conversa.`,
+      `${number.format(count)} ${count === 1 ? "não é uma comunicação e não está" : "não são comunicações e não estão"} em nenhuma ligação: rascunhos, mensagens que não saíram do telefone e avisos da própria conversa, como o de uma chamada. As chamadas contam-se pelo registo de chamadas, e não por esses avisos.`,
     about: "O que conta como ligação",
     hint: "Cada mensagem ou chamada que está na base liga o telefone à outra pessoa, ou quem escreveu ao grupo. Uma chamada não atendida também conta, e uma mensagem que não se sabe se saiu do telefone também. Uma mensagem enviada a várias pessoas conta em cada uma. Duas pessoas só são a mesma se o número for de certeza o mesmo: o nome não chega. Cada importação conta à parte, porque pode ser outro telefone.",
     drawn: (shown: number, total: number) =>

@@ -6,7 +6,6 @@ import { ConversationsPanel } from "./conversations";
 import { Gallery } from "./gallery";
 import type { Activity, ImportView, JobView } from "./generated";
 import { LinksPanel } from "./links";
-import { Viewing } from "./media";
 import { Screen, useNavigation } from "./menu";
 import { hasRecords, messages } from "./messages";
 import type { Run } from "./run";
@@ -35,48 +34,46 @@ export function Explorer(props: {
   const [images, setImages] = useState<string | null>(null);
   return (
     <Bookmarking caseId={caseId} allowed={allowed} run={run}>
-      <Viewing caseId={caseId} run={run}>
-        <Screen place="search">
-          {jobs.some((job) => hasRecords(job.parser) && job.status !== "RUNNING") ? (
-            <SearchPanel caseId={caseId} imports={props.imports} jobs={jobs} run={run} />
-          ) : (
-            <Empty icon="search">
-              <p>{messages.search.nothingYet}</p>
-            </Empty>
-          )}
-        </Screen>
-        <Screen place="timeline">
-          <TimelinePanel caseId={caseId} imports={props.imports} run={run} />
-        </Screen>
-        <Screen place="links">
-          <LinksPanel caseId={caseId} imports={props.imports} run={run} />
-        </Screen>
-        <Screen place="conversations">
-          <ConversationsPanel caseId={caseId} jobs={jobs} jobId={talks} onJob={setTalks} run={run} />
-        </Screen>
-        <Screen place="images">
-          <Gallery caseId={caseId} jobs={jobs} jobId={images} onJob={setImages} run={run} />
-        </Screen>
-        <Screen place="analyses">
-          <AnalysisPanel
-            caseId={caseId}
-            jobs={jobs}
-            activity={props.activity}
-            canAnalyse={props.canAnalyse}
-            onAnalyse={allowed ? props.onAnalyse : null}
-            run={run}
-            onCancelled={props.onCancelled}
-            onTalks={(jobId) => {
-              setTalks(jobId);
-              go("conversations");
-            }}
-            onImages={(jobId) => {
-              setImages(jobId);
-              go("images");
-            }}
-          />
-        </Screen>
-      </Viewing>
+      <Screen place="search">
+        {jobs.some((job) => hasRecords(job.parser) && job.status !== "RUNNING") ? (
+          <SearchPanel caseId={caseId} imports={props.imports} jobs={jobs} run={run} />
+        ) : (
+          <Empty icon="search">
+            <p>{messages.search.nothingYet}</p>
+          </Empty>
+        )}
+      </Screen>
+      <Screen place="timeline">
+        <TimelinePanel caseId={caseId} imports={props.imports} run={run} />
+      </Screen>
+      <Screen place="links">
+        <LinksPanel caseId={caseId} imports={props.imports} run={run} />
+      </Screen>
+      <Screen place="conversations">
+        <ConversationsPanel caseId={caseId} jobs={jobs} jobId={talks} onJob={setTalks} run={run} />
+      </Screen>
+      <Screen place="images">
+        <Gallery caseId={caseId} jobs={jobs} jobId={images} onJob={setImages} run={run} />
+      </Screen>
+      <Screen place="analyses">
+        <AnalysisPanel
+          caseId={caseId}
+          jobs={jobs}
+          activity={props.activity}
+          canAnalyse={props.canAnalyse}
+          onAnalyse={allowed ? props.onAnalyse : null}
+          run={run}
+          onCancelled={props.onCancelled}
+          onTalks={(jobId) => {
+            setTalks(jobId);
+            go("conversations");
+          }}
+          onImages={(jobId) => {
+            setImages(jobId);
+            go("images");
+          }}
+        />
+      </Screen>
     </Bookmarking>
   );
 }
