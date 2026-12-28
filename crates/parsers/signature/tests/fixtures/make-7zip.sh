@@ -11,7 +11,7 @@ echo 'Outra.' > outra.txt
 # Com dois, comprime-o.
 7z a -psegredo two-7zip.7z nota.txt outra.txt
 7z a -psegredo -mhe=on headers-7zip.7z nota.txt
-# Duas pastas: a primeira às claras, e a segunda cifrada.
-7z a -mhc=off mixed-7zip.7z nota.txt
+# Duas pastas: a primeira às claras, com quatro métodos ligados uns aos outros, e a segunda cifrada.
+7z a -mhc=off -mf=BCJ2 mixed-7zip.7z nota.txt
 7z a -mhc=off -psegredo mixed-7zip.7z outra.txt
 rm nota.txt outra.txt
