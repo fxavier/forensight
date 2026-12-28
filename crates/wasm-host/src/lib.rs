@@ -94,16 +94,17 @@ impl Limits {
     }
 
     /// Dizer o que são muitos ficheiros. De cada um lê-se só uma parte, por maior que seja: conta quantos
-    /// são, e não o que somam. O pior que se fez para isto gasta 30 milhões de instruções e 7 ms, e um normal
-    /// 160 mil; a sua linha ocupa uns 100 bytes. Aqui há mais de seis vezes isso.
+    /// são, e não o que somam. O pior que se fez para isto, um PDF, gasta 176 milhões de instruções e 19 ms, e um
+    /// normal 160 mil; a sua linha ocupa uns 100 bytes. Aqui há mais de cinco vezes isso, e tempo para uma máquina
+    /// lenta.
     #[must_use]
     pub const fn for_files(count: u64) -> Self {
         Self {
             memory: 64 << 20,
             instructions: count
-                .saturating_mul(200_000_000)
+                .saturating_mul(1_000_000_000)
                 .saturating_add(10_000_000_000),
-            time: Duration::from_secs(600_u64.saturating_add(count / 10)),
+            time: Duration::from_secs(600_u64.saturating_add(count)),
             output: count.saturating_mul(1 << 10).saturating_add(1 << 20),
         }
     }
@@ -614,6 +615,27 @@ mod tests {
                 &written[..written.len().min(16)]
             );
         }
+    }
+
+    /// FILE-001: o ficheiro mais caro que se conhece cabe à larga na parte de cada um. Muitos juntos não param o
+    /// trabalho.
+    #[test]
+    fn the_worst_file_fits_its_share_of_the_limits() {
+        let mut pdf = b"%PDF-1.4\nxref\n0 1\ntrailer<<".to_vec();
+        let end = b"\nstartxref\n9\n%%EOF";
+        // Tudo o que se lê de um ficheiro, nem mais um byte: maior, só se lia o princípio e o fim.
+        pdf.extend(b"/A 1".repeat(((192 << 10) - pdf.len() - end.len()) / 4));
+        pdf.extend(end);
+        let module = Compiled::new(SIGNATURE).unwrap();
+        let limits = Limits::for_files(1);
+        let sources: Sources = vec![Some(Box::new(Bytes(pdf.leak())))];
+        let (started, mut left) = (std::time::Instant::now(), 0);
+        let result = counted(&module, sources, limits, Box::new(|_| true), &mut left);
+        assert_eq!(result, Ok(()));
+        let spent = limits.instructions - left;
+        println!("{spent} instruções, {:?}", started.elapsed());
+        let share = Limits::for_files(2).instructions - limits.instructions;
+        assert!(spent > 0 && spent * 4 < share, "{spent} de {share}");
     }
 
     /// Medição, e não verificação: `FORENSIGHT_FILES` é uma pasta com ficheiros por identificar. Cada um vai
