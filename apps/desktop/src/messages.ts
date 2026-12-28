@@ -578,7 +578,7 @@ export const messages = {
   },
   shell: {
     search: "Procurar no caso aberto",
-    searchHint: "Palavras, um número ou um nome",
+    searchHint: "Palavras ou um número",
     find: "Procurar em todos os artefactos",
     closeCase: "Fechar esta vista",
     noCase: "Nenhum caso aberto",
@@ -670,7 +670,7 @@ export const messages = {
     repeated:
       "Se a mesma mensagem ou chamada estiver em mais de um ficheiro analisado, conta mais de uma vez.",
     backupList:
-      "Abrir um backup de iPhone só lê a lista dos ficheiros dele. As mensagens, chamadas e contactos que lá estão só contam aqui depois de os analisar, em «Análises e conversas».",
+      "Abrir um backup de iPhone só lê a lista dos ficheiros dele. As mensagens, chamadas e contactos que lá estão só contam aqui depois de os analisar, em «Análises por ficheiro».",
     waiting:
       "Há um trabalho a correr, que se vê em baixo. Quando acabar, este resumo diz o que se segue.",
     steps: {

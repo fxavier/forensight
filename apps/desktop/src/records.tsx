@@ -92,7 +92,7 @@ export function FileAndMark({ item }: { item: ArtifactView }) {
     <>
       {file && (
         <span role="img" aria-label={text.hasFile} title={text.hasFile}>
-          <Icon name={isPicture(file) ? "image" : "file"} />
+          <Icon name={isPicture(file) ? "image" : "clip"} />
         </span>
       )}
       {marked && (

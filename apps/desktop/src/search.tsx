@@ -169,27 +169,6 @@ function Filters({ ref, imports, busy, onSearch, onClear }: {
   );
 }
 
-/**
- * Quantos registos deste tipo encontraram as análises que contam. É a regra do resumo do caso: `messages` leva o que
- * se quer somar, e `members`, que o resumo não soma, diz se a análise encontrou alguma coisa.
- */
-function count(imports: ImportView[], jobs: JobView[], pick: (counts: ArtifactCounts) => number): number {
-  const only = jobs.map((job) => ({
-    ...job,
-    artifacts: {
-      messages: pick(job.artifacts),
-      lostMessages: 0,
-      calls: 0,
-      lostCalls: 0,
-      contacts: 0,
-      lostContacts: 0,
-      members: Object.values(job.artifacts).reduce((sum, one) => sum + one, 0),
-      lostMembers: 0,
-    },
-  }));
-  return totals(imports, only).messages;
-}
-
 /** O que há, por tipo. O recuperado está à parte, e o que é de quem examina também. */
 function Categories(props: {
   imports: ImportView[];
@@ -198,6 +177,7 @@ function Categories(props: {
   onChoose: (category: Category) => void;
 }) {
   const id = useId();
+  const { sum } = totals(props.imports, props.jobs);
   const entry = (category: Category, icon: IconName, label: string, pick?: (counts: ArtifactCounts) => number) => (
     <li key={label}>
       <button
@@ -209,7 +189,7 @@ function Categories(props: {
       >
         <Icon name={icon} />
         <span className="name">{label}</span>
-        {pick && <span className="count">{text.count(count(props.imports, props.jobs, pick))}</span>}
+        {pick && <span className="count">{text.count(sum(pick))}</span>}
       </button>
     </li>
   );

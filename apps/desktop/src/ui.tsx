@@ -30,6 +30,7 @@ const ICONS = {
   group: "M6 7.5a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM2 12.5c.3-2 1.7-3 4-3s3.7 1 4 3M11 7.5a1.7 1.7 0 1 0-.8-3.2M11.5 9.5c1.5.1 2.3 1 2.5 2.5",
   image: "M2 3h12v10H2zM2 11l3.5-3.5 3 3L10.5 8.5 14 12M10.5 6.5h.01",
   file: "M3.5 1.5h6l3 3v10h-9zM9.5 1.5v3h3",
+  clip: "M11.5 5.5l-5 5a1.6 1.6 0 0 1-2.3-2.3l5.3-5.3a2.7 2.7 0 0 1 3.8 3.8l-5.5 5.5a3.7 3.7 0 0 1-5.3-5.3L6.5 3",
   flag: "M3.5 14.5v-12h8.5l-2 3 2 3h-8.5",
   lost: "M2.5 8a5.5 5.5 0 1 0 1.8-4M2.5 2.5V5H5M8 5v3.2l2 1.3",
   ok: "M3 8.5l3.2 3L13 4.5",
@@ -165,11 +166,9 @@ export function Workbench(props: {
   left?: { label: string; children: ReactNode };
   children: ReactNode;
   right?: { label: string; children: ReactNode };
-  /** As larguras com que começa. */
-  start?: { left?: number; right?: number };
 }) {
   const { left, right } = props;
-  const [widths, setWidths] = useState({ left: 220, right: 320, ...props.start });
+  const [widths, setWidths] = useState({ left: 208, right: 304 });
   const [open, setOpen] = useState(true);
   const style = {
     "--left": `${String(widths.left)}px`,

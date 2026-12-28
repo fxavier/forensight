@@ -1083,7 +1083,7 @@ it("says what a case has and what comes next", async () => {
   jobs = [...jobs, analysis({ id: "j4", objectId: "copy" })];
   await openCase("LAB_MANAGER");
   await press("Ver conversas e resultados");
-  expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Análises por ficheiro");
+  expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Artefactos e pesquisa");
   // A quem não analisa, não se diz para analisar.
   jobs = [];
   await openCase("REVIEWER");
@@ -3824,7 +3824,7 @@ it("takes each kind of record from the summary to the explorer", async () => {
   imports = [{ ...sealed(), acquired: 1 }];
   jobs = [analysis({ artifacts: { ...none, messages: 1200, lostMessages: 5, lostCalls: 2, calls: 3 } })];
   await openCase("EXAMINER");
-  const category = async (text: string) => {
+  const category = async (text: string, asked: { kind: string | null; lost: boolean }) => {
     await press("Resumo do caso");
     const found = [...document.querySelectorAll<HTMLElement>("button.category")].find(
       (item) => item.textContent === text,
@@ -3835,12 +3835,15 @@ it("takes each kind of record from the summary to the explorer", async () => {
       return Promise.resolve();
     });
     expect(document.querySelector("[aria-current=page]")?.textContent).toBe("Artefactos e pesquisa");
+    const last = invoke.mock.calls.filter(([command]) => command === "search_artifacts").at(-1);
+    expect(last?.[1]?.input).toMatchObject({ caseId: "c1", marked: false, ...asked });
   };
   // Os recuperados nunca se juntam aos que estão nas bases.
-  await category("Chamadas3");
-  await category("Recuperados7");
-  await category("Mensagens5");
-  await category("Chamadas2");
+  await category("Chamadas3", { kind: "CALL", lost: false });
+  await category("Recuperados7", { kind: null, lost: true });
+  await category("Mensagens5", { kind: "MESSAGE", lost: true });
+  await category("Chamadas2", { kind: "CALL", lost: true });
+  await press("Resumo do caso");
   expect(visible()).not.toContain("Contactos, por número0");
 });
 

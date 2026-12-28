@@ -17,7 +17,7 @@ const WHERE: Record<Step, Part> = {
   copies: "evidence",
   backups: "evidence",
   files: "analyses",
-  look: "analyses",
+  look: "search",
   unread: "evidence",
   evidence: "evidence",
 };
@@ -89,6 +89,8 @@ export function totals(imports: ImportView[], jobs: JobView[]) {
     contacts,
     lost,
     lostOf,
+    /** Soma o que se quiser, só das análises que contam. */
+    sum,
     any: messages + calls + contacts + lost > 0,
     /** Quantos ficheiros se analisaram à procura de mensagens. */
     analysed: read.length,
@@ -235,7 +237,7 @@ function Categories({ found }: { found: ReturnType<typeof totals> }) {
             none={text.noneF}
             most={most}
             onOpen={() => {
-              go("analyses");
+              go("images");
             }}
           />
         )}
@@ -430,7 +432,7 @@ export function CaseOverview(props: {
                 <button
                   type="button"
                   onClick={() => {
-                    go("analyses");
+                    go(WHERE.look);
                   }}
                 >
                   {text.steps.look.do}
