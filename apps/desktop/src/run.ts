@@ -117,6 +117,7 @@ export interface Commands {
   start_processing: [StartProcessingInput, null];
   analyse_answers: [CaseInput, null];
   read_images: [ReadImagesInput, null];
+  identify_files: [ImportInput, null];
   cancel_job: [CaseInput, null];
   list_jobs: [CaseInput, JobView[]];
   get_job: [JobInput, ParsedView];
