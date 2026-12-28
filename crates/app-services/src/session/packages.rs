@@ -323,7 +323,7 @@ impl Core {
                 if let Some(mut running) = work.running.take() {
                     self.package_failed(&mut running, reason, None, left);
                 }
-                self.rest(&work);
+                self.rest(work);
                 if left {
                     return Err(CommandErrorCode::ExportLeftBehind.into());
                 }
