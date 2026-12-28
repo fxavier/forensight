@@ -100,7 +100,8 @@ Wine results do not count as Windows certification. Windows 10 is not supported 
 - `SEARCH-001`: search and filters over content return source and origin label, and say what could not be searched. Tested in `session/search.rs`, with the real processes in `import/analysis.rs`, and in the interface.
 - `BOOK-001`: a bookmark and its note add nothing to the custody chain, keep their history, which cannot be changed or deleted, and are found again after the database is analysed anew.
 - `BOOK-002`: the report has every marked record of the chosen imports, whole, with its note and origin, and nothing of what was left out: a file that is only in an import left out is `EXCLUDED`, however many there are. A mark that changes after the preview, or while the files are being written, stops the export.
-- `TL-001`: timeline shows timezone source, precision and offset. Tested with `SEARCH-001`: the timeline is a search for nothing. The offset is always unknown until a device is connected (ADR-018).
+- `TL-001`: timeline shows timezone source, precision and offset. Tested with `SEARCH-001`: the timeline is a search for nothing. The offset is always unknown until a device is connected (ADR-018). The counts by day and by hour are in UTC, say so, and open the records of the day; tested in the interface.
+- `LINK-001`: links equal those counted by hand in a fixture; members of a group are not linked to each other; recovered records are counted apart; no two people are joined because of a guess. Tested in `crates/domain/processing/src/links.rs`, with the real processes in `import/analysis.rs`, and in the interface.
 
 ### File analysis (ADR-027; not implemented)
 - `FILE-001`: the format of each file equals that of an independent tool (`file`) over a corpus with every listed format, whatever its name; a truncated, empty or random file never gets a format it does not have; a wrong extension is `MISMATCH`, an unknown one is not. One damaged file does not stop the others.
@@ -114,7 +115,6 @@ Wine results do not count as Windows certification. Windows 10 is not supported 
 - `SEARCH-003`: measured with 5 million artifacts. If there is an index, its results equal those of the full scan for generated queries, including one and two letters, accents and emoji, and with the index half built.
 - `TL-002`: an image without a time zone never gets a position in the timeline; the kind of each date is shown; file dates are off unless asked for.
 - `OCR-001`: recognised text is always labelled, never mixed with text of documents, and names the model and its hash; no network and no download.
-- `LINK-001`: links equal those counted by hand in a fixture; members of a group are not linked to each other; recovered records are counted apart; no two people are joined because of a guess.
 - `SIM-001`: false match and miss rates measured on reduced, recompressed and cropped images; the screen says "similar", never "the same".
 - `HASH-001`: matches equal the intersection computed independently; a list with other kinds of hash is refused; files of an encrypted iPhone backup are said not to be comparable.
 

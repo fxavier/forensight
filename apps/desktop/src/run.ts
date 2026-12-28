@@ -41,6 +41,8 @@ import type {
   ParsedView,
   RowView,
   RowsInput,
+  LinksInput,
+  LinksView,
   SearchInput,
   SearchView,
   PrepareImportInput,
@@ -122,6 +124,7 @@ export interface Commands {
   list_artifacts: [ArtifactsInput, ArtifactView[]];
   list_conversations: [ConversationsInput, ConversationsView];
   search_artifacts: [SearchInput, SearchView];
+  list_links: [LinksInput, LinksView];
   bookmark: [BookmarkInput, BookmarkView | null];
   get_conversation: [ConversationInput, ArtifactView[]];
   compare_artifacts: [CompareInput, ComparisonView];

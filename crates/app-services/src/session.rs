@@ -133,6 +133,7 @@ mod exports;
 mod images;
 mod imports;
 mod licence;
+mod links;
 mod media;
 pub use media::media_type;
 mod packages;
@@ -460,6 +461,9 @@ impl Core {
             }
             Command::SearchArtifacts(input) => {
                 return Ok(Reply::Search(self.search_artifacts(&mut work, &input)?));
+            }
+            Command::ListLinks(input) => {
+                return Ok(Reply::Links(self.list_links(&mut work, &input)?));
             }
             Command::ListBackupFiles(input) => {
                 return Ok(Reply::BackupFiles(self.backup_files(&mut work, &input)?));

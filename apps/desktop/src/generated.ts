@@ -975,6 +975,106 @@ gaps: Array<string>,
  */
 repeated: number, found: Array<FoundView>, };
 
+export type LinkRef = { sessionId: string, 
+/**
+ * Como em `SearchInput`.
+ */
+application: string | null, 
+/**
+ * `null` é o telefone. Uma pessoa só está aqui se `other` for um grupo.
+ */
+person: string | null, 
+/**
+ * A outra pessoa, ou o grupo.
+ */
+other: string, };
+
+export type LinksInput = { caseId: string, 
+/**
+ * Como em `SearchInput`, e o mesmo para o que se segue.
+ */
+sessionId: string | null, application: string | null, fromMs: number | null, untilMs: number | null, 
+/**
+ * Só esta, com os registos que a provam. A importação e a aplicação são as dela.
+ */
+link: LinkRef | null, 
+/**
+ * Quantas ligações já se têm; com `link`, quantos registos dela.
+ */
+skip: number, };
+
+export type CountsView = { messages: number, calls: number, };
+
+export type DayView = { 
+/**
+ * Dias desde 1970, em UTC.
+ */
+day: number, counts: CountsView, };
+
+export type LinkView = { link: LinkRef, group: boolean, 
+/**
+ * O nome do grupo.
+ */
+name: string | null, 
+/**
+ * Os que os contactos da mesma importação dão aos dois.
+ */
+names: Array<KnownName>, counts: CountsView, 
+/**
+ * Destas, as que saíram do telefone e as que chegaram a ele. As que faltam não o dizem.
+ */
+outgoing: number, incoming: number, firstMs: number | null, lastMs: number | null, };
+
+export type LinksView = { 
+/**
+ * Quantas ligações há, e não só nesta página.
+ */
+total: number, 
+/**
+ * Os registos que contaram, cada um uma vez. Um pode provar várias ligações, se foi para várias pessoas.
+ */
+counts: CountsView, 
+/**
+ * Destes, os que não se sabe ao certo de quem são: não estão em nenhuma ligação.
+ */
+nobody: number, 
+/**
+ * Dos que contaram, os que não são uma comunicação: não chegaram a sair do telefone, ou são avisos da conversa.
+ */
+noContact: number, 
+/**
+ * Os que não têm data. Não estão nos dias nem nas horas e, se se pediram datas, não contaram.
+ */
+undated: number, 
+/**
+ * Os que não estão na base. Nunca contam com os outros.
+ */
+lostTotal: number, 
+/**
+ * Os que têm um igual noutra base do caso, e por isso contaram mais do que uma vez.
+ */
+copies: number, 
+/**
+ * Só os dias que têm alguma coisa, por ordem.
+ */
+days: Array<DayView>, 
+/**
+ * Registos de dias mais antigos, que já não couberam.
+ */
+daysLeft: number, 
+/**
+ * As 24 horas do dia, em UTC.
+ */
+hours: Array<CountsView>, links: Array<LinkView>, 
+/**
+ * Uma página dos registos da ligação que se escolheu, do mais recente para o mais antigo.
+ */
+found: Array<FoundView>, 
+/**
+ * Como em `SearchView`, e o mesmo para o que se segue.
+ */
+partial: Array<string>, gaps: Array<string>, repeated: number, };
+
 export type ConversationView = { 
 /**
  * Para a abrir. `null` junta as mensagens e chamadas sem conversa nem número.

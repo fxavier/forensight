@@ -5,6 +5,7 @@ import { App } from "./App";
 import "./styles.css";
 import "./case.css";
 import "./explorer.css";
+import "./when.css";
 
 const root = document.getElementById("root");
 if (!root) {

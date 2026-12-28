@@ -480,7 +480,7 @@ pub(super) const fn kind(kind: ArtifactKind) -> &'static str {
 }
 
 /// Os nomes que os contactos dão a cada lista de números.
-fn names<'a>(
+pub(super) fn names<'a>(
     file: &CaseDb,
     job_id: &str,
     lists: impl Iterator<Item = Vec<&'a str>>,
@@ -625,7 +625,7 @@ fn shorten(text: String) -> (String, bool) {
     }
 }
 
-fn short(text: String) -> String {
+pub(super) fn short(text: String) -> String {
     match shorten(text) {
         (text, true) => text + "…",
         (text, false) => text,
