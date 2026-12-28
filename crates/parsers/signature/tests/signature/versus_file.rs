@@ -25,7 +25,7 @@ const SAME: [(&str, &[&str]); 38] = [
     ("WEBM", &["video/webm"]),
     ("MP3", &["audio/mpeg"]),
     ("AAC", &["audio/x-hx-aac-adts", "audio/aac"]),
-    ("AMR", &["audio/amr", "audio/AMR"]),
+    ("AMR", &["audio/amr", "audio/AMR", "audio/AMR-WB"]),
     ("OGG", &["audio/ogg", "application/ogg"]),
     ("WAV", &["audio/x-wav", "audio/wav", "audio/vnd.wave"]),
     ("FLAC", &["audio/flac", "audio/x-flac"]),

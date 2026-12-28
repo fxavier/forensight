@@ -12,6 +12,15 @@ const STORED: usize = 1024 * 1024 + 16;
 const HEADER: usize = 40;
 
 impl Lab {
+    /// Importa a origem, sem limite de tempo: com milhares de ficheiros, uma máquina ocupada leva minutos.
+    fn import_many(&self) {
+        self.start(&self.plan(&self.folder.join("origem"))).unwrap();
+        while self.importing() {
+            thread::sleep(Duration::from_millis(100));
+        }
+        self.enter("rui", &phrase("rui"));
+    }
+
     fn identify(&self, session_id: &str) -> Result<(), CommandErrorCode> {
         self.run(Command::IdentifyFiles(ImportInput {
             case_id: self.case_id.clone(),
@@ -329,12 +338,7 @@ fn batches_follow_each_other_until_nothing_is_left() {
             format!("nota {number}").as_bytes(),
         );
     }
-    lab.start(&lab.plan(&lab.folder.join("origem"))).unwrap();
-    // Mais do que se espera pelas outras: são muitos.
-    while lab.importing() {
-        thread::sleep(Duration::from_millis(100));
-    }
-    lab.enter("rui", &phrase("rui"));
+    lab.import_many();
     let totals = lab.identified();
     assert_eq!((totals.identified, totals.pending), (FILES as u64, 0));
     assert_eq!(categories(&totals), [("TEXT", FILES as u64)]);
@@ -354,7 +358,7 @@ fn cancelling_an_identification_keeps_what_was_read() {
     for number in 0..FILES {
         lab.source(&format!("{number}.json"), &slow);
     }
-    lab.import_all();
+    lab.import_many();
     let session_id = lab.evidence().remove(0).session_id;
     lab.identify(&session_id).unwrap();
     let percent = || match lab.app.dispatch(Command::GetAppStatus) {
