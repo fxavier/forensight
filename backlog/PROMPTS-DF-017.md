@@ -177,6 +177,7 @@ Constrói:
    De um documento mostra-se um excerto e a página, a folha ou o diapositivo.
 3. Timeline: imagens com taken_ms ou gps_ms, e ficheiros com modifiedAtMs ou modified_ms do backup, com o tipo de data
    sempre à vista. Os ficheiros só entram se se pedir.
+   Os ecrãs Linha do tempo e Ligações (list_links, #100) contam só mensagens e chamadas: ficam como estão.
 4. SearchView diz o que faltou: documentos por ler, cortados, cifrados e sem texto, e imagens com data e sem fuso.
    Estas podem ver-se numa lista própria, com a hora em bruto.
 
@@ -235,29 +236,9 @@ Passo 3: RESULTADOS.md com os números, os desvios e as licenças do motor, do m
 Se nada passar, a conclusão é essa. Escreve a proposta de ADR (Proposed) e só depois um plano para a DF-017.7.
 ```
 
-## Prompt 8: DF-018.1, ligações entre pessoas
+## Prompt 8: retirado
 
-```text
-Implementa a DF-018.1 (FR-044; teste LINK-001).
-
-Lê primeiro: "Regras comuns" em backlog/PROMPTS-DF-017.md, a DF-018.1 em backlog/README.md, ARTIFACT em docs/04-ERD.md
-(conversation, chat, recipients), list_conversations em docs/06, person_key em crates/domain/processing e a escolha da
-análise mais completa em session/search.rs (places).
-
-Constrói:
-1. Regras puras em domain/processing: de registos vivos para ligações (de, para, aplicação, mensagens, chamadas, primeira,
-   última). O dono do telefone é um nó por importação: duas importações podem ser dois telefones.
-2. Comando list_links, com filtros por importação, aplicação e período, e os registos de cada ligação em páginas.
-3. Um ecrã novo do caso, já que docs/11-UI.md diz que o mapa de ligações falta por não haver contagens. Primeiro a tabela, que serve o teclado e o leitor de ecrã; depois um desenho em SVG das ligações mais fortes, que diz
-   quantas ficaram de fora. Sem biblioteca de grafos, a não ser que justifiques.
-4. Frequência por dia e por hora, em UTC, com o aviso do desvio.
-
-Cuidados:
-- Uma base analisada duas vezes conta uma vez.
-- Um grupo é um nó. Não ligues os membros entre si.
-- Endereços @lid, conversas uncertain e números que faltam contam-se como "sem pessoa conhecida".
-- Nenhum adjetivo no ecrã ("suspeito", "próximo"): só números.
-```
+A DF-018.1 (ligações entre pessoas) já está feita, no PR #100.
 
 ## Prompt 9: DF-018.2, imagens parecidas
 

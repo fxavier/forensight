@@ -356,6 +356,8 @@ Só começa com o spike 003 aprovado e um ADR próprio.
 Decidida em 2026-12-28 (ADR-027), para depois da 1.0. Depende da DF-017.2.
 
 ### DF-018.1 Ligações entre pessoas
+Feito em 2026-12-28 (#100), antes da DF-017: o comando `list_links` e os ecrãs Ligações e Linha do tempo.
+
 **Aceitação**
 - Tabela e desenho de quem comunicou com quem, com o número de mensagens e de chamadas, a primeira e a última, por aplicação e período.
 - As pessoas distinguem-se com as regras das conversas: nunca se juntam duas por um palpite.

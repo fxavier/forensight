@@ -44,7 +44,7 @@ O que falta é outra coisa: **o produto lê bases de dados e imagens, mas não c
 | Timeline | Mensagens e chamadas (a pesquisa sem texto) | Imagens e ficheiros | DF-017.5 |
 | Miniaturas | Cópia segura de cada imagem (ADR-025) | HEIC, já conhecido | — |
 | OCR | Nada | Depende do spike 003 | DF-017.7 |
-| Grafo de comunicação | Conversas por pessoa e por grupo | Ligações e frequência | DF-018.1 |
+| Grafo de comunicação | Ligações e frequência, com `list_links` (#100) | Nada | DF-018.1, feita |
 | Imagens semelhantes | Nada | Hash percetual | DF-018.2 |
 | Hashes conhecidos | Nada. **A proposta não o refere** | Comparar com uma lista | DF-018.3 |
 | Marcar ficheiros e levá-los ao relatório | Só registos (`BOOKMARK.artifact_id`). **A proposta não o refere** | Sem isto, um documento encontrado não chega ao relatório | DF-017.3 |
@@ -139,7 +139,7 @@ Depois:
 | 5 | DF-017.5 Ficheiros na pesquisa e na timeline | L | 017.3, 017.4 |
 | 6 | DF-017.6 Pesquisa com 5 milhões de registos | S a M | Nenhuma: a medição pode ser feita já |
 | 7 | DF-000.3 Spike 003 e DF-017.7 OCR | M + M | Critérios congelados pelo Xavier |
-| 8 | DF-018.1 Grafo; DF-018.2 Semelhantes; DF-018.3 Hashes | M cada | 017.2 |
+| 8 | DF-018.2 Semelhantes; DF-018.3 Hashes | M cada | 017.2 |
 
 As histórias 1 a 6 cabem na 0.4, **antes do pentest externo**: cada parser novo é superfície de ataque, e deve ser testado nele.
 
