@@ -63,11 +63,11 @@ enum Held {
     NoKey,
 }
 
-/// Uma pasta com um `Manifest.db` ou um `Manifest.plist`.
+/// Uma pasta com um `Manifest.db` ou um `Manifest.plist`, que é a de um backup de iPhone.
 #[derive(Default)]
 struct Folder {
-    /// O `Manifest.db` é de um backup, inteiro ou não: tem ao lado o `Manifest.plist`, ou ficheiros com nome de
-    /// hash. Sem nenhum deles é um ficheiro como os outros.
+    /// Tem o `Manifest.plist`, ou ficheiros com nome de hash. Um `Manifest.db` sem nada disto é um ficheiro como os
+    /// outros.
     backup: bool,
     /// `None` se ainda não se abriu.
     encrypted: Option<bool>,
@@ -174,15 +174,22 @@ fn unreadable_query() -> String {
     )
 }
 
+/// Os ficheiros com nome de hash, e mais alguns. O intervalo faz com que se veja o tamanho do nome só no índice.
+fn hashed_query() -> String {
+    let name = last_part("source_path");
+    format!(
+        "SELECT source_path FROM evidence_object
+         WHERE {name} >= '0' AND {name} < 'g' AND length({name}) = 40 AND +session_id = ?1 AND state = 'SEALED'"
+    )
+}
+
 /// `entry` diz se o ficheiro está na lista de um backup aberto, e se lhe falta a chave.
 fn held(folders: &Folders, path: &str, size: u64, entry: Option<bool>) -> Option<Held> {
     let folder = match entry {
         // Um ficheiro vazio não tem chave, nem precisa dela.
         Some(keyless) => return (keyless && size > 0).then_some(Held::NoKey),
         None => match path.strip_suffix(LIST) {
-            Some(folder) => folders
-                .get(folder.trim_end_matches(['/', '\\']))
-                .filter(|folder| folder.backup),
+            Some(folder) => folders.get(folder.trim_end_matches(['/', '\\'])),
             None => folders.get(backup_folder(path)?),
         },
     };
@@ -220,10 +227,7 @@ impl CaseDb {
         let mut lone = folders.values().filter(|folder| !folder.backup).count();
         if lone > 0 {
             // Uma só passagem por todas as pastas, até não faltar nenhuma.
-            let mut hashed = self.connection.prepare(
-                "SELECT source_path FROM evidence_object
-                 WHERE substr(source_path, -41, 1) IN ('/', '\') AND +session_id = ?1 AND state = 'SEALED'",
-            )?;
+            let mut hashed = self.connection.prepare(&hashed_query())?;
             let mut hashed = hashed.query([session_id])?;
             while lone > 0
                 && let Some(row) = hashed.next()?
@@ -235,6 +239,7 @@ impl CaseDb {
                     lone -= 1;
                 }
             }
+            folders.retain(|_, folder| folder.backup);
         }
         Ok(folders)
     }
@@ -900,6 +905,11 @@ mod tests {
         assert!(
             keyless.starts_with("SEARCH own ") && keyless.contains("SCAN f\n"),
             "{keyless}"
+        );
+        let hashed = plan(&db, &hashed_query(), &["s0"]);
+        assert!(
+            hashed.contains("evidence_object_name (<expr>>? AND <expr><?)"),
+            "{hashed}"
         );
         let groups = plan(&db, &groups_query(), &["s0"]);
         assert!(
