@@ -961,7 +961,9 @@ fn read_many(
         // Só abrindo um cifrado se sabe onde ele acaba: o parser não pode ver o enchimento como falta.
         known.push(match file.cipher {
             None => Some(file.size_bytes),
-            Some(_) => vault.open(file).ok().map(|input| input.size()),
+            // Uma imagem cortada assim já se diz que não se percebe, e não se volta a pedir.
+            Some(_) if parser == Parser::Exif => vault.open(file).ok().map(|input| input.size()),
+            Some(_) => vault.plain_size(file),
         });
     }
     let sizes = files.iter().zip(&known);

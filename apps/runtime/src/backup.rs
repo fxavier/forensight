@@ -147,6 +147,13 @@ impl CaseVault<'_> {
         Ok(Input::sized(reader, key, size))
     }
 
+    /// O tamanho decifrado de um ficheiro. `None` se não se consegue abrir, ou se está selado com alguma coisa
+    /// e não há nada para decifrar: esse não está vazio. Um vazio cifrado é só um bloco de enchimento.
+    pub(crate) fn plain_size(&self, source: &ParseSource) -> Option<u64> {
+        let size = self.open(source).ok()?.size();
+        (size > 0 || matches!(source.size_bytes, 0 | BLOCK)).then_some(size)
+    }
+
     fn parts(
         &self,
         source: &ParseSource,

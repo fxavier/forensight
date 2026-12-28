@@ -368,19 +368,27 @@ fn the_files_of_an_encrypted_backup_are_read_after_opening_it() {
         ("b.txt", &noise(40), true),
     ]);
     let exact = zip(&[("a.txt", b"x", false)]);
-    let files: [(&str, &[u8]); 6] = [
+    let files: [(&str, &[u8]); 8] = [
         ("Media/DCIM/a.JPG", images::JPEG),
         ("Media/DCIM/b.jpg", images::WEBP),
         ("Documents/grande.zip", &archive),
         ("Documents/pequeno.zip", &exact),
         ("Documents/vazio.txt", b""),
         ("Documents/mudada.jpg", images::JPEG),
+        ("Documents/curta.jpg", images::JPEG),
+        ("Documents/sobra.txt", b""),
     ];
     let mut names = Vec::new();
     for (name, content) in files {
         names.push(backup.add("CameraRollDomain", name, 1, Some(content)));
     }
     backup.finish();
+    // Cortado a menos de um bloco, e um vazio com bytes a mais: não têm nada para decifrar, e não estão vazios.
+    let on_disk = |name: &str| folder.join(&name[..2]).join(name);
+    fs::write(on_disk(&names[6]), b"curto").unwrap();
+    let longer = [&fs::read(on_disk(&names[7])).unwrap()[..], b"mais"].concat();
+    assert_eq!(longer.len(), 20);
+    fs::write(on_disk(&names[7]), longer).unwrap();
     // Está na pasta, e não na lista: não há chave para ele.
     let stray = "ab".repeat(20);
     fs::create_dir_all(folder.join("ab")).unwrap();
@@ -392,12 +400,12 @@ fn the_files_of_an_encrypted_backup_are_read_after_opening_it() {
     let closed = lab.totals();
     assert_eq!(
         (closed.pending, closed.not_opened, closed.no_key),
-        (1, 8, 0)
+        (1, 10, 0)
     );
     let closed = lab.identified();
     assert_eq!((closed.identified, closed.pending), (1, 0));
     assert_eq!(categories(&closed), [("DATABASE", 1)]);
-    assert_eq!((closed.not_opened, closed.possible), (8, 0));
+    assert_eq!((closed.not_opened, closed.possible), (10, 0));
     let session_id = lab.evidence().remove(0).session_id;
     let nothing = lab.identify(&session_id);
     assert_eq!(nothing, Err(CommandErrorCode::NothingToAnalyse));
@@ -406,18 +414,22 @@ fn the_files_of_an_encrypted_backup_are_read_after_opening_it() {
     let opened = lab.totals();
     assert_eq!(
         (opened.pending, opened.not_opened, opened.no_key),
-        (6, 0, 2)
+        (8, 0, 2)
     );
     let totals = lab.identified();
     assert_eq!(
         (totals.identified, totals.pending, totals.unreadable),
-        (6, 1, 1)
+        (6, 3, 3)
     );
     let found = [("ARCHIVE", 2), ("DATABASE", 1), ("EMPTY", 1), ("IMAGE", 2)];
     assert_eq!(categories(&totals), found);
     assert_eq!((totals.encrypted, totals.possible), (1, 0));
     assert_eq!((totals.mismatched, totals.partial), (1, 0));
     assert_eq!(totals.no_key, 2);
+
+    // Ao ler as imagens, a cortada é uma que não se percebe, e não se volta a pedir. Só a alterada volta.
+    lab.images_read();
+    assert_eq!(lab.evidence()[0].unread_images, 1);
 }
 
 /// Identificar a resposta de um telefone não é lê-la: as mensagens continuam por analisar.
