@@ -456,12 +456,12 @@ beforeEach(async () => {
       });
     }
     if (command === "start_import") {
-      activity = { kind: "IMPORT", percent: 0 };
+      activity = { kind: "IMPORT", percent: 0, caseId: "c1" };
       imports = [imported("RUNNING")];
       return Promise.resolve(null);
     }
     if (command === "verify_evidence") {
-      activity = { kind: "VERIFICATION", percent: 0 };
+      activity = { kind: "VERIFICATION", percent: 0, caseId: "c1" };
       verifying = true;
       return Promise.resolve(null);
     }
@@ -1124,7 +1124,7 @@ it("says what a case has and what comes next", async () => {
   expect(visible()).toContain("ainda não se leram nela");
 
   // Enquanto corre outra coisa, nenhum botão serviria.
-  activity = { kind: "ANALYSIS", percent: 5 };
+  activity = { kind: "ANALYSIS", percent: 5, caseId: "c1" };
   await openCase("LAB_MANAGER");
   expect(visible()).toContain("Há um trabalho a correr");
   expect(visible()).not.toContain("Analisar o que falta");
@@ -1442,7 +1442,7 @@ it("imports a file only after its plan is confirmed", async () => {
 });
 
 it("shows the end of an import by itself, without taking the focus", async () => {
-  activity = { kind: "IMPORT", percent: 0 };
+  activity = { kind: "IMPORT", percent: 0, caseId: "c1" };
   imports = [imported("RUNNING")];
   await openCase("OPERATOR");
   const before = calls("list_evidence");
@@ -1622,28 +1622,28 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
 });
 
 it("shows what an extraction brought when an analysis follows it at once", async () => {
-  activity = { kind: "IMPORT", percent: 90 };
+  activity = { kind: "IMPORT", percent: 90, caseId: "c1" };
   imports = [{ ...sealed(), status: "RUNNING", acquired: 0 }];
   await openCase("LAB_MANAGER");
   const lists = () => vi.mocked(invoke).mock.calls.filter(([name]) => name === "list_evidence").length;
   const before = lists();
   imports = [{ ...sealed(), status: "PARTIAL" }];
-  activity = { kind: "ANALYSIS", percent: 0 };
+  activity = { kind: "ANALYSIS", percent: 0, caseId: "c1" };
   await wait(2000);
   expect(lists()).toBe(before + 1);
-  activity = { kind: "ANALYSIS", percent: 50 };
+  activity = { kind: "ANALYSIS", percent: 50, caseId: "c1" };
   await wait(4000);
   expect(lists()).toBe(before + 1);
 });
 
 it("can cancel an analysis that started by itself after nothing was running", async () => {
-  activity = { kind: "IMPORT", percent: 90 };
+  activity = { kind: "IMPORT", percent: 90, caseId: "c1" };
   imports = [{ ...sealed(), status: "RUNNING", acquired: 0 }];
   await openCase("LAB_MANAGER");
   imports = [{ ...sealed(), status: "PARTIAL" }];
   activity = null;
   await wait(2000);
-  activity = { kind: "ANALYSIS", percent: 0 };
+  activity = { kind: "ANALYSIS", percent: 0, caseId: "c1" };
   jobs = [analysis({ status: "RUNNING", finishedAt: null })];
   await wait(2000);
   await press("Análises por ficheiro");
@@ -1823,7 +1823,7 @@ it("shows what a folder cannot give before the confirmation", async () => {
 });
 
 it("shows the progress and cancels only the import of the open case", async () => {
-  activity = { kind: "IMPORT", percent: 41 };
+  activity = { kind: "IMPORT", percent: 41, caseId: "c1" };
   imports = [imported("COMPLETED")];
   await openCase("OPERATOR");
   expect(document.querySelector("progress")?.value).toBe(41);
@@ -2010,7 +2010,7 @@ it("verifies one object, and never shows a stopped check as complete", async () 
 });
 
 it("does not offer to stop the verification of another case", async () => {
-  activity = { kind: "VERIFICATION", percent: 12 };
+  activity = { kind: "VERIFICATION", percent: 12, caseId: "c1" };
   imports = [{ ...sealed(), acquired: 1 }];
   await openCase("OPERATOR");
   await press("Extrair e importar");
@@ -2143,7 +2143,7 @@ it("never lets an older check stand for one that was not recorded", async () => 
 
 it("does not join pages while the case is being verified", async () => {
   imports = [{ ...sealed(), acquired: 1, total: 3 }];
-  activity = { kind: "VERIFICATION", percent: 1 };
+  activity = { kind: "VERIFICATION", percent: 1, caseId: "c1" };
   verifying = true;
   await openCase("REVIEWER");
   expect(document.body.textContent).not.toContain("Mostrar mais");
@@ -2333,7 +2333,7 @@ it("says why a package did not leave", async () => {
   await tick("Exportar sem cifra");
   fill("Escolher a pasta e exportar", "password", "frase");
   exporting = true;
-  activity = { kind: "EXPORT", percent: 30 };
+  activity = { kind: "EXPORT", percent: 30, caseId: "c1" };
   await press("Escolher a pasta e exportar");
   expect(invoke).toHaveBeenCalledWith("export_package", {
     input: expect.objectContaining({ clear: true }) as unknown,
@@ -2413,7 +2413,7 @@ it("lets only those who may analyse start and stop an analysis", async () => {
   expect(starts()).toEqual([]);
   await pickFile("/origem/chat.db");
   expect(starts()).toEqual(["Analisar /origem/chat.db"]);
-  activity = { kind: "ANALYSIS", percent: 40 };
+  activity = { kind: "ANALYSIS", percent: 40, caseId: "c1" };
   jobs = [analysis({ status: "RUNNING", finishedAt: null })];
   await press("Analisar");
   expect(invoke).toHaveBeenCalledWith("start_processing", {
@@ -3780,7 +3780,7 @@ it("identifies the files of an import by content, and follows it to the end", as
   expect(formOf(start).textContent).toContain("espera que a mesma pessoa volte");
   expect(formOf(start).textContent).toContain("Só corre um trabalho de cada vez");
 
-  activity = { kind: "ANALYSIS", percent: 0 };
+  activity = { kind: "IDENTIFICATION", percent: 0, caseId: "c1" };
   // Já se tinha analisado uma base: a que corre é a primeira.
   const running = analysis({ id: "j2", parser: "signature", files: 3, status: "RUNNING" });
   jobs = [running, analysis()];
@@ -3791,22 +3791,23 @@ it("identifies the files of an import by content, and follows it to the end", as
   expect(document.querySelector("[aria-current=page]")?.textContent).toContain("Evidência");
   expect(document.activeElement?.textContent).toBe("Tipos de ficheiro, pelo conteúdo");
   expect(seen()).not.toContain(start);
-  expect(seen()).toContain("A identificar ficheiros deste caso: 0%");
+  expect(document.querySelector(".bar")?.textContent).toContain("A identificar ficheiros: 0%");
+  expect(seen()).toContain("Há uma identificação de ficheiros a correr: 0%");
   expect(seen()).toContain("o resto espera que a mesma pessoa volte");
   // Bloquear a sessão não deixa isto a correr até ao fim.
   expect(seen()).not.toContain("Pode continuar a trabalhar, bloquear a sessão");
 
-  // As partes seguem-se sem a consulta ver o intervalo: os totais mudam à mesma, sem ler tudo de cada vez.
+  // Os totais mudam a meio, sem ler tudo a cada consulta.
   const reads = calls("list_evidence");
-  activity = { kind: "ANALYSIS", percent: 4 };
+  activity = { kind: "IDENTIFICATION", percent: 4, caseId: "c1" };
   await wait(2000);
-  activity = { kind: "ANALYSIS", percent: 8 };
+  activity = { kind: "IDENTIFICATION", percent: 8, caseId: "c1" };
   await wait(2000);
   expect(calls("list_evidence")).toBe(reads);
   imports = [{ ...some, files: totals({ identified: 3, pending: 6, categories: [{ category: "IMAGE", count: 3 }] }) }];
   // Entre duas partes, nenhuma está a correr.
   jobs = [{ ...running, status: "COMPLETED" }, analysis()];
-  activity = { kind: "ANALYSIS", percent: 34 };
+  activity = { kind: "IDENTIFICATION", percent: 34, caseId: "c1" };
   await wait(2000);
   expect(calls("list_evidence")).toBe(reads + 1);
   expect(facts().get("Imagens")).toBe("3");
@@ -3824,10 +3825,10 @@ it("identifies the files of an import by content, and follows it to the end", as
 
 it("stops an identification without losing what was read", async () => {
   imports = [{ ...sealed(), files: totals({ identified: 3, pending: 6 }) }];
-  activity = { kind: "ANALYSIS", percent: 40 };
+  activity = { kind: "IDENTIFICATION", percent: 40, caseId: "c1" };
   jobs = [analysis({ parser: "signature", files: 9, status: "RUNNING" })];
   await openCase("REVIEWER");
-  expect(document.body.textContent).toContain("A identificar ficheiros deste caso: 40%");
+  expect(document.body.textContent).toContain("Há uma identificação de ficheiros a correr: 40%");
   expect(document.body.textContent).not.toContain("Parar a identificação");
   await openCase("EXAMINER");
   expect(formOf("Parar a identificação").textContent).toContain("Pedir outra vez continua");
@@ -3836,6 +3837,57 @@ it("stops an identification without losing what was read", async () => {
   await press("Parar a identificação");
   expect(invoke).toHaveBeenCalledWith("cancel_job", { input: { caseId: "c1" } });
   expect(button("Identificar 6 ficheiros pelo conteúdo")).toBeTruthy();
+});
+
+it("never takes the identification of another case for one of this case", async () => {
+  imports = [{ ...sealed(), files: totals({ identified: 3, pending: 6 }) }];
+  // Neste também já se identificou, e uma parte ficou a dizer que corre.
+  jobs = [analysis({ parser: "signature", files: 3, status: "RUNNING" })];
+  activity = { kind: "IDENTIFICATION", percent: 40, caseId: "c2" };
+  await openCase("EXAMINER");
+  const seen = () => document.querySelector("main")?.textContent;
+  expect(seen()).not.toContain("Parar a identificação");
+  expect(seen()).not.toContain("Cancelar a análise");
+  expect(seen()).not.toContain("Identificar 6 ficheiros");
+  expect(seen()).toContain("Está a correr um trabalho noutro caso. Só depois de ele acabar");
+  const reads = calls("list_evidence");
+  activity = { kind: "IDENTIFICATION", percent: 60, caseId: "c2" };
+  await wait(2000);
+  expect(calls("list_evidence")).toBe(reads);
+  // Uma identificação deste caso reconhece-se mesmo sem nenhuma parte na lista.
+  jobs = [];
+  activity = { kind: "IDENTIFICATION", percent: 60, caseId: "c1" };
+  await openCase("EXAMINER");
+  expect(button("Parar a identificação")).toBeTruthy();
+  expect(seen()).not.toContain("noutro caso");
+});
+
+it("says what a file left behind by a finished request means", async () => {
+  const why = "foi porque fizeram falhar o leitor";
+  const left = { identified: 3, pending: 6, unreadable: 1 };
+  imports = [{ ...sealed(), files: totals({ pending: 6 }) }];
+  await openCase("REVIEWER");
+  expect(facts().get("Por identificar")).toBe("6");
+  imports = [{ ...sealed(), files: totals(left) }];
+  await openCase("REVIEWER");
+  expect(facts().get("Por identificar")).toContain(why);
+  // A meio, ainda faltam por não se ter chegado lá.
+  activity = { kind: "IDENTIFICATION", percent: 40, caseId: "c1" };
+  await wait(2000);
+  expect(facts().get("Por identificar")).toBe("6");
+});
+
+it("opens the analyses on the last one that is not an identification", async () => {
+  imports = [sealed()];
+  jobs = [
+    analysis({ id: "j9", parser: "signature", files: 5000 }),
+    analysis({ id: "j8", parser: "signature", files: 5000 }),
+    analysis({ id: "j1" }),
+  ];
+  await openCase("REVIEWER");
+  await press("Análises por ficheiro");
+  expect(invoke).toHaveBeenCalledWith("get_job", { input: { caseId: "c1", jobId: "j1" } });
+  expect(invoke).not.toHaveBeenCalledWith("get_job", { input: { caseId: "c1", jobId: "j9" } });
 });
 
 it("offers no identification while something else runs, nor in a closed case or a voided import", async () => {
@@ -3848,7 +3900,7 @@ it("offers no identification while something else runs, nor in a closed case or 
   await openCase("EXAMINER");
   expect(shown()).toBe(true);
   // Uma análise de uma base não é uma identificação.
-  activity = { kind: "ANALYSIS", percent: 10 };
+  activity = { kind: "ANALYSIS", percent: 10, caseId: "c1" };
   jobs = [analysis({ status: "RUNNING" }), analysis({ id: "j0", parser: "signature", files: 2 })];
   await wait(2000);
   expect(shown()).toBe(false);
@@ -3880,6 +3932,8 @@ it("says what the files are without claiming more than was seen", async () => {
     partial: 1,
     categories: [
       { category: "IMAGE", count: 30 },
+      { category: "VIDEO", count: 3 },
+      { category: "DATABASE", count: 2 },
       { category: "UNKNOWN", count: 6 },
       { category: "EMPTY", count: 4 },
     ],
@@ -3889,8 +3943,11 @@ it("says what the files are without claiming more than was seen", async () => {
   await openCase("REVIEWER");
   const of = (name: string) => facts().get(name) ?? "";
   expect(of("Identificados")).toBe("40");
+  // Só os que não se leram: nenhum fez falhar o leitor.
   expect(of("Por identificar")).toBe("2");
   expect(of("Imagens")).toBe("30");
+  expect(of("Vídeos, e som em MP4 ou 3GP")).toBe("3");
+  expect(of("Bases de dados e listas de propriedades")).toBe("2");
   expect(of("Não reconhecidos")).toBe("6");
   expect(of("Vazios")).toBe("4");
   expect(facts().has("EMPTY")).toBe(false);
@@ -3901,10 +3958,10 @@ it("says what the files are without claiming more than was seen", async () => {
   expect(of("Possível cifra")).toContain("Pode ser cifra, ou só compressão.");
   expect(of("Vistos em parte")).toContain("1 ficheiro");
   expect(of("Não se leram")).toContain("voltam a tentar-se quando se pedir outra vez");
-  expect(of("Backup por abrir")).toContain("pode estar cifrado: só se sabe ao abri-lo");
+  expect(of("Backup por abrir")).toContain("por abrir ou incompleto. Sem o abrir, não se sabe se estão cifrados");
   expect(of("Sem chave")).toContain("não há chave para o ler aqui");
   // Zero não faz uma linha.
-  expect(facts().has("Vídeos")).toBe(false);
+  expect(facts().has("Áudio")).toBe(false);
   expect(facts().has("Cifra")).toBe(false);
 
   imports = [{ ...sealed(), files: totals({ identified: 2, categories: [{ category: "TEXT", count: 2 }] }) }];
@@ -4143,7 +4200,7 @@ it("chooses a file with the arrows and keeps it when the list is read again", as
   imports = [
     { ...first, total: 3, acquired: 3, items: [items[1], items[0], items[2]].flatMap((file, index) => (file ? [index === 0 ? { ...file, evidence } : file] : [])) },
   ];
-  activity = { kind: "ANALYSIS", percent: 5 };
+  activity = { kind: "ANALYSIS", percent: 5, caseId: "c1" };
   await wait(2000);
   expect(selected()).toEqual(["/origem/b.db"]);
   expect(document.querySelector(".pane.right")?.textContent).toContain("já não é o que foi selado");
@@ -4171,12 +4228,12 @@ it("finds what was acquired behind thousands that failed", async () => {
   expect(invoke).toHaveBeenCalledWith("list_import_items", { input: { ...asked, offset: 4999 } });
 
   // Quando o caso se atualiza sozinho, nem a lista nem a escolha se perdem.
-  activity = { kind: "ANALYSIS", percent: 5 };
+  activity = { kind: "ANALYSIS", percent: 5, caseId: "c1" };
   await wait(2000);
   expect(selected()).toEqual(["/origem/boa.db"]);
   expect(document.querySelectorAll(".files tbody tr")).toHaveLength(2);
   // A correr uma verificação, a ordem muda: vê-se só a primeira página, com o que está errado.
-  activity = { kind: "VERIFICATION", percent: 5 };
+  activity = { kind: "VERIFICATION", percent: 5, caseId: "c1" };
   verifying = true;
   await wait(2000);
   expect(listed()).toContain("/origem/fechada");
@@ -4295,7 +4352,7 @@ it("says in which step of an import one is", async () => {
   expect(step()).toBe("Importar");
   // O trabalho é outro: não é passo nenhum desta importação.
   imports = [];
-  activity = { kind: "ANALYSIS", percent: 1 };
+  activity = { kind: "ANALYSIS", percent: 1, caseId: "c1" };
   await openCase("OPERATOR");
   expect(step()).toBeUndefined();
 });
@@ -4359,7 +4416,7 @@ it("keeps the analysis on the screen when another one arrives by itself", async 
   expect(inspected()).toContain("só de A");
   await press("Comparar");
   jobs = [{ ...b, status: "RUNNING" }, a, other];
-  activity = { kind: "ANALYSIS", percent: 5 };
+  activity = { kind: "ANALYSIS", percent: 5, caseId: "c1" };
   await wait(2000);
   jobs = [b, a, other];
   activity = null;
@@ -4391,7 +4448,7 @@ it("keeps an open conversation when an analysis with more of them arrives, and s
   });
   expect(visible()).toContain("conversa de A");
   jobs = [b, a];
-  activity = { kind: "VERIFICATION", percent: 5 };
+  activity = { kind: "VERIFICATION", percent: 5, caseId: "c1" };
   await wait(2000);
   expect(document.querySelectorAll(".pick option").length).toBeGreaterThan(1);
   expect(visible()).toContain("conversa de A");

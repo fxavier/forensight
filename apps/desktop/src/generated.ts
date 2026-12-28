@@ -32,7 +32,7 @@ passwordRequired: boolean,
  */
 key: KeyStatus | null, };
 
-export type ActivityKind = "IMPORT" | "RECOVERY" | "VERIFICATION" | "EXPORT" | "ANALYSIS";
+export type ActivityKind = "IMPORT" | "RECOVERY" | "VERIFICATION" | "EXPORT" | "ANALYSIS" | "IDENTIFICATION";
 
 export type LicenceStatus = { 
 /**
@@ -56,7 +56,11 @@ daysLeft: number,
  */
 clockBehindMs: number | null, };
 
-export type Activity = { kind: ActivityKind, percent: number, };
+export type Activity = { kind: ActivityKind, percent: number, 
+/**
+ * De que caso é. `None` a quem não é membro dele.
+ */
+caseId: string | null, };
 
 export type AppStatus = { version: string, broker: BrokerState, storage: StorageState, session: SessionStatus | null, 
 /**

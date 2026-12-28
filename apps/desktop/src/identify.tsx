@@ -1,33 +1,24 @@
 import { type ReactNode, useEffect, useRef } from "react";
 
 import { CredentialsForm } from "./form";
-import type { Activity, FileTotalsView, JobView } from "./generated";
+import type { Activity, FileTotalsView } from "./generated";
 import { messages } from "./messages";
+import { Progress } from "./progress";
 import { Badge, Facts, Icon, type Tone } from "./ui";
 
 const text = messages.evidence.identify;
 
-/**
- * O que está a correr é a identificação. Entre duas partes a lista pode já não ter nenhuma a correr: vale a mais
- * recente, que é a primeira.
- */
-export const isIdentifying = (jobs: JobView[], activity: Activity | null) =>
-  activity?.kind === "ANALYSIS" &&
-  (jobs.find(({ status }) => status === "RUNNING") ?? jobs[0])?.parser === "signature";
+/** O que está a correr é a identificação deste caso, e não a de outro. */
+export const isIdentifying = (
+  caseId: string,
+  activity: Activity | null,
+): activity is Activity & { kind: "IDENTIFICATION" } =>
+  activity?.kind === "IDENTIFICATION" && activity.caseId === caseId;
 
 /** O que se pede. Cada um devolve o erro, ou `null`. */
 export interface Identification {
-  running: boolean;
   onStart: (sessionId: string) => Promise<string | null>;
   onStop: () => Promise<string | null>;
-}
-
-export function IdentifyProgress({ percent }: { percent: number }) {
-  return (
-    <p>
-      <progress max={100} value={percent} aria-label={text.name} /> {text.running(percent)} {text.waits}
-    </p>
-  );
 }
 
 /** Quantos, e o que isso quer dizer. */
@@ -38,7 +29,7 @@ const told = (tone: Tone, count: number, hint: string): ReactNode => (
 );
 
 /** O que se sabe dos ficheiros. O que é zero não se mostra. */
-function Totals({ files }: { files: FileTotalsView }) {
+function Totals({ files, running }: { files: FileTotalsView; running: boolean }) {
   const { identified, empty } = files;
   const types: [string, ReactNode][] = [];
   const notes: [string, ReactNode][] = [];
@@ -49,7 +40,15 @@ function Totals({ files }: { files: FileTotalsView }) {
     if (value > 0) notes.push([name, told(tone, value, hint)]);
   };
   count(types, text.identified, identified);
-  count(types, text.pending, files.pending);
+  // Os ilegíveis têm a sua própria linha. A meio, faltar algum é o normal.
+  if (identified > 0 && !running && files.pending > files.unreadable) {
+    types.push([
+      text.pending,
+      <>
+        {text.count(files.pending)} <small>{text.pendingHint}</small>
+      </>,
+    ]);
+  } else count(types, text.pending, files.pending);
   for (const { category, count: value } of files.categories) {
     // Os vazios têm o seu próprio total.
     if (category !== "EMPTY") count(types, text.categories.get(category) ?? category, value);
@@ -90,17 +89,18 @@ function Totals({ files }: { files: FileTotalsView }) {
 
 /** O que os ficheiros de uma importação são, pelo conteúdo, e o botão que os identifica. */
 export function Identify(props: {
+  caseId: string;
   sessionId: string;
   files: FileTotalsView;
   activity: Activity | null;
   /** `null` se esta pessoa não o pode fazer neste caso. */
   onStart: Identification["onStart"] | null;
   onStop: Identification["onStop"];
-  running: boolean;
 }) {
-  const { files, activity, onStart, running } = props;
+  const { caseId, files, activity, onStart } = props;
   const title = useRef<HTMLHeadingElement>(null);
   const free = activity === null;
+  const running = isIdentifying(caseId, activity);
   const offered = free && files.pending > 0;
   // O botão que se carregou desaparece: o foco passa para o título, a não ser que já esteja noutro sítio.
   const acted = useRef(false);
@@ -120,10 +120,10 @@ export function Identify(props: {
       <h6 ref={title} tabIndex={-1}>
         {text.title}
       </h6>
-      <Totals files={files} />
-      {activity !== null && running && (
+      <Totals files={files} running={running} />
+      {running && (
         <>
-          <IdentifyProgress percent={activity.percent} />
+          <Progress activity={activity} />
           {onStart && (
             <CredentialsForm
               untitled
@@ -136,6 +136,7 @@ export function Identify(props: {
           )}
         </>
       )}
+      {!free && activity.caseId !== caseId && onStart && files.pending > 0 && <p>{text.elsewhere}</p>}
       {offered && onStart && (
         <CredentialsForm
           untitled

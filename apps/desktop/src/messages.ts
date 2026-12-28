@@ -1281,6 +1281,10 @@ export const messages = {
         running: (percent) =>
           `Há uma análise a correr: já leu ${String(percent)}%.`,
       },
+      IDENTIFICATION: {
+        name: "A identificar ficheiros",
+        running: (percent) => `Há uma identificação de ficheiros a correr: ${String(percent)}%.`,
+      },
     } satisfies Record<
       ActivityKind,
       { name: string; running: (percent: number) => string }
@@ -1352,15 +1356,17 @@ export const messages = {
       incomplete: "Estes números ainda não são de todos os ficheiros.",
       identified: "Identificados",
       pending: "Por identificar",
+      pendingHint:
+        "Se um pedido chegou ao fim e ainda restam aqui, fora os que não se leram, foi porque fizeram falhar o leitor: saltaram-se, para os outros seguirem.",
       count: (count: number) => number.format(count),
       files: (count: number) => files(count),
       categories: new Map([
         ["IMAGE", "Imagens"],
-        ["VIDEO", "Vídeos"],
+        ["VIDEO", "Vídeos, e som em MP4 ou 3GP"],
         ["AUDIO", "Áudio"],
         ["DOCUMENT", "Documentos"],
         ["ARCHIVE", "Arquivos, como ZIP"],
-        ["DATABASE", "Bases de dados"],
+        ["DATABASE", "Bases de dados e listas de propriedades"],
         ["TEXT", "Texto"],
         ["APP", "Aplicações Android"],
         ["UNKNOWN", "Não reconhecidos"],
@@ -1387,7 +1393,7 @@ export const messages = {
         `O cofre não ${count === 1 ? "o" : "os"} deu. ${count === 1 ? "Conta" : "Contam"} em «Por identificar», e ${count === 1 ? "volta a tentar-se" : "voltam a tentar-se"} quando se pedir outra vez. Verifique a integridade ${count === 1 ? "dele" : "deles"}.`,
       notOpened: "Backup por abrir",
       notOpenedHint: (count: number) =>
-        `${count === 1 ? "É" : "São"} de um backup de iPhone que ainda não se abriu, e que pode estar cifrado: só se sabe ao abri-lo. Até lá não se ${count === 1 ? "identifica" : "identificam"}.`,
+        `${count === 1 ? "É" : "São"} de um backup de iPhone por abrir ou incompleto. Sem o abrir, não se sabe se ${count === 1 ? "está cifrado" : "estão cifrados"}, e por isso não se ${count === 1 ? "identifica" : "identificam"}.`,
       noKey: "Sem chave",
       noKeyHint: (count: number) =>
         `${count === 1 ? "É" : "São"} de um backup de iPhone já aberto, mas não há chave para ${count === 1 ? "o" : "os"} ler aqui. Não se ${count === 1 ? "identifica" : "identificam"}.`,
@@ -1398,8 +1404,8 @@ export const messages = {
         "Só corre um trabalho de cada vez: até acabar, não se pode importar, verificar nem analisar outra coisa. Pode parar quando quiser. O que já se leu não se perde, e pedir outra vez continua.",
       startWaits:
         "Se a sessão se bloquear (10 minutos sem uso), a parte em curso acaba, e o resto espera que a mesma pessoa volte.",
-      name: "A identificar ficheiros",
-      running: (percent: number) => `A identificar ficheiros deste caso: ${String(percent)}%.`,
+      elsewhere:
+        "Está a correr um trabalho noutro caso. Só depois de ele acabar se podem identificar os ficheiros desta importação.",
       /** Ao contrário dos outros trabalhos, este tem partes, e a seguinte só começa com a pessoa cá. */
       waits:
         "Pode ver o resto do caso. Se a sessão se bloquear (10 minutos sem uso) ou sair dela, a parte em curso acaba, e o resto espera que a mesma pessoa volte. Não feche a aplicação.",

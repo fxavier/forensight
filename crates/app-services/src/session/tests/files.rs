@@ -2,7 +2,7 @@ use parser_sqlite::{Meta, Origin, Sink as _, Summary, Table, Value as Cell, wire
 use protocol::{INGEST_PROGRESS, IngestProgress, ParseStop, Parser};
 
 use super::{analyses::cut, *};
-use crate::command::{FileTotalsView, JobStatus};
+use crate::command::{Activity, ActivityKind, FileTotalsView, JobStatus};
 
 /// O que o parser diz de um ficheiro: formato, cifra, prova, entropia e estado. Vazio é NULL.
 type Said = (
@@ -184,6 +184,28 @@ fn the_files_of_an_import_are_identified_batch_after_batch() {
     // De um só, diz-se qual.
     assert_eq!(started[2]["files"], Value::Null);
     assert_eq!(started[2]["object"]["objectId"], *String::from(objects[8]));
+}
+
+/// O ecrã diz o que corre e de que caso é, mas o caso só a quem é membro dele.
+#[test]
+fn the_activity_names_its_case_only_to_the_members() {
+    let (app, id, session, _) = many(1);
+    assert_eq!(app.code(identify(&id, &session)), None);
+    let seen = || app.core.status().activity.unwrap();
+    let shown = |case_id| Activity {
+        kind: ActivityKind::Identification,
+        percent: 0,
+        case_id,
+    };
+    assert_eq!(seen(), shown(Some(id.clone())));
+    // Outro membro.
+    app.enter("ivo", PASSWORD);
+    assert_eq!(seen(), shown(Some(id.clone())));
+    // Nem quem administra, nem quem ainda não entrou.
+    app.enter("ana", PASSWORD);
+    assert_eq!(seen(), shown(None));
+    app.core.dispatch(Command::Logout).unwrap();
+    assert_eq!(seen(), shown(None));
 }
 
 /// O nome do primeiro ficheiro não decide como se leem todos.

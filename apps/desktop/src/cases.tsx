@@ -28,7 +28,6 @@ import {
   VerificationPanel,
 } from "./evidence";
 import { Explorer } from "./explorer";
-import { isIdentifying } from "./identify";
 import { ImportSourceForm, LastImport } from "./import";
 import { CheckpointPanel } from "./checkpoints";
 import { ExportPanel, type PackageCode, surelyFailed } from "./export";
@@ -661,6 +660,7 @@ export function CasesPanel({
               <Viewing caseId={opened.view.id} run={run}>
                 <Screen place="evidence">
                   <EvidenceBench
+                    caseId={opened.view.id}
                     acquired={opened.acquired}
                     picked={picked}
                     onPick={setPicked}
@@ -701,7 +701,6 @@ export function CasesPanel({
                       });
                     }}
                     identification={{
-                      running: isIdentifying(opened.jobs, activity),
                       onStart: (sessionId) => {
                         const caseId = opened.view.id;
                         return thenUpdate(caseId, run("identify_files", { caseId, sessionId }));
