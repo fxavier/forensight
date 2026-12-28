@@ -1,4 +1,5 @@
 import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
+import { flushSync } from "react-dom";
 
 import { ChoiceField, CredentialsForm, TextField } from "./form";
 import type { Activity, BackupSource, CaseView, ImportItemView, ImportView } from "./generated";
@@ -232,6 +233,11 @@ export const pick = (imports: ImportView[], sessionId: string): Picked => ({
   file: null,
   index: -1,
 });
+
+/** O mesmo ficheiro noutra leitura da lista. Dois podem ter o mesmo caminho, mas não o mesmo objeto no cofre. */
+const same = (one: ImportItemView, other: ImportItemView | null) =>
+  one.path === other?.path &&
+  (one.evidence === null || other.evidence === null || one.evidence.objectId === other.evidence.objectId);
 
 /** Onde começam os adquiridos na ordem em que os ficheiros se leem. */
 export const beforeAcquired = (item: ImportView) => item.total - item.acquired;
@@ -580,6 +586,7 @@ export function EvidenceBench(
     was.current = kind;
   }, [kind, onSettled]);
 
+  const whole = useRef<HTMLDivElement>(null);
   const item = pickedImport(imports, picked);
   const left = {
     label: text.sources,
@@ -619,14 +626,18 @@ export function EvidenceBench(
   const files = only ?? item.items;
   const total = only ? item.acquired : item.total;
   // O mesmo ficheiro, depois de a lista se voltar a ler: o que se sabe dele pode ter mudado.
+  const there = files[now.index];
   const chosen =
-    now.file === null || files[now.index]?.path === now.file.path
+    now.file === null || (there && same(there, now.file))
       ? now.index
-      : files.findIndex(({ path }) => path === now.file?.path);
-  const file =
-    files[chosen] ?? item.items.find(({ path }) => path === now.file?.path) ?? now.file;
+      : files.findIndex((one) => same(one, now.file));
+  const file = files[chosen] ?? item.items.find((one) => same(one, now.file)) ?? now.file;
   const back = () => {
-    onPick({ ...now, file: null, index: -1 });
+    // O botão desaparece: o foco passa para o que toma o lugar dele.
+    flushSync(() => {
+      onPick({ ...now, file: null, index: -1 });
+    });
+    whole.current?.focus();
   };
   return (
     <Workbench
@@ -646,7 +657,7 @@ export function EvidenceBench(
               />
             )}
             {/* Fica montada: o que se está a escrever nela não se perde por se ver um ficheiro. */}
-            <div className="detail" hidden={file !== null}>
+            <div ref={whole} tabIndex={-1} className="detail" hidden={file !== null}>
               <ImportDetail {...props} item={item} active={active} />
             </div>
           </Fragment>

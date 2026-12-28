@@ -3911,3 +3911,248 @@ it("says in which step of an import one is", async () => {
   await openCase("OPERATOR");
   expect(step()).toBeUndefined();
 });
+
+const none: JobView["artifacts"] = { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0, contacts: 0, lostContacts: 0 };
+const viewOf = (job: JobView): ParsedView => ({ images: null, job, tables: [], warnings: [], artifacts: job.artifacts, backup: null, artifactNotes: [] });
+/** Várias análises: cada uma responde por si. `slow` fica com as respostas que o teste dá quando quiser. */
+const answering = (all: JobView[], slow?: { command: string; caseId?: string; answers: ((value: unknown) => void)[] }) => {
+  const real = invoke.getMockImplementation();
+  invoke.mockImplementation((command, args) => {
+    const input = args?.input as { jobId?: string; caseId?: string } | undefined;
+    if (command === slow?.command && (slow.caseId ?? input?.caseId) === input?.caseId)
+      return new Promise((resolve) => {
+        slow.answers.push(resolve);
+      });
+    const job = all.find(({ id }) => id === input?.jobId);
+    if (command === "get_job" && job) return Promise.resolve(viewOf(job));
+    return real?.(command, args) ?? Promise.resolve(null);
+  });
+};
+const later = (work: () => void) =>
+  act(async () => {
+    work();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+const current = () => document.querySelector(".list button[aria-current=true]")?.textContent;
+const inspected = () =>
+  [...document.querySelectorAll<HTMLElement>(".inspector")]
+    .filter((item) => item.closest("[hidden]") === null)
+    .map((item) => item.textContent)
+    .join("|");
+
+it("never shows a record of one analysis beside another", async () => {
+  const a = analysis({ id: "jA", path: "/A.db", artifacts: { ...none, messages: 1 } });
+  const b = analysis({ id: "jB", path: "/B.db" });
+  jobs = [a, b];
+  const slow = { command: "list_artifacts", answers: [] as ((value: unknown) => void)[] };
+  answering(jobs, slow);
+  await openCase("EXAMINER");
+  await press("Análises por ficheiro");
+  expect(slow.answers).toHaveLength(1);
+  await later(() => {
+    [...document.querySelectorAll<HTMLElement>(".list button")].find((item) => item.textContent.startsWith("/B.db"))?.click();
+  });
+  expect(current()).toContain("/B.db");
+  await later(() => {
+    slow.answers[0]?.([message({ text: "só de A" })]);
+  });
+  expect(inspected()).not.toContain("só de A");
+});
+
+it("keeps the analysis on the screen when another one arrives by itself", async () => {
+  const a = analysis({ id: "jA", path: "/A.db", artifacts: { ...none, messages: 1 } });
+  const other = analysis({ id: "jO", path: "/O.db", artifacts: { ...none, messages: 1 } });
+  const b = analysis({ id: "jB", path: "/B.db" });
+  jobs = [a, other];
+  artifacts = [message({ text: "só de A" })];
+  answering([a, b, other]);
+  await openCase("EXAMINER");
+  await press("Análises por ficheiro");
+  expect(inspected()).toContain("só de A");
+  await press("Comparar");
+  jobs = [{ ...b, status: "RUNNING" }, a, other];
+  activity = { kind: "ANALYSIS", percent: 5 };
+  await wait(2000);
+  jobs = [b, a, other];
+  activity = null;
+  await wait(2000);
+  expect([...document.querySelectorAll(".list button")].filter((item) => item.textContent.startsWith("/B.db"))).toHaveLength(1);
+  expect(current()).toContain("/A.db");
+  expect(document.querySelectorAll("[role=tabpanel]:not([hidden])")).toHaveLength(1);
+});
+
+it("keeps an open conversation when an analysis with more of them arrives, and says what is missing", async () => {
+  const a = analysis({ id: "jA", path: "/A.db", artifacts: { ...none, calls: 3 }, gaps: true, wal: "UNAVAILABLE" });
+  const b = analysis({ id: "jB", path: "/B.db", artifacts: { ...none, messages: 90 } });
+  jobs = [a];
+  parsed = { ...viewOf(a), artifactNotes: [{ code: "BACKUP_FILES_MISSING", subject: "", count: 1 }] };
+  artifacts = [message({ text: "conversa de A" })];
+  conversations = [
+    { key: "k", address: "84", uncertain: false, name: null, people: [], names: [{ number: "84", name: "talvez Rui", own: false, uncertain: true, path: "wa.db", elsewhere: false, more: false }], peopleTotal: 0, messages: 1, calls: 0, lostMessages: 0, lostCalls: 0, firstMs: 1, lastMs: 2 },
+  ];
+  await openCase("EXAMINER");
+  await press("Conversas");
+  // Um nome de que há dúvida não aparece como certo.
+  expect(document.querySelector(".talks li")?.textContent).not.toContain("talvez Rui");
+  const alerts = () =>
+    [...document.querySelectorAll<HTMLElement>("main [role=alert]")].filter((item) => item.closest("[hidden]") === null);
+  // Leu-se em parte, falta o `-wal`, e falta um ficheiro do backup.
+  expect(alerts()).toHaveLength(3);
+  await later(() => {
+    document.querySelector<HTMLElement>(".talks .open button")?.click();
+  });
+  expect(visible()).toContain("conversa de A");
+  jobs = [b, a];
+  activity = { kind: "VERIFICATION", percent: 5 };
+  await wait(2000);
+  expect(document.querySelectorAll(".pick option").length).toBeGreaterThan(1);
+  expect(visible()).toContain("conversa de A");
+});
+
+it("says in every screen that the clock of the computer went back", async () => {
+  licence = { installation: "1", client: "Polícia", endsMs: Date.UTC(2028, 0, 25), daysLeft: 200, clockBehindMs: Date.UTC(2027, 5, 1) };
+  await openCase("LAB_MANAGER");
+  const warned = () =>
+    [...document.querySelectorAll<HTMLElement>("[role=alert]")].filter(
+      (item) => item.closest("[hidden]") === null && item.textContent.startsWith("Este computador já marcou"),
+    ).length;
+  expect(warned()).toBe(1);
+  await press("Cadeia de custódia");
+  expect(warned()).toBe(1);
+  await press("Licença");
+  expect(warned()).toBe(1);
+});
+
+it("goes back to the import with the focus in it", async () => {
+  imports = [{ ...sealed(), acquired: 1 }];
+  await openCase("EXAMINER");
+  await press("Evidência");
+  await pickFile(imports[0]?.items[0]?.path ?? "");
+  act(() => {
+    button("Ver a importação").focus();
+  });
+  await press("Ver a importação");
+  expect(document.activeElement?.textContent).toContain("Finalidade");
+  expect(document.activeElement?.closest(".pane.right")).not.toBeNull();
+});
+
+it("does not take one file for another with the same path", async () => {
+  const first = sealed();
+  const [file] = first.items;
+  if (!file?.evidence) throw new Error("no file");
+  const one = { ...file, path: "/igual", evidence: { ...file.evidence, objectId: "oA", sha256: "aaaa" } };
+  const two = { ...file, path: "/igual", evidence: { ...file.evidence, objectId: "oB", sha256: "bbbb" } };
+  const bad = { ...file, path: "/mau", outcome: "FAILED" as const, reasonCode: "PERMISSION_DENIED" as const, evidence: null };
+  imports = [{ ...first, total: 3, acquired: 2, failed: 1, items: [bad, one, two] }];
+  moreItems = [one, two];
+  await openCase("EXAMINER");
+  await press("Evidência");
+  await later(() => {
+    document.querySelectorAll<HTMLElement>(".files tbody tr")[2]?.click();
+  });
+  const detail = () => document.querySelector(".pane.right")?.textContent;
+  expect(detail()).toContain("bbbb");
+  await press("Só os adquiridos (2)");
+  expect(document.querySelectorAll(".files tbody tr")).toHaveLength(2);
+  expect(detail()).toContain("bbbb");
+});
+
+it("does not bring back a case that was closed, or replaced, while it was being read", async () => {
+  imports = [{ ...sealed(), acquired: 1 }];
+  const top = () => document.querySelector(".context")?.textContent;
+  const slow = { command: "list_custody", caseId: "c1", answers: [] as ((value: unknown) => void)[] };
+  const finish = () =>
+    later(() => {
+      slow.answers.splice(0).forEach((answer) => {
+        answer(custody);
+      });
+    });
+  await openCase("EXAMINER");
+  const real = invoke.getMockImplementation();
+  answering([], slow);
+  await press("Verificar todo o caso");
+  await later(() => {
+    document.querySelector<HTMLElement>("[aria-label='Fechar esta vista']")?.click();
+  });
+  expect(slow.answers.length).toBeGreaterThan(0);
+  await finish();
+  expect(menu()).not.toContain("Evidência");
+
+  if (real) invoke.mockImplementation(real);
+  verifying = false;
+  activity = null;
+  await openCase("EXAMINER");
+  cases = [...cases, { id: "c2", number: "FS-2026-0002", status: "OPEN", header: { reference: "Outro", title: "Outro" } }];
+  await press("Atualizar casos");
+  answering([], slow);
+  const both = invoke.getMockImplementation();
+  invoke.mockImplementation(async (command, args) => {
+    const reply = await both?.(command, args);
+    const { caseId } = (args?.input ?? {}) as { caseId?: string };
+    return command === "get_case" && caseId === "c2" ? { ...(reply as CaseView), id: "c2", number: "FS-2026-0002" } : reply;
+  });
+  await press("Verificar todo o caso");
+  await later(() => {
+    document.querySelector<HTMLElement>("[aria-label='Abrir FS-2026-0002']")?.click();
+  });
+  expect(top()).toContain("FS-2026-0002");
+  await finish();
+  expect(top()).toContain("FS-2026-0002");
+});
+
+it("lets the images of an analysis be asked for again, and says what is missing in them", async () => {
+  const job = analysis({ parser: "exif", images: 3, gaps: true });
+  jobs = [job];
+  parsed = { ...viewOf(job), warnings: [{ code: "IMAGE_UNREADABLE", count: 1, detail: 0, gap: true }] };
+  const real = invoke.getMockImplementation();
+  invoke.mockImplementation((command, args) =>
+    command === "get_job"
+      ? Promise.reject(Object.assign(new Error(), { code: "INTERNAL_ERROR", retryAfterSeconds: null }))
+      : (real?.(command, args) ?? Promise.resolve(null)),
+  );
+  await openCase("EXAMINER");
+  await press("Imagens");
+  expect(visible()).not.toContain("Aguarde…");
+  const alerts = () =>
+    [...document.querySelectorAll<HTMLElement>("main [role=alert]")].filter((item) => item.closest("[hidden]") === null).length;
+  expect(alerts()).toBe(2);
+  if (real) invoke.mockImplementation(real);
+  await pressHere("Tentar outra vez");
+  expect(visible()).toContain("Uma imagem não se conseguiu ler do cofre");
+  expect(alerts()).toBe(2);
+});
+
+it("does not offer to analyse what was voided, nor to mark in a closed case", async () => {
+  const voided = { by: "Ana (ana)", at: "2026-12-23T10:00:00Z", reason: "engano" };
+  const path = sealed().items[0]?.path ?? "";
+  const offers = (label: string) =>
+    [...document.querySelectorAll("button")].filter((item) => item.textContent === label).length;
+  imports = [{ ...sealed(), acquired: 1 }];
+  await openCase("EXAMINER");
+  await press("Evidência");
+  await pickFile(path);
+  expect(offers("Analisar")).toBe(1);
+  imports = [{ ...sealed(), acquired: 1, voided }];
+  await openCase("EXAMINER");
+  await press("Evidência");
+  await pickFile(path);
+  expect(offers("Verificar")).toBe(1);
+  expect(offers("Analisar")).toBe(0);
+
+  const job = analysis({ artifacts: { ...none, messages: 1 } });
+  jobs = [job];
+  parsed = viewOf(job);
+  artifacts = [message({ textNote: "RECOVERED" }), message({ id: 2, textNote: "PARTIAL" })];
+  await openCase("EXAMINER");
+  await press("Análises por ficheiro");
+  expect(offers("Marcar")).toBeGreaterThan(0);
+  expect(visible()).toContain("Texto incerto");
+  expect(visible()).toContain("Pode faltar conteúdo");
+  cases = cases.map((item) => ({ ...item, status: "CLOSED" }));
+  await press("Casos");
+  await press("Atualizar casos");
+  await press("Abrir");
+  await press("Análises por ficheiro");
+  expect(inspected()).not.toBe("");
+  expect(offers("Marcar")).toBe(0);
+});

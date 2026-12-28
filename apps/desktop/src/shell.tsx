@@ -175,6 +175,10 @@ export function Workspace(props: {
           {(status.broker === "unavailable" || status.broker === "altered") && (
             <p role="alert">{messages.broker[status.broker]}</p>
           )}
+          {/* Vale para as datas de tudo o que se faça agora, não só para a licença. */}
+          {status.licence?.clockBehindMs != null && place !== "licence" && (
+            <p role="alert">{messages.licence.clockBehind(status.licence.clockBehindMs)}</p>
+          )}
           <CasesPanel
             session={session}
             activity={status.activity}

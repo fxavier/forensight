@@ -8,13 +8,13 @@ import { CredentialsForm } from "./form";
 import { hasImages } from "./gallery";
 import type { Activity, ArtifactKind, ArtifactView, JobView, ParsedView } from "./generated";
 import { Inspector } from "./inspector";
-import { JobAlerts, Missing } from "./job";
+import { JobAlerts, Missing, Unread } from "./job";
 import { hasRecords, messages } from "./messages";
 import { KIND_ICON, KINDS, Records } from "./records";
 import type { Run } from "./run";
 import { Tables } from "./tables";
 import { Badge, Empty, Icon, Workbench } from "./ui";
-import { useFirstVisit, useJob } from "./visit";
+import { useChosenJob, useFirstVisit, useJob } from "./visit";
 
 const text = messages.analysis;
 
@@ -326,7 +326,7 @@ function Results(props: {
     <Tabs
       label={text.results}
       tabs={tabs}
-      chosen={props.tab ?? tabs[0]?.id ?? "summary"}
+      chosen={tabs.find(({ id }) => id === props.tab)?.id ?? tabs[0]?.id ?? "summary"}
       onChoose={props.onTab}
     />
   );
@@ -350,13 +350,19 @@ export function AnalysisPanel(props: {
   const { caseId, jobs, activity, run } = props;
   const [jobId, setJobId] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab | null>(null);
-  const [picked, setPicked] = useState<Picked>({});
+  // Por análise: a resposta que chega depois de se mudar para outra não fica ao lado dela.
+  const [picks, setPicks] = useState<Record<string, Picked>>({});
   // A lista vem da mais recente para a mais antiga.
-  const job = jobs.find(({ id }) => id === jobId) ?? jobs[0];
+  const job = useChosenJob("analyses", jobs, jobId, setJobId, jobs[0]);
+  const seen = job?.id ?? "";
+  const picked = picks[seen] ?? {};
   const { view, error, retry } = useJob("analyses", caseId, job, run);
-  const pick = useCallback<Pick>((from, item, readdressed) => {
-    setPicked((last) => ({ ...last, [from]: { item, readdressed } }));
-  }, []);
+  const pick = useCallback<Pick>(
+    (from, item, readdressed) => {
+      setPicks((last) => ({ ...last, [seen]: { ...last[seen], [from]: { item, readdressed } } }));
+    },
+    [seen],
+  );
 
   const running =
     activity?.kind === "ANALYSIS" &&
@@ -401,7 +407,7 @@ export function AnalysisPanel(props: {
                           if (one.id === job.id) return;
                           setJobId(one.id);
                           setTab(null);
-                          setPicked({});
+                          setPicks({});
                         }}
                       >
                         <span className="free">{text.title(one)}</span>
@@ -425,14 +431,7 @@ export function AnalysisPanel(props: {
             <h5 className="free">{text.title(job)}</h5>
             {job.status === "RUNNING" && <p>{text.statusOf(job)}</p>}
             <JobAlerts job={job} />
-            {error !== null && (
-              <>
-                <p role="alert">{error}</p>
-                <button type="button" onClick={retry}>
-                  {text.again}
-                </button>
-              </>
-            )}
+            {error !== null && <Unread error={error} onRetry={retry} />}
             {job.status !== "RUNNING" && view === null && error === null && (
               <p role="status">{text.loading}</p>
             )}

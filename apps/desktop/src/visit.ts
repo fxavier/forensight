@@ -49,6 +49,26 @@ export function useJob(place: Place, caseId: string, job: JobView | undefined, r
   };
 }
 
+/**
+ * A análise à vista: a escolhida, ou a proposta. A primeira que se vê fica escolhida, para outra que chegue
+ * entretanto não a trocar debaixo de quem está a ler.
+ */
+export function useChosenJob(
+  place: Place,
+  jobs: JobView[],
+  jobId: string | null,
+  onJob: (jobId: string) => void,
+  proposed: JobView | undefined,
+): JobView | undefined {
+  const here = useNavigation().place === place;
+  const job = jobs.find(({ id }) => id === jobId) ?? proposed;
+  const id = job?.id;
+  useEffect(() => {
+    if (here && id !== undefined && id !== jobId) onJob(id);
+  }, [here, id, jobId, onJob]);
+  return job;
+}
+
 /** A que tem mais. Com o mesmo, a primeira, que é a mais recente. */
 export function most(jobs: JobView[], count: (job: JobView) => number): JobView | undefined {
   return jobs.reduce<JobView | undefined>(

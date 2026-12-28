@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { ArtifactView, ConversationView, JobView } from "./generated";
 import { Inspector, Names } from "./inspector";
-import { JobAlerts, JobChoice, Missing } from "./job";
+import { JobAlerts, JobChoice, Missing, Unread } from "./job";
 import { Picture, PicturesSwitch } from "./media";
 import { hasRecords, messages } from "./messages";
 import { dayOf, FileAndMark, filesOf, hasPictures, isPicture, KIND_ICON, moveFocus, Signals, WhoLine } from "./records";
 import type { Run } from "./run";
 import { Empty, Icon, Workbench } from "./ui";
-import { most, useFirstVisit, useJob } from "./visit";
+import { most, useChosenJob, useFirstVisit, useJob } from "./visit";
 
 const text = messages.analysis;
 
@@ -208,7 +208,7 @@ function Entry(props: {
 /** As conversas de uma análise, por pessoa ou por grupo. */
 function JobTalks({ caseId, job, run }: { caseId: string; job: JobView; run: Run }) {
   const jobId = job.id;
-  const { view, error: unread } = useJob("conversations", caseId, job, run);
+  const { view, error: unread, retry } = useJob("conversations", caseId, job, run);
   const [list, setList] = useState<{ total: number; all: ConversationView[] } | null>(null);
   const [talk, setTalk] = useState<TalkState | null>(null);
   const [chosen, setChosen] = useState<ArtifactView | null>(null);
@@ -255,7 +255,7 @@ function JobTalks({ caseId, job, run }: { caseId: string; job: JobView; run: Run
   const left = list === null ? 0 : list.total - list.all.length;
   return (
     <>
-      {unread !== null && <p role="alert">{unread}</p>}
+      {unread !== null && <Unread error={unread} onRetry={retry} />}
       {error !== null && <p role="alert">{error}</p>}
       <JobAlerts job={job} />
       <Missing notes={notes} />
@@ -321,7 +321,7 @@ export function ConversationsPanel(props: {
   run: Run;
 }) {
   const jobs = props.jobs.filter(hasTalks);
-  const job = jobs.find(({ id }) => id === props.jobId) ?? most(jobs, talked);
+  const job = useChosenJob("conversations", jobs, props.jobId, props.onJob, most(jobs, talked));
   if (job === undefined)
     return (
       <Empty icon="message">

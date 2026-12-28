@@ -44,7 +44,7 @@
   --bad-page: light-dark(#fcebe9, #3a1d1b);
   --info: light-dark(#0b57d0, #85b1ff);
   /* O que alguém marcou. */
-  --flag: light-dark(#a35c00, #ffb454);
+  --flag: light-dark(#874b00, #ffb454);
 
   color: var(--ink);
   background: var(--page);
@@ -110,8 +110,9 @@ body {
 .top {
   grid-area: top;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--s4);
+  gap: var(--s1) var(--s4);
   padding: var(--s1) var(--s3);
   background: var(--card);
   border-block-end: 1px solid var(--line);
@@ -130,11 +131,14 @@ body {
   height: 2.25rem;
 }
 
+/* O caso, o estado dele e o botão de o fechar nunca ficam tapados: antes disso a pesquisa encolhe, ou
+   passa para outra linha. */
 .context {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--s2);
-  min-width: 0;
+  max-width: 100%;
   color: var(--quiet);
 }
 
@@ -146,26 +150,27 @@ body {
 }
 
 .context .name {
-  max-width: 18rem;
+  max-width: clamp(6rem, 100vw - 63rem, 18rem);
   overflow: hidden;
   color: var(--ink);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-form.find {
+.shell form.find {
   position: relative;
   display: flex;
-  flex: 0 1 19rem;
+  flex: 1 1 7rem;
+  min-width: 7rem;
   align-items: center;
   gap: var(--s1);
-  max-width: none;
+  max-width: 19rem;
   margin-inline-start: auto;
 }
 
 .find input[type="search"] {
   flex: 1;
-  min-width: 6rem;
+  min-width: 4rem;
 }
 
 .who {
@@ -573,6 +578,11 @@ h6 {
 
 .badge.quiet {
   color: var(--quiet);
+}
+
+/* Sobre a cor do escolhido, o cinzento não se lia bem. */
+:is(.chosen, [aria-current="true"], [aria-selected="true"], [aria-pressed="true"]) .badge.quiet {
+  color: inherit;
 }
 
 /* O que não se pode deixar de ver. `caution` é o que pede cuidado sem ser um erro. */

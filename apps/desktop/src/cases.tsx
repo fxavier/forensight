@@ -304,7 +304,6 @@ export function CasesPanel({
   const show = (next: Omit<Opened, "shown">) => {
     setOpened((last) => ({ ...next, shown: (last?.shown ?? 0) + 1 }));
   };
-  const open = (caseId: string) => read(caseId, show);
 
   /** Abrir um caso da lista, ou acabado de criar, leva ao resumo dele. */
   const enter = (caseId: string) =>
@@ -381,6 +380,10 @@ export function CasesPanel({
 
   /** A mudança já está feita: o que falhar a seguir não pode parecer uma mudança falhada. */
   const reopen = async (caseId: string) => {
+    // Entretanto pode ter-se fechado, ou aberto outro: não se traz este de volta.
+    const change = (to: (last: Opened) => Opened | null) => {
+      setOpened((last) => (last?.view.id === caseId ? to(last) : last));
+    };
     let mine: CaseSummary[] = [];
     const failure = await run("list_cases", undefined, (next) => {
       setCases(next);
@@ -388,9 +391,11 @@ export function CasesPanel({
     });
     const left =
       failure === null && !mine.some((item) => item.id === caseId);
-    const unseen = left ? null : (failure ?? (await open(caseId)));
+    const unseen = left ? null : (failure ?? (await read(caseId, (next) => {
+          change((last) => ({ ...next, shown: last.shown + 1 }));
+        })));
     // Não se mostra o caso como estava antes da mudança.
-    if (left || unseen !== null) setOpened(null);
+    if (left || unseen !== null) change(() => null);
     setLeft(left);
     setError(unseen && text.changedButUnseen(unseen));
   };

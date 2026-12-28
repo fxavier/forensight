@@ -1,13 +1,13 @@
 import { type CSSProperties, type ReactNode, useId, useState } from "react";
 
 import type { ImageView, JobView, WarningView } from "./generated";
-import { JobAlerts, JobChoice } from "./job";
+import { JobAlerts, JobChoice, Unread } from "./job";
 import { Picture, PicturesSwitch, Thumbnail } from "./media";
 import { messages } from "./messages";
 import { moveFocus } from "./records";
 import type { Run } from "./run";
 import { Badge, Card, Empty, Facts, Icon, Workbench } from "./ui";
-import { most, useFirstVisit, useJob } from "./visit";
+import { most, useChosenJob, useFirstVisit, useJob } from "./visit";
 
 const text = messages.analysis;
 
@@ -77,7 +77,7 @@ function JobImages(props: {
 }) {
   const { caseId, job, run } = props;
   const jobId = job.id;
-  const { view, error: unread } = useJob("images", caseId, job, run);
+  const { view, error: unread, retry } = useJob("images", caseId, job, run);
   const [images, setImages] = useState<ImageView[]>([]);
   const [chosen, setChosen] = useState<ImageView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -103,7 +103,7 @@ function JobImages(props: {
   const style = { "--tile": `${String(props.size)}px` } as CSSProperties;
   return (
     <>
-      {unread !== null && <p role="alert">{unread}</p>}
+      {unread !== null && <Unread error={unread} onRetry={retry} />}
       {error !== null && <p role="alert">{error}</p>}
       <JobAlerts job={job} />
       {serious.length > 0 && (
@@ -115,7 +115,7 @@ function JobImages(props: {
       )}
       <Workbench right={{ label: text.imageDetail, children: <Detail image={chosen} /> }}>
         <div className="pad">
-          <p>{counts ? text.imageCounts(counts) : messages.working}</p>
+          {unread === null && <p>{counts ? text.imageCounts(counts) : messages.working}</p>}
           <details>
             <summary>{text.aboutImages}</summary>
             <p>{text.imagesHint}</p>
@@ -178,7 +178,8 @@ export function Gallery(props: {
   const [size, setSize] = useState(144);
   const id = useId();
   const jobs = props.jobs.filter(hasImages);
-  const job = jobs.find((one) => one.id === props.jobId) ?? most(jobs, ({ images }) => images);
+  const best = most(jobs, ({ images }) => images);
+  const job = useChosenJob("images", jobs, props.jobId, props.onJob, best);
   if (job === undefined)
     return (
       <Empty icon="image">

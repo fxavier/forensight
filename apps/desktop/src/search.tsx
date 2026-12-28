@@ -405,8 +405,8 @@ export function SearchPanel({ caseId, imports, jobs, run }: {
           <>
             <div className="pad" aria-busy={busy}>
               <div className="found">
-                <h6 tabIndex={-1} ref={heading} role="status">
-                  {text.found(shown.asked.lost, total)}
+                <h6 tabIndex={-1} ref={heading}>
+                  <span role="status">{text.found(shown.asked.lost, total)}</span>
                 </h6>
                 <span className="free">
                   {text.criteria(

@@ -36,6 +36,18 @@ export function JobChoice(props: {
   );
 }
 
+/** Uma análise que não se conseguiu abrir. */
+export function Unread({ error, onRetry }: { error: string; onRetry: () => void }) {
+  return (
+    <>
+      <p role="alert">{error}</p>
+      <button type="button" onClick={onRetry}>
+        {text.again}
+      </button>
+    </>
+  );
+}
+
 /** O que pode faltar numa análise. */
 export function JobAlerts({ job }: { job: JobView }) {
   const whole = job.status === "RUNNING" || (job.status === "COMPLETED" && !job.gaps);

@@ -1063,12 +1063,10 @@ export const messages = {
       "Só para «crypt15». É a que o WhatsApp mostra quando se liga a cópia cifrada de ponta a ponta com uma chave. Não fica guardada. Uma cópia protegida com palavra-passe ou com uma chave de acesso não se abre aqui.",
     oneKey: "Escolha o ficheiro da chave, ou escreva a chave: uma das duas coisas, e só uma.",
     openCopy: "Abrir a cópia",
-    heading: "Evidência",
     empty: "Ainda não foi importado nada.",
     noFiles: "Ainda não há ficheiros nesta importação.",
     sources: "Importações",
     detail: "Pormenor",
-    theImport: "Importação",
     file: "Ficheiro",
     name: "Nome",
     pathOf: "Caminho",
@@ -1457,7 +1455,6 @@ export const messages = {
         .join("; ") + ".",
     imagesHint:
       "É o que cada imagem diz de si própria, no EXIF. Pode estar errado ou ter sido alterado: a hora é a do relógio da câmara. Muitas aplicações de mensagens tiram o EXIF, e não o ter não quer dizer que a imagem foi alterada. Primeiro vêm as que têm local.",
-    image: "Imagem",
     imageNumber: (position: number, format: string | null) =>
       [`n.º ${number.format(position)}`, format].filter(Boolean).join(", "),
     takenRaw: ({ takenRaw, takenOffset }: ImageView) =>
@@ -1491,7 +1488,6 @@ export const messages = {
     notes: "Observações sobre a leitura",
     warning: ({ code, count }: WarningView) =>
       `${notes.get(code) ?? problems.get(code) ?? code}${count > 1 ? ` (${number.format(count)} vezes)` : ""}.`,
-    artifacts: "Mensagens, chamadas e contactos",
     noArtifacts: (completed: boolean) =>
       `${completed ? "Não" : "Até onde a análise chegou, não"} se encontraram aqui mensagens, chamadas nem contactos. Por agora, reconhecem-se as SMS, as MMS, as chamadas e os contactos de Android, as mensagens, as chamadas e os contactos do iPhone, e o WhatsApp dos dois. As linhas desta base estão em «Tabelas em bruto».`,
     kinds: {
@@ -1522,7 +1518,6 @@ export const messages = {
     lostShort: "recuperadas",
     conversationsHint:
       "Cada linha é uma pessoa ou um grupo desta análise. As mensagens apagadas ou antigas abrem-se à parte. Só se juntam números que são de certeza o mesmo, e por isso a mesma pessoa pode aparecer em mais do que uma linha. As datas são as deste computador e as do que está na base: as apagadas podem ser de antes ou de depois. Os nomes vêm dos contactos já analisados da mesma importação: para os ver, analise também a base dos contactos. Se a importação tiver mais do que um telefone, veja de que ficheiro vem cada nome.",
-    conversation: "Pessoa ou grupo",
     period: "Da primeira à última",
     periodOf: ({ firstMs, lastMs }: ConversationView) =>
       firstMs === null || lastMs === null
