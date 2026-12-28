@@ -615,6 +615,46 @@ mod tests {
         }
     }
 
+    /// Medição, e não verificação: `FORENSIGHT_FILES` é uma pasta com ficheiros por identificar. Cada um vai
+    /// sozinho, para se saber quanto gasta o pior; o que se gasta sem nenhum desconta-se.
+    #[test]
+    #[ignore = "precisa de ficheiros"]
+    fn measure_files() {
+        let module = Compiled::new(SIGNATURE).unwrap();
+        let limits = Limits::for_files(1);
+        let spent = |sources: Sources| {
+            let written = Arc::new(Mutex::new(0));
+            let copy = Arc::clone(&written);
+            let output = move |block: &[u8]| {
+                *copy.lock().unwrap() += block.len();
+                true
+            };
+            let mut left = 0;
+            let started = std::time::Instant::now();
+            let result = counted(&module, sources, limits, Box::new(output), &mut left);
+            assert_eq!(result, Ok(()));
+            let written = *written.lock().unwrap();
+            (limits.instructions - left, written, started.elapsed())
+        };
+        let (alone, header, _) = spent(Vec::new());
+        println!("sem ficheiros: {alone} instruções, saem {header} bytes");
+        let folder = std::env::var_os("FORENSIGHT_FILES").unwrap();
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let bytes: &'static [u8] = std::fs::read(&path).unwrap().leak();
+            let (instructions, written, took) = spent(vec![Some(Box::new(Bytes(bytes)))]);
+            found.push((instructions - alone, written - header, took, path));
+        }
+        found.sort_unstable();
+        let whole: u64 = found.iter().map(|(instructions, ..)| instructions).sum();
+        println!("em média, {} instruções", whole / found.len() as u64);
+        for (instructions, written, took, path) in found.iter().rev().take(20) {
+            let name = path.file_name().unwrap().display();
+            println!("{name}: {instructions} instruções, {took:?}, saem {written} bytes");
+        }
+    }
+
     /// Medição, e não verificação: `FORENSIGHT_DATABASES` é uma pasta com bases SQLite, cada uma com o
     /// seu `-wal` e o seu `-journal` se os tiver.
     #[test]
