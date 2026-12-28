@@ -588,11 +588,14 @@ pub struct LicenceStatus {
 }
 
 /// Um trabalho demorado. Só corre um de cada vez.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct Activity {
     pub kind: ActivityKind,
     pub percent: u8,
+    /// De que caso é. `None` a quem não é membro dele.
+    pub case_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -606,6 +609,8 @@ pub enum ActivityKind {
     /// Um pacote a sair.
     Export,
     Analysis,
+    /// Ver o que são os ficheiros de uma importação. A percentagem é do pedido todo.
+    Identification,
 }
 
 /// Estado da `app.db`.

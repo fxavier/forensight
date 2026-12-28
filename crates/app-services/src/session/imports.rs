@@ -27,7 +27,7 @@ use storage_sqlite::{
 use uuid::Uuid;
 
 use super::{
-    Core, Work, action,
+    Core, Session, Work, action,
     analyses::{Analysis, Follow},
     cases::{change_error, custody_event, person},
     device,
@@ -91,6 +91,27 @@ pub(super) enum Job {
     Verification(Check),
     Export(Outgoing),
     Analysis(Box<Analysis>),
+}
+
+/// O trabalho que corre, para dizer a quem perguntar.
+#[derive(Clone)]
+pub(super) struct Shown {
+    pub(super) kind: ActivityKind,
+    pub(super) percent: u8,
+    case_id: String,
+    /// Quem era membro do caso quando começou: só a estes se diz qual é.
+    members: Vec<String>,
+}
+
+impl Shown {
+    pub(super) fn to(&self, session: Option<&Session>) -> Activity {
+        let member = session.is_some_and(|session| self.members.contains(&session.user_id));
+        Activity {
+            kind: self.kind,
+            percent: self.percent,
+            case_id: member.then(|| self.case_id.clone()),
+        }
+    }
 }
 
 /// Um trabalho em curso. Mantém a base do caso aberta: a sessão da pessoa pode bloquear ou
@@ -399,9 +420,15 @@ impl Core {
     }
 
     pub(super) fn begin(&self, work: &mut Work, running: Running) {
-        lock(&self.view).activity = Some(Activity {
+        let members = running.file.members().unwrap_or_else(|error| {
+            report("members not listed", &change_error(error));
+            Vec::new()
+        });
+        lock(&self.view).activity = Some(Shown {
             kind: running.kind(),
             percent: 0,
+            case_id: String::from(running.case_id),
+            members,
         });
         work.running = Some(running);
     }
@@ -573,11 +600,10 @@ impl Core {
             PACKAGE_FINISHED => Self::package_finished(running, parse(payload)?),
             INGEST_PROGRESS => {
                 let progress: IngestProgress = parse(payload)?;
-                if progress.session_id == running.session_id {
-                    lock(&self.view).activity = Some(Activity {
-                        kind: running.kind(),
-                        percent: percentage(&progress, running.span()),
-                    });
+                if progress.session_id == running.session_id
+                    && let Some(shown) = &mut lock(&self.view).activity
+                {
+                    shown.percent = percentage(&progress, running.span());
                 }
             }
             INGEST_FINISHED => {

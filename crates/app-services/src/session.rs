@@ -25,11 +25,11 @@ use crate::{
     broker::{BrokerState, Channel, RequestError},
     clock::{Clock, Moment},
     command::{
-        Activity, AppStatus, BootstrapInput, Command, CommandError, CommandErrorCode,
-        CreateUserInput, ExportKind, KeyStatus, KeyVerification, LoginInput, PasswordIssued,
-        ReauthenticateInput, RecoveryKeyCreated, RecoveryKeyStatus, Reply, SessionState,
-        SessionStatus, SetPasswordInput, SetUserRoleInput, StorageState, TestRecoveryKeyInput,
-        UserDisabled, UserInput, UserSummary, VerifyUserKeyInput, VoidImportInput,
+        AppStatus, BootstrapInput, Command, CommandError, CommandErrorCode, CreateUserInput,
+        ExportKind, KeyStatus, KeyVerification, LoginInput, PasswordIssued, ReauthenticateInput,
+        RecoveryKeyCreated, RecoveryKeyStatus, Reply, SessionState, SessionStatus,
+        SetPasswordInput, SetUserRoleInput, StorageState, TestRecoveryKeyInput, UserDisabled,
+        UserInput, UserSummary, VerifyUserKeyInput, VoidImportInput,
     },
     keys,
 };
@@ -199,7 +199,7 @@ impl Issued {
 struct View {
     storage: StorageState,
     session: Option<Session>,
-    activity: Option<Activity>,
+    activity: Option<imports::Shown>,
     licensing: Option<licence::Licensing>,
 }
 
@@ -629,7 +629,10 @@ impl Core {
             version: env!("CARGO_PKG_VERSION"),
             broker: self.broker.state(),
             storage: view.storage,
-            activity: view.activity,
+            activity: view
+                .activity
+                .as_ref()
+                .map(|shown| shown.to(view.session.as_ref())),
             licence: view
                 .licensing
                 .as_ref()

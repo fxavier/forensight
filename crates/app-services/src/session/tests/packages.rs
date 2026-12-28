@@ -194,6 +194,7 @@ fn a_package_is_recorded_and_signed_before_it_leaves() {
         Some(Activity {
             kind: ActivityKind::Export,
             percent,
+            case_id: Some(id.to_owned()),
         })
     };
     assert_eq!(app.core.status().activity, running(0));

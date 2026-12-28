@@ -18,7 +18,7 @@ use super::{
     imports::{Job, Running},
     lock, report,
 };
-use crate::command::{CommandError, FileCategoryView, FileTotalsView, ImportInput};
+use crate::command::{ActivityKind, CommandError, FileCategoryView, FileTotalsView, ImportInput};
 
 /// Ficheiros num lote (poucos nos testes, para haver mais do que um), e bytes que cabem num pedido ao broker, com folga para o resto da mensagem.
 const BATCH: usize = if cfg!(test) { 4 } else { 5_000 };
@@ -212,8 +212,9 @@ impl Core {
                 count,
                 last,
             });
-            if let Some(activity) = &mut lock(&self.view).activity {
-                activity.percent = span.percent(0, 1);
+            if let Some(shown) = &mut lock(&self.view).activity {
+                shown.kind = ActivityKind::Identification;
+                shown.percent = span.percent(0, 1);
             }
         }
         Ok(())
