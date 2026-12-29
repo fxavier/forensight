@@ -166,7 +166,7 @@ fn the_documents_of_an_import_are_read_batch_after_batch() {
         is("DOCX"),
         is("JPEG"),
         is("ZIP"),
-        is("PDF"),
+        is("SQLITE"),
         is("TEXT"),
         locked,
         is("OLE"),
@@ -178,7 +178,6 @@ fn the_documents_of_an_import_are_read_batch_after_batch() {
     let (app, id, session, objects) = identified(&formats);
     let mut expected = DocumentTotalsView {
         pending: 5,
-        pdf: 1,
         encrypted: 1,
         unsupported: 1,
         archives: 1,
@@ -269,12 +268,11 @@ fn the_documents_of_an_import_are_read_batch_after_batch() {
     );
 
     use DocumentState::{
-        ArchiveNotListed, Encrypted, NotADocument, PdfNotRead, Read, Unreadable, Unrecognised,
-        Unsupported,
+        ArchiveNotListed, Encrypted, NotADocument, Read, Unreadable, Unrecognised, Unsupported,
     };
     for (at, state) in [
         (1, NotADocument),
-        (3, PdfNotRead),
+        (3, NotADocument),
         (4, Read),
         (5, Encrypted),
         (6, Unsupported),
@@ -385,7 +383,7 @@ fn what_no_parser_says_is_not_stored() {
     };
     for row in [
         with(0, Cell::Int(0)),
-        with(1, text("PDF")),
+        with(1, text("RTF")),
         with(1, Cell::Null),
         with(2, text("OK")),
         with(2, text("UNREADABLE")),

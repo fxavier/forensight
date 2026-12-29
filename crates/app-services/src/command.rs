@@ -1322,9 +1322,6 @@ pub struct DocumentTotalsView {
     /// Já se tentaram, e o cofre não os deu.
     #[cfg_attr(test, ts(type = "number"))]
     pub unreadable: u64,
-    /// Ainda não se leem.
-    #[cfg_attr(test, ts(type = "number"))]
-    pub pdf: u64,
     /// DOC, XLS, PPT, RTF e ODF, que não se leem.
     #[cfg_attr(test, ts(type = "number"))]
     pub unsupported: u64,
@@ -1361,8 +1358,6 @@ pub enum DocumentState {
     Encrypted,
     /// O cofre não o deu.
     Unreadable,
-    /// É um PDF, que ainda não se lê.
-    PdfNotRead,
     /// Um documento de um formato que não se lê.
     Unsupported,
     /// Um arquivo que não é um ZIP.

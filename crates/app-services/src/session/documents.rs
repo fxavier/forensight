@@ -129,7 +129,6 @@ pub(super) const fn totals(totals: DocumentTotals) -> DocumentTotalsView {
         damaged: totals.damaged,
         pending: totals.pending,
         unreadable: totals.unreadable,
-        pdf: totals.pdf,
         unsupported: totals.unsupported,
         archives: totals.archives,
         unrecognised: totals.unrecognised,
@@ -206,7 +205,6 @@ fn state(record: &DocumentRecord) -> DocumentState {
     match record.identity.as_deref() {
         None => DocumentState::NotIdentified,
         Some(format) if READABLE.contains(&format) => DocumentState::Pending,
-        Some("PDF") => DocumentState::PdfNotRead,
         // Um DOCX com palavra-passe vai dentro de um contentor antigo.
         Some("OLE") if record.encrypted => DocumentState::Encrypted,
         Some("OLE" | "RTF" | "ODF") => DocumentState::Unsupported,

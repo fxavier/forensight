@@ -534,7 +534,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 | `FILE_IDENTITY.proof` | `ZIP_ENTRY`, `ZIP_DIRECTORY`, `OFFICE_PACKAGE`, `PDF_TRAILER`, `RAR_FILE`, `RAR_HEADERS`, `SEVENZIP_FILE`, `SEVENZIP_HEADERS`, `ODF_MANIFEST` |
 | `FILE_IDENTITY.name_match` | `MATCH`, `MISMATCH`, `NO_EXTENSION`, `UNKNOWN` |
 | `DOCUMENT.state` | `READ`, `ENCRYPTED`, `UNREADABLE` |
-| `DOCUMENT.format` | `DOCX`, `XLSX`, `PPTX`, `ZIP`, `TEXT`; `PDF` is accepted, and nothing writes it yet |
+| `DOCUMENT.format` | `PDF`, `DOCX`, `XLSX`, `PPTX`, `ZIP`, `TEXT` |
 | `PARSED_ROW.version_place` | `BASE_REPLACED`, `WAL_OLD`, `WAL_UNCOMMITTED`, `JOURNAL`; NULL when the row was not in an older version of a page |
 | `PARSED_ROW.origin` | `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED`, `RECOVERED` |
 | `EXPORT.kind` | `REPORT`, `EVIDENCE_PACKAGE`, `CASE_BACKUP` |

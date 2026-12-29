@@ -127,7 +127,9 @@ fn every_document_says_its_text_and_a_hostile_one_takes_nothing_from_the_others(
     lab.source("vazio.docx", &zip(&word("")));
     lab.source("nota.txt", "linha um\nlinha dois".as_bytes());
     lab.source("mudada.txt", b"isto perdeu-se");
-    lab.source("carta.pdf", b"%PDF-1.4\n%%EOF\n");
+    for name in ["reportlab.pdf", "cifrado-sem-pedir.pdf", "digitalizado.pdf"] {
+        lab.source(name, &fs::read(fixtures.join(name)).unwrap());
+    }
     lab.source("antiga.rtf", b"{\\rtf1 ola}");
     lab.source("foto.jpg", images::JPEG);
     // «ação» em Windows-1252.
@@ -143,7 +145,7 @@ fn every_document_says_its_text_and_a_hostile_one_takes_nothing_from_the_others(
     lab.identified();
     assert_eq!(lab.document("nota.txt").state, DocumentState::Pending);
     let before = lab.document_totals();
-    assert_eq!((before.pending, before.pdf, before.unsupported), (12, 1, 1));
+    assert_eq!((before.pending, before.unsupported), (15, 1));
     let lost = lab.object(&lab.sealed("mudada.txt"));
     let whole = fs::read(&lost).unwrap();
     damage(&lost, 0..=0);
@@ -151,16 +153,16 @@ fn every_document_says_its_text_and_a_hostile_one_takes_nothing_from_the_others(
 
     let totals = lab.documents_read();
     let expected = DocumentTotalsView {
-        read: 8,
+        read: 10,
         listed: 3,
         // A bomba não conta: não se sabe se tinha texto no que não se leu.
-        empty: 1,
-        encrypted: 0,
+        // O outro é o PDF que só tem uma imagem.
+        empty: 2,
+        encrypted: 1,
         cut: 1,
         damaged: totals.damaged,
         pending: 1,
         unreadable: 1,
-        pdf: 1,
         unsupported: 1,
         archives: 0,
         unrecognised: 1,
@@ -201,7 +203,23 @@ fn every_document_says_its_text_and_a_hostile_one_takes_nothing_from_the_others(
         [("LINE", Some(1), None, "linha um\nlinha dois")]
     );
     assert_eq!(lab.document("mudada.txt").state, DocumentState::Unreadable);
-    assert_eq!(lab.document("carta.pdf").state, DocumentState::PdfNotRead);
+    let pdf = lab.document("reportlab.pdf");
+    assert_eq!((pdf.format.as_deref(), pdf.parts), (Some("PDF"), Some(2)));
+    assert_eq!(
+        pieces(&pdf)[1],
+        (
+            "PAGE",
+            Some(2),
+            None,
+            "Segunda página, com o número +258 84 000 0000."
+        )
+    );
+    let scan = lab.document("digitalizado.pdf");
+    assert!(scan.empty && scan.parts == Some(1) && !scan.damaged);
+    // Abre-se com a palavra-passe vazia, e mesmo assim não se tentou.
+    let locked = lab.document("cifrado-sem-pedir.pdf");
+    assert_eq!(locked.state, DocumentState::Encrypted);
+    assert!(locked.text.is_empty() && locked.metadata.is_empty());
     assert_eq!(lab.document("antiga.rtf").state, DocumentState::Unsupported);
     assert_eq!(
         lab.document("antigo.txt").state,
@@ -250,7 +268,7 @@ fn every_document_says_its_text_and_a_hostile_one_takes_nothing_from_the_others(
     fs::remove_file(&lost).unwrap();
     fs::write(&lost, whole).unwrap();
     let totals = lab.documents_read();
-    assert_eq!((totals.read, totals.pending, totals.unreadable), (9, 0, 0));
+    assert_eq!((totals.read, totals.pending, totals.unreadable), (11, 0, 0));
     assert_eq!(lab.batches("documents")[0].files, 1);
     assert_eq!(lab.document("mudada.txt").text[0].text, "isto perdeu-se");
     assert_eq!(

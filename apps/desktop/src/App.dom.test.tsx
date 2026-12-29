@@ -3954,7 +3954,6 @@ const read = (changes: Partial<DocumentTotalsView> = {}): DocumentTotalsView => 
   damaged: 0,
   pending: 0,
   unreadable: 0,
-  pdf: 0,
   unsupported: 0,
   archives: 0,
   unrecognised: 0,
@@ -3965,14 +3964,13 @@ it("reads the documents of an import, and says what stays unread", async () => {
   const some = {
     ...sealed(),
     files: totals({ identified: 20, pending: 3 }),
-    documents: read({ pending: 6, pdf: 4, unsupported: 2, archives: 1, unrecognised: 7 }),
+    documents: read({ pending: 6, unsupported: 2, archives: 1, unrecognised: 7 }),
   };
   imports = [some];
   const start = "Ler 6 documentos";
   const seen = () => document.body.textContent;
   await openCase("REVIEWER");
   expect(seen()).not.toContain(start);
-  expect(facts().get("PDF")).toBe("4 ficheiros Esta versão ainda não lê PDF.");
   expect(facts().get("DOC, XLS, PPT, RTF e ODF")).toContain("2 ficheiros");
   expect(facts().get("Outros arquivos e aplicações")).toContain("1 ficheiro");
   expect(facts().get("Não reconhecidos")).toContain("7 ficheiros Não se sabe o que são. Podem ser texto noutra codificação, como Windows-1252");
@@ -4008,7 +4006,6 @@ it("reads the documents of an import, and says what stays unread", async () => {
   expect(facts().get("Com palavra-passe")).toContain("não se tenta nenhuma palavra-passe");
   expect(facts().get("Lidos até ao limite")).toContain("falta uma parte");
   expect(facts().get("Com partes estragadas")).toContain("2 ficheiros");
-  expect(facts().has("PDF")).toBe(false);
   expect(seen()).not.toContain("ainda não se identificaram");
   // Ler o texto não é a análise que se propõe.
   await press("Análises por ficheiro");
@@ -4067,6 +4064,28 @@ it("shows the text of a document as text, with where it comes from, and never as
   expect(document.body.textContent).not.toContain("Mostrar mais");
 });
 
+it("says when a PDF is probably scanned, and which letters nobody knows", async () => {
+  imports = [sealed()];
+  const show = async (changes: Partial<DocumentView>) => {
+    documents = [{ ...unread, state: "READ", format: "PDF", parts: 1, ...changes }];
+    await openCase("REVIEWER");
+    await press("Evidência");
+    await openFile();
+    return document.body.textContent;
+  };
+  const piece = (text: string) => ({ id: 1, kind: "PAGE", part: 1, name: null, text });
+  const scanned = await show({ empty: true });
+  expect(scanned).toContain("Provavelmente é digitalizado");
+  expect(scanned).toContain("não foi lido por OCR");
+  const damaged = await show({ damaged: true });
+  expect(damaged).not.toContain("Provavelmente é digitalizado");
+  const letters = "Há letras que o ficheiro não diz quais são";
+  expect(await show({ text: [piece("a\uFFFD")] })).toContain(letters);
+  expect(await show({ text: [piece("a")] })).not.toContain(letters);
+  // De outro formato não se diz que é digitalizado.
+  expect(await show({ format: "DOCX", empty: true })).not.toContain("digitalizado");
+});
+
 it("lists what a ZIP has, and says why a file has no text", async () => {
   imports = [sealed()];
   const entry = { id: 1, name: "foto[U+202E]gpj.exe", guessed: true, size: 9, packed: 5, modified: "2026-03-14 09:26:52", encrypted: true };
@@ -4080,8 +4099,7 @@ it("lists what a ZIP has, and says why a file has no text", async () => {
   expect(document.body.textContent).toContain("Há ficheiros a ocupar o mesmo espaço");
   for (const [state, said] of [
     ["NOT_IDENTIFIED", "Ainda não se sabe o que este ficheiro é"],
-    ["PDF_NOT_READ", "É um PDF, e esta versão ainda não lê"],
-    ["ENCRYPTED", "Precisa de uma palavra-passe"],
+    ["ENCRYPTED", "não se tenta nenhuma, nem a vazia"],
     ["UNSUPPORTED", "DOC, XLS, PPT, RTF ou ODF"],
     ["PENDING", "o leitor falhou com este ficheiro"],
     ["UNRECOGNISED", "Pode ser texto noutra codificação, como Windows-1252"],

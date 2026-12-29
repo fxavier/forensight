@@ -46,7 +46,6 @@ export function Documents(props: {
   tell(totals.cut, "warn", found.cut, totals.cutHint);
   tell(totals.damaged, "warn", found.damaged, totals.damagedHint);
   tell(totals.unreadable, "warn", found.unreadable, totals.unreadableHint);
-  tell(totals.pdf, "info", found.pdf, totals.pdfHint);
   tell(totals.unsupported, "info", found.unsupported, totals.unsupportedHint);
   tell(totals.archives, "info", found.archives, totals.archivesHint);
   tell(totals.unrecognised, "info", found.unrecognised, totals.unrecognisedHint);
@@ -111,7 +110,10 @@ export function DocumentText({ caseId, objectId, run }: { caseId: string; object
       {view.cut && <p role="alert" className="caution">{text.cut}</p>}
       {view.damaged && <p role="alert" className="caution">{text.damaged}</p>}
       {view.overlaps && <p role="alert" className="caution">{text.overlaps}</p>}
-      {view.empty && <p>{text.empty}</p>}
+      {view.empty && <p>{format === "PDF" ? text.scanned : text.empty}</p>}
+      {view.text.some((piece) => piece.text.includes("\uFFFD")) && (
+        <p role="alert" className="caution">{text.unknownLetters}</p>
+      )}
       {archive && state === "READ" && view.entries === 0 && <p>{text.emptyArchive}</p>}
       {facts.length > 0 && <Facts facts={facts} />}
       {view.metadata.length > 0 && <p>{text.metadataHint}</p>}
