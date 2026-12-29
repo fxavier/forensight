@@ -148,6 +148,7 @@ Neither vault nor disk encryption protects data while a session is unlocked on a
 ## 7. Storage
 
 - Databases, WAL files, FTS indexes, previews, staging and temporary files are encrypted or do not exist. A release gate searches the disk for known plaintext.
+- The search index is inside `case.db`, under the same key, and is made only while a member of the case has the vault open. It is not evidence and never decides alone what is found: a search reads what the index points at (`04`, *Search index*). Someone who can change `case.db` could hide records from a search by changing the index, as by changing the tables themselves.
 - On Windows the WebView2 profile is private and its form filling is off. A WebView2 older than version 101 ignores the private profile, and the product does not check the version. Without these settings, WebView2 stored the text typed in the forms in clear, the recovery code included.
 - Crash dumps are disabled or restricted, since they may contain keys.
 - Backups contain ciphertext and wrapped keys, and are verified after creation.

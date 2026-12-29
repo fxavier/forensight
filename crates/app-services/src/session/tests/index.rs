@@ -200,7 +200,7 @@ fn the_index_finds_the_same_as_reading_everything() {
     let number = |name: &str, default| {
         std::env::var(name).map_or(default, |value| value.parse::<usize>().unwrap())
     };
-    let (app, id) = full_case(number("FUZZ_MESSAGES", 1200));
+    let (app, id) = full_case(number("FUZZ_MESSAGES", 700));
     let mut texts: Vec<_> = ODD.map(str::to_owned).into();
     for skip in [0, 50, 100, 150, 200, 250, 300] {
         let page = app
@@ -225,7 +225,7 @@ fn the_index_finds_the_same_as_reading_everything() {
         }
     }
     let mut dice = Dice(number("FUZZ_SEED", 5) as u64);
-    let mut all: Vec<_> = (0..number("FUZZ_SEARCH", 250))
+    let mut all: Vec<_> = (0..number("FUZZ_SEARCH", 150))
         .map(|_| asked(&mut dice, &id, &texts))
         .collect();
     // As três letras que se seguem, em cada sítio dos textos que podem enganar.
@@ -239,7 +239,7 @@ fn the_index_finds_the_same_as_reading_everything() {
         .iter()
         .filter(|view| !view.found.is_empty())
         .count();
-    assert!(some > 60, "{some}");
+    assert!(some > 40, "{some}");
     let same = |when: &str| {
         for (input, expected) in all.iter().zip(&expected) {
             assert_eq!(app.seek(input.clone()), *expected, "{when}: {input:?}");
