@@ -14,6 +14,7 @@ use super::{
     Core, Work,
     analyses::{Asked, Follow, Next},
     artifacts::{content, each_batch},
+    bookmarks,
     cases::change_error,
     imports::{Job, Running},
     lock, report,
@@ -28,19 +29,6 @@ use crate::command::{
 /// Ficheiros num lote (poucos nos testes, para haver mais do que um), e bytes que cabem num pedido ao broker, com folga para o resto da mensagem.
 const BATCH: usize = if cfg!(test) { 4 } else { 5_000 };
 const REQUEST: usize = 800_000;
-
-/// O que um parser pode dizer que prova a cifra.
-const PROOFS: [&str; 9] = [
-    "ZIP_ENTRY",
-    "ZIP_DIRECTORY",
-    "OFFICE_PACKAGE",
-    "PDF_TRAILER",
-    "RAR_FILE",
-    "RAR_HEADERS",
-    "SEVENZIP_FILE",
-    "SEVENZIP_HEADERS",
-    "ODF_MANIFEST",
-];
 
 /// As paragens do parser: outro lote, mais pequeno, pode correr bem.
 const PARSER_STOPS: [&str; 8] = [
@@ -334,6 +322,7 @@ fn file_view(file: FileRecord) -> FileView {
                 acquired_at: file.acquired_at,
                 incident: file.incident.map(incident_view),
                 identity: file.identity.map(identity),
+                bookmark: file.mark.map(bookmarks::view),
             }),
         },
         copies: file.copies,
@@ -408,7 +397,7 @@ fn read(values: &[Owned], names: &[String]) -> Option<(u32, FileData)> {
     };
     let proof = match proof {
         Owned::Null => None,
-        proof => Some(known(proof, &PROOFS)?),
+        proof => Some(known(proof, &rules::PROOFS)?),
     };
     let entropy = match entropy {
         Owned::Null => None,

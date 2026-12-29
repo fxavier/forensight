@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 
+import { Bookmarking } from "./bookmark";
 import {
   candidatesFor,
   CreateCaseForm,
@@ -657,7 +658,11 @@ export function CasesPanel({
             }
             evidence={
               // A Evidência também mostra imagens: um só botão e uma só fila para todo o caso.
-              <Viewing caseId={opened.view.id} run={run}>
+              <Shared
+                caseId={opened.view.id}
+                allowed={ANALYSTS.includes(session.role) && opened.view.status === "OPEN"}
+                run={run}
+              >
                 <Screen place="evidence">
                   <EvidenceBench
                     caseId={opened.view.id}
@@ -784,7 +789,7 @@ export function CasesPanel({
                       />
                     </Screen>
                   )}
-              </Viewing>
+              </Shared>
             }
             custodyPanel={
               <CustodyPanel
@@ -824,5 +829,17 @@ export function CasesPanel({
         )}
       </Screen>
     </section>
+  );
+}
+
+/** O que os ecrãs do caso têm em comum: as imagens à vista e as marcas, que são as mesmas em todos. */
+function Shared(props: { caseId: string; allowed: boolean; run: Run; children: ReactNode }) {
+  const { caseId, allowed, run } = props;
+  return (
+    <Viewing caseId={caseId} run={run}>
+      <Bookmarking caseId={caseId} allowed={allowed} run={run}>
+        {props.children}
+      </Bookmarking>
+    </Viewing>
   );
 }

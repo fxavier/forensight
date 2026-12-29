@@ -441,6 +441,9 @@ impl Core {
             Command::Bookmark(input) => {
                 return Ok(Reply::Bookmark(self.bookmark(&mut work, &input)?));
             }
+            Command::BookmarkFile(input) => {
+                return Ok(Reply::Bookmark(self.bookmark_file(&mut work, &input)?));
+            }
             Command::CancelJob(input) => self.cancel_job(&mut work, &input.case_id)?,
             Command::ListJobs(input) => {
                 return Ok(Reply::Jobs(self.jobs(&mut work, &input.case_id)?));

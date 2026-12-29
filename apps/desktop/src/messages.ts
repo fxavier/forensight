@@ -948,9 +948,9 @@ export const messages = {
     withFiles: "Incluir os ficheiros: exportar um pacote de evidência",
     intro: {
       REPORT:
-        "O relatório leva os dados do caso, o resultado e o hash de cada ficheiro das importações que escolher, os registos que marcou nelas, com as notas, e a custódia. Não leva os ficheiros. Saem dois: um «.json», que é a referência, e um PDF feito dele, para ler e imprimir.",
+        "O relatório leva os dados do caso, o resultado e o hash de cada ficheiro das importações que escolher, os registos e os ficheiros que marcou nelas, com as notas, e a custódia. Não leva o conteúdo dos ficheiros. Saem dois: um «.json», que é a referência, e um PDF feito dele, para ler e imprimir.",
       EVIDENCE_PACKAGE:
-        "O pacote leva os ficheiros selados das importações que escolher, o relatório com os registos que marcou nelas (sem o PDF, que sai ao exportar o relatório), a custódia e a sua assinatura. Quem o recebe verifica-o com o forensight-verify, sem precisar deste programa. Um ficheiro em quarentena não sai, e o relatório di-lo.",
+        "O pacote leva os ficheiros selados das importações que escolher, o relatório com os registos e os ficheiros que marcou nelas (sem o PDF, que sai ao exportar o relatório), a custódia e a sua assinatura. Quem o recebe verifica-o com o forensight-verify, sem precisar deste programa. Um ficheiro em quarentena não sai, e o relatório di-lo.",
     } satisfies Record<ExportKind, string>,
     preview: "Ver o que sai",
     previewTitle: "O que sai",
@@ -964,6 +964,8 @@ export const messages = {
         item.marked === 0
           ? ", sem registos marcados"
           : `, ${number.format(item.marked)} ${item.marked === 1 ? "registo marcado" : "registos marcados"}${lost}`;
+      const markedFiles =
+        item.markedFiles === 0 ? "" : `, ${files(item.markedFiles, "marcado", "marcados")}`;
       const why =
         item.exclusion === null
           ? ""
@@ -972,7 +974,7 @@ export const messages = {
               RUNNING: ". Ainda está a decorrer",
               VOIDED: ". Foi anulada",
             }[item.exclusion];
-      return `${messages.evidence.title(item.sourceDescription, item.createdAt)}: ${files(item.acquired, "selado", "selados")} de ${number.format(item.total)}${marked}${why}.`;
+      return `${messages.evidence.title(item.sourceDescription, item.createdAt)}: ${files(item.acquired, "selado", "selados")} de ${number.format(item.total)}${marked}${markedFiles}${why}.`;
     },
     declares: (seq: number, unanchored: number) =>
       `A custódia vai até ao evento ${number.format(seq)}. O relatório também diz quantos eventos estão por ancorar: ${number.format(unanchored)}. Leva os nomes de quem trabalhou no caso.`,

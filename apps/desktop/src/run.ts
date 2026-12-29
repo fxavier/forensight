@@ -11,6 +11,7 @@ import type {
   BackupFilesView,
   ArtifactView,
   AnchorCheckpointInput,
+  BookmarkFileInput,
   BookmarkInput,
   BookmarkView,
   BootstrapInput,
@@ -130,6 +131,7 @@ export interface Commands {
   search_artifacts: [SearchInput, SearchView];
   list_links: [LinksInput, LinksView];
   bookmark: [BookmarkInput, BookmarkView | null];
+  bookmark_file: [BookmarkFileInput, BookmarkView | null];
   get_conversation: [ConversationInput, ArtifactView[]];
   compare_artifacts: [CompareInput, ComparisonView];
   list_images: [ImagesInput, ImageView[]];

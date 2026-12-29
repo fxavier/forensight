@@ -1,4 +1,4 @@
-use package_format::{Limitation, Report, ReportVerification};
+use package_format::{Limitation, Report, ReportMarkedFile, ReportVerification};
 use serde_json::{Value, json};
 
 use super::*;
@@ -64,8 +64,9 @@ fn report(records: Vec<Value>) -> Report {
             "sourceDescription": "Telefone preto", "status": "PARTIAL"
         }],
         "limitations": [{"code": "x", "text": "Os hashes foram calculados ao importar."}],
+        "markedFiles": [],
         "records": records,
-        "reportVersion": "1.1",
+        "reportVersion": "1.2",
         "software": {"product": "ForenSight", "version": "0.1.0"},
         "verifications": []
     });
@@ -104,6 +105,107 @@ fn sample() -> Report {
             "place": {"offset": 9, "page": 2, "rowNumber": null, "version": "WAL_OLD", "versionOffset": 4152}}),
         ),
     ])
+}
+
+/// Um ficheiro marcado, já identificado, e o que `change` disser de outra maneira.
+fn marked(change: Value) -> ReportMarkedFile {
+    let mut one = json!({
+        "encryption": "NOT_SEEN", "format": "JPEG", "identification": "READ",
+        "mark": {"at": "2026-12-29T09:00:00Z", "by": "Rui (rui)", "note": null},
+        "nameMatch": "MATCH", "objectId": "o2", "originalPath": null, "partial": false,
+        "path": "/origem/IMG-1.jpg", "proof": null, "sessionId": "s1", "sha256": SHA, "sizeBytes": 3
+    });
+    for (name, value) in change.as_object().unwrap() {
+        one[name] = value.clone();
+    }
+    serde_json::from_value(one).unwrap()
+}
+
+/// A secção dos ficheiros marcados.
+fn files(report: &Report) -> String {
+    let all = written(report);
+    let (_, rest) = all.split_once("3. Ficheiros marcados").unwrap();
+    rest.split_once("4. Bases de onde vieram")
+        .unwrap()
+        .0
+        .to_owned()
+}
+
+/// BOOK-003: cada ficheiro marcado tem a sua origem, o hash e a nota, numa secção à parte dos registos.
+#[test]
+fn marked_files_have_a_section_of_their_own() {
+    let mut report = sample();
+    assert!(files(&report).contains("Nenhum."));
+    report.marked_files = Some(vec![
+        marked(json!({"originalPath": "CameraRollDomain/Media/IMG_1.JPG",
+            "mark": {"at": "2026-12-29T09:00:00Z", "by": "Rui (rui)", "note": "a casa da praia"}})),
+        marked(
+            json!({"format": "ZIP", "nameMatch": "MISMATCH", "encryption": "ENCRYPTED", "proof": "ZIP_ENTRY",
+            "partial": true, "path": "/origem/conta.pdf"}),
+        ),
+    ]);
+    let all = files(&report);
+    for part in [
+        "3.1  Ficheiro",
+        "Nome no telefone: CameraRollDomain/Media/IMG_1.JPG",
+        "Ficheiro importado: /origem/IMG-1.jpg",
+        "Origem: importação 5.1, Telefone preto",
+        &format!("SHA-256: {SHA}"),
+        "Tamanho: 3 bytes",
+        "Formato reconhecido nos bytes: JPEG",
+        "Extensão do nome: condiz com o formato",
+        "sem sinais vistos. Não quer dizer que não haja",
+        "Marcado por: Rui (rui), em 2026-12-29 09:00:00 UTC",
+        "Nota de quem marcou: a casa da praia",
+        "3.2  Ficheiro",
+        "Formato reconhecido nos bytes: ZIP",
+        "Extensão do nome: não condiz com o formato",
+        "cifrado, segundo a própria estrutura",
+        "num ficheiro de dentro do ZIP",
+        "ao ficheiro falta uma parte",
+    ] {
+        assert!(all.contains(part), "{part}: {all}");
+    }
+    assert!(!all.contains("falhou uma verificação"));
+    let item = &mut report.imports[0].items[1];
+    item.object
+        .as_mut()
+        .unwrap()
+        .incidents
+        .push(package_format::Incident {
+            detected_at: "2026-12-29T09:00:00Z".to_owned(),
+            detected_by: "Rui (rui)".to_owned(),
+            reason_code: "HASH_MISMATCH".to_owned(),
+        });
+    assert!(files(&report).contains("falhou uma verificação"));
+}
+
+/// O que não se identificou não ganha um formato, nem uma opinião sobre o nome ou a cifra.
+#[test]
+fn a_marked_file_that_was_not_identified_says_so() {
+    let mut report = sample();
+    let pending = "Formato reconhecido nos bytes: por identificar";
+    // Tentou-se e não se conseguiu: não é o mesmo que ninguém ter tentado.
+    let unreadable = "Formato reconhecido nos bytes: não foi possível ler o ficheiro";
+    for (state, says, other) in [
+        ("PENDING", pending, unreadable),
+        ("UNREADABLE", unreadable, pending),
+    ] {
+        report.marked_files = Some(vec![marked(json!({"identification": state,
+            "encryption": null, "format": null, "nameMatch": null, "partial": null}))]);
+        let all = files(&report);
+        assert!(all.contains(says), "{all}");
+        for part in [other, "Cifra", "Extensão", "JPEG"] {
+            assert!(!all.contains(part), "{part}: {all}");
+        }
+    }
+    // De um vazio não se diz que não se viu cifra.
+    report.marked_files = Some(vec![marked(json!({"format": "EMPTY", "sizeBytes": 0}))]);
+    let all = files(&report);
+    assert!(
+        all.contains("bytes: Vazio") && !all.contains("Cifra"),
+        "{all}"
+    );
 }
 
 fn written(report: &Report) -> String {
@@ -210,7 +312,7 @@ fn recovered_records_are_never_among_the_live_ones() {
     let (live, rest) = all
         .split_once("2. Registos marcados que foram recuperados")
         .unwrap();
-    let (lost, rest) = rest.split_once("3. Bases de onde vieram").unwrap();
+    let (lost, rest) = rest.split_once("3. Ficheiros marcados").unwrap();
     assert!(
         live.contains("A POLÍCIA vem às 10 🚓👍🏽 [U+202E]oãçnetA"),
         "{live}"
@@ -222,7 +324,7 @@ fn recovered_records_are_never_among_the_live_ones() {
         "Nome da conversa: Obra 🏗 Conversa: 120363841234000001@g.us",
         "há outro ficheiro com este nome, ou com o conteúdo que a mensagem diz. Ficheiro importado: /origem/IMG-1.jpg SHA-256: 3f2a",
         "Está em: contacts2.db",
-        "Veja em 3.1 o aviso",
+        "Veja em 4.1 o aviso",
         "há pelo menos um ficheiro com este nome",
         "1.3  Chamada recebida (não atendida)",
         "Nome que deu a si próprio no WhatsApp: Aninha",
@@ -273,7 +375,11 @@ fn hostile_text_still_gives_a_pdf() {
     ];
     let records =
         records.map(|text| record(json!({"text": text, "chatName": text, "timeMs": i64::MIN})));
-    let report = report(records.into());
+    let mut report = report(records.into());
+    let name = "\n\u{202e}\u{301}x".repeat(20_000);
+    report.marked_files = Some(vec![marked(
+        json!({"path": name, "originalPath": name, "format": name, "mark": {"at": name, "by": name, "note": name}}),
+    )]);
     let all = written(&report);
     assert!(all.contains("O resto do texto de cima está no ficheiro de referência"));
     assert!(all.contains("data impossível") && all.contains("segundo: 1700000000123"));
@@ -308,6 +414,14 @@ fn what_comes_from_the_phone_never_looks_like_the_report() {
     for item in &mut report.imports[0].items {
         item.path = hostile[0].to_owned();
     }
+    let files = hostile.map(|text| {
+        marked(
+            json!({"path": text, "originalPath": text, "format": text, "nameMatch": text,
+            "encryption": text, "proof": text, "sha256": text,
+            "mark": {"at": "2026-12-26T09:00:00Z", "by": "Rui (rui)", "note": text}}),
+        )
+    });
+    report.marked_files = Some(files.into());
     let mut layout = layout::Layout::new().unwrap();
     sections::write(&mut layout, &report, "relatorio.json", SHA);
     for line in layout.first_lines() {

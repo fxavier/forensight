@@ -23,9 +23,11 @@ use std::{
 };
 
 use domain_custody::{Chain, Checkpoint, GENESIS};
+use domain_processing::files;
 use package_format::{
-    CHECKPOINT, CUSTODY, MANIFEST, MAX_TEXT, Manifest, Opener, PackagedFile, README, REPORT,
-    ReadError, Report, ReportEvent, ZipReader, is_sealed, object_name,
+    CHECKPOINT, CUSTODY, Identification, MANIFEST, MAX_TEXT, Manifest, Opener, PackagedFile,
+    README, REPORT, ReadError, Report, ReportEvent, ReportMarkedFile, ZipReader, is_sealed,
+    object_name,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -225,7 +227,7 @@ fn check(
     if !matches(report_file, &hash(&content), content.len() as u64) {
         return Err(Refusal::Content(REPORT.to_owned()));
     }
-    let report: Report = parse(REPORT, &content)?;
+    let report = Report::from_json(&content).map_err(|_| Refusal::Malformed(REPORT))?;
     drop(content);
     if report.case.id != manifest.case_id {
         return Err(Refusal::AnotherCase);
@@ -240,6 +242,9 @@ fn check(
         return Err(Refusal::Malformed(CUSTODY));
     }
     let known = objects_in(&report, &events)?;
+    if !marks_agree(&report) {
+        return Err(Refusal::Malformed(REPORT));
+    }
     let matched = match options.checkpoint {
         Some(given) => Some((given.seq, compare(given, &checkpoint, &events)?)),
         None => None,
@@ -377,6 +382,55 @@ fn objects_in(report: &Report, events: &[ReportEvent]) -> Result<Vec<PackagedFil
         })
         .collect::<Option<_>>()
         .ok_or(Refusal::Malformed(REPORT))
+}
+
+/// Se cada ficheiro marcado é, uma só vez, um dos que o relatório diz que foram selados, com o mesmo hash. O que ficou
+/// de fora não se pode marcar aqui.
+fn marks_agree(report: &Report) -> bool {
+    let Some(marked) = report.marked_files.as_deref().filter(|all| !all.is_empty()) else {
+        return true;
+    };
+    let items = report.imports.iter().flat_map(|import| {
+        let session_id = import.session_id.as_str();
+        import.items.iter().map(move |item| (session_id, item))
+    });
+    let mut sealed: HashMap<_, _> = items
+        .filter_map(|(session_id, item)| {
+            let object = item.object.as_ref().filter(|one| one.state == "SEALED")?;
+            let content = (object.sha256.as_deref()?, object.size_bytes?);
+            Some((&*object.object_id, (session_id, &*item.path, content)))
+        })
+        .collect();
+    marked.iter().all(|file| {
+        if !identity_agrees(file) {
+            return false;
+        }
+        let content = (&*file.sha256, file.size_bytes);
+        sealed.remove(&*file.object_id) == Some((&file.session_id, &file.path, content))
+    })
+}
+
+/// Se o que se diz do conteúdo de um ficheiro marcado é o que o formato permite: tudo ou nada, conforme se leu, só
+/// com palavras conhecidas, e nenhuma cifra afirmada sem prova.
+fn identity_agrees(file: &ReportMarkedFile) -> bool {
+    let known = (&file.format, &file.name_match, &file.encryption);
+    let proof = file.proof.as_deref();
+    if file.identification != Identification::Read {
+        return known == (&None, &None, &None) && file.partial.is_none() && proof.is_none();
+    }
+    let (Some(format), Some(name), Some(encryption)) = known else {
+        return false;
+    };
+    let encryption = match &**encryption {
+        "ENCRYPTED" => proof.is_some_and(|proof| files::PROOFS.contains(&proof)),
+        "POSSIBLE" => proof.is_none() && format == files::UNKNOWN,
+        "NOT_SEEN" => proof.is_none(),
+        _ => false,
+    };
+    encryption
+        && files::known(format).is_some()
+        && matches!(&**name, "MATCH" | "MISMATCH" | "NO_EXTENSION" | "UNKNOWN")
+        && file.partial.is_some()
 }
 
 /// Se a custódia contém o ponto de controlo dado, e se foi assinado com a mesma chave.

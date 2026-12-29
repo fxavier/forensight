@@ -52,6 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "search_artifacts",
         "list_links",
         "bookmark",
+        "bookmark_file",
         "compare_artifacts",
         "list_images",
         "preview_media",

@@ -6,6 +6,19 @@ pub const EMPTY: &str = "EMPTY";
 /// O de um que não se reconheceu.
 pub const UNKNOWN: &str = "UNKNOWN";
 
+/// O que um parser pode dizer que prova a cifra.
+pub const PROOFS: [&str; 9] = [
+    "ZIP_ENTRY",
+    "ZIP_DIRECTORY",
+    "OFFICE_PACKAGE",
+    "PDF_TRAILER",
+    "RAR_FILE",
+    "RAR_HEADERS",
+    "SEVENZIP_FILE",
+    "SEVENZIP_HEADERS",
+    "ODF_MANIFEST",
+];
+
 /// Pela ordem em que se mostram.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Category {

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type {
   ArtifactView,
+  BookmarkFileInput,
   BookmarkInput,
   FoundView,
   SearchView,
@@ -402,8 +403,8 @@ beforeEach(async () => {
     if (command === "compare_artifacts") return Promise.resolve(copies);
     if (command === "search_artifacts") return Promise.resolve(searched);
     if (command === "list_links") return Promise.resolve(linked((args as { input: LinksInput }).input));
-    if (command === "bookmark") {
-      const { marked, note } = (args as { input: BookmarkInput }).input;
+    if (command === "bookmark" || command === "bookmark_file") {
+      const { marked, note } = (args as { input: BookmarkInput | BookmarkFileInput }).input;
       const mark = { note: note || null, by: "Ana (ana)", at: "2026-12-26T10:00:00Z" };
       return Promise.resolve(marked ? mark : null);
     }
@@ -1473,6 +1474,7 @@ it("shows the end of an import by itself, without taking the focus", async () =>
         acquiredAt: "2026-12-23T09:55:00Z",
         identity: null,
         incident: null,
+        bookmark: null,
       },
     }),
   ];
@@ -1493,6 +1495,7 @@ it("never calls something sealed when it is not", async () => {
     acquiredAt: "2026-12-23T09:55:00Z",
     identity: null,
     incident: null,
+    bookmark: null,
   };
   imports = [
     imported("FAILED", {
@@ -1752,6 +1755,7 @@ it("offers to analyse what the phone answered, but not its description", async (
     identity: null,
     quarantined: false,
     incident: null,
+    bookmark: null,
   };
   const phoneItem = (path: string) =>
     imported("COMPLETED", { path, outcome: "ACQUIRED", evidence: object }).items;
@@ -1878,6 +1882,7 @@ const sealed = (incident: IncidentView | null = null) =>
       sha256: "ab".repeat(32),
       acquiredAt: "2026-12-23T09:55:00Z",
       identity: null,
+      bookmark: null,
       incident,
     },
   });
@@ -2200,6 +2205,7 @@ it("shows what a report leaves out before asking for the password", async () => 
     acquired: 1,
     marked: 3,
     markedLost: 1,
+    markedFiles: 2,
   });
   exportPreview = {
     custodySeq: 7,
@@ -2215,7 +2221,7 @@ it("shows what a report leaves out before asking for the password", async () => 
   expect(invoke).toHaveBeenCalledWith("preview_export", {
     input: { caseId: "c1", kind: "REPORT", sessionIds: ["i1"] },
   });
-  expect(document.body.textContent).toContain("3 registos marcados, 1 deles recuperados");
+  expect(document.body.textContent).toContain("3 registos marcados, 1 deles recuperados, 2 ficheiros marcados");
   expect(document.body.textContent).toContain("Foi anulada");
   expect(document.body.textContent).toContain("Não foi escolhida");
   expect(calls("export_package")).toBe(0);
@@ -2305,6 +2311,7 @@ it("shows the code of a package once and says how it ended", async () => {
         total: 1,
         acquired: 1,
         marked: 0,
+        markedFiles: 0,
         markedLost: 0,
         exclusion: null,
       },
@@ -2873,6 +2880,7 @@ it("shows the picture of an evidence file, only when asked", async () => {
       acquiredAt: "2026-12-23T10:00:00Z",
       identity: null,
       incident: null,
+      bookmark: null,
     },
   });
   const files = [
@@ -2940,6 +2948,7 @@ it("never leaves a picture under the name of another file, and skips those passe
       acquiredAt: "2026-12-23T10:00:00Z",
       identity: null,
       incident: null,
+      bookmark: null,
     },
   });
   const files = [
@@ -5033,6 +5042,47 @@ it("never says that a file has no copies when it could not compare it", async ()
     expect(text).toContain(says);
     expect(text.includes("Não há outro ficheiro igual")).toBe(incomparable === null);
   }
+});
+
+it("marks a file with a note, whether or not it was identified, and only for those who may", async () => {
+  const item = sealed();
+  const evidence = item.items[0]?.evidence;
+  if (!evidence) throw new Error("no file");
+  const mark = { note: "antiga", by: "Rui (rui)", at: "2026-12-29T09:00:00Z" };
+  imports = [{ ...item, items: item.items.map((file) => ({ ...file, evidence: { ...evidence, bookmark: mark } })) }];
+  const right = () => document.querySelector(".pane.right")?.textContent ?? "";
+  const flags = () => document.querySelectorAll(".files [aria-label=Marcados]").length;
+  const open = async (role: Parameters<typeof openCase>[0]) => {
+    await openCase(role);
+    await press("Evidência");
+    await pickFile("/origem/chat.db");
+  };
+  await open("REVIEWER");
+  expect(right()).toContain("Marcado. antiga");
+  expect(right()).toContain("Por identificar");
+  expect(right()).not.toContain("Mudar a nota");
+  expect(flags()).toBe(1);
+
+  await open("EXAMINER");
+  await press("Mudar a nota");
+  fill("Guardar", "note", "nova");
+  await press("Guardar");
+  expect(invoke).toHaveBeenCalledWith("bookmark_file", {
+    input: { caseId: "c1", objectId: "o1", marked: true, note: "nova" },
+  });
+  expect(right()).toContain("Marcado. nova");
+  expect(right()).toContain("Por Ana (ana)");
+  await press("Tirar a marca");
+  expect(right()).toContain("Sem marca.");
+  expect(flags()).toBe(0);
+  expect(calls("bookmark")).toBe(0);
+
+  // De uma importação anulada não se vê nem se põe.
+  imports = imports.map((one) => ({ ...one, voided: { by: "Rui (rui)", at: mark.at, reason: "Engano" } }));
+  await open("EXAMINER");
+  expect(right()).toContain("SHA-256");
+  expect(right()).not.toContain("Marcado");
+  expect(flags()).toBe(0);
 });
 
 /** Com ficheiros selados, há o que filtrar. */

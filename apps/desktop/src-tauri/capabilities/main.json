@@ -52,6 +52,7 @@
     "allow-search-artifacts",
     "allow-list-links",
     "allow-bookmark",
+    "allow-bookmark-file",
     "allow-get-conversation",
     "allow-compare-artifacts",
     "allow-list-images",

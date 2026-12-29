@@ -14,13 +14,13 @@ use std::{
 };
 
 use app_services::{
-    AnchorCheckpointInput, ArtifactsInput, BackupFilesInput, BookmarkInput, BootstrapInput, Broker,
-    CaseInput, CheckpointInput, Command, CommandError, CommandErrorCode, CompareInput,
-    ConversationInput, ConversationsInput, CreateCaseInput, CreateUserInput, CustodyInput,
-    Dispatcher, ExportPackageInput, FilesInput, ImagesInput, ImportInput, ImportItemsInput,
-    JobInput, LinksInput, LoginInput, MediaInput, PrepareImportInput, PreviewExportInput,
-    ReadImagesInput, ReauthenticateInput, RecoverCaseInput, ReopenCaseInput, Reply,
-    RestoreCaseMemberInput, RowsInput, SearchInput, SelectSourceInput, SetCaseMemberInput,
+    AnchorCheckpointInput, ArtifactsInput, BackupFilesInput, BookmarkFileInput, BookmarkInput,
+    BootstrapInput, Broker, CaseInput, CheckpointInput, Command, CommandError, CommandErrorCode,
+    CompareInput, ConversationInput, ConversationsInput, CreateCaseInput, CreateUserInput,
+    CustodyInput, Dispatcher, ExportPackageInput, FilesInput, ImagesInput, ImportInput,
+    ImportItemsInput, JobInput, LinksInput, LoginInput, MediaInput, PrepareImportInput,
+    PreviewExportInput, ReadImagesInput, ReauthenticateInput, RecoverCaseInput, ReopenCaseInput,
+    Reply, RestoreCaseMemberInput, RowsInput, SearchInput, SelectSourceInput, SetCaseMemberInput,
     SetPasswordInput, SetUserRoleInput, StartImportInput, StartProcessingInput,
     TestRecoveryKeyInput, Timeouts, UserInput, VerifyEvidenceInput, VerifyUserKeyInput,
     VoidImportInput,
@@ -333,6 +333,11 @@ fn bookmark(dispatcher: State<'_, Dispatcher>, input: BookmarkInput) -> Answer {
 }
 
 #[tauri::command(async)]
+fn bookmark_file(dispatcher: State<'_, Dispatcher>, input: BookmarkFileInput) -> Answer {
+    dispatcher.dispatch(Command::BookmarkFile(input))
+}
+
+#[tauri::command(async)]
 fn search_artifacts(dispatcher: State<'_, Dispatcher>, input: SearchInput) -> Answer {
     dispatcher.dispatch(Command::SearchArtifacts(input))
 }
@@ -542,6 +547,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             search_artifacts,
             list_links,
             bookmark,
+            bookmark_file,
             compare_artifacts,
             list_images,
             preview_media,
@@ -664,6 +670,7 @@ mod tests {
                 "allow-search-artifacts",
                 "allow-list-links",
                 "allow-bookmark",
+                "allow-bookmark-file",
                 "allow-get-conversation",
                 "allow-compare-artifacts",
                 "allow-list-images",

@@ -29,6 +29,7 @@ use uuid::Uuid;
 use super::{
     Core, Session, Work, action,
     analyses::{Analysis, Follow},
+    bookmarks,
     cases::{change_error, custody_event, person},
     device,
     files::{self, Span},
@@ -1309,6 +1310,7 @@ fn item_view(item: ImportItemRecord) -> ImportItemView {
             acquired_at: evidence.acquired_at,
             incident: evidence.incident.map(incident_view),
             identity: evidence.identity.map(files::identity),
+            bookmark: evidence.mark.map(bookmarks::view),
         }),
     }
 }
