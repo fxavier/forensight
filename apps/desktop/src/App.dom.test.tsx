@@ -49,9 +49,11 @@ import type {
   FilesInput,
   FilesView,
   FileView,
+  HashListView,
   SimilarImageView,
   SimilarView,
 } from "./generated";
+import { errorText } from "./run";
 
 const { invoke } = vi.hoisted(() => ({
   invoke:
@@ -202,6 +204,8 @@ function button(text: string) {
   return found;
 }
 
+/** As listas de hashes do caso. */
+let hashLists: HashListView[] = [];
 const NO_FILES: FilesView = { total: 0, unidentified: 0, incomparable: null, files: [] };
 /** O que o catálogo responde a cada pedido. */
 let listFiles: (input: FilesInput) => FilesView | Promise<FilesView> = () => NO_FILES;
@@ -306,6 +310,7 @@ beforeEach(async () => {
     },
   ];
   listFiles = () => NO_FILES;
+  hashLists = [];
   invoke.mockReset();
   invoke.mockImplementation((command, args) => {
     if (command === "get_app_status") {
@@ -401,6 +406,7 @@ beforeEach(async () => {
       return Promise.resolve(null);
     }
     if (command === "list_import_items") return Promise.resolve(moreItems);
+    if (command === "list_hash_lists") return Promise.resolve(hashLists);
     if (command === "list_files") return Promise.resolve(listFiles((args as { input: FilesInput }).input));
     if (command === "list_evidence") return Promise.resolve(imports);
     if (command === "list_jobs") return Promise.resolve(jobs);
@@ -5124,6 +5130,7 @@ it("finds files of the whole case by what they are, and says what it could not l
     },
     copies: 0,
     incomparable: null,
+    hashLists: [],
     ...changes,
   });
   const hidden = file(1, "semnome", { copies: 1 });
@@ -5141,7 +5148,7 @@ it("finds files of the whole case by what they are, and says what it could not l
   expect(calls("list_files")).toBe(0);
 
   await press("Todas as importações");
-  const asked = { caseId: "c1", sessionId: null, category: null, name: "", mismatched: false, encryption: null, copied: false, copiesOf: null };
+  const asked = { caseId: "c1", sessionId: null, category: null, name: "", mismatched: false, encryption: null, copied: false, hashLists: null, copiesOf: null };
   expect(lastFiles()).toEqual({ input: { ...asked, after: 0, limit: 1 } });
   const shown = () => document.querySelector(".pane.center")?.textContent ?? "";
   expect(shown()).toContain("2 ficheiros encontrados");
@@ -5204,7 +5211,7 @@ it("never says that a file has no copies when it could not compare it", async ()
       total: 1,
       unidentified: 0,
       incomparable: null,
-      files: [{ entry: 1, sessionId: "i1", item: file, copies: 0, incomparable }],
+      files: [{ entry: 1, sessionId: "i1", item: file, copies: 0, incomparable, hashLists: [] }],
     });
     await openCase("REVIEWER");
     await press("Evidência");
@@ -5263,7 +5270,7 @@ const filled = (): ImportView => ({ ...sealed(), acquired: 1 });
 const listed = (entry: number): FileView => {
   const [item] = sealed().items;
   if (!item) throw new Error("no file");
-  return { entry, sessionId: "i1", item: { ...item, path: `/origem/${String(entry)}` }, copies: 0, incomparable: null };
+  return { entry, sessionId: "i1", item: { ...item, path: `/origem/${String(entry)}` }, copies: 0, incomparable: null, hashLists: [] };
 };
 const listing = () => document.querySelector(".pane.center")?.textContent ?? "";
 
@@ -5283,6 +5290,193 @@ it("says how many files the search for copies cannot compare, with or without re
     if (says === null) expect(listing()).not.toContain("comparar");
     else expect(listing()).toContain(says);
   }
+});
+
+it("finds the files of a list of hashes and never says what they are", async () => {
+  const list = (id: string, name: string, changes: Partial<HashListView> = {}): HashListView => ({
+    id,
+    name,
+    version: null,
+    origin: "Laboratório",
+    sha256: "ab12",
+    hashes: 1200,
+    repeated: 3,
+    invalid: 2,
+    addedBy: "Rui (rui)",
+    addedAt: "2026-12-29T09:00:00Z",
+    used: true,
+    ...changes,
+  });
+  const old = list("h1", "Antiga", { version: "2025" });
+  hashLists = [old, list("h2", "Nova"), list("h3", "Largada", { used: false })];
+  const within = [{ id: "h1", name: "Antiga", version: "2025" }];
+  listFiles = ({ hashLists: wanted }) => ({
+    ...NO_FILES,
+    total: 1,
+    incomparable: wanted && 4,
+    files: [{ ...listed(1), hashLists: within }],
+  });
+  imports = [filled()];
+  const left = () => document.querySelector(".pane.left")?.textContent ?? "";
+  const right = () => document.querySelector(".pane.right")?.textContent ?? "";
+  await openCase("REVIEWER");
+  await press("Evidência");
+  // Quem só vê sabe das listas, e não as muda.
+  expect(left()).toContain("Antiga (2025): 1200 hashes");
+  expect(left()).toContain("3 linhas repetidas. 2 linhas que não são um SHA-256");
+  expect(left()).toContain("Já não se usa");
+  expect(left()).not.toContain("Deixar de usar");
+  expect(left()).not.toContain("Juntar uma lista");
+  const choices = [...document.querySelectorAll("form.filters [name=hashList] option")];
+  expect(choices.map((option) => option.textContent)).toEqual(["Todas", "Os que estão numa lista qualquer", "Antiga (2025)", "Nova"]);
+
+  filterField("hashList").value = "ANY";
+  await press("Procurar");
+  expect(lastFiles()).toMatchObject({ input: { hashLists: ["h1", "h2"] } });
+  filterField("hashList").value = "h1";
+  await press("Procurar");
+  expect(lastFiles()).toMatchObject({ input: { hashLists: ["h1"] } });
+  expect(listing()).toContain("Na lista Antiga (2025)");
+  expect(listing()).toContain("Não se podem comparar 4 ficheiros");
+  await pickFile("/origem/1");
+  await wait(300);
+  expect(right()).toContain("Está na lista Antiga (2025).");
+  expect(right()).not.toContain("nenhuma lista");
+
+  await openCase("EXAMINER");
+  await press("Evidência");
+  filterField("hashList").value = "h1";
+  await press("Procurar");
+  await pickFile("/origem/1");
+  hashLists = [{ ...old, used: false }, list("h2", "Nova")];
+  listFiles = () => ({ ...NO_FILES, total: 1, files: [listed(1)] });
+  await press("Deixar de usar");
+  expect(invoke).toHaveBeenCalledWith("use_hash_list", { input: { caseId: "c1", listId: "h1", used: false } });
+  // Um filtro por uma lista que já não se usa não fica posto.
+  expect(lastFiles()).toMatchObject({ input: { hashLists: null } });
+  expect(filterField("hashList").value).toBe("");
+  await wait(300);
+  expect(right()).toContain("Não está em nenhuma lista em uso. Isso não diz nada sobre o ficheiro.");
+});
+
+it("keeps the filter chosen while a list of hashes was being added, and never one that leaves it out", async () => {
+  const list = (id: string): HashListView => ({
+    id, name: id, version: null, origin: "X", sha256: "ab12", hashes: 1, repeated: 0, invalid: 0, addedBy: "Rui (rui)", addedAt: "2026-12-29T09:00:00Z", used: true,
+  });
+  const submit = "Escolher o ficheiro da lista";
+  const base = invoke.getMockImplementation();
+  for (const [chosen, left] of [
+    ["ANY", null],
+    ["h2", ["h2"]],
+  ] as const) {
+    hashLists = [list("h1"), list("h2")];
+    imports = [filled(), { ...filled(), sessionId: "i2" }];
+    let done: () => void = () => undefined;
+    invoke.mockImplementation((command, args) =>
+      command === "add_hash_list" || !base
+        ? new Promise((resolve) => {
+            done = () => {
+              hashLists = [...hashLists, list("h3")];
+              resolve(list("h3"));
+            };
+          })
+        : base(command, args),
+    );
+    await openCase("EXAMINER");
+    await press("Evidência");
+    await press(submit);
+    // Enquanto se guarda, escolhe-se outra importação e um filtro.
+    await pickImport(1);
+    filterField("hashList").value = chosen;
+    await press("Procurar");
+    done();
+    await wait(0);
+    expect(lastFiles()).toMatchObject({ input: { sessionId: "i2", hashLists: left } });
+    expect(filterField("hashList").value).toBe(left === null ? "" : chosen);
+  }
+});
+
+it("always shows how many lines of a list of hashes were refused", async () => {
+  imports = [filled()];
+  await openCase("EXAMINER");
+  await press("Evidência");
+  const base = invoke.getMockImplementation();
+  const list: HashListView = { id: "h1", name: "Nova", version: null, origin: "X", sha256: "ab12", hashes: 1, repeated: 0, invalid: 999_999, addedBy: "Ana (ana)", addedAt: "2026-12-29T09:00:00Z", used: true };
+  invoke.mockImplementation((command, args) => {
+    if (command !== "add_hash_list" && base) return base(command, args);
+    hashLists = [list];
+    return Promise.resolve(list);
+  });
+  await press("Escolher o ficheiro da lista");
+  const says = /Nova: 1 hash\. 999\s999 linhas não serviram/;
+  const seen = (selector: string) => [...document.querySelectorAll(`.pane.left ${selector}`)].map((one) => one.textContent).join("|");
+  expect(seen("summary")).toMatch(says);
+  expect(seen("[role=status]")).toMatch(says);
+});
+
+it("says why a list of hashes was refused, and what to look for in it", () => {
+  const kind = errorText({ code: "HASH_LIST_OF_ANOTHER_KIND", retryAfterSeconds: null });
+  expect(kind).toContain("Basta uma");
+  expect(kind).toContain("SHA-256 cortado");
+  const none = errorText({ code: "INVALID_HASH_LIST", retryAfterSeconds: null });
+  expect(none).toContain("sha256sum");
+  expect(none).toContain("MD5");
+});
+
+it("says that a file cannot be compared with the lists of hashes", async () => {
+  hashLists = [
+    { id: "h1", name: "Nova", version: null, origin: "X", sha256: "ab12", hashes: 1, repeated: 0, invalid: 0, addedBy: "Rui (rui)", addedAt: "2026-12-29T09:00:00Z", used: true },
+  ];
+  imports = [filled()];
+  for (const [incomparable, says] of [
+    ["ENCRYPTED_BACKUP", "Não se pode comparar com as listas."],
+    ["UNOPENED_BACKUP", "Se estiver, não se pode comparar com as listas."],
+  ] as const) {
+    listFiles = () => ({ ...NO_FILES, total: 1, files: [{ ...listed(1), item: filled().items[0] ?? listed(1).item, incomparable }] });
+    await openCase("REVIEWER");
+    await press("Evidência");
+    await pickFile("/origem/chat.db");
+    await wait(300);
+    const right = document.querySelector(".pane.right")?.textContent ?? "";
+    expect(right).toContain(says);
+    expect(right).not.toContain("nenhuma lista");
+  }
+});
+
+it("adds a list of hashes, and keeps what was written when nothing came in", async () => {
+  imports = [filled()];
+  await openCase("EXAMINER");
+  await press("Evidência");
+  const submit = "Escolher o ficheiro da lista";
+  const rest = invoke.getMockImplementation();
+  let answer: () => Promise<unknown> = () => Promise.resolve(null);
+  invoke.mockImplementation((command, args) => 
+    command === "add_hash_list" || !rest ? answer() : rest(command, args),
+  );
+  fill(submit, "name", "Nova");
+  fill(submit, "origin", "Laboratório");
+  const written = () => document.querySelector<HTMLInputElement>(".pane.left input[name=name]")?.value;
+  const before = calls("list_hash_lists");
+  await press(submit);
+  expect(invoke).toHaveBeenCalledWith("add_hash_list", {
+    input: { caseId: "c1", name: "Nova", version: "", origin: "Laboratório" },
+  });
+  expect(written()).toBe("Nova");
+  answer = () => Promise.reject(Object.assign(new Error(), { code: "HASH_LIST_OF_ANOTHER_KIND", retryAfterSeconds: null }));
+  await press(submit);
+  expect(document.querySelector(".pane.left")?.textContent).toContain("como MD5 ou SHA-1");
+  expect(written()).toBe("Nova");
+  expect(calls("list_hash_lists")).toBe(before);
+
+  const list: HashListView = { id: "h1", name: "Nova", version: null, origin: "Laboratório", sha256: "ab12", hashes: 1, repeated: 0, invalid: 0, addedBy: "Ana (ana)", addedAt: "2026-12-29T09:00:00Z", used: true };
+  answer = () => {
+    hashLists = [list];
+    return Promise.resolve(list);
+  };
+  await press(submit);
+  expect(document.querySelector(".pane.left")?.textContent).toContain("Nova: 1 hash");
+  expect(written()).toBe("");
+  expect(document.querySelector("form.filters [name=hashList]")).not.toBeNull();
 });
 
 it("never shows filters that are not applied", async () => {

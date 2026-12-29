@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 
 use package_format::{
-    ExcludedImport, Exclusion, Identification, Report, ReportAnalysis, ReportFile, ReportImport,
-    ReportMark, ReportMarkedFile, ReportNote, ReportObject, ReportRecord,
+    ExcludedImport, Exclusion, HashComparison, HashObstacle, Identification, Report,
+    ReportAnalysis, ReportFile, ReportHashList, ReportImport, ReportMark, ReportMarkedFile,
+    ReportNote, ReportObject, ReportRecord,
 };
 use serde_json::Value;
 use time::{OffsetDateTime, macros::format_description};
@@ -92,12 +93,14 @@ pub fn write(page: &mut Layout, report: &Report, file: &str, sha256: &str) {
     if marked.is_empty() {
         nothing(page, "Nenhum.");
     }
+    let lists = report.hash_lists.as_deref().unwrap_or_default();
     for (index, one) in marked.iter().enumerate() {
         let mut imports = report.imports.iter().enumerate();
         let import = imports.find(|(_, import)| import.session_id == one.session_id);
         let import = import.map(|(index, import)| (index + 1, import));
-        marked_file(page, index + 1, one, import, &objects);
+        marked_file(page, index + 1, one, import, &objects, lists);
     }
+    hash_lists(page, lists);
 
     heading(page, "4. Bases de onde vieram os registos");
     if report.analyses.is_empty() {
@@ -298,6 +301,7 @@ fn marked_file(
     one: &ReportMarkedFile,
     import: Option<(usize, &ReportImport)>,
     objects: &Objects<'_>,
+    lists: &[ReportHashList],
 ) {
     page.keep(75.0);
     page.enter(Some(Color::Grey));
@@ -334,6 +338,9 @@ fn marked_file(
         let what = "Reconheceu-se o formato, mas ao ficheiro falta uma parte, ou não se leu tudo o que podia dizer mais.";
         page.text(Style::Small, Color::Grey, what);
     }
+    if let Some(found) = one.hash_comparison.as_ref().filter(|_| !lists.is_empty()) {
+        compared(page, found, lists);
+    }
     let object = objects.get(&*one.object_id);
     if object.is_some_and(|(_, object)| !object.incidents.is_empty()) {
         let what = "Atenção: este ficheiro falhou uma verificação da evidência. Os incidentes estão na importação dele.";
@@ -342,6 +349,73 @@ fn marked_file(
     mark(page, &one.mark);
     page.leave();
     page.space(8.0);
+}
+
+fn list_name(list: &ReportHashList) -> String {
+    match &list.version {
+        Some(version) => format!("{} ({version})", list.name),
+        None => list.name.clone(),
+    }
+}
+
+/// Em que listas está, e nunca o que isso quer dizer do ficheiro.
+fn compared(page: &mut Layout, found: &HashComparison, lists: &[ReportHashList]) {
+    for list in lists.iter().filter(|list| found.lists.contains(&list.id)) {
+        field(page, "Está na lista de hashes:", &list_name(list));
+    }
+    let what = match found.incomparable {
+        Some(HashObstacle::EncryptedBackup) => {
+            "O hash é o do ficheiro cifrado, de um backup cifrado de iPhone: não se pode comparar com as listas de hashes."
+        }
+        Some(HashObstacle::UnopenedBackup) => {
+            "É de um backup de iPhone por abrir, e não se sabe se está cifrado. Se estiver, não se pode comparar com as listas de hashes."
+        }
+        None if found.lists.is_empty() => {
+            "Não está em nenhuma das listas de hashes em uso no caso. Isso não diz nada sobre o ficheiro."
+        }
+        None => return,
+    };
+    page.text(Style::Small, Color::Grey, what);
+}
+
+/// As listas com que se compararam os ficheiros marcados.
+fn hash_lists(page: &mut Layout, lists: &[ReportHashList]) {
+    if lists.is_empty() {
+        return;
+    }
+    page.keep(75.0);
+    page.text(
+        Style::Strong,
+        Color::Black,
+        "Listas de hashes em uso no caso",
+    );
+    let what = "Estar numa lista não diz o que um ficheiro é, e não estar em nenhuma não diz nada sobre ele. O nome e a origem são os que escreveu quem trouxe a lista.";
+    page.text(Style::Body, Color::Black, what);
+    page.space(4.0);
+    for list in lists {
+        page.keep(60.0);
+        page.enter(None);
+        field(page, "Nome:", &list_name(list));
+        field(page, "Origem:", &list.origin);
+        let by = format!("{}, em {}", list.added_by, instant(&list.added_at));
+        field(page, "Trazida por:", &by);
+        let mut counts = format!("{} hashes SHA-256", list.hashes);
+        for (count, what) in [
+            (list.repeated, "linhas repetidas"),
+            (
+                list.invalid_lines,
+                "linhas que não eram um SHA-256, e não contam",
+            ),
+        ] {
+            if count > 0 {
+                counts += &format!("; {what}: {count}");
+            }
+        }
+        field(page, "Tem:", &counts);
+        small(page, "SHA-256 do ficheiro da lista:", &list.sha256);
+        page.leave();
+        page.space(6.0);
+    }
 }
 
 const fn has_time(one: &ReportRecord) -> bool {

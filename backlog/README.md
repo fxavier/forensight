@@ -380,6 +380,8 @@ Feito em 2026-12-29: os comandos `compare_images` e `list_similar_images`, e as 
 - Taxas de erro medidas com imagens reduzidas, recomprimidas e cortadas, e escritas na documentação.
 
 ### DF-018.3 Hashes conhecidos
+Feito em 2026-12-29, com listas e ficheiros sintéticos: falta uma lista verdadeira. As decisões e as medições estão em `docs/12-NATIVE-ANALYSIS.md`.
+
 **Aceitação**
 - Importar uma lista de SHA-256 para um caso, pelo diálogo nativo, com nome e origem. O hash da lista fica na custódia.
 - O catálogo mostra e filtra os ficheiros que estão numa lista. Uma coincidência diz o nome da lista, e nunca o que o ficheiro é.

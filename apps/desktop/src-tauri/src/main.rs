@@ -14,16 +14,16 @@ use std::{
 };
 
 use app_services::{
-    AnchorCheckpointInput, ArtifactsInput, BackupFilesInput, BookmarkFileInput, BookmarkInput,
-    BootstrapInput, Broker, CaseInput, CheckpointInput, Command, CommandError, CommandErrorCode,
-    CompareInput, ConversationInput, ConversationsInput, CreateCaseInput, CreateUserInput,
-    CustodyInput, Dispatcher, DocumentInput, ExportPackageInput, FilesInput, ImagesInput,
-    ImportInput, ImportItemsInput, JobInput, LinksInput, LoginInput, MediaInput,
+    AddHashListInput, AnchorCheckpointInput, ArtifactsInput, BackupFilesInput, BookmarkFileInput,
+    BookmarkInput, BootstrapInput, Broker, CaseInput, CheckpointInput, Command, CommandError,
+    CommandErrorCode, CompareInput, ConversationInput, ConversationsInput, CreateCaseInput,
+    CreateUserInput, CustodyInput, Dispatcher, DocumentInput, ExportPackageInput, FilesInput,
+    ImagesInput, ImportInput, ImportItemsInput, JobInput, LinksInput, LoginInput, MediaInput,
     PrepareImportInput, PreviewExportInput, ReadImagesInput, ReauthenticateInput, RecoverCaseInput,
     ReopenCaseInput, Reply, RestoreCaseMemberInput, RowsInput, SearchInput, SelectSourceInput,
     SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, SimilarInput, StartImportInput,
-    StartProcessingInput, TestRecoveryKeyInput, Timeouts, UserInput, VerifyEvidenceInput,
-    VerifyUserKeyInput, VoidImportInput,
+    StartProcessingInput, TestRecoveryKeyInput, Timeouts, UseHashListInput, UserInput,
+    VerifyEvidenceInput, VerifyUserKeyInput, VoidImportInput,
 };
 use components::{Refusal, confirm};
 use tauri::{Manager, RunEvent, State, WebviewWindow};
@@ -239,6 +239,29 @@ fn list_import_items(dispatcher: State<'_, Dispatcher>, input: ImportItemsInput)
 #[tauri::command(async)]
 fn list_files(dispatcher: State<'_, Dispatcher>, input: FilesInput) -> Answer {
     dispatcher.dispatch(Command::ListFiles(input))
+}
+
+/// O ficheiro da lista escolhe-se no diálogo.
+#[tauri::command]
+async fn add_hash_list(
+    window: WebviewWindow,
+    dispatcher: State<'_, Dispatcher>,
+    input: AddHashListInput,
+) -> Result<Option<Reply>, CommandError> {
+    with_path(&window, &dispatcher, false, move |path| {
+        Command::AddHashList(input.clone(), path)
+    })
+    .await
+}
+
+#[tauri::command(async)]
+fn use_hash_list(dispatcher: State<'_, Dispatcher>, input: UseHashListInput) -> Answer {
+    dispatcher.dispatch(Command::UseHashList(input))
+}
+
+#[tauri::command(async)]
+fn list_hash_lists(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
+    dispatcher.dispatch(Command::ListHashLists(input))
 }
 
 #[tauri::command(async)]
@@ -551,6 +574,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             list_evidence,
             list_import_items,
             list_files,
+            add_hash_list,
+            use_hash_list,
+            list_hash_lists,
             verify_evidence,
             cancel_verification,
             start_processing,
@@ -679,6 +705,9 @@ mod tests {
                 "allow-list-evidence",
                 "allow-list-import-items",
                 "allow-list-files",
+                "allow-add-hash-list",
+                "allow-use-hash-list",
+                "allow-list-hash-lists",
                 "allow-verify-evidence",
                 "allow-cancel-verification",
                 "allow-start-processing",
@@ -686,6 +715,7 @@ mod tests {
                 "allow-read-images",
                 "allow-identify-files",
                 "allow-read-documents",
+                "allow-compare-images",
                 "allow-cancel-job",
                 "allow-list-jobs",
                 "allow-get-job",
@@ -700,6 +730,7 @@ mod tests {
                 "allow-compare-artifacts",
                 "allow-list-images",
                 "allow-get-document",
+                "allow-list-similar-images",
                 "allow-preview-media",
                 "allow-open-media",
                 "allow-list-backup-files",

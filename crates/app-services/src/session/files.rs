@@ -12,7 +12,9 @@ use domain_processing::{
 };
 use parser_sqlite::wire::{Layout, Owned};
 use protocol::Parser;
-use storage_sqlite::{CaseDb, FileData, FileFilter, FileIdentity, FileRecord, FileTotals};
+use storage_sqlite::{
+    CaseDb, FileData, FileFilter, FileIdentity, FileRecord, FileTotals, ListedIn,
+};
 
 use super::{
     Core, Work,
@@ -27,7 +29,7 @@ use super::{
 };
 use crate::command::{
     ActivityKind, CommandError, EvidenceView, FileCategoryView, FileIdentityView, FileTotalsView,
-    FileView, FilesInput, FilesView, ImportItemView, Incomparable,
+    FileView, FilesInput, FilesView, ImportItemView, Incomparable, ListedInView,
 };
 
 /// Bytes que cabem num pedido ao broker, com folga para o resto da mensagem.
@@ -356,6 +358,7 @@ impl Core {
             encryption: input.encryption.as_deref(),
             copied: input.copied,
             same_as: input.copies_of.as_deref(),
+            listed: input.hash_lists.as_deref(),
             name: (!words.is_empty()).then_some(&named),
         };
         let limit = input.limit.clamp(PAGE, MOST);
@@ -395,6 +398,15 @@ fn file_view(file: FileRecord) -> FileView {
             storage_sqlite::Incomparable::EncryptedBackup => Incomparable::EncryptedBackup,
             storage_sqlite::Incomparable::UnopenedBackup => Incomparable::UnopenedBackup,
         }),
+        hash_lists: file.listed.into_iter().map(listed_view).collect(),
+    }
+}
+
+fn listed_view(list: ListedIn) -> ListedInView {
+    ListedInView {
+        id: list.id,
+        name: list.name,
+        version: list.version,
     }
 }
 

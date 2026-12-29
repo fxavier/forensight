@@ -12,7 +12,8 @@ use super::{
     CaseDb, IncidentRecord,
     backups::{ORIGINAL, best_entry},
     bookmarks::{Bookmark, MARK, MARKS, file_mark},
-    files::{Held, held},
+    files::{Folders, Held, held},
+    hash_lists::{LISTED_IN, ListedIn, listed_in, listed_query},
 };
 use crate::connection::StorageError;
 
@@ -30,6 +31,8 @@ pub struct FileFilter<'a> {
     pub copied: bool,
     /// Iguais a este objeto, com ele.
     pub same_as: Option<&'a str>,
+    /// Está numa destas listas de hashes, pelo identificador delas, e ela está em uso.
+    pub listed: Option<&'a [String]>,
     /// Se um nome serve. É o do telefone, se se conhece.
     pub name: Option<&'a dyn Fn(&str) -> bool>,
 }
@@ -74,6 +77,8 @@ pub struct FileRecord {
     /// Quantos outros são iguais, no caso todo.
     pub copies: u64,
     pub incomparable: Option<Incomparable>,
+    /// As listas de hashes em uso onde está.
+    pub listed: Vec<ListedIn>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -82,7 +87,7 @@ pub struct FilePage {
     pub total: u64,
     /// Quantos ficheiros da importação, ou do caso, ainda não se identificaram: um filtro pelo conteúdo não os vê.
     pub unidentified: u64,
-    /// Quantos deles não se podem comparar com os outros. Só se contam quando se procuram cópias.
+    /// Quantos deles não se podem comparar com os outros, nem com uma lista. Só se contam quando se procura isso.
     pub incomparable: Option<u64>,
     pub files: Vec<FileRecord>,
 }
@@ -268,8 +273,7 @@ impl CaseDb {
         Ok(FilePage {
             total: found.len() as u64,
             unidentified: sealed.saturating_sub(identified),
-            incomparable: filter
-                .copied
+            incomparable: (filter.copied || filter.listed.is_some())
                 .then(|| self.incomparable(session))
                 .transpose()?,
             files: self.file_page(page)?,
@@ -329,6 +333,11 @@ impl CaseDb {
         }
         if filter.copied {
             found = Some(both(found, self.copied(session)?));
+        }
+        if let Some(lists) = filter.listed {
+            let lists = json!(lists).to_string();
+            let own = self.entries(&listed_query(), params![session, lists])?;
+            found = Some(both(found, own));
         }
         if let Some(serves) = filter.name {
             found = Some(self.named(session, found, serves)?);
@@ -447,47 +456,66 @@ impl CaseDb {
                 mark: file_mark(row, 17)?,
                 copies: 0,
                 incomparable: None,
+                listed: Vec::new(),
             };
             Ok((file, row.get::<_, Option<bool>>(16)?))
         })?;
         let mut files = Vec::new();
         let mut folders = HashMap::new();
         // Podem ser todos iguais, e muitos: cada conteúdo conta-se uma vez.
-        let mut same: HashMap<(String, u64), u64> = HashMap::new();
+        let mut same: HashMap<(String, u64), (u64, Vec<ListedIn>)> = HashMap::new();
         let mut copies = self.connection.prepare(COPIES)?;
+        let mut lists = self.connection.prepare(LISTED_IN)?;
         for row in rows {
             let (mut file, encrypted) = row?;
             let content = (file.sha256.clone(), file.size_bytes);
-            let many = match same.get(&content) {
-                Some(many) => *many,
+            let (many, listed) = match same.get(&content) {
+                Some(known) => known.clone(),
                 None => {
                     let many = copies.query_row(params![content.0, content.1], |row| row.get(0))?;
-                    same.insert(content, many);
-                    many
+                    let known = (many, listed_in(&mut lists, &content.0)?);
+                    same.insert(content, known.clone());
+                    known
                 }
             };
             file.copies = many.saturating_sub(1);
-            file.incomparable = match encrypted {
-                // Um vazio não tem nada para cifrar.
-                Some(encrypted) => {
-                    (encrypted && file.size_bytes > 0).then_some(Incomparable::EncryptedBackup)
-                }
-                None => {
-                    if !folders.contains_key(&file.session_id) {
-                        let own = self.backup_folders(&file.session_id)?;
-                        folders.insert(file.session_id.clone(), own);
-                    }
-                    let folders = folders.get(&file.session_id);
-                    let held = folders.and_then(|own| held(own, &file.path, file.size_bytes, None));
-                    held.map(|held| match held {
-                        Held::NotOpened => Incomparable::UnopenedBackup,
-                        Held::NoKey => Incomparable::EncryptedBackup,
-                    })
-                }
-            };
+            file.listed = listed;
+            file.incomparable = self.obstacle(
+                &mut folders,
+                &file.session_id,
+                &file.path,
+                file.size_bytes,
+                encrypted,
+            )?;
             files.push(file);
         }
         Ok(files)
+    }
+
+    /// Porque o hash de um ficheiro não serve para o comparar, se não serve. `encrypted` diz se está cifrado, se é de
+    /// um backup já aberto. `folders` guarda as pastas dos backups de cada importação, para as ler uma vez.
+    pub(super) fn obstacle(
+        &self,
+        folders: &mut HashMap<String, Folders>,
+        session_id: &str,
+        path: &str,
+        size_bytes: u64,
+        encrypted: Option<bool>,
+    ) -> Result<Option<Incomparable>, StorageError> {
+        if let Some(encrypted) = encrypted {
+            // Um vazio não tem nada para cifrar.
+            return Ok((encrypted && size_bytes > 0).then_some(Incomparable::EncryptedBackup));
+        }
+        if !folders.contains_key(session_id) {
+            let own = self.backup_folders(session_id)?;
+            folders.insert(session_id.to_owned(), own);
+        }
+        let own = folders.get(session_id);
+        let held = own.and_then(|own| held(own, path, size_bytes, None));
+        Ok(held.map(|held| match held {
+            Held::NotOpened => Incomparable::UnopenedBackup,
+            Held::NoKey => Incomparable::EncryptedBackup,
+        }))
     }
 
     /// O formato de um ficheiro, se já se identificou.
@@ -1154,6 +1182,13 @@ mod tests {
             }
             let encrypted = if keys.is_some() { 3 } else { 0 };
             assert_eq!(uncompared(&db, None, true), Some(encrypted));
+            // Com uma lista de hashes é o mesmo.
+            let compared = FileFilter {
+                listed: Some(&[]),
+                ..FileFilter::default()
+            };
+            let page = db.files(&compared, 0, 9).unwrap();
+            assert_eq!((page.total, page.incomparable), (0, Some(encrypted)));
             let file = of(&db, &listed);
             assert_eq!(file.original.as_deref(), Some("HomeDomain/Foto Férias.JPG"));
             for (path, wanted) in [(&*listed, wanted), (&unlisted, wanted), ("/x.jpg", None)] {

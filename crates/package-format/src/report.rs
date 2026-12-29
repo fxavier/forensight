@@ -11,10 +11,25 @@ use serde_json::Value;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[cfg_attr(test, schemars(title = "Report", extend(
-    "$id" = "forensight/report/1.2",
-    "if" = {"properties": {"reportVersion": {"const": "1.1"}}},
-    "then" = {"not": {"required": ["markedFiles"]}},
-    "else" = {"required": ["markedFiles"]}
+    "$id" = "forensight/report/1.3",
+    "allOf" = [
+        {
+            "if": {"properties": {"reportVersion": {"const": "1.1"}}},
+            "then": {"not": {"required": ["markedFiles"]}},
+            "else": {"required": ["markedFiles"]}
+        },
+        {
+            "if": {"properties": {"reportVersion": {"const": "1.3"}}},
+            "then": {
+                "required": ["hashLists"],
+                "properties": {"markedFiles": {"items": {"required": ["hashComparison"]}}}
+            },
+            "else": {
+                "not": {"required": ["hashLists"]},
+                "properties": {"markedFiles": {"items": {"not": {"required": ["hashComparison"]}}}}
+            }
+        }
+    ]
 )))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Report {
@@ -25,6 +40,15 @@ pub struct Report {
     pub custody: ReportCustody,
     /// Importações do caso que não estão em `imports`, e porquê.
     pub excluded: Vec<ExcludedImport>,
+    /// As listas de hashes em uso no caso, com que se compararam os ficheiros marcados, pela ordem em que entraram. Só
+    /// a versão 1.3 tem este campo, e tem-no sempre.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, schemars(with = "Vec<ReportHashList>"))]
+    pub hash_lists: Option<Vec<ReportHashList>>,
     pub imports: Vec<ReportImport>,
     pub limitations: Vec<Limitation>,
     /// Os ficheiros que alguém marcou, pela ordem em que entraram no caso. A versão 1.1 não tem este campo, e as
@@ -59,9 +83,19 @@ impl Report {
     /// Se não for um relatório, ou se tiver um campo a mais ou a menos para a versão que diz ser.
     pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
         let report: Self = serde_json::from_str(text)?;
-        if (report.report_version == ReportVersion::V1_1) == report.marked_files.is_some() {
+        let version = report.report_version;
+        if (version == ReportVersion::V1_1) == report.marked_files.is_some() {
             return Err(serde_json::Error::custom(
                 "markedFiles does not agree with reportVersion",
+            ));
+        }
+        let compared = version == ReportVersion::V1_3;
+        let mut files = report.marked_files.iter().flatten();
+        if report.hash_lists.is_some() != compared
+            || files.any(|file| file.hash_comparison.is_some() != compared)
+        {
+            return Err(serde_json::Error::custom(
+                "hash lists do not agree with reportVersion",
             ));
         }
         Ok(report)
@@ -81,6 +115,9 @@ pub enum ReportVersion {
     /// Com `markedFiles`.
     #[serde(rename = "1.2")]
     V1_2,
+    /// Com `hashLists` e, em cada ficheiro marcado, `hashComparison`.
+    #[serde(rename = "1.3")]
+    V1_3,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -417,6 +454,52 @@ pub enum Identification {
     Pending,
 }
 
+/// Uma lista de hashes trazida de fora para o caso. Não é evidência. Os hashes dela não estão aqui.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReportHashList {
+    pub added_at: String,
+    pub added_by: String,
+    /// Quantos SHA-256 diferentes tem.
+    pub hashes: u64,
+    pub id: String,
+    /// Linhas do ficheiro que não eram um SHA-256, e que não contam.
+    pub invalid_lines: u64,
+    pub name: String,
+    /// De onde veio, segundo quem a trouxe.
+    pub origin: String,
+    /// Linhas com um hash que já lá estava.
+    pub repeated: u64,
+    /// O do ficheiro da lista, tal como se leu.
+    pub sha256: String,
+    pub size_bytes: u64,
+    pub version: Option<String>,
+}
+
+/// Porque o hash de um ficheiro não serve para o comparar com uma lista.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum HashObstacle {
+    /// É de um backup cifrado de iPhone: o hash é o do ficheiro cifrado.
+    EncryptedBackup,
+    /// É de um backup de iPhone por abrir: não se sabe se está cifrado.
+    UnopenedBackup,
+}
+
+/// Um ficheiro marcado, comparado com as listas de `hashLists`. Estar numa lista não diz o que o ficheiro é, e não
+/// estar em nenhuma não diz nada dele.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HashComparison {
+    /// `null` se o hash se pode comparar.
+    pub incomparable: Option<HashObstacle>,
+    /// O `id` de cada lista onde está, pela ordem de `hashLists`.
+    pub lists: Vec<String>,
+}
+
 /// Um ficheiro que alguém marcou. O conteúdo não está aqui. `encryption`, `format`, `nameMatch` e `partial` existem
 /// todos se `identification` é `READ`, e senão são todos `null`, e `proof` também.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,6 +510,14 @@ pub struct ReportMarkedFile {
     pub encryption: Option<String>,
     /// O que se reconheceu nos bytes, sem contar com o nome. `UNKNOWN` se não se reconheceu, `EMPTY` se está vazio.
     pub format: Option<String>,
+    /// Só na versão 1.3, e então sempre.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, schemars(with = "HashComparison"))]
+    pub hash_comparison: Option<HashComparison>,
     pub identification: Identification,
     pub mark: ReportMark,
     /// A extensão comparada com `format`: `MATCH`, `MISMATCH`, `NO_EXTENSION` ou `UNKNOWN`.
@@ -611,6 +702,19 @@ mod tests {
                 total: 2,
                 voided: Some(void),
             }],
+            hash_lists: Some(vec![ReportHashList {
+                added_at: text("a"),
+                added_by: text("b"),
+                hashes: 1,
+                id: text("c"),
+                invalid_lines: 2,
+                name: text("d"),
+                origin: text("e"),
+                repeated: 3,
+                sha256: text("f"),
+                size_bytes: 4,
+                version: Some(text("g")),
+            }]),
             imports: vec![ReportImport {
                 authorization_reference: None,
                 bare_folders: vec![text("/ação/")],
@@ -663,6 +767,10 @@ mod tests {
             marked_files: Some(vec![ReportMarkedFile {
                 encryption: Some(text("ENCRYPTED")),
                 format: Some(text("ZIP")),
+                hash_comparison: Some(HashComparison {
+                    incomparable: Some(HashObstacle::EncryptedBackup),
+                    lists: vec![text("c")],
+                }),
                 identification: Identification::Read,
                 mark: ReportMark {
                     at: text("a"),
@@ -743,7 +851,7 @@ mod tests {
                 truncated: false,
                 video: None,
             }],
-            report_version: ReportVersion::V1_2,
+            report_version: ReportVersion::V1_3,
             software: Software {
                 product: text("a"),
                 version: text("b"),
@@ -776,6 +884,7 @@ mod tests {
     fn a_version_only_has_its_own_fields() {
         let new = report();
         let old = Report {
+            hash_lists: None,
             marked_files: None,
             report_version: ReportVersion::V1_1,
             ..new.clone()
@@ -786,25 +895,46 @@ mod tests {
         let value: Value = serde_json::from_str(&written).unwrap();
         assert_eq!(canonical(&value).unwrap(), written);
 
-        let files = serde_json::to_value(&new.marked_files).unwrap();
-        for (version, files, accepted) in [
-            ("1.1", None, true),
-            ("1.1", Some(files.clone()), false),
-            ("1.1", Some(json!([])), false),
-            ("1.1", Some(Value::Null), false),
-            ("1.2", Some(files), true),
-            ("1.2", Some(json!([])), true),
-            ("1.2", None, false),
-            ("1.2", Some(Value::Null), false),
-            ("1.3", Some(json!([])), false),
+        let compared = serde_json::to_value(&new.marked_files).unwrap();
+        let mut plain = compared.clone();
+        plain[0].as_object_mut().unwrap().remove("hashComparison");
+        let mut empty = compared.clone();
+        empty[0]["hashComparison"] = Value::Null;
+        let lists = serde_json::to_value(&new.hash_lists).unwrap();
+        let (none, null) = (json!([]), Value::Null);
+        for (version, files, lists, accepted) in [
+            ("1.1", None, None, true),
+            ("1.1", Some(&plain), None, false),
+            ("1.1", Some(&none), None, false),
+            ("1.1", Some(&null), None, false),
+            ("1.1", None, Some(&none), false),
+            ("1.2", Some(&plain), None, true),
+            ("1.2", Some(&none), None, true),
+            ("1.2", None, None, false),
+            ("1.2", Some(&null), None, false),
+            ("1.2", Some(&compared), None, false),
+            ("1.2", Some(&empty), None, false),
+            ("1.2", Some(&plain), Some(&lists), false),
+            ("1.2", Some(&plain), Some(&none), false),
+            ("1.2", Some(&plain), Some(&null), false),
+            ("1.3", Some(&compared), Some(&lists), true),
+            ("1.3", Some(&none), Some(&none), true),
+            ("1.3", None, Some(&lists), false),
+            ("1.3", Some(&compared), None, false),
+            ("1.3", Some(&compared), Some(&null), false),
+            ("1.3", Some(&plain), Some(&lists), false),
+            ("1.3", Some(&empty), Some(&lists), false),
+            ("1.4", Some(&compared), Some(&lists), false),
         ] {
             let mut changed = value.clone();
             changed["reportVersion"] = version.into();
-            if let Some(files) = &files {
-                changed["markedFiles"] = files.clone();
+            for (name, field) in [("markedFiles", files), ("hashLists", lists)] {
+                if let Some(field) = field {
+                    changed[name] = field.clone();
+                }
             }
             let read = Report::from_json(&changed.to_string());
-            assert_eq!(read.is_ok(), accepted, "{version} {files:?}");
+            assert_eq!(read.is_ok(), accepted, "{version} {files:?} {lists:?}");
         }
     }
 }

@@ -112,6 +112,11 @@ mod action {
     pub const IMPORT_RESTORED: &str = "IMPORT_RESTORED";
     /// Alguém declarou onde guardou um checkpoint, fora da máquina.
     pub const CHECKPOINT_ANCHORED: &str = "CHECKPOINT_ANCHORED";
+    /// O nome, a origem, o SHA-256 do ficheiro e as contagens. Nunca quantos ficheiros do caso estão nela.
+    pub const HASH_LIST_ADDED: &str = "HASH_LIST_ADDED";
+    /// Deixou de se usar, ou voltou a usar-se.
+    pub const HASH_LIST_RETIRED: &str = "HASH_LIST_RETIRED";
+    pub const HASH_LIST_RESTORED: &str = "HASH_LIST_RESTORED";
     pub const REPORT_EXPORTED: &str = "REPORT_EXPORTED";
     /// O hash do manifesto do pacote. A assinatura deste evento vai dentro dele.
     pub const PACKAGE_EXPORT_STARTED: &str = "PACKAGE_EXPORT_STARTED";
@@ -132,6 +137,7 @@ mod device;
 mod documents;
 mod exports;
 mod files;
+mod hash_lists;
 mod images;
 mod imports;
 mod licence;
@@ -365,6 +371,13 @@ impl Core {
             }
             _ => None,
         };
+        let hash_list = match &command {
+            Command::AddHashList(_, path) => {
+                self.check(&command)?;
+                Some((self.session()?.user_id, hash_lists::read(path)?))
+            }
+            _ => None,
+        };
         let mut work = lock(&self.work);
         self.lock_if_idle(&mut work);
         // As imagens, e os pedaços do que está a tocar, pede-os o ecrã sozinho: não provam que haja alguém.
@@ -574,6 +587,17 @@ impl Core {
             }
             Command::ListFiles(input) => {
                 return Ok(Reply::Files(self.files(&mut work, &input)?));
+            }
+            Command::AddHashList(input, _) => {
+                let (reader, list) = hash_list.ok_or(CommandErrorCode::InternalError)?;
+                let added = self.add_hash_list(&mut work, &input, &reader, &list)?;
+                return Ok(Reply::HashList(added));
+            }
+            Command::UseHashList(input) => self.use_hash_list(&mut work, &input)?,
+            Command::ListHashLists(input) => {
+                return Ok(Reply::HashLists(
+                    self.hash_lists(&mut work, &input.case_id)?,
+                ));
             }
             Command::ListEvidence(input) => {
                 return Ok(Reply::Evidence(self.evidence(&mut work, &input.case_id)?));

@@ -1,7 +1,7 @@
 # Análise de ficheiros com o IPED como referência
 
 **Data:** 2026-12-28
-**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). A DF-017.1, a DF-017.2 e a DF-017.3 estão implementadas, e a DF-017.4 também, menos o PDF; o resto da DF-017 está por implementar
+**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). A DF-017.1, a DF-017.2, a DF-017.3 e a DF-018.3 estão implementadas, e a DF-017.4 também, menos o PDF; o resto da DF-017 está por implementar
 **Origem:** documento «Descrição detalhada», de 2026-12-28, que propõe um «Forensight Native Analysis Engine»
 
 Este documento corrige essa proposta à luz do código e dos ADRs que já existem. Os critérios de aceitação estão em `backlog/README.md` (DF-017 e DF-018) e os prompts em `backlog/PROMPTS-DF-017.md`.
@@ -46,7 +46,7 @@ O que falta é outra coisa: **o produto lê bases de dados e imagens, mas não c
 | OCR | Nada | O spike 003 reprovou os dois candidatos (ADR-028, `Proposed`) | DF-017.7 |
 | Grafo de comunicação | Ligações e frequência, com `list_links` (#100) | Nada | DF-018.1, feita |
 | Imagens semelhantes | As parecidas com uma imagem em todo o caso, a pedido (`compare_images`, `list_similar_images`) | HEIC, já conhecido | DF-018.2, feita |
-| Hashes conhecidos | Nada. **A proposta não o refere** | Comparar com uma lista | DF-018.3 |
+| Hashes conhecidos | Comparar com listas de SHA-256 trazidas para o caso (`add_hash_list`, `list_files`). **A proposta não o refere** | Nada | DF-018.3 |
 | Marcar ficheiros e levá-los ao relatório | Registos e ficheiros, com nota, no `.json` e no PDF (`bookmark`, `bookmark_file`). **A proposta não o refere** | Nada | DF-017.3 |
 
 ## 4. Desenho
@@ -211,6 +211,34 @@ A memória é a de um processo de teste que compila o módulo e lê uma só imag
 **Alternativa rejeitada:** identificar durante a selagem, no broker, quando os bytes já passam por ele. Seria quase grátis, mas punha o processo das chaves a interpretar bytes hostis (ADR-011, ADR-022). Reabre-se se a medição for inaceitável no hardware mínimo.
 
 Só corre um trabalho de cada vez, em qualquer caso (`IMPORT_RUNNING`). Um trabalho longo atrasa os outros, e por isso tem de se poder parar sem perder o que já leu.
+
+### Listas de hashes (DF-018.3)
+
+Decidido em 2026-12-29, ao implementar:
+
+- **A lista lê-se na aplicação, em fluxo,** como a licença e os pontos de controlo, e não num processo à parte. Só se aceitam 64 algarismos hexadecimais por linha; o resto conta-se e não se guarda.
+- **Basta uma linha com o tamanho de MD5, SHA-1, SHA-224, SHA-384 ou SHA-512 para recusar a lista inteira.** Contá-la como inválida deixava pensar que a lista tinha servido. Uma linha com o hash e o nome do ficheiro não serve, e conta-se: o formato é um hash por linha.
+- **Cabem 2 milhões de linhas e 256 MiB.** Acima disso recusa-se, e nunca se corta. Uma lista maior divide-se em várias.
+- **Junta listas quem analisa** (perito e responsável do laboratório): a lista é um meio de análise, e não evidência. Quem vê o caso vê as listas. Não precisa de licença.
+- **O número de ficheiros que coincidem não fica na custódia,** porque um relatório a mostra inteira, e isso dizia o que há nas importações que ficaram de fora.
+- **O relatório passou à versão 1.3.** Diz todas as listas em uso, e em quais está cada ficheiro marcado. O verificador confirma que são as da custódia, mas não que o ficheiro está na lista: os hashes dela não vão no pacote.
+- Se um ficheiro está numa lista procura-se de cada vez, e não se guarda: assim vale também para o que se importar depois.
+
+**Medido em 2026-12-29,** com hashes gerados e 100 000 ficheiros sintéticos, um em cada dez na lista, numa `case.db` cifrada, em release, no mesmo Mac e com ele muito carregado:
+
+| | 1 milhão de hashes | 2 milhões |
+|---|---|---|
+| Ler o ficheiro da lista | 1,3 s (61 MiB) | 1,4 s (123 MiB) |
+| Memória máxima a ler | 33 MiB | 63 MiB |
+| Guardar no caso | 7,5 s | 15,9 s |
+| Disco | 42 MiB, e outros 42 MiB no WAL enquanto se guarda | 85 MiB e 85 MiB |
+| Primeira página do catálogo com o filtro | 0,63 a 0,64 s | 1,03 a 1,05 s |
+| Mil ficheiros com o filtro | 0,79 s | 1,31 s |
+
+- Sem filtro, a primeira página leva 0,05 s, já com as listas de cada ficheiro.
+- Enquanto se guarda uma lista, os outros pedidos esperam.
+- **Com 2 milhões de hashes, o filtro passa um pouco do alvo de 1 s.** Falta medir com 500 000 ficheiros, com várias listas grandes e num computador como os do cliente, com disco mecânico.
+- Falta uma lista verdadeira: só se usaram listas geradas.
 
 ## 5. Dependências avaliadas
 
