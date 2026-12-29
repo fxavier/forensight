@@ -42,6 +42,16 @@ pub(super) struct Device {
     pub workstation_clock_ms: Option<i64>,
 }
 
+/// O que veio de um telefone.
+struct Looked {
+    /// Quem o pediu.
+    user_id: String,
+    text: String,
+    /// O relógio deste computador, quando começou a vir.
+    workstation_clock_ms: Option<i64>,
+    bare_folders: Option<u64>,
+}
+
 /// O que o iPhone respondeu, a quem o pediu. Enquanto existir, ninguém mais fala com um telefone.
 pub(super) struct TakenOff<'a> {
     pub user_id: String,
@@ -65,8 +75,13 @@ impl Core {
         self.check(&Command::SelectDevice)?;
         // Outra procura acabava com o que está a ser tirado.
         drop(self.phone()?);
-        let (user_id, text, workstation_clock_ms) = self.look(&Command::SelectDevice, None)?;
-        Ok((user_id, source(&text, workstation_clock_ms)?))
+        let looked = self.look(&Command::SelectDevice, None)?;
+        let source = source(
+            &looked.text,
+            looked.workstation_clock_ms,
+            looked.bare_folders,
+        )?;
+        Ok((looked.user_id, source))
     }
 
     /// Volta a tirar do iPhone a palavra-passe temporária de uma importação. Espera por quem escreve o código no ecrã
@@ -102,7 +117,7 @@ impl Core {
             }
         };
         let looked = self.look(command, Some(remove));
-        let (user_id, text, _) = looked.map_err(|error| match error.code {
+        let Looked { user_id, text, .. } = looked.map_err(|error| match error.code {
             CommandErrorCode::DeviceNotFound => CommandErrorCode::IphoneNotFound.into(),
             _ => error,
         })?;
@@ -154,12 +169,12 @@ impl Core {
         Ok(())
     }
 
-    /// Fala com o telefone e espera pelo fim: quem pediu, o que veio e quando começou a vir.
+    /// Fala com o telefone e espera pelo fim.
     fn look(
         &self,
         command: &Command,
         remove: Option<RemovePassword>,
-    ) -> Result<(String, String, Option<i64>), CommandError> {
+    ) -> Result<Looked, CommandError> {
         self.check(command)?;
         let user_id = self.session()?.user_id;
         let scan_id = Id::random();
@@ -167,7 +182,7 @@ impl Core {
         let _: Payload = ask(&*self.broker, DEVICE_SCAN, &request)?;
         let mut text = String::new();
         let mut workstation_clock_ms = None;
-        loop {
+        let bare_folders = loop {
             // Quem pediu pode ter saído ou bloqueado a sessão.
             self.check(command)?;
             if self.session()?.user_id != user_id {
@@ -187,13 +202,18 @@ impl Core {
                 return Err(CommandErrorCode::TooManyFiles.into());
             }
             if part.done {
-                break;
+                break part.bare_folders;
             }
             if part.text.is_empty() {
                 thread::sleep(POLL);
             }
-        }
-        Ok((user_id, text, workstation_clock_ms))
+        };
+        Ok(Looked {
+            user_id,
+            text,
+            workstation_clock_ms,
+            bare_folders,
+        })
     }
 }
 
@@ -215,11 +235,14 @@ const fn refusal(failure: DeviceFailure) -> CommandErrorCode {
 pub(super) fn source(
     text: &str,
     workstation_clock_ms: Option<i64>,
+    bare_folders: Option<u64>,
 ) -> Result<Source, CommandError> {
     let lost = CommandErrorCode::DeviceLost;
     let mut lines = text.lines();
     let info = lines.next().ok_or(lost)?;
-    let info: DeviceInfo = serde_json::from_str(info).map_err(|_| lost)?;
+    let mut info: DeviceInfo = serde_json::from_str(info).map_err(|_| lost)?;
+    // Só se sabe no fim, e a descrição do telefone vem primeiro.
+    info.bare_folders = bare_folders;
     let mut items = Vec::new();
     for line in lines {
         let found: FoundItem = serde_json::from_str(line).map_err(|_| lost)?;
@@ -330,6 +353,7 @@ pub(super) fn view(device: &Device, items: &[PlanItem], areas: &[DeviceArea]) ->
         clock_ms: info.clock_ms,
         workstation_clock_ms: device.workstation_clock_ms,
         other_users: info.other_users,
+        bare_folders: info.bare_folders,
         areas: totals
             .map(|(area, found)| DeviceAreaView {
                 area,

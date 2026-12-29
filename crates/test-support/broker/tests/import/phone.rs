@@ -323,9 +323,14 @@ fn another_phone_on_the_same_cable_is_refused() {
 fn the_report_says_which_phone_and_what_stayed_in_it() {
     let lab = Lab::new();
     let users = "Users:\n\tUserInfo{0:Dono:c13} running\n\tUserInfo{10:Segredo:1030}\n";
-    fs::write(lab.plug().join("users"), users).unwrap();
+    let phone = lab.plug();
+    fs::write(phone.join("users"), users).unwrap();
+    fs::create_dir(phone.join("files/Vazia")).unwrap();
     let plan = lab.plan_device(&[DeviceArea::Records]);
-    assert_eq!(plan.device.as_ref().unwrap().other_users, Some(1));
+    let seen = plan.device.as_ref().unwrap();
+    assert_eq!((seen.other_users, seen.bare_folders), (Some(1), Some(1)));
+    // Uma pasta sem nada não é um problema.
+    assert!(seen.areas.iter().all(|area| area.rejected == 0));
     let done = lab.extract(&plan);
     lab.enter("rui", &phrase("rui"));
     let input = ExportPackageInput {
@@ -349,6 +354,7 @@ fn the_report_says_which_phone_and_what_stayed_in_it() {
     let plan = &confirmed.next().unwrap()["payload"]["detail"]["device"];
     assert_eq!(plan["device"]["serial"], "SERIE123");
     assert_eq!(plan["device"]["otherUsers"], 1);
+    assert_eq!(plan["device"]["bareFolders"], 1);
     // Só o número: o nome de um perfil é de quem o tem.
     assert!(!text.contains("Segredo"));
     assert!(plan["workstationClockMs"].is_i64());

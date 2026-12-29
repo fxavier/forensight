@@ -1141,6 +1141,9 @@ pub struct DeviceView {
     pub workstation_clock_ms: Option<i64>,
     /// Utilizadores ou perfis de um Android além do principal, que não se leem. `null` se não se sabe.
     pub other_users: Option<u32>,
+    /// Pastas de um Android que vieram sem nada: vazias, ou que ele não conseguiu ler. `null` se não se sabe.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub bare_folders: Option<u64>,
     pub areas: Vec<DeviceAreaView>,
     /// Só de um iPhone, que não tem versão de Android nem partes: extrai-se o backup inteiro.
     pub iphone: Option<IphoneView>,

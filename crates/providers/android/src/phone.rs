@@ -77,6 +77,15 @@ fn is_volume(folder: &str) -> bool {
             .is_some_and(|(parent, _)| parent == VOLUMES)
 }
 
+/// Um armazenamento que não se viu. Sem nada, pode estar por montar: não passa por vazio.
+fn unseen_volume(folder: &str, reason: ReasonCode) -> FoundItem {
+    let reason = match reason {
+        ReasonCode::SourceNotAFile => ReasonCode::SourceUnreadable,
+        reason => reason,
+    };
+    refused(format!("{folder}/"), reason)
+}
+
 /// Porque a lista parou.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListStop {
@@ -133,6 +142,7 @@ impl<P: Pipe> Phone<P> {
             serial: property(&["ro.serialno", "ro.boot.serialno"]),
             clock_ms,
             other_users: users.flatten().as_deref().and_then(other_users),
+            bare_folders: None,
             iphone: None,
         };
         Ok(Self {
@@ -153,14 +163,16 @@ impl<P: Pipe> Phone<P> {
         clock.map(|clock| self.info.clock_ms = clock).is_ok()
     }
 
-    /// Tudo o que há para ler. O que não se consegue ver também sai, com o motivo.
+    /// Tudo o que há para ler. O que não se consegue ver também sai, com o motivo. Devolve quantas pastas se
+    /// abriram e vieram sem nada: ver [`DeviceInfo::bare_folders`].
     ///
     /// # Errors
     /// Ver [`ListStop`]; o que já saiu não serve.
     pub fn list(
         &mut self,
         sink: &mut dyn FnMut(FoundItem) -> Result<(), Fault>,
-    ) -> Result<(), ListStop> {
+    ) -> Result<u64, ListStop> {
+        let mut bare = 0;
         let mut listing = Listing { sink, found: 0 };
         let queries = CONTENT.iter().chain(&SHELL);
         for (path, _) in queries {
@@ -190,7 +202,7 @@ impl<P: Pipe> Phone<P> {
                     }
                 }
             }
-            Err(reason) => listing.add(refused(format!("{VOLUMES}/"), reason))?,
+            Err(reason) => listing.add(unseen_volume(VOLUMES, reason))?,
         }
         pending.sort_unstable_by(|a, b| b.cmp(a));
         pending.push(SHARED.to_owned());
@@ -205,14 +217,15 @@ impl<P: Pipe> Phone<P> {
             let entries = self.adb.list(&folder, left, &mut self.serving)?;
             let mut entries = match entries {
                 Ok(entries) => entries.ok_or(ListStop::TooMany)?,
-                // Abriu-se e não tem nada: não falta nada, tal como numa pasta só com `.` e `..`.
-                Err(ReasonCode::SourceNotAFile) if !is_volume(&folder) => continue,
+                Err(reason) if is_volume(&folder) => {
+                    listing.add(unseen_volume(&folder, reason))?;
+                    continue;
+                }
+                Err(ReasonCode::SourceNotAFile) => {
+                    bare += 1;
+                    continue;
+                }
                 Err(reason) => {
-                    // Um armazenamento inteiro sem nada pode estar por montar: não passa por vazio.
-                    let reason = match reason {
-                        ReasonCode::SourceNotAFile => ReasonCode::SourceUnreadable,
-                        reason => reason,
-                    };
                     listing.add(refused(format!("{folder}/"), reason))?;
                     continue;
                 }
@@ -236,7 +249,7 @@ impl<P: Pipe> Phone<P> {
             }
             pending.extend(folders.into_iter().rev());
         }
-        Ok(())
+        Ok(bare)
     }
 
     /// Lê uma coisa da lista. O tamanho e a data têm de ser os do plano, antes e depois.

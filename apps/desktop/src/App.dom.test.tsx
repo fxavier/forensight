@@ -1565,6 +1565,7 @@ it("extracts only the chosen parts of a phone, and says what stays in it", async
     clockMs: 1_790_000_060_000,
     workstationClockMs: 1_790_000_000_000,
     otherUsers: 0,
+    bareFolders: null,
     areas: [
       { area: "RECORDS", files: 7, sizeBytes: 0, rejected: 0, chosen: true },
       { area: "WHATSAPP", files: 5, sizeBytes: 5000, rejected: 0, chosen: true },
@@ -1667,6 +1668,7 @@ it("says when a phone has other users, before and in the plan", async () => {
       clockMs: null,
       workstationClockMs: null,
       otherUsers,
+      bareFolders: 309,
       areas: [{ area: "RECORDS", files: 7, sizeBytes: 0, rejected: 0, chosen: true }],
       iphone: null,
     };
@@ -1674,6 +1676,7 @@ it("says when a phone has other users, before and in the plan", async () => {
       [...document.querySelectorAll("form [role=alert]")].some((item) => item.textContent.includes(said));
     await press("Extrair de um telefone");
     expect(warned()).toBe(true);
+    expect(document.body.textContent).toContain("309 pastas do telefone vieram sem nada");
     await press("Continuar: rever o plano");
     expect(document.body.textContent).toContain("Confirmar e importar");
     expect(warned()).toBe(true);
@@ -1692,6 +1695,7 @@ it("extracts the whole backup of an iPhone, and says what comes without a passwo
     clockMs: null,
     workstationClockMs: 1_790_000_000_000,
     otherUsers: null,
+    bareFolders: null,
     areas: [],
     iphone: { iosVersion: "17.5.1", encryptsBackup: false, usedBytes: 20_000_000_000 },
   };
@@ -3834,6 +3838,7 @@ it("stops an identification without losing what was read", async () => {
   expect(document.body.textContent).not.toContain("Parar a identificação");
   await openCase("EXAMINER");
   expect(document.body.textContent).toContain("Pedir outra vez continua");
+  expect(formOf("Parar a identificação").previousElementSibling?.querySelector("progress")).toBeTruthy();
   invoke.mockClear();
   activity = null;
   await press("Parar a identificação");

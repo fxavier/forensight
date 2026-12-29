@@ -639,6 +639,14 @@ fn telephone(page: &mut Layout, plan: &Value) {
     if let Some(others) = others {
         field(page, "Utilizadores ou perfis do telefone:", &others);
     }
+    // Nas extrações de antes de se contarem, cada uma vinha como um item que falhou.
+    let bare = device["bareFolders"].as_u64().unwrap_or_default();
+    if bare > 0 {
+        let bare = format!(
+            "{bare}. O telefone responde da mesma forma a uma pasta vazia e a uma que não conseguiu ler"
+        );
+        field(page, "Pastas que vieram sem nada:", &bare);
+    }
     for left in plan["omitted"].as_array().into_iter().flatten() {
         let area = label(labels::AREAS, left["area"].as_str().unwrap_or_default());
         let count = |name: &str| left.get(name).and_then(Value::as_u64).unwrap_or_default();
