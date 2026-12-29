@@ -248,6 +248,13 @@ pub fn category(format: &str) -> Option<Category> {
     row(format).map(|row| row.1)
 }
 
+/// Os formatos desta categoria. Nenhum, se não é uma das que se conhecem.
+#[must_use]
+pub fn formats(category: &str) -> Vec<&'static str> {
+    let own = FORMATS.iter().filter(|row| row.1.as_str() == category);
+    own.map(|row| row.0).collect()
+}
+
 /// `None` como em [`category`].
 #[must_use]
 pub fn mime(format: &str) -> Option<&'static str> {

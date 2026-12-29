@@ -548,6 +548,9 @@ impl Core {
             Command::ListImportItems(input) => {
                 return Ok(Reply::ImportItems(self.import_items(&mut work, &input)?));
             }
+            Command::ListFiles(input) => {
+                return Ok(Reply::Files(self.files(&mut work, &input)?));
+            }
             Command::ListEvidence(input) => {
                 return Ok(Reply::Evidence(self.evidence(&mut work, &input.case_id)?));
             }

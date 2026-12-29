@@ -23,6 +23,7 @@ import type {
   ImportView,
   ProblemView,
   MediaView,
+  Incomparable,
   IncidentView,
   JobView,
   KnownName,
@@ -1356,7 +1357,7 @@ export const messages = {
     readImages: (count: number) =>
       `Ler data, local e câmara de ${number.format(count)} ${count === 1 ? "imagem" : "imagens"}`,
     readImagesHint:
-      "Lê o EXIF das imagens desta importação que ainda não se leram. Se forem muitas, leem-se por partes, e volta a aparecer este botão.",
+      "Lê o EXIF das imagens desta importação que ainda não se leram. Se forem muitas, leem-se por partes. As que o conteúdo já disse que são imagens vêm primeiro; as que só o nome diz que são ficam para um segundo pedido. Enquanto faltar alguma, volta a aparecer este botão.",
     identify: {
       title: "Tipos de ficheiro, pelo conteúdo",
       none: "Ainda não se identificou nenhum ficheiro desta importação.",
@@ -1418,6 +1419,44 @@ export const messages = {
         "Pode ver o resto do caso. Se a sessão se bloquear (10 minutos sem uso) ou sair dela, a parte em curso acaba, e o resto espera que a mesma pessoa volte. Não feche a aplicação.",
       stop: "Parar a identificação",
       stopHint: "Pedir outra vez continua: só os últimos ficheiros podem ter de se ler de novo.",
+    },
+    catalogue: {
+      title: "Filtrar os ficheiros",
+      everywhere: "Todas as importações",
+      everywhereHint: "Os ficheiros selados de todo o caso, sem os das importações anuladas.",
+      choose: "Escolha um ficheiro para ver o que se sabe dele.",
+      name: "Nome",
+      nameHint:
+        "Palavras que o nome ou o caminho têm, por qualquer ordem, sem contar com maiúsculas nem acentos. Num backup de iPhone já aberto, conta o nome que o ficheiro tinha no telefone.",
+      category: "Tipo",
+      contentHint: "Só encontram o que já se identificou pelo conteúdo.",
+      copied: "Cópias idênticas",
+      copiedHint:
+        "Ficheiros com outro igual neste caso: o mesmo SHA-256 e o mesmo tamanho. Cada um continua na lista, com a sua origem.",
+      kind: "Tipo",
+      partial: "Leitura",
+      import: "Importação",
+      unknown: "Por identificar",
+      format: (code: string) =>
+        code === "UNKNOWN" ? "Não reconhecido" : code === "EMPTY" ? "Vazio" : code,
+      encrypted: "Cifrado",
+      copies: (count: number) => `${number.format(count)} ${count === 1 ? "cópia" : "cópias"}`,
+      found: (count: number) =>
+        `${number.format(count)} ${count === 1 ? "ficheiro encontrado" : "ficheiros encontrados"}`,
+      none: "Nenhum ficheiro serve.",
+      unidentified: (count: number) =>
+        `${count === 1 ? "Falta" : "Faltam"} identificar ${files(count)}. O tipo, a extensão e a cifra ${count === 1 ? "dele" : "deles"} ainda não se sabem, e esses filtros não ${count === 1 ? "o encontram" : "os encontram"}.`,
+      uncompared: (count: number) =>
+        `Não se ${count === 1 ? "pode" : "podem"} comparar ${files(count)}: ${count === 1 ? "é" : "são"} de um backup de iPhone cifrado, ou ainda por abrir. Pode haver mais cópias, sem se saber.`,
+      same: (count: number) =>
+        `${count === 1 ? "Há outro ficheiro igual" : `Há outros ${number.format(count)} ficheiros iguais`} a este no caso: o mesmo SHA-256 e o mesmo tamanho.`,
+      noCopies: "Não há outro ficheiro igual a este no caso.",
+      incomparable: {
+        ENCRYPTED_BACKUP:
+          "Não se podem comparar as cópias deste ficheiro. É de um backup cifrado de iPhone, em que cada ficheiro tem a sua chave: dois iguais ficam com bytes diferentes. Pode haver outros iguais, sem se saber.",
+        UNOPENED_BACKUP:
+          "É de um backup de iPhone por abrir, e não se sabe se está cifrado. Se estiver, pode haver outros iguais, sem se saber.",
+      } satisfies Record<Incomparable, string>,
     },
     status: "Estado",
     counts: (item: ImportView) =>

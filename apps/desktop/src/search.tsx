@@ -79,7 +79,7 @@ interface Option {
 
 /** Um filtro. A explicação dele está recolhida, por baixo da barra. */
 export function Filter(props: {
-  name: keyof Values;
+  name: string;
   label: string;
   hint: string;
   type?: "date";
@@ -95,7 +95,7 @@ export function Filter(props: {
     <div className={`field ${name}`}>
       <label htmlFor={id}>{props.label}</label>
       {options ? (
-        <select {...same}>
+        <select {...same} defaultValue={props.value}>
           <option value="">{text.all}</option>
           {options.map((option) => (
             <option key={option.id} value={option.id}>

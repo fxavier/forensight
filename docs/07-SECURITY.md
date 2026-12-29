@@ -58,7 +58,7 @@ Case actions also require case membership. Commands for later releases are added
 | `restore_case_member` | ✓ | ✓ | ✓ | ✓ | – |
 | `select_import_source`, `select_device`, `prepare_import`, `start_import`, `cancel_import`, `remove_backup_password` | ✓ | – | ✓ | – | – |
 | `void_import`, `restore_voided_import` | – | – | ✓ | – | – |
-| `get_case`, `list_evidence`, `list_import_items`, `get_evidence`, `verify_evidence`, `cancel_verification`, `list_jobs`, `get_job`, `list_job_rows`, `list_artifacts`, `compare_artifacts`, `list_conversations`, `search_artifacts`, `list_links`, `get_conversation`, `list_images`, `preview_media`, `open_media`, `read_media`, `list_backup_files`, `list_custody`, `verify_custody` | ✓ | ✓ | ✓ | ✓ | – |
+| `get_case`, `list_evidence`, `list_import_items`, `list_files`, `get_evidence`, `verify_evidence`, `cancel_verification`, `list_jobs`, `get_job`, `list_job_rows`, `list_artifacts`, `compare_artifacts`, `list_conversations`, `search_artifacts`, `list_links`, `get_conversation`, `list_images`, `preview_media`, `open_media`, `read_media`, `list_backup_files`, `list_custody`, `verify_custody` | ✓ | ✓ | ✓ | ✓ | – |
 | `start_processing`, `analyse_answers`, `read_images`, `identify_files`, `cancel_job`, `bookmark` | – | ✓ | ✓ | – | – |
 | `create_checkpoint`, `anchor_checkpoint`, `save_checkpoint` | ✓ | ✓ | ✓ | – | – |
 | `preview_export`, `export_package` (`REPORT`) | ✓ | ✓ | ✓ | – | – |

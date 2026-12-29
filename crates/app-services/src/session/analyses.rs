@@ -20,7 +20,7 @@ use sha2::{Digest as _, Sha256};
 use storage_sqlite::{
     AnalysisChange, AnalysisEnd, AnalysisRecord, AnalysisSource, Batch, CaseDb, InputRole,
     NewAnalysis, NewRow, NewTable, NewWarning, RowRecord, SourceObject, StorageError, TableRecord,
-    WarningRecord, is_image,
+    WarningRecord, is_image, is_image_format,
 };
 
 use super::{
@@ -368,10 +368,15 @@ impl Core {
         let source = source(&case.file).map_err(change_error)?;
         let source = source.ok_or(CommandErrorCode::NothingToAnalyse)?;
         let (wal, journal) = (source.wal.sealed(), source.journal.sealed());
-        // O conteúdo só o parser o vê: quem diz o que é, por agora, é o nome.
         let name = source.original.as_deref().unwrap_or(&source.path);
-        let parser = chosen.unwrap_or_else(|| parser(name));
         let is_copy = chosen.is_none() && is_copy(name);
+        // Uma cópia cifrada e a lista de um backup conhecem-se pelo nome, e abrem-se de outra maneira.
+        let by_name = is_copy || source.manifest.is_some();
+        let format = source.format.as_deref().filter(|_| !by_name);
+        let (by_content, parser) = match (chosen, parser(name, format)) {
+            (Some(chosen), _) => (format.and_then(content_parser) == Some(chosen), chosen),
+            (None, found) => found,
+        };
         let role = match parser {
             Parser::Exif => InputRole::Image,
             Parser::Signature => InputRole::File,
@@ -490,6 +495,8 @@ impl Core {
                 "keyFile": key_file.as_ref().map(object),
             })),
             "parser": parser.as_str(),
+            // Para identificar um ficheiro não se escolhe nada.
+            "chosenBy": (role != InputRole::File).then_some(if by_content { "CONTENT" } else { "NAME" }),
             "parserVersion": parser_version,
             "moduleSha256": module_sha256,
         });
@@ -775,12 +782,29 @@ impl Core {
     }
 }
 
-/// Quem lê um ficheiro com este nome.
-fn parser(name: &str) -> Parser {
-    let lower = name.to_ascii_lowercase();
+/// Quem lê um ficheiro deste formato. Os outros não têm leitor.
+fn content_parser(format: &str) -> Option<Parser> {
+    Some(match format {
+        "SQLITE" => Parser::Sqlite,
+        "PLIST" => Parser::Plist,
+        "JSON" => Parser::Json,
+        "XML" => Parser::Xml,
+        format if is_image_format(format) => Parser::Exif,
+        _ => return None,
+    })
+}
+
+/// Quem lê um ficheiro, e se foi o conteúdo que o disse. Se não se conhece, ou não tem leitor, decide o nome.
+fn parser(name: &str, format: Option<&str>) -> (bool, Parser) {
+    // Uma resposta do telefone, que só o programa escreve assim.
     if name.starts_with("content://") {
-        Parser::Content
-    } else if lower.ends_with(".plist") {
+        return (false, Parser::Content);
+    }
+    if let Some(parser) = format.and_then(content_parser) {
+        return (true, parser);
+    }
+    let lower = name.to_ascii_lowercase();
+    let parser = if lower.ends_with(".plist") {
         Parser::Plist
     } else if lower.ends_with(".json") {
         Parser::Json
@@ -790,7 +814,8 @@ fn parser(name: &str) -> Parser {
         Parser::Exif
     } else {
         Parser::Sqlite
-    }
+    };
+    (false, parser)
 }
 
 /// Com muitos ficheiros, uma lista deles não cabia num evento: fica o SHA-256 dela, com uma linha por ficheiro,

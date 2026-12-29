@@ -550,6 +550,32 @@ reasonCode: string, detectedBy: string,
  */
 detectedAt: string, };
 
+export type FileIdentityView = { 
+/**
+ * Como em [`FileCategoryView`].
+ */
+category: string, 
+/**
+ * `UNKNOWN` se não se reconheceu, e `EMPTY` se não tem nada.
+ */
+format: string, mime: string, 
+/**
+ * Falta-lhe uma parte.
+ */
+partial: boolean, 
+/**
+ * `ENCRYPTED`, provado pela estrutura; `POSSIBLE`, se só parece; ou `NOT_SEEN`.
+ */
+encryption: string, 
+/**
+ * O que prova que está cifrado.
+ */
+proof: string | null, 
+/**
+ * `MATCH`, `MISMATCH`, `NO_EXTENSION` ou `UNKNOWN`: a extensão comparada com o conteúdo.
+ */
+nameMatch: string, };
+
 export type EvidenceView = { objectId: string, 
 /**
  * Falhou a verificação: não é evidência selada.
@@ -562,7 +588,11 @@ acquiredAt: string,
 /**
  * A última vez que não passou numa verificação.
  */
-incident: IncidentView | null, };
+incident: IncidentView | null, 
+/**
+ * O que é, pelo conteúdo. `null` se ainda não se identificou.
+ */
+identity: FileIdentityView | null, };
 
 export type ImportItemView = { path: string, 
 /**
@@ -717,6 +747,79 @@ export type ImportItemsInput = { caseId: string, sessionId: string,
  * Quantos já se têm.
  */
 offset: number, };
+
+export type FilesInput = { caseId: string, 
+/**
+ * `null` procura em todas as importações que não se anularam.
+ */
+sessionId: string | null, 
+/**
+ * Como em [`FileCategoryView`].
+ */
+category: string | null, 
+/**
+ * Palavras que o nome ou o caminho têm. É o do telefone, se se conhece.
+ */
+name: string, 
+/**
+ * Só os que têm uma extensão que não condiz com o conteúdo.
+ */
+mismatched: boolean, 
+/**
+ * `ENCRYPTED` ou `POSSIBLE`.
+ */
+encryption: string | null, 
+/**
+ * Só os que têm outro igual no caso.
+ */
+copied: boolean, 
+/**
+ * Só os que são iguais a este objeto, e ele.
+ */
+copiesOf: string | null, 
+/**
+ * O `entry` do último que já se tem, ou zero.
+ */
+after: number, 
+/**
+ * Quantos se querem. Dão-se pelo menos 50 e no máximo 1000, se os houver.
+ */
+limit: number, };
+
+export type Incomparable = "ENCRYPTED_BACKUP" | "UNOPENED_BACKUP";
+
+export type FileView = { entry: number, 
+/**
+ * A importação de onde veio.
+ */
+sessionId: string, item: ImportItemView, 
+/**
+ * Quantos outros têm o mesmo SHA-256 e o mesmo tamanho, no caso todo.
+ */
+copies: number, 
+/**
+ * Porque podem faltar cópias, se podem.
+ */
+incomparable: Incomparable | null, };
+
+export type FilesView = { 
+/**
+ * Os que servem ao todo.
+ */
+total: number, 
+/**
+ * Ficheiros da importação, ou do caso, por identificar: a categoria, a extensão e a cifra não os encontram.
+ */
+unidentified: number, 
+/**
+ * Ficheiros da importação, ou do caso, que não se podem comparar com os outros: `copied` não encontra as cópias
+ * deles. Só vem com esse filtro.
+ */
+incomparable: number | null, 
+/**
+ * Pela ordem em que entraram no caso.
+ */
+files: Array<FileView>, };
 
 export type VerifyEvidenceInput = { caseId: string, 
 /**

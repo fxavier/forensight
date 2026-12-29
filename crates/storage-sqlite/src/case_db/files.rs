@@ -56,7 +56,7 @@ pub struct FileTotals {
 
 /// Porque não se envia um ficheiro ao parser: o que lá está podem ser bytes cifrados.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Held {
+pub(super) enum Held {
     /// O backup de iPhone a que pertence ainda não se abriu, ou não se pode abrir por lhe faltar uma parte.
     NotOpened,
     /// Já se abriu, está cifrado, e não há chave para este ficheiro.
@@ -65,7 +65,7 @@ enum Held {
 
 /// Uma pasta com um `Manifest.db` ou um `Manifest.plist`, que é a de um backup de iPhone.
 #[derive(Default)]
-struct Folder {
+pub(super) struct Folder {
     /// Tem o `Manifest.plist`, ou ficheiros com nome de hash. Um `Manifest.db` sem nada disto é um ficheiro como os
     /// outros.
     backup: bool,
@@ -73,7 +73,7 @@ struct Folder {
     encrypted: Option<bool>,
 }
 
-type Folders = HashMap<String, Folder>;
+pub(super) type Folders = HashMap<String, Folder>;
 
 /// A ordem por que se procuram os ficheiros por identificar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +84,10 @@ enum Scan {
     BySession,
 }
 
+/// Os objetos `e` pela ordem em que entraram, que é a do disco. Pelo índice dos selados iam pela ordem do caminho: num
+/// backup, em que é um hash, cada linha ficava noutro sítio.
+pub(super) const IN_ORDER: &str = "evidence_object AS e INDEXED BY evidence_object_session";
+
 /// Os ficheiros selados de uma importação que ainda não se identificaram.
 fn unidentified(select: &str, scan: Scan, join: &str, rest: &str) -> String {
     // O `CROSS JOIN` fixa a ordem, e o `+` não deixa partir da importação.
@@ -93,7 +97,7 @@ fn unidentified(select: &str, scan: Scan, join: &str, rest: &str) -> String {
             "own.id",
             "+e.session_id",
         ),
-        Scan::BySession => ("evidence_object AS e", "e.id", "e.session_id"),
+        Scan::BySession => (IN_ORDER, "e.id", "e.session_id"),
     };
     format!(
         "SELECT {select}
@@ -184,7 +188,7 @@ fn hashed_query() -> String {
 }
 
 /// `entry` diz se o ficheiro está na lista de um backup aberto, e se lhe falta a chave.
-fn held(folders: &Folders, path: &str, size: u64, entry: Option<bool>) -> Option<Held> {
+pub(super) fn held(folders: &Folders, path: &str, size: u64, entry: Option<bool>) -> Option<Held> {
     let folder = match entry {
         // Um ficheiro vazio não tem chave, nem precisa dela.
         Some(keyless) => return (keyless && size > 0).then_some(Held::NoKey),
@@ -201,7 +205,7 @@ fn held(folders: &Folders, path: &str, size: u64, entry: Option<bool>) -> Option
 
 impl CaseDb {
     /// As pastas de backups de iPhone de uma importação. Quase todas as importações não têm nenhuma.
-    fn backup_folders(&self, session_id: &str) -> Result<Folders, StorageError> {
+    pub(super) fn backup_folders(&self, session_id: &str) -> Result<Folders, StorageError> {
         let mut found = self.connection.prepare(&format!(
             "SELECT e.source_path,
                     (SELECT MAX(b.keys IS NOT NULL) FROM job_input AS i JOIN backup AS b ON b.job_number = i.job_number
@@ -305,6 +309,7 @@ impl CaseDb {
                         original,
                         original_recovered: row.get::<_, Option<bool>>(5)? == Some(true),
                         manifest: None,
+                        format: None,
                     });
                 }
                 Some(_) if size > bytes => break,
@@ -346,8 +351,10 @@ impl CaseDb {
         {
             let mut insert = transaction.prepare(
                 "INSERT INTO file_identity (job_number, object_id, position, state, format, encryption, proof,
-                   entropy, name_match)
-                 SELECT i.job_number, i.object_id, i.position, ?3, ?4, ?5, ?6, ?7, ?8
+                   entropy, name_match, again)
+                 SELECT i.job_number, i.object_id, i.position, ?3, ?4, ?5, ?6, ?7, ?8,
+                   ?4 IS NOT NULL AND EXISTS (SELECT 1 FROM file_identity AS old
+                     WHERE old.object_id = i.object_id AND old.state <> 'UNREADABLE')
                  FROM processing_job AS j JOIN job_input AS i ON i.job_number = j.number
                  WHERE j.id = ?1 AND j.status = 'RUNNING' AND i.role = 'FILE' AND i.position = ?2",
             )?;
@@ -466,7 +473,7 @@ impl CaseDb {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Instant;
 
     use rusqlite::Connection;
@@ -481,7 +488,7 @@ mod tests {
         *,
     };
 
-    const KNOWN: FileData = FileData {
+    pub(in super::super) const KNOWN: FileData = FileData {
         state: "READ",
         format: Some("JPEG"),
         encryption: "NOT_SEEN",
@@ -489,16 +496,17 @@ mod tests {
         entropy: None,
         name_match: "MATCH",
     };
-    const UNREADABLE: FileData = FileData {
+    pub(in super::super) const UNREADABLE: FileData = FileData {
         state: "UNREADABLE",
         format: None,
         name_match: "UNKNOWN",
         ..KNOWN
     };
-    const STOPPED: AnalysisEnd<'_> = AnalysisEnd::Incomplete { reason: "TIME" };
+    pub(in super::super) const STOPPED: AnalysisEnd<'_> =
+        AnalysisEnd::Incomplete { reason: "TIME" };
 
     /// Uma importação de cada lista, `s0`, `s1`…, com um objeto selado, chamado como o caminho, por cada um.
-    fn sealed(db: &CaseDb, imports: &[&[(&str, u64)]]) {
+    pub(in super::super) fn sealed(db: &CaseDb, imports: &[&[(&str, u64)]]) {
         for (number, files) in imports.iter().enumerate() {
             db.connection
                 .execute_batch(&format!(
@@ -529,7 +537,12 @@ mod tests {
         }
     }
 
-    fn start(db: &mut CaseDb, id: &str, source: &AnalysisSource, role: InputRole) {
+    pub(in super::super) fn start(
+        db: &mut CaseDb,
+        id: &str,
+        source: &AnalysisSource,
+        role: InputRole,
+    ) {
         let analysis = NewAnalysis {
             id,
             parser_name: "x",
@@ -542,7 +555,7 @@ mod tests {
             .unwrap();
     }
 
-    fn stop(db: &mut CaseDb, id: &str, stop: AnalysisEnd<'_>) {
+    pub(in super::super) fn stop(db: &mut CaseDb, id: &str, stop: AnalysisEnd<'_>) {
         let rest = Batch::default();
         db.change_analysis(&end(id, &rest, stop), &event(&format!("{id} fim")))
             .unwrap();

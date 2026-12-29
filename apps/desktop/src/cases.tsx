@@ -318,7 +318,7 @@ export function CasesPanel({
     });
 
   const seeImport = (from: Opened, sessionId: string) => {
-    setPicked(pick(from.imports, sessionId));
+    setPicked((before) => pick(from.imports, sessionId, before));
     go("evidence");
   };
 
@@ -661,6 +661,7 @@ export function CasesPanel({
                 <Screen place="evidence">
                   <EvidenceBench
                     caseId={opened.view.id}
+                    run={run}
                     acquired={opened.acquired}
                     picked={picked}
                     onPick={setPicked}
