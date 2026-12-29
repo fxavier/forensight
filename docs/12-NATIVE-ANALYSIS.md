@@ -135,10 +135,11 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
 | Memória máxima | broker 10 a 74 MiB, worker 28 MiB |
 | `case.db` | mais 30 MiB: cerca de 1,2 vezes o texto, e 31 KiB por documento |
 | Um documento normal, no Wasmtime | uns milhões de instruções, 1 a 2 ms, 2 MiB |
-| O pior que se fez para isto | 14 mil milhões de instruções, 8,5 s; com um PDF, até 34 MiB; o limite é de 50 mil milhões e 30 s por ficheiro, e 64 MiB |
-| Módulo | 340 kB, com o PDF |
+| O pior que se fez para isto | 14 mil milhões de instruções, 8,5 s; com um PDF, até 41 MiB; o limite é de 50 mil milhões e 30 s por ficheiro, e 64 MiB |
+| Módulo | 370 kB, com o PDF |
 
 - **O texto guarda-se uma só vez,** nas linhas do parser, e nunca mais de 4 MiB por ficheiro. Contam o texto, os nomes e cada linha, para que milhões de linhas quase vazias também acabem no limite.
+- **A memória também tem um limite do parser, de 40 MiB,** que pergunta quanto o módulo já ocupa de cada vez que faz trabalho. Interpretado, um PDF ocupa muito mais do que no ficheiro, e não se consegue contar tudo o que fica guardado: dois feitos para isso esgotavam os 64 MiB, perdia-se o que já se tinha lido, e oito seguidos paravam o trabalho. Assim, corta-se e diz-se.
 - **O que se descomprime conta ao sair e ao entrar,** e cada bloco do DEFLATE também: fazer as tabelas de um bloco vazio, de 10 bits, leva umas 80 mil instruções.
 - **Falta medir** com documentos de um telefone verdadeiro, em Windows e num computador básico.
 
@@ -146,13 +147,14 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
 - Texto simples fora de UTF-8 e de UTF-16 com marca. Em Windows-1252 fica «não reconhecido», contado à parte, porque adivinhar a codificação trocaria letras.
 - As caixas de texto e os cabeçalhos e rodapés de impressão de um XLSX.
 - Um símbolo de uma fonte como a Wingdings (`w:sym`): fica «�» no lugar dele, porque o ficheiro não diz que letra é.
-- Um documento do Office com partes escritas de várias maneiras (`Choice` e `Fallback`): se dizem o mesmo, lê-se uma vez; se não, leem-se todas, porque não se sabe qual o programa mostrou.
+- Um documento do Office com partes escritas de várias maneiras (`Choice` e `Fallback`): se dizem o mesmo, lê-se uma vez; se não, leem-se todas, porque não se sabe qual o programa mostrou, e o ecrã diz que pode ser assim.
 - Um pacote com dois documentos (de Word e de Excel, por exemplo): lê-se o que as relações dizem, e diz-se que há outro.
 - Num PDF:
-  - O texto que está em imagens. Não se faz OCR, e de um lido por inteiro e sem texto diz-se que provavelmente é digitalizado.
-  - Letras que o ficheiro não diz quais são: fontes com uma codificação que só existe dentro delas (as do TeX sem mapa, por exemplo), ou com um mapa de caracteres asiáticos que não vem no ficheiro. Fica «�», o ficheiro diz-se estragado, e nunca se adivinha.
+  - O texto que está em imagens. Não se faz OCR, e de um lido por inteiro e sem texto diz-se que pode ser digitalizado: também pode estar em branco ou só ter desenhos.
+  - Letras que o ficheiro não diz quais são: fontes com uma codificação que só existe dentro delas (as do TeX sem mapa, por exemplo) ou que não se conhece (`MacExpertEncoding`), ou com um mapa de caracteres asiáticos que não vem no ficheiro. Fica «�», o ficheiro diz-se estragado, e nunca se adivinha.
   - A ordem de leitura. O texto sai pela ordem em que se desenha: colunas podem vir misturadas, e o árabe pode vir ao contrário.
-  - Ficheiros anexos, metadados XMP e o que uma versão mais nova do mesmo ficheiro substituiu.
+  - Ficheiros anexos, formulários XFA, metadados XMP, o texto alternativo (`ActualText`) e o que uma versão mais nova do mesmo ficheiro substituiu.
+  - Outro PDF acrescentado ao fim: contam-se os bytes a mais depois do fim do último, e se o fim acrescentado aponta para a tabela do primeiro não sobra nenhum.
   - O que está escondido lê-se como o resto, sem se dizer que está escondido.
 
 **Recomendação:** correr sozinha depois de uma extração, a seguir à análise de contactos, SMS e chamadas, e podendo parar-se. O tempo é pequeno ao lado do da extração. **Antes de a ligar, medir num computador como os do cliente,** porque enquanto corre não se pode importar nem analisar outra coisa. A decisão é do Xavier; por agora só corre a pedido.
@@ -212,10 +214,10 @@ Medido em 2026-12-29, com o `lopdf` 0.48.0 sem as funcionalidades opcionais, os 
 
 | | `lopdf` | Próprio |
 |---|---|---|
-| Módulo | 1 658 kB, só para o PDF | 340 kB, com o Office, o texto e o ZIP (155 kB antes do PDF) |
+| Módulo | 1 658 kB, só para o PDF | 370 kB, com o Office, o texto e o ZIP (155 kB antes do PDF) |
 | Dependências | 58 crates, e uma origem de números aleatórios escrita à mão para compilar | Nenhuma nova; o `Cargo.lock` não muda |
 | Licença e avisos | MIT. RUSTSEC-2026-0187 (pilha esgotada por listas dentro de listas), corrigido na 0.42 | — |
-| Memória | O ficheiro inteiro, mais o que se descomprime | Só o que se pede: 2 MiB num normal, 34 MiB no pior |
+| Memória | O ficheiro inteiro, mais o que se descomprime | Só o que se pede: 2 MiB num normal, 41 MiB no pior |
 | Um PDF normal | 1 a 9 milhões de instruções | 1 a 9 milhões de instruções |
 | Bomba de 200 MiB num fluxo | Esgota a memória | Corta aos 8 MiB, e di-lo |
 | 300 000 objetos vazios (13 MB) | Esgota a memória | 13 MiB |

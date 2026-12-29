@@ -4114,7 +4114,7 @@ it("warns about what the programs do not show in a document", async () => {
   expect(document.body.textContent).toContain("Contas");
 });
 
-it("says when a PDF is probably scanned, and which letters nobody knows", async () => {
+it("says when a PDF may be scanned, and which letters nobody knows", async () => {
   imports = [sealed()];
   const show = async (changes: Partial<DocumentView>) => {
     documents = [{ ...unread, state: "READ", format: "PDF", parts: 1, ...changes }];
@@ -4125,15 +4125,28 @@ it("says when a PDF is probably scanned, and which letters nobody knows", async 
   };
   const piece = (text: string) => ({ id: 1, kind: "PAGE", part: 1, name: null, text });
   const scanned = await show({ empty: true });
-  expect(scanned).toContain("Provavelmente é digitalizado");
+  expect(scanned).toContain("Pode ser digitalizado");
   expect(scanned).toContain("não foi lido por OCR");
   const damaged = await show({ damaged: true });
-  expect(damaged).not.toContain("Provavelmente é digitalizado");
+  expect(damaged).not.toContain("Pode ser digitalizado");
   const letters = "Há letras que o ficheiro não diz quais são";
   expect(await show({ text: [piece("a\uFFFD")] })).toContain(letters);
   expect(await show({ text: [piece("a")] })).not.toContain(letters);
+  const others = await show({
+    text: [
+      { id: 1, kind: "FIELD", part: 2, name: "nome", text: "a" },
+      { id: 2, kind: "LINK", part: 1, name: null, text: "b" },
+      { id: 3, kind: "OUTLINE", part: null, name: null, text: "c" },
+    ],
+  });
+  expect(others).toContain("Campo preenchido, «nome», página 2");
+  expect(others).toContain("Endereço de uma ligação, página 1");
+  expect(others).toContain("Marcadores");
   // De outro formato não se diz que é digitalizado.
   expect(await show({ format: "DOCX", empty: true })).not.toContain("digitalizado");
+  // O que se lê das duas maneiras, e o programa só mostra de uma.
+  for (const format of ["DOCX", "PPTX"])
+    expect(await show({ format })).toContain("escrita de duas maneiras");
 });
 
 it("lists what a ZIP has, and says why a file has no text", async () => {

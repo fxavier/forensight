@@ -1469,7 +1469,7 @@ export const messages = {
       count: (count: number) => number.format(count),
       empty: "Sem texto nenhum",
       emptyHint:
-        "Leram-se por inteiro. Podem ter só imagens, e um PDF assim é provavelmente digitalizado. O texto que está numa imagem não se lê (não se faz OCR).",
+        "Leram-se por inteiro. Podem estar em branco, ou ter só imagens ou desenhos: um PDF assim pode ser digitalizado. O texto que está numa imagem não se lê (não se faz OCR).",
       encrypted: "Com palavra-passe",
       encryptedHint: "Não se leem, e não se tenta nenhuma palavra-passe, nem a vazia.",
       cut: "Lidos até ao limite",
@@ -1518,7 +1518,7 @@ export const messages = {
       } satisfies Record<DocumentState, string | null>,
       empty: "Não tem texto nenhum. Pode ter imagens, e o texto que está numa imagem não se lê.",
       scanned:
-        "Leu-se por inteiro, e não tem texto nenhum. Provavelmente é digitalizado: as páginas são imagens. O texto delas não foi lido por OCR.",
+        "Leu-se por inteiro, e não tem texto nenhum. Pode ser digitalizado, se as páginas são imagens, ou estar em branco, ou só ter desenhos. O texto de uma imagem não foi lido por OCR.",
       unknownLetters:
         "Há letras que o ficheiro não diz quais são. No lugar de cada uma, ou de várias seguidas, está «\uFFFD». Veja o documento original.",
       emptyArchive: "Não tem nada dentro.",
@@ -1530,7 +1530,7 @@ export const messages = {
       limits: new Map([
         [
           "DOCX",
-          "As páginas são as que o ficheiro marca, e podem não ser as que se veem no Word. Não se leem gráficos, desenhos, objetos incorporados nem o endereço das ligações.",
+          "As páginas são as que o ficheiro marca, e podem não ser as que se veem no Word. Não se leem gráficos, desenhos, objetos incorporados nem o endereço das ligações. Uma parte escrita de duas maneiras, para programas novos e velhos, aparece das duas se não dizem o mesmo; o Word só mostra uma.",
         ],
         [
           "XLSX",
@@ -1538,11 +1538,11 @@ export const messages = {
         ],
         [
           "PPTX",
-          "Não se leem gráficos, desenhos nem objetos incorporados. Um diapositivo escondido lê-se como os outros.",
+          "Não se leem gráficos, desenhos nem objetos incorporados. Um diapositivo escondido lê-se como os outros. Uma parte escrita de duas maneiras, para programas novos e velhos, aparece das duas se não dizem o mesmo; o PowerPoint só mostra uma.",
         ],
         [
           "PDF",
-          "O texto vem pela ordem em que o ficheiro o desenha, e pode não ser a que se vê. Também se lê o que está escondido, como o texto por baixo de uma digitalização. Uma página que não apareça aqui não tem texto: pode ser uma imagem, e não foi lida por OCR. Não se leem ficheiros anexos, nem o que foi substituído por uma versão mais nova do mesmo ficheiro.",
+          "O texto vem pela ordem em que o ficheiro o desenha, e pode não ser a que se vê. Também se lê o que está escondido, como o texto por baixo de uma digitalização. Uma página que não apareça aqui não tem texto: pode ser uma imagem, e não foi lida por OCR. O valor de um campo aparece à parte se o desenho dele não o mostra. Não se leem ficheiros anexos, formulários XFA, metadados XMP, o texto alternativo do que está desenhado (ActualText), nem o que foi substituído por uma versão mais nova do mesmo ficheiro. Se alguém juntou outro PDF ao fim deste, pode não se dizer.",
         ],
         [
           "ZIP",
@@ -1611,6 +1611,12 @@ export const messages = {
             return "Notas de rodapé e finais";
           case "COMMENT":
             return `Comentário${name === null ? "" : `, ${name}`}${part === null ? "" : ` (${number.format(part)})`}`;
+          case "FIELD":
+            return `Campo preenchido${name === null ? "" : `, «${name}»`}${part === null ? "" : `, página${at}`}`;
+          case "LINK":
+            return `Endereço de uma ligação${part === null ? "" : `, página${at}`}`;
+          case "OUTLINE":
+            return "Marcadores";
           case "DELETED":
             return `Apagado ou movido, com o registo de alterações ligado${part === null ? "" : `, página${at}`}`;
           default:
