@@ -379,16 +379,27 @@ impl CaseDb {
     /// # Errors
     /// Se a leitura falhar.
     pub fn files_done(&self, id: &str) -> Result<Option<(usize, String)>, StorageError> {
+        self.done("file_identity", id)
+    }
+
+    /// O mesmo, para a tabela em que essa análise escreveu uma linha por ficheiro.
+    pub(super) fn done(
+        &self,
+        table: &str,
+        id: &str,
+    ) -> Result<Option<(usize, String)>, StorageError> {
         let found = self.connection.query_row(
-            "WITH job AS (SELECT number FROM processing_job WHERE id = ?1),
+            &format!(
+                "WITH job AS (SELECT number FROM processing_job WHERE id = ?1),
              input AS (SELECT position, object_id FROM job_input
                        WHERE job_number = (SELECT number FROM job) AND role = 'FILE'),
              missing AS (SELECT MIN(position) AS position FROM input
-                         WHERE position NOT IN (SELECT position FROM file_identity
+                         WHERE position NOT IN (SELECT position FROM {table}
                                                 WHERE job_number = (SELECT number FROM job)))
              SELECT position + 1, object_id FROM input
              WHERE position < COALESCE((SELECT position FROM missing), position + 1)
-             ORDER BY position DESC LIMIT 1",
+             ORDER BY position DESC LIMIT 1"
+            ),
             [id],
             |row| Ok((row.get(0)?, row.get(1)?)),
         );

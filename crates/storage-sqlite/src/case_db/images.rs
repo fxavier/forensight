@@ -12,11 +12,11 @@ use super::{
 use crate::connection::StorageError;
 
 /// O fim do nome das imagens que o leitor de EXIF sabe abrir. O conteúdo só ele o vê.
-const ENDINGS: [&str; 11] = [
+pub(super) const ENDINGS: [&str; 11] = [
     ".jpg", ".jpeg", ".heic", ".heif", ".hif", ".avif", ".png", ".webp", ".tif", ".tiff", ".dng",
 ];
 /// Os formatos que ele sabe abrir, quando o conteúdo já se conhece.
-const FORMATS: [&str; 6] = ["JPEG", "PNG", "WEBP", "TIFF", "HEIF", "AVIF"];
+pub(super) const FORMATS: [&str; 6] = ["JPEG", "PNG", "WEBP", "TIFF", "HEIF", "AVIF"];
 /// O que um objeto ocupa no pedido ao broker, sem contar com as chaves.
 const ENTRY: usize = 160;
 
@@ -82,11 +82,14 @@ const UNREAD: &str = "NOT EXISTS (SELECT 1 FROM image AS i
 
 /// As imagens seladas de uma importação: pelo conteúdo, se já se sabe o que é, e senão pelo nome que tinham no
 /// telefone. `known` é o formato, se é o conteúdo que o diz.
-fn sealed(select: &str) -> String {
-    let endings = ENDINGS
+pub(super) fn sealed(select: &str, endings: &[&str], formats: &[&str]) -> String {
+    let endings: Vec<_> = endings
+        .iter()
         .map(|end| format!("name GLOB '*{end}'"))
-        .join(" OR ");
-    let formats = FORMATS.map(|format| format!("'{format}'")).join(", ");
+        .collect();
+    let endings = endings.join(" OR ");
+    let formats: Vec<_> = formats.iter().map(|format| format!("'{format}'")).collect();
+    let formats = formats.join(", ");
     let by_name = |files: &str| {
         format!(
             "SELECT id, NULL FROM (
@@ -119,13 +122,63 @@ fn sealed(select: &str) -> String {
     )
 }
 
+/// As imagens de um pedido ao broker, até não caber mais nenhuma.
+pub(super) struct Request {
+    first: Option<AnalysisSource>,
+    size: usize,
+    most: usize,
+    last_keys: Option<String>,
+}
+
+impl Request {
+    pub(super) const fn new(most: usize) -> Self {
+        Self {
+            first: None,
+            size: 0,
+            most,
+            last_keys: None,
+        }
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.first.as_ref().map_or(0, |first| first.more.len() + 1)
+    }
+
+    /// `false` se já não cabe. A primeira cabe sempre.
+    pub(super) fn add(&mut self, source: AnalysisSource) -> bool {
+        self.size += ENTRY;
+        if let Some(cipher) = &source.object.cipher {
+            self.size += cipher.file_key.len();
+            // Só se enviam quando mudam.
+            if self.last_keys.as_ref() != Some(&cipher.keys) {
+                self.size += cipher.keys.len();
+                self.last_keys = Some(cipher.keys.clone());
+            }
+        }
+        match &mut self.first {
+            None => self.first = Some(source),
+            Some(_) if self.size > self.most => return false,
+            Some(first) => first.more.push(source.object),
+        }
+        true
+    }
+
+    pub(super) fn into_source(self) -> Option<AnalysisSource> {
+        self.first
+    }
+}
+
 impl CaseDb {
     /// Quantas imagens tem uma importação, e quantas delas falta ler.
     ///
     /// # Errors
     /// Se a leitura falhar.
     pub fn import_images(&self, session_id: &str) -> Result<(u64, u64), StorageError> {
-        let query = sealed(&format!("COUNT(*), COUNT(*) FILTER (WHERE {UNREAD})"));
+        let query = sealed(
+            &format!("COUNT(*), COUNT(*) FILTER (WHERE {UNREAD})"),
+            &ENDINGS,
+            &FORMATS,
+        );
         Ok(self
             .connection
             .query_row(&query, [session_id], |row| Ok((row.get(0)?, row.get(1)?)))?)
@@ -146,18 +199,17 @@ impl CaseDb {
         let query = format!(
             "{} WHERE {UNREAD} ORDER BY EXISTS (SELECT 1 FROM image AS i WHERE i.object_id = named.id),
                known IS NULL, id",
-            sealed("id, known")
+            sealed("id, known", &ENDINGS, &FORMATS)
         );
         let mut found = self.connection.prepare(&query)?;
         let found = found.query_map([session_id], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })?;
-        let mut first: Option<AnalysisSource> = None;
-        let mut size = 0_usize;
-        let mut last_keys = None;
+        let mut batch = Request::new(most);
         for image in found {
             let (id, format) = image?;
-            if first
+            if batch
+                .first
                 .as_ref()
                 .is_some_and(|first| first.format.is_some() != format.is_some())
             {
@@ -166,26 +218,15 @@ impl CaseDb {
             let Some(source) = self.object(&id, format)? else {
                 continue;
             };
-            size += ENTRY;
-            if let Some(cipher) = &source.object.cipher {
-                size += cipher.file_key.len();
-                // Só se enviam quando mudam.
-                if last_keys.as_ref() != Some(&cipher.keys) {
-                    size += cipher.keys.len();
-                    last_keys = Some(cipher.keys.clone());
-                }
-            }
-            match &mut first {
-                None => first = Some(source),
-                Some(_) if size > most => break,
-                Some(first) => first.more.push(source.object),
+            if !batch.add(source) {
+                break;
             }
         }
-        Ok(first)
+        Ok(batch.into_source())
     }
 
     /// Um objeto selado, sem nada do que possa estar ao lado.
-    fn object(
+    pub(super) fn object(
         &self,
         object_id: &str,
         format: Option<String>,
