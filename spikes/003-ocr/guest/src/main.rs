@@ -8,7 +8,7 @@ use std::error::Error;
 use image::{ImageReader, Limits, RgbImage};
 use ocrs::{ImageSource, OcrEngine, OcrEngineParams};
 use rten::{Model, ModelOptions};
-use rten_imageproc::{BoundingRect, PointF, RetrievalMode, RotatedRect, find_contours, min_area_rect};
+use rten_imageproc::{PointF, RetrievalMode, RotatedRect, find_contours};
 use rten_tensor::prelude::*;
 use rten_tensor::{NdTensor, NdTensorView};
 
@@ -143,28 +143,81 @@ fn detetar_ocrs(imagem: &RgbImage) -> Res<Vec<Caixa>> {
 
 fn juntar(palavras: &[RotatedRect]) -> Option<Caixa> {
     let pontos: Vec<PointF> = palavras.iter().flat_map(|p| p.corners()).collect();
-    min_area_rect(&pontos).map(|r| caixa(&r, 1.0, 1.0, 0.0))
+    retangulo(&pontos)
 }
 
-/// Do retângulo da máscara para a imagem. A direção do texto é a do lado mais perto da horizontal.
-fn caixa(r: &RotatedRect, ex: f32, ey: f32, folga: f32) -> Caixa {
-    let (cima, centro) = (r.up_axis(), r.center());
-    let (w, h) = (r.width() + 2.0 * folga, r.height() + 2.0 * folga);
-    // `up` é a direção da altura; a da largura é a perpendicular.
-    let (mut dx, mut dy, mut w, mut h) = if cima.y.abs() >= cima.x.abs() {
-        (-cima.y, cima.x, w, h)
-    } else {
-        (cima.x, cima.y, h, w)
-    };
-    if dx < 0.0 {
-        (dx, dy) = (-dx, -dy);
+/// O retângulo mais pequeno à volta dos pontos. O de `rten_imageproc::min_area_rect` ordena por ângulo
+/// em 32 bits e, em linhas compridas, perde pontos: devolvia retângulos minúsculos, e a linha desaparecia.
+fn retangulo(pontos: &[PointF]) -> Option<Caixa> {
+    let mut p: Vec<(f64, f64)> = pontos.iter().map(|p| (f64::from(p.x), f64::from(p.y))).collect();
+    p.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    p.dedup();
+    // Invólucro convexo, pela cadeia monótona de Andrew.
+    let mut casco: Vec<(f64, f64)> = Vec::new();
+    for volta in [p.clone(), p.iter().rev().copied().collect()] {
+        let base = casco.len();
+        for q in volta {
+            while casco.len() >= base + 2 {
+                let (a, b) = (casco[casco.len() - 2], casco[casco.len() - 1]);
+                if (b.0 - a.0) * (q.1 - a.1) - (b.1 - a.1) * (q.0 - a.0) > 0.0 {
+                    break;
+                }
+                casco.pop();
+            }
+            casco.push(q);
+        }
+        casco.pop();
     }
-    // As escalas dos dois lados quase não diferem: basta corrigir os comprimentos e a direção.
-    w *= (dx * ex).hypot(dy * ey);
-    h *= (dy * ex).hypot(dx * ey);
-    let (dx, dy) = (dx * ex, dy * ey);
-    let n = dx.hypot(dy).max(1e-6);
-    Caixa { cx: centro.x * ex, cy: centro.y * ey, dx: dx / n, dy: dy / n, w, h }
+    let mut melhor: Option<(f64, Caixa)> = None;
+    for (a, b) in casco.iter().zip(casco.iter().cycle().skip(1)) {
+        let n = (b.0 - a.0).hypot(b.1 - a.1);
+        if n == 0.0 {
+            continue;
+        }
+        // A direção do texto é a do lado mais perto da horizontal.
+        let (mut dx, mut dy) = ((b.0 - a.0) / n, (b.1 - a.1) / n);
+        if dx.abs() < dy.abs() {
+            (dx, dy) = (-dy, dx);
+        }
+        if dx < 0.0 {
+            (dx, dy) = (-dx, -dy);
+        }
+        let limites = |f: &dyn Fn(&(f64, f64)) -> f64| {
+            casco.iter().map(f).fold((f64::MAX, f64::MIN), |(i, s), v| (i.min(v), s.max(v)))
+        };
+        let (u0, u1) = limites(&|q| q.0 * dx + q.1 * dy);
+        let (v0, v1) = limites(&|q| q.1 * dx - q.0 * dy);
+        let area = (u1 - u0) * (v1 - v0);
+        if melhor.as_ref().is_none_or(|m| area < m.0) {
+            let (u, v) = ((u0 + u1) / 2.0, (v0 + v1) / 2.0);
+            let caixa = Caixa {
+                cx: (u * dx - v * dy) as f32,
+                cy: (u * dy + v * dx) as f32,
+                dx: dx as f32,
+                dy: dy as f32,
+                w: (u1 - u0) as f32,
+                h: (v1 - v0) as f32,
+            };
+            melhor = Some((area, caixa));
+        }
+    }
+    melhor.map(|m| m.1).filter(|c| c.w > 0.0 && c.h > 0.0)
+}
+
+impl Caixa {
+    /// Da máscara para a imagem: as escalas dos dois lados quase não diferem, e a direção corrige-se.
+    fn ampliar(self, ex: f32, ey: f32, folga: f32) -> Self {
+        let (dx, dy) = (self.dx * ex, self.dy * ey);
+        let n = dx.hypot(dy);
+        Caixa {
+            cx: self.cx * ex,
+            cy: self.cy * ey,
+            dx: dx / n,
+            dy: dy / n,
+            w: (self.w + 2.0 * folga) * n,
+            h: (self.h + 2.0 * folga) * (self.dy * ex).hypot(self.dx * ey),
+        }
+    }
 }
 
 /// A cor num ponto, entre os quatro vizinhos.
@@ -222,23 +275,24 @@ fn detetar_pp(imagem: &RgbImage, opcoes: &Opcoes) -> Res<Vec<Caixa>> {
     let mut caixas = Vec::new();
     for contorno in find_contours(mascara.view(), RetrievalMode::External).iter() {
         let pontos: Vec<PointF> = contorno.iter().map(|p| p.to_f32()).collect();
-        let Some(r) = min_area_rect(&pontos) else { continue };
-        if r.width().min(r.height()) < 2.0 || media(mapa.view(), &r) < opcoes.limiar_caixa {
+        let Some(r) = retangulo(&pontos) else { continue };
+        if r.w.min(r.h) < 2.0 || media(mapa.view(), &r) < opcoes.limiar_caixa {
             continue;
         }
-        let folga = r.area() * opcoes.folga / (2.0 * (r.width() + r.height()));
-        caixas.push(caixa(&r, ex, ey, folga));
+        let folga = r.w * r.h * opcoes.folga / (2.0 * (r.w + r.h));
+        caixas.push(r.ampliar(ex, ey, folga));
     }
     Ok(caixas)
 }
 
 /// Média da probabilidade dentro do retângulo.
-fn media(mapa: NdTensorView<f32, 2>, r: &RotatedRect) -> f32 {
-    let limites = r.bounding_rect();
+fn media(mapa: NdTensorView<f32, 2>, r: &Caixa) -> f32 {
+    let (rx, ry) = ((r.w * r.dx.abs() + r.h * r.dy.abs()) / 2.0, (r.w * r.dy.abs() + r.h * r.dx.abs()) / 2.0);
     let (mut soma, mut n) = (0.0, 0_u32);
-    for y in limites.top().max(0.0) as usize..=(limites.bottom() as usize).min(mapa.size(0) - 1) {
-        for x in limites.left().max(0.0) as usize..=(limites.right() as usize).min(mapa.size(1) - 1) {
-            if r.contains(PointF::from_yx(y as f32, x as f32)) {
+    for y in (r.cy - ry).max(0.0) as usize..=((r.cy + ry) as usize).min(mapa.size(0) - 1) {
+        for x in (r.cx - rx).max(0.0) as usize..=((r.cx + rx) as usize).min(mapa.size(1) - 1) {
+            let (x0, y0) = (x as f32 - r.cx, y as f32 - r.cy);
+            if (x0 * r.dx + y0 * r.dy).abs() <= r.w / 2.0 && (y0 * r.dx - x0 * r.dy).abs() <= r.h / 2.0 {
                 soma += mapa[[y, x]];
                 n += 1;
             }

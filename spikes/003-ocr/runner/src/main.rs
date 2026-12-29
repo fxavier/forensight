@@ -166,6 +166,7 @@ struct Medida {
     ficheiro: String,
     grupo: String,
     segundos: f64,
+    processador: f64,
     memoria: usize,
     instrucoes: u64,
     carga: String,
@@ -176,6 +177,14 @@ struct Medida {
 fn carga() -> String {
     let saida = Command::new("sysctl").args(["-n", "vm.loadavg"]).output();
     saida.map(|s| String::from_utf8_lossy(&s.stdout).trim().to_owned()).unwrap_or_default()
+}
+
+/// Segundos de processador deste processo: com a máquina ocupada, são eles que dizem o custo.
+fn processador() -> f64 {
+    let pid = std::process::id().to_string();
+    let saida = Command::new("ps").args(["-o", "time=", "-p", &pid]).output();
+    let texto = saida.map(|s| String::from_utf8_lossy(&s.stdout).trim().to_owned()).unwrap_or_default();
+    texto.split(':').fold(0.0, |t, p| t * 60.0 + p.parse::<f64>().unwrap_or(f64::NAN))
 }
 
 fn ler(caminho: &str) -> Res<Arc<Vec<u8>>> {
@@ -207,12 +216,15 @@ fn main() -> Res<()> {
         "medir" => {
             let mut saida = fs::File::create(ultimo)?;
             for ficha in &manifesto.imagens {
-                let antes = carga();
-                let c = leitor.correr(fontes(abrir(ficha)?), LIMITES)?;
+                let imagem = abrir(ficha)?;
+                let (antes, cpu) = (carga(), processador());
+                let c = leitor.correr(fontes(imagem), LIMITES)?;
+                let cpu = processador() - cpu;
                 let medida = Medida {
                     ficheiro: ficha.ficheiro.clone(),
                     grupo: ficha.grupo.clone(),
                     segundos: c.segundos,
+                    processador: cpu,
                     memoria: c.memoria,
                     instrucoes: c.instrucoes,
                     carga: antes,

@@ -55,8 +55,9 @@ def main():
     for varias in zip(*corridas, strict=True):
         m, ficha = varias[0], fichas[varias[0]["ficheiro"]]
         texto = limpar("\n".join(l.split("\t")[2] for l in m["saida"].split("\n") if l)) if not m["erro"] else ""
-        g = grupos.setdefault(m["grupo"], {"erros": 0, "letras": 0, "acentos": 0, "certos": 0, "tempo": [], "memoria": 0, "falhas": [], "cer": [], "inventado": []})
+        g = grupos.setdefault(m["grupo"], {"erros": 0, "letras": 0, "acentos": 0, "certos": 0, "tempo": [], "cpu": [], "memoria": 0, "falhas": [], "cer": [], "inventado": []})
         g["tempo"].append(statistics.median(x["segundos"] for x in varias))
+        g["cpu"].append(statistics.median(x.get("processador", 0) for x in varias))
         g["memoria"] = max(g["memoria"], m["memoria"])
         if m["erro"]:
             g["falhas"].append((m["ficheiro"], m["erro"]))
@@ -75,7 +76,7 @@ def main():
         if mostrar:
             print(f"\n### {m['ficheiro']} CER {erros / len(verdade):.3f} {pares[:12]}\nV: {verdade}\nL: {texto}")
     for nome, g in grupos.items():
-        linha = f"{nome:10} n={len(g['tempo']):3} tempo mediana {statistics.median(g['tempo']):6.2f} p95 {p95(g['tempo']):6.2f} máx {max(g['tempo']):6.2f} s; módulo {g['memoria'] / 2**20:4.0f} MiB"
+        linha = f"{nome:10} n={len(g['tempo']):3} tempo mediana {statistics.median(g['tempo']):6.2f} p95 {p95(g['tempo']):6.2f} máx {max(g['tempo']):6.2f} s; processador mediana {statistics.median(g['cpu']):6.2f} p95 {p95(g['cpu']):6.2f} s; módulo {g['memoria'] / 2**20:4.0f} MiB"
         if g["letras"]:
             linha += f"; CER {100 * g['erros'] / g['letras']:5.2f}% ({g['erros']}/{g['letras']}); acentos {100 * g['certos'] / g['acentos']:5.1f}% ({g['certos']}/{g['acentos']}); pior {max(g['cer'])[1]} {100 * max(g['cer'])[0]:.1f}%"
         else:
