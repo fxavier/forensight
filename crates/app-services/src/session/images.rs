@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use domain_processing::images::{Fields, Image};
 use parser_sqlite::wire::{Layout, Owned};
+use protocol::Parser;
 use storage_sqlite::{CaseDb, ImageData, ImageRecord};
 
 use super::{
@@ -118,7 +119,11 @@ impl Core {
         work: &mut Work,
         input: &ReadImagesInput,
     ) -> Result<(), CommandError> {
-        self.start_analysis(work, &input.case_id, &Asked::default(), |file| {
+        let asked = Asked {
+            parser: Some(Parser::Exif),
+            ..Asked::default()
+        };
+        self.start_analysis(work, &input.case_id, &asked, |file| {
             file.image_source(&input.session_id, REQUEST)
         })
     }

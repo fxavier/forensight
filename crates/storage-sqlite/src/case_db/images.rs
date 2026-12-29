@@ -6,6 +6,7 @@ use super::{
     CaseDb,
     analyses::{AnalysisSource, BesideRecord, SourceObject, VISIBLE},
     backups::ORIGINAL,
+    catalog::{LATEST, jobs},
 };
 use crate::connection::StorageError;
 
@@ -13,6 +14,8 @@ use crate::connection::StorageError;
 const ENDINGS: [&str; 11] = [
     ".jpg", ".jpeg", ".heic", ".heif", ".hif", ".avif", ".png", ".webp", ".tif", ".tiff", ".dng",
 ];
+/// Os formatos que ele sabe abrir, quando o conteúdo já se conhece.
+const FORMATS: [&str; 6] = ["JPEG", "PNG", "WEBP", "TIFF", "HEIF", "AVIF"];
 /// O que um objeto ocupa no pedido ao broker, sem contar com as chaves.
 const ENTRY: usize = 160;
 
@@ -21,6 +24,12 @@ const ENTRY: usize = 160;
 pub fn is_image(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     ENDINGS.iter().any(|end| name.ends_with(end))
+}
+
+/// Se o leitor de EXIF abre este formato.
+#[must_use]
+pub fn is_image_format(format: &str) -> bool {
+    FORMATS.contains(&format)
 }
 
 /// Uma imagem, com o que dela se percebeu.
@@ -70,16 +79,25 @@ pub struct ImageCounts {
 const UNREAD: &str = "NOT EXISTS (SELECT 1 FROM image AS i
                        WHERE i.object_id = named.id AND i.state <> 'UNREADABLE')";
 
-/// As imagens seladas de uma importação, pelo nome que tinham no telefone.
+/// As imagens seladas de uma importação: pelo conteúdo, se já se sabe o que é, e senão pelo nome que tinham no
+/// telefone. `known` é o formato, se é o conteúdo que o diz.
 fn sealed(select: &str) -> String {
     let endings = ENDINGS.map(|end| format!("name GLOB '*{end}'"));
+    let formats = FORMATS.map(|format| format!("'{format}'")).join(", ");
     format!(
-        "WITH named AS (
-           SELECT e.id AS id, lower(COALESCE({ORIGINAL}, e.source_path)) AS name
+        // O que se identificou junta-se de uma vez: procurar cada ficheiro pelo identificador, que é ao acaso,
+        // demora várias vezes mais.
+        "WITH content AS MATERIALIZED (
+           SELECT i.object_id, i.format FROM file_identity AS i
+           WHERE i.job_number IN ({}) AND i.format <> 'UNKNOWN' AND {LATEST}),
+         named AS (
+           SELECT e.id AS id, lower(COALESCE({ORIGINAL}, e.source_path)) AS name, content.format AS known
            FROM evidence_object AS e JOIN ingest_session AS s ON s.id = e.session_id
+           LEFT JOIN content ON content.object_id = e.id
            WHERE e.session_id = ?1 AND e.state = 'SEALED' AND s.voided_at IS NULL)
          SELECT {select} FROM named
-         WHERE ({})",
+         WHERE CASE WHEN known IS NULL THEN {} ELSE known IN ({formats}) END",
+        jobs(),
         endings.join(" OR ")
     )
 }
@@ -97,7 +115,8 @@ impl CaseDb {
     }
 
     /// As próximas imagens por ler de uma importação, as que couberem em `most` bytes de um pedido ao
-    /// broker. `None` se não falta nenhuma.
+    /// broker. `None` se não falta nenhuma. São todas escolhidas pelo conteúdo, ou todas pelo nome: a custódia
+    /// diz qual foi.
     ///
     /// # Errors
     /// Se a leitura falhar.
@@ -108,16 +127,26 @@ impl CaseDb {
     ) -> Result<Option<AnalysisSource>, StorageError> {
         // As que já falharam ficam para o fim: podiam ocupar o pedido todo, e as outras nunca se liam.
         let query = format!(
-            "{} AND {UNREAD} ORDER BY EXISTS (SELECT 1 FROM image AS i WHERE i.object_id = named.id), id",
-            sealed("id")
+            "{} AND {UNREAD} ORDER BY EXISTS (SELECT 1 FROM image AS i WHERE i.object_id = named.id),
+               known IS NULL, id",
+            sealed("id, known")
         );
         let mut found = self.connection.prepare(&query)?;
-        let ids = found.query_map([session_id], |row| row.get::<_, String>(0))?;
+        let found = found.query_map([session_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+        })?;
         let mut first: Option<AnalysisSource> = None;
         let mut size = 0_usize;
         let mut last_keys = None;
-        for id in ids {
-            let Some(source) = self.object(&id?)? else {
+        for image in found {
+            let (id, format) = image?;
+            if first
+                .as_ref()
+                .is_some_and(|first| first.format.is_some() != format.is_some())
+            {
+                break;
+            }
+            let Some(source) = self.object(&id, format)? else {
                 continue;
             };
             size += ENTRY;
@@ -139,7 +168,11 @@ impl CaseDb {
     }
 
     /// Um objeto selado, sem nada do que possa estar ao lado.
-    fn object(&self, object_id: &str) -> Result<Option<AnalysisSource>, StorageError> {
+    fn object(
+        &self,
+        object_id: &str,
+        format: Option<String>,
+    ) -> Result<Option<AnalysisSource>, StorageError> {
         let found = self.connection.query_row(
             "SELECT hash_value, size_bytes, source_path FROM evidence_object WHERE id = ?1",
             [object_id],
@@ -163,6 +196,7 @@ impl CaseDb {
             original_recovered: entry.as_ref().is_some_and(|entry| entry.lost),
             original: entry.map(|entry| entry.name()),
             manifest: None,
+            format,
         }))
     }
 
@@ -288,7 +322,68 @@ impl CaseDb {
 mod tests {
     use rusqlite::Connection;
 
-    use super::super::MIGRATIONS;
+    use super::{
+        super::{
+            FileData, InputRole, MIGRATIONS,
+            files::tests::{KNOWN, STOPPED, sealed, start, stop},
+            tests::database,
+        },
+        *,
+    };
+
+    /// O conteúdo, quando se conhece, mostra as imagens que o nome esconde e tira as que não o são.
+    #[test]
+    fn what_is_known_of_the_content_says_which_are_images() {
+        let (_folder, mut db) = database();
+        sealed(
+            &db,
+            &[&[
+                ("/a", 5),
+                ("/b.jpg", 5),
+                ("/c.jpg", 5),
+                ("/d", 5),
+                ("/e.png", 5),
+                ("/f.jpg", 5),
+            ]],
+        );
+        let next = |db: &CaseDb| {
+            let source = db.image_source("s0", 100_000).unwrap().unwrap();
+            let all = std::iter::once(&source.object).chain(&source.more);
+            let all: Vec<_> = all.map(|object| object.object_id.clone()).collect();
+            (all, source)
+        };
+        assert_eq!(db.import_images("s0"), Ok((4, 4)));
+        assert_eq!(next(&db).0, ["/b.jpg", "/c.jpg", "/e.png", "/f.jpg"]);
+
+        let files = db.file_source("s0", None, 5, 100_000).unwrap().unwrap();
+        start(&mut db, "j1", &files, InputRole::File);
+        let of = |format| FileData {
+            format: Some(format),
+            ..KNOWN
+        };
+        let found = ["JPEG", "SQLITE", "UNKNOWN", "PDF", "PNG"].map(of);
+        let found: Vec<_> = (0..).zip(found).collect();
+        db.add_files("j1", &found).unwrap();
+        stop(&mut db, "j1", STOPPED);
+
+        // Primeiro as que o conteúdo diz, e à parte as que só têm o nome.
+        assert_eq!(db.import_images("s0"), Ok((4, 4)));
+        let (first, source) = next(&db);
+        assert_eq!(first, ["/a", "/e.png"]);
+        assert_eq!(source.format.as_deref(), Some("JPEG"));
+        start(&mut db, "j2", &source, InputRole::Image);
+        let read = ImageData {
+            state: "READ".to_owned(),
+            ..ImageData::default()
+        };
+        db.add_images("j2", &[(0, read.clone()), (1, read)])
+            .unwrap();
+        stop(&mut db, "j2", STOPPED);
+        assert_eq!(db.import_images("s0"), Ok((4, 2)));
+        let (rest, source) = next(&db);
+        assert_eq!(rest, ["/c.jpg", "/f.jpg"]);
+        assert_eq!(source.format, None);
+    }
 
     /// As análises já feitas guardam as suas fontes quando a tabela muda, e as regras dela voltam.
     #[test]
