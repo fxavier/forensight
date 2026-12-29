@@ -654,7 +654,7 @@ read: number,
  */
 listed: number, 
 /**
- * Não têm texto nenhum.
+ * Leram-se por inteiro, e não têm texto nenhum.
  */
 empty: number, 
 /**
@@ -746,7 +746,7 @@ jobId: string | null, cut: boolean, damaged: boolean,
  */
 overlaps: boolean, 
 /**
- * Leu-se, e não tem texto nenhum.
+ * Leu-se por inteiro, e não tem texto nenhum.
  */
 empty: boolean, 
 /**
