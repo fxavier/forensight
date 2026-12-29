@@ -28,6 +28,7 @@ mod found;
 mod hash_lists;
 mod images;
 mod imports;
+mod likeness;
 mod verifications;
 
 pub use analyses::{
@@ -51,6 +52,7 @@ pub use imports::{
     EvidenceRecord, FullItemRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord,
     NewEvidence, NewImport, ObjectDetails, ObjectRecord, UnsettledImport,
 };
+pub use likeness::{Likeness, LikenessTotals, SimilarImage, SimilarPage, Untried};
 pub use verifications::{
     IncidentRecord, NewVerification, SealedRecord, VerificationChange, VerificationRecord,
 };
@@ -79,6 +81,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/case/021.sql"),
     include_str!("../migrations/case/022.sql"),
     include_str!("../migrations/case/023.sql"),
+    include_str!("../migrations/case/024.sql"),
 ];
 
 /// Pasta com uma pasta por caso.

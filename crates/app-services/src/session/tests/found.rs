@@ -3,7 +3,7 @@
 use std::{collections::HashMap, fs, path::Path, time::SystemTime};
 
 use parser_sqlite::{Meta, Origin, Sink as _, Summary, Table, Value as Cell, wire::Encoder};
-use protocol::{OpenedBackup, PARSE_FINISHED, ParseFinished, Parser};
+use protocol::{OpenedBackup, PARSE_FINISHED, ParseFinished, ParseStop, Parser};
 
 use super::{
     analyses::{analyse, sms},
@@ -100,14 +100,24 @@ impl Case {
         }
     }
 
-    /// Lê todos os documentos. `rows` diz as linhas de cada um, com o número que ele tem no lote.
+    /// Lê todos os documentos. `rows` diz as linhas de cada um, com o número que ele tem no lote. Num que não tenha
+    /// nenhuma, o parser morre: nem ele nem os seguintes acabam nesse lote.
     fn read(&self, rows: impl Fn(&str, i64) -> Vec<Row>) {
         assert_eq!(self.app.code(read(&self.id, &self.session)), None);
         while self.running() {
-            let batch = self.batch(Parser::Documents).into_iter();
-            let rows: Vec<_> = batch.flat_map(|(file, name)| rows(name, file)).collect();
-            self.app.output(self.app.parsing(), &told(rows, true));
-            self.app.finish(self.app.parsing(), None);
+            let mut said = Vec::new();
+            let mut stop = None;
+            for (file, name) in self.batch(Parser::Documents) {
+                let own = rows(name, file);
+                if own.is_empty() {
+                    stop = Some(ParseStop::Crashed);
+                    break;
+                }
+                said.extend(own);
+            }
+            self.app
+                .output(self.app.parsing(), &told(said, stop.is_none()));
+            self.app.finish(self.app.parsing(), stop);
         }
     }
 

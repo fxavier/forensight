@@ -46,6 +46,8 @@ import type {
   SearchInput,
   ArchiveEntryView,
   DocumentState,
+  SimilarImageView,
+  SimilarView,
   TextPlaceView,
 } from "./generated";
 import type { Place } from "./menu";
@@ -443,6 +445,7 @@ const readers = new Map([
   ["content", "respostas do Android"],
   ["signature", "formatos de ficheiro"],
   ["documents", "texto de documentos"],
+  ["likeness", "semelhança de imagens"],
 ]);
 
 /** Os leitores que dão mensagens, chamadas e contactos. */
@@ -609,6 +612,7 @@ const about = (size: number) => {
   return `${number.format(Math.ceil((size / divisor) * 10) / 10)} ${unit}`;
 };
 
+const pictures = (count: number) => `${number.format(count)} ${count === 1 ? "imagem" : "imagens"}`;
 const files = (count: number, one = "", many = "") =>
   [number.format(count), count === 1 ? "ficheiro" : "ficheiros", count === 1 ? one : many]
     .filter(Boolean)
@@ -1330,6 +1334,10 @@ export const messages = {
         name: "A ler documentos",
         running: (percent) => `Há uma leitura de documentos a correr: ${String(percent)}%.`,
       },
+      COMPARISON: {
+        name: "A comparar imagens",
+        running: (percent) => `Há uma comparação de imagens a correr: ${String(percent)}%.`,
+      },
     } satisfies Record<
       ActivityKind,
       { name: string; running: (percent: number) => string }
@@ -1756,7 +1764,7 @@ export const messages = {
             ? { tone: "warn", label: "Com avisos" }
             : { tone: "ok", label: "Completa" },
     title: (job: JobView) =>
-      `${job.parser === "signature" ? `Identificação de ${files(job.files)}` : job.parser === "documents" ? `Texto de ${files(job.files)}` : job.images > 1 ? `${number.format(job.images)} imagens` : (job.original ?? job.path)}, ${dateTime.format(new Date(job.startedAt))}`,
+      `${job.parser === "signature" ? `Identificação de ${files(job.files)}` : job.parser === "documents" ? `Texto de ${files(job.files)}` : job.parser === "likeness" ? `Comparação de ${pictures(job.files)}` : job.images > 1 ? `${number.format(job.images)} imagens` : (job.original ?? job.path)}, ${dateTime.format(new Date(job.startedAt))}`,
     statusOf: (job: JobView) => {
       const by = `Começada por ${job.startedBy}.`;
       switch (job.status) {
@@ -2307,6 +2315,73 @@ export const messages = {
       const application = messages.search.applications[found.application ?? ""];
       return application === undefined ? found.path : `${application}: ${found.path}`;
     },
+  },
+  similar: {
+    title: "Imagens parecidas",
+    hint: "Procura em todo o caso as imagens que se parecem com esta: a mesma fotografia com outra compressão, outro tamanho ou um pequeno corte, e também outras que só se parecem.",
+    search: "Procurar parecidas no caso",
+    found: ({ state, total }: SimilarView) => {
+      switch (state) {
+        case "READ":
+          return total === 0
+            ? "Nenhuma das imagens comparadas se parece com esta."
+            : `${pictures(total)} ${total === 1 ? "parecida" : "parecidas"} com esta, da mais próxima para a mais distante.`;
+        case null:
+          return "Esta imagem ainda não se comparou.";
+        case "FLAT":
+          return "Esta imagem não se compara: é quase toda da mesma cor, ou tem pouca coisa sobre um fundo liso, e parecia-se com todas as que são assim.";
+        case "UNSUPPORTED":
+          return "Esta imagem não se compara: é de um formato que ainda não se sabe abrir, como o HEIC.";
+        case "TOO_LARGE":
+          return "Esta imagem não se compara: é grande de mais.";
+        case "UNREADABLE":
+          return "Esta imagem não se comparou: não se conseguiu ler do cofre. Verifique a integridade dela.";
+        case "NO_KEY":
+          return "Esta imagem não se compara: é de um backup cifrado de iPhone, e o caso não tem a chave dela.";
+        case "NOT_AN_IMAGE":
+          return "Este ficheiro não se compara: o conteúdo dele não é o de uma imagem que se saiba comparar.";
+        default:
+          return "Esta imagem não se compara: está estragada ou cortada, ou fez falhar quem a lê.";
+      }
+    },
+    /** O que ainda se pode fazer com uma imagem que nunca se há de comparar. */
+    insteadOf: ({ state }: SimilarView) =>
+      state === "FLAT" || state === "UNSUPPORTED"
+        ? "As cópias exatas dela podem encontrar-se em Evidência, com o filtro «Cópias idênticas»."
+        : null,
+    caution:
+      "Parecida não quer dizer a mesma: veja as duas antes de concluir. Páginas de texto parecem-se quase todas umas com as outras, e desenhos simples, como autocolantes, também se confundem muitas vezes.",
+    identical: "Cópia idêntica (mesmo SHA-256)",
+    alike: "Parecida",
+    distance: (bits: number) => `Distância: ${number.format(bits)} em 64`,
+    origin: ({ source, importedAt, path, original }: SimilarImageView) =>
+      `Importação «${source}», ${dateTime.format(new Date(importedAt))}${original === null ? "" : `. Na importação: ${path}`}`,
+    incomplete: "Nem todas as imagens do caso se compararam. Entre estas pode haver outras parecidas:",
+    /** Uma frase por cada razão. */
+    missing: ({ missing: view }: SimilarView) => {
+      if (view === null) return [];
+      const pending = view.pending - view.unreadable;
+      return [
+        pending > 0 && `${pictures(pending)} por comparar`,
+        view.unreadable > 0 &&
+          `${pictures(view.unreadable)} que não se ${view.unreadable === 1 ? "conseguiu" : "conseguiram"} ler do cofre`,
+        view.unsupported > 0 && `${pictures(view.unsupported)} de um formato que não se sabe abrir, como o HEIC`,
+        view.failed > 0 &&
+          `${pictures(view.failed)} ${view.failed === 1 ? "estragada, cortada, grande" : "estragadas, cortadas, grandes"} de mais, ou que ${view.failed === 1 ? "fez" : "fizeram"} falhar quem as lê`,
+        view.flat > 0 && `${pictures(view.flat)} quase ${view.flat === 1 ? "toda" : "todas"} da mesma cor, ou com pouca coisa sobre um fundo liso`,
+        view.noKey > 0 && `${pictures(view.noKey)} de um backup cifrado de iPhone, sem a chave no caso`,
+        view.unidentified > 0 &&
+          `${files(view.unidentified)} por identificar pelo conteúdo: só ${view.unidentified === 1 ? "conta" : "contam"} como ${view.unidentified === 1 ? "imagem" : "imagens"} pelo nome. Os de um backup de iPhone por abrir não contam`,
+      ].filter((one) => one !== false);
+    },
+    start: (count: number) => `Comparar ${pictures(count)} do caso`,
+    startHint:
+      "Pode demorar: cerca de um segundo por fotografia grande, ou mais num computador lento. Só corre um trabalho de cada vez. Pode parar quando quiser, e pedir outra vez continua. Fechar o programa só perde os últimos segundos. Se a sessão se bloquear, o resto espera que a mesma pessoa volte.",
+    stop: "Parar a comparação",
+    about: "Como se comparam",
+    counts: (view: SimilarView): [string, string][] => [["Comparadas no caso", pictures(view.compared)]],
+    method: (limit: number) =>
+      `Cada imagem reduz-se a um resumo de 64 bits, que diz onde ela clareia e escurece (dHash). A distância é o número de bits diferentes, e mostram-se as que têm ${number.format(limit)} ou menos. Encontra quase sempre a mesma imagem com outra compressão ou outro tamanho; com um corte ou uma rotação pequena, muitas vezes; com um corte grande, ao espelho ou rodada 90 graus, quase nunca. Só o SHA-256 diz que dois ficheiros são iguais; num backup cifrado de iPhone nem ele o mostra, porque cada cópia se cifra com a sua chave.`,
   },
   media: {
     show: "Mostrar as imagens",

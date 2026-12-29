@@ -983,6 +983,8 @@ pub(super) mod tests {
                SELECT number, 'o1', 0, 'READ', 0 FROM processing_job",
             "INSERT INTO file_identity (job_number, object_id, position, state, format, encryption, name_match)
                SELECT number, 'o1', 0, 'READ', 'JPEG', 'NOT_SEEN', 'MATCH' FROM processing_job",
+            "INSERT INTO image_likeness (job_number, object_id, position, state, algorithm)
+               SELECT number, 'o1', 0, 'FLAT', 'x' FROM processing_job",
             "INSERT OR REPLACE INTO parsed_table SELECT * FROM parsed_table",
             "INSERT INTO parsed_table VALUES (1, 9, 'x', 0, NULL)",
             "INSERT OR REPLACE INTO parsed_row (id, job_number, table_position, origin, page,
