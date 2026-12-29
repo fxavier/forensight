@@ -240,7 +240,7 @@ li.category {
   margin-block-start: var(--s2);
 }
 
-.pane.left > .detail > form {
+.pane.left > .detail > :is(form, details) {
   width: auto;
 }
 

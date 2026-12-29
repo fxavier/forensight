@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-hash-lists"
+description = "Enables the list_hash_lists command without any pre-configured scope."
+commands.allow = ["list_hash_lists"]
+
+[[permission]]
+identifier = "deny-list-hash-lists"
+description = "Denies the list_hash_lists command without any pre-configured scope."
+commands.deny = ["list_hash_lists"]
