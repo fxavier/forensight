@@ -1,8 +1,8 @@
-//! O que é cada ficheiro, pelos bytes, com o broker e os workers verdadeiros (FILE-001 a FILE-004).
+//! O que é cada ficheiro, pelos bytes, com o broker e os workers verdadeiros (FILE-001 a FILE-004 e BOOK-003).
 
 use app_services::{
-    FileTotalsView, FilesInput, FilesView, ImportInput, Incomparable, JobStatus, JobView,
-    StartProcessingInput, VoidImportInput,
+    BookmarkFileInput, ExportKind, FileTotalsView, FilesInput, FilesView, ImportInput,
+    Incomparable, JobStatus, JobView, StartProcessingInput, VoidImportInput,
 };
 
 use super::{
@@ -841,4 +841,112 @@ fn measure_many_files() {
             started.elapsed() - listed
         );
     }
+}
+
+/// BOOK-003: do ecrã ao `forensight-verify`, com os processos verdadeiros. O que se diz de cada ficheiro vem dos bytes.
+#[test]
+fn a_marked_file_goes_all_the_way_to_the_verifier() {
+    let lab = Lab::new();
+    lab.source("nota.txt", images::JPEG);
+    lab.source("conta.zip", &zip(&[("a.txt", b"segredo dentro", true)]));
+    lab.import_all();
+    lab.identified();
+    let chosen = lab.evidence()[0].session_id.clone();
+    let mark = |object_id: String, note: &str| {
+        let input = BookmarkFileInput {
+            case_id: lab.case_id.clone(),
+            object_id,
+            marked: true,
+            note: note.to_owned(),
+        };
+        match lab.app.dispatch(Command::BookmarkFile(input)) {
+            Ok(Reply::Bookmark(Some(_))) => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let photo = lab.sealed("nota.txt");
+    mark(photo.clone(), "a casa da praia");
+    mark(lab.sealed("conta.zip"), "");
+    // Outra importação, com um ficheiro por identificar.
+    for name in ["nota.txt", "conta.zip"] {
+        fs::remove_file(lab.folder.join("origem").join(name)).unwrap();
+    }
+    lab.source("fora.jpg", b"de fora");
+    lab.import_all();
+    let outside = lab.sealed("fora.jpg");
+    mark(outside.clone(), "nota de fora");
+
+    let export = |sessions: Vec<String>| {
+        let input = PreviewExportInput {
+            case_id: lab.case_id.clone(),
+            kind: ExportKind::Report,
+            session_ids: sessions.clone(),
+        };
+        let Ok(Reply::ExportPreview(seen)) = lab.app.dispatch(Command::PreviewExport(input)) else {
+            panic!("no preview");
+        };
+        let input = ExportPackageInput {
+            case_id: lab.case_id.clone(),
+            kind: ExportKind::Report,
+            session_ids: sessions,
+            custody_seq: seen.custody_seq,
+            marks: seen.marks,
+            clear: false,
+        };
+        let command = Command::ExportPackage(input, lab.folder.clone());
+        match lab.app.dispatch(command) {
+            Ok(Reply::Exported(done)) => (seen, lab.folder.join(done.file)),
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let (seen, path) = export(vec![chosen]);
+    assert_eq!(
+        (seen.included[0].marked_files, seen.included[0].marked),
+        (2, 0)
+    );
+    let text = fs::read_to_string(path).unwrap();
+    for hidden in ["fora.jpg", "nota de fora", &*outside, &*sha256(b"de fora")] {
+        assert!(!text.contains(hidden), "{hidden}");
+    }
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let files = report["markedFiles"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    let of = |name: &str| {
+        let mut files = files.iter();
+        let own = |one: &&serde_json::Value| one["path"].as_str().unwrap().ends_with(name);
+        files.find(own).unwrap()
+    };
+    let said = |one: &serde_json::Value| {
+        ["format", "nameMatch", "encryption", "proof"].map(|name| one[name].clone())
+    };
+    let none = serde_json::Value::Null;
+    let one = of("nota.txt");
+    assert_eq!(
+        said(one),
+        ["JPEG".into(), "MISMATCH".into(), "NOT_SEEN".into(), none]
+    );
+    assert_eq!(one["sha256"], sha256(images::JPEG));
+    assert_eq!(one["sizeBytes"], images::JPEG.len());
+    assert_eq!(one["objectId"], photo);
+    assert_eq!(one["mark"]["note"], "a casa da praia");
+    let archive = ["ZIP", "MATCH", "ENCRYPTED", "ZIP_ENTRY"].map(serde_json::Value::from);
+    assert_eq!(said(of("conta.zip")), archive);
+
+    // O pacote leva o mesmo relatório, com tudo, e o verificador aceita-o.
+    let (_, path) = lab.export(true);
+    lab.wait();
+    let extracted = lab.folder.join("extraido");
+    fs::create_dir(&extracted).unwrap();
+    let options = forensight_verify::Options {
+        code: None,
+        checkpoint: None,
+        extract_to: Some(&extracted),
+    };
+    forensight_verify::verify(&*fs::read(&path).unwrap(), &options).unwrap();
+    let text = fs::read_to_string(extracted.join("report.json")).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["reportVersion"], "1.2");
+    let files = report["markedFiles"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[2]["format"], serde_json::Value::Null);
 }
