@@ -5,7 +5,7 @@ use super::{analyses::cut, *};
 use crate::command::{Activity, ActivityKind, FileTotalsView, JobStatus};
 
 /// O que o parser diz de um ficheiro: formato, cifra, prova, entropia e estado. Vazio é NULL.
-type Said = (
+pub(super) type Said = (
     &'static str,
     &'static str,
     &'static str,
@@ -16,7 +16,7 @@ const JPEG: Said = ("JPEG", "NOT_SEEN", "", None, "READ");
 const UNREADABLE: Said = ("", "NOT_SEEN", "", None, "UNREADABLE");
 
 /// A saída do parser para estes ficheiros, com o número de cada um. Se `ended`, com o registo de fim.
-fn output(files: &[(i64, Said)], ended: bool) -> Vec<u8> {
+pub(super) fn output(files: &[(i64, Said)], ended: bool) -> Vec<u8> {
     let mut block = Vec::new();
     let mut out = Encoder::new(|bytes: &[u8]| block.extend_from_slice(bytes));
     let columns = ["file", "format", "encryption", "proof", "entropy", "state"];
@@ -65,12 +65,12 @@ fn sealed(names: &[&str]) -> (App, String, String, Vec<Id>) {
     (app, id, session_id, objects)
 }
 
-fn many(count: usize) -> (App, String, String, Vec<Id>) {
+pub(super) fn many(count: usize) -> (App, String, String, Vec<Id>) {
     let names: Vec<_> = (0..count).map(|name| format!("{name}.jpg")).collect();
     sealed(&names.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
-fn identify(case_id: &str, session_id: &str) -> Command {
+pub(super) fn identify(case_id: &str, session_id: &str) -> Command {
     Command::IdentifyFiles(ImportInput {
         case_id: case_id.to_owned(),
         session_id: session_id.to_owned(),
@@ -84,9 +84,13 @@ impl App {
 
     /// Os objetos do último lote que se enviou.
     fn batch(&self) -> Vec<Id> {
+        self.batch_for(Parser::Signature)
+    }
+
+    pub(super) fn batch_for(&self, parser: Parser) -> Vec<Id> {
         let broker = lock(&self.broker);
         let sent = broker.parses.last().unwrap();
-        assert_eq!(sent.parser, Parser::Signature);
+        assert_eq!(sent.parser, parser);
         assert!(sent.copy.is_none() && sent.backup.is_none());
         let sources = sent.sources.iter();
         sources.map(|one| one.as_ref().unwrap().object_id).collect()
@@ -105,7 +109,7 @@ impl App {
     }
 
     /// O pormenor de cada evento da custódia com este nome.
-    fn details(&self, case_id: &str, action: &str) -> Vec<Value> {
+    pub(super) fn details(&self, case_id: &str, action: &str) -> Vec<Value> {
         let mut work = lock(&self.core.work);
         let case = self
             .core

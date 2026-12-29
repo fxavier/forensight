@@ -150,7 +150,7 @@ fn keyless_query() -> String {
 }
 
 /// O `+` faz com que se parta das análises, que são poucas, e não dos ficheiros.
-fn jobs() -> String {
+pub(super) fn jobs() -> String {
     format!("SELECT j.number {VISIBLE} WHERE i.role = 'FILE' AND +e.session_id = ?1")
 }
 
@@ -256,8 +256,21 @@ impl CaseDb {
         most: usize,
         bytes: usize,
     ) -> Result<Option<AnalysisSource>, StorageError> {
+        self.many_files(&source_query(), session_id, after, most, bytes)
+    }
+
+    /// O que [`Self::file_source`] faz, com os ficheiros que `query` escolher: com as colunas de
+    /// [`source_query`], e pelo identificador.
+    pub(super) fn many_files(
+        &self,
+        query: &str,
+        session_id: &str,
+        after: Option<&str>,
+        most: usize,
+        bytes: usize,
+    ) -> Result<Option<AnalysisSource>, StorageError> {
         let folders = self.backup_folders(session_id)?;
-        let mut found = self.connection.prepare(&source_query())?;
+        let mut found = self.connection.prepare(query)?;
         let mut found = found.query(params![session_id, after.unwrap_or_default()])?;
         let mut first: Option<AnalysisSource> = None;
         let mut size = 0_usize;
@@ -372,19 +385,29 @@ impl CaseDb {
     /// # Errors
     /// Se a leitura falhar.
     pub fn files_done(&self, id: &str) -> Result<Option<(usize, String)>, StorageError> {
-        let found = self.connection.query_row(
+        self.done(id, "file_identity")
+    }
+
+    /// O mesmo para a tabela em que uma análise de muitos ficheiros pôs uma linha por cada um.
+    pub(super) fn done(
+        &self,
+        id: &str,
+        table: &'static str,
+    ) -> Result<Option<(usize, String)>, StorageError> {
+        let query = format!(
             "WITH job AS (SELECT number FROM processing_job WHERE id = ?1),
              input AS (SELECT position, object_id FROM job_input
                        WHERE job_number = (SELECT number FROM job) AND role = 'FILE'),
              missing AS (SELECT MIN(position) AS position FROM input
-                         WHERE position NOT IN (SELECT position FROM file_identity
+                         WHERE position NOT IN (SELECT position FROM {table}
                                                 WHERE job_number = (SELECT number FROM job)))
              SELECT position + 1, object_id FROM input
              WHERE position < COALESCE((SELECT position FROM missing), position + 1)
-             ORDER BY position DESC LIMIT 1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+             ORDER BY position DESC LIMIT 1"
         );
+        let found = self
+            .connection
+            .query_row(&query, [id], |row| Ok((row.get(0)?, row.get(1)?)));
         Ok(found.optional()?)
     }
 
@@ -466,7 +489,7 @@ impl CaseDb {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Instant;
 
     use rusqlite::Connection;
@@ -481,7 +504,7 @@ mod tests {
         *,
     };
 
-    const KNOWN: FileData = FileData {
+    pub(in super::super) const KNOWN: FileData = FileData {
         state: "READ",
         format: Some("JPEG"),
         encryption: "NOT_SEEN",
@@ -495,10 +518,11 @@ mod tests {
         name_match: "UNKNOWN",
         ..KNOWN
     };
-    const STOPPED: AnalysisEnd<'_> = AnalysisEnd::Incomplete { reason: "TIME" };
+    pub(in super::super) const STOPPED: AnalysisEnd<'_> =
+        AnalysisEnd::Incomplete { reason: "TIME" };
 
     /// Uma importação de cada lista, `s0`, `s1`…, com um objeto selado, chamado como o caminho, por cada um.
-    fn sealed(db: &CaseDb, imports: &[&[(&str, u64)]]) {
+    pub(in super::super) fn sealed(db: &CaseDb, imports: &[&[(&str, u64)]]) {
         for (number, files) in imports.iter().enumerate() {
             db.connection
                 .execute_batch(&format!(
@@ -529,7 +553,12 @@ mod tests {
         }
     }
 
-    fn start(db: &mut CaseDb, id: &str, source: &AnalysisSource, role: InputRole) {
+    pub(in super::super) fn start(
+        db: &mut CaseDb,
+        id: &str,
+        source: &AnalysisSource,
+        role: InputRole,
+    ) {
         let analysis = NewAnalysis {
             id,
             parser_name: "x",
@@ -542,7 +571,7 @@ mod tests {
             .unwrap();
     }
 
-    fn stop(db: &mut CaseDb, id: &str, stop: AnalysisEnd<'_>) {
+    pub(in super::super) fn stop(db: &mut CaseDb, id: &str, stop: AnalysisEnd<'_>) {
         let rest = Batch::default();
         db.change_analysis(&end(id, &rest, stop), &event(&format!("{id} fim")))
             .unwrap();
@@ -557,7 +586,7 @@ mod tests {
     }
 
     /// Identifica o que há, com estes resultados pela ordem.
-    fn identify(db: &mut CaseDb, id: &str, found: &[FileData]) {
+    pub(in super::super) fn identify(db: &mut CaseDb, id: &str, found: &[FileData]) {
         let source = db.file_source("s0", None, 100, 100_000).unwrap().unwrap();
         start(db, id, &source, InputRole::File);
         let found: Vec<_> = (0..).zip(found.iter().copied()).collect();
@@ -866,7 +895,7 @@ mod tests {
         }
     }
 
-    fn plan(db: &CaseDb, query: &str, values: &[&str]) -> String {
+    pub(in super::super) fn plan(db: &CaseDb, query: &str, values: &[&str]) -> String {
         let mut plan = db
             .connection
             .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
