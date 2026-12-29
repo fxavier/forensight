@@ -22,11 +22,16 @@ fn list<P: Pipe>(phone: &mut Phone<P>) -> Result<Vec<FoundItem>, ListStop> {
     list_all(phone).map(|(found, _)| found)
 }
 
-/// Com quantas pastas vieram sem nada.
-fn list_all<P: Pipe>(phone: &mut Phone<P>) -> Result<(Vec<FoundItem>, u64), ListStop> {
-    let mut found = Vec::new();
-    let bare = phone.list(&mut |item| {
-        found.push(item);
+/// Com as pastas que vieram sem nada à parte.
+fn list_all<P: Pipe>(phone: &mut Phone<P>) -> Result<(Vec<FoundItem>, Vec<String>), ListStop> {
+    let (mut found, mut bare) = (Vec::new(), Vec::new());
+    phone.list(&mut |item| {
+        if item.bare {
+            assert_eq!(item.rejected, None);
+            bare.push(item.path);
+        } else {
+            found.push(item);
+        }
         Ok(())
     })?;
     Ok((found, bare))
@@ -58,6 +63,7 @@ fn query(path: &str) -> PlanItem {
         size_bytes: 0,
         modified_at_ms: None,
         rejected: None,
+        bare: false,
     })
 }
 
@@ -133,11 +139,11 @@ fn what_cannot_be_read_is_listed_with_the_reason() {
     put(b"mau\xff", Node::Link);
     put(b"pasta\xff", Node::Folder);
     put(b"vazia de todo", Node::Folder);
-    // Não é um problema, mas conta-se.
+    // Não é um problema, mas diz-se qual é.
     put(b"vazia sem pontos", Node::Bare);
     let mut phone = connect(fake).unwrap();
     let (found, bare) = list_all(&mut phone).unwrap();
-    assert_eq!(bare, 1);
+    assert_eq!(bare, [format!("{ROOT}/vazia sem pontos/")]);
     let refused: Vec<_> = found
         .iter()
         .filter_map(|item| Some((item.path.strip_prefix(ROOT)?, item.rejected?)))
@@ -399,7 +405,7 @@ fn storage_that_comes_with_nothing_is_said() {
         let card = b"/storage/5678-ABCD".to_vec();
         fake.nodes.insert(card, Node::Folder);
         let (found, bare) = list_all(&mut connect(fake).unwrap()).unwrap();
-        assert_eq!(bare, 1);
+        assert_eq!(bare, ["/storage/5678-ABCD/vazia/"]);
         let found: Vec<_> = found[7..]
             .iter()
             .map(|item| (&*item.path, item.rejected))
@@ -415,7 +421,7 @@ fn storage_that_comes_with_nothing_is_said() {
     let (found, bare) = list_all(&mut connect(fake).unwrap()).unwrap();
     let unseen = ("/storage/", Some(ReasonCode::SourceUnreadable));
     assert_eq!((&*found[7].path, found[7].rejected), unseen);
-    assert_eq!((found.len(), bare), (8, 0));
+    assert_eq!((found.len(), bare.len()), (8, 0));
 }
 
 /// Bytes que nunca acabam não prendem ninguém.

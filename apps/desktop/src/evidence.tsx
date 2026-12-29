@@ -1,6 +1,7 @@
 import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
 import { flushSync } from "react-dom";
 
+import { BareFolders } from "./bare-folders";
 import { ChoiceField, CredentialsForm, TextField } from "./form";
 import type { Activity, BackupSource, CaseView, ImportItemView, ImportView } from "./generated";
 import { type Identification, Identify, isIdentifying } from "./identify";
@@ -447,6 +448,7 @@ function ImportDetail(
             : []),
         ]}
       />
+      <BareFolders bare={item.bareFolders} />
       {item.backupPassword?.state === "MAYBE_ON" && (
         <p role="alert">{text.temporaryLeft}</p>
       )}

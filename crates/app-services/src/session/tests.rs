@@ -439,13 +439,11 @@ impl Channel for Mutex<FakeBroker> {
                         text: text[offset..].chars().take(50).collect(),
                         done: text.len() <= offset + 50 && !text.ends_with('\n'),
                         failure: None,
-                        bare_folders: Some(3),
                     },
                     None => ScanPart {
                         text: String::new(),
                         done: true,
                         failure: Some(DeviceFailure::NotFound),
-                        bare_folders: None,
                     },
                 };
                 Ok(to_payload(&part).unwrap())

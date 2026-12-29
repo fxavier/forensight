@@ -163,25 +163,19 @@ impl<P: Pipe> Phone<P> {
         clock.map(|clock| self.info.clock_ms = clock).is_ok()
     }
 
-    /// Tudo o que há para ler. O que não se consegue ver também sai, com o motivo. Devolve quantas pastas se
-    /// abriram e vieram sem nada: ver [`DeviceInfo::bare_folders`].
+    /// Tudo o que há para ler. O que não se consegue ver também sai, com o motivo, e uma
+    /// pasta que se abriu e veio sem nada sai como tal.
     ///
     /// # Errors
     /// Ver [`ListStop`]; o que já saiu não serve.
     pub fn list(
         &mut self,
         sink: &mut dyn FnMut(FoundItem) -> Result<(), Fault>,
-    ) -> Result<u64, ListStop> {
-        let mut bare = 0;
+    ) -> Result<(), ListStop> {
         let mut listing = Listing { sink, found: 0 };
         let queries = CONTENT.iter().chain(&SHELL);
         for (path, _) in queries {
-            listing.add(FoundItem {
-                path: (*path).to_owned(),
-                size_bytes: 0,
-                modified_at_ms: None,
-                rejected: None,
-            })?;
+            listing.add(untold((*path).to_owned()))?;
         }
         let mut pending = Vec::new();
         match self.adb.list(VOLUMES, MAX_ITEMS, &mut self.serving)? {
@@ -222,7 +216,10 @@ impl<P: Pipe> Phone<P> {
                     continue;
                 }
                 Err(ReasonCode::SourceNotAFile) => {
-                    bare += 1;
+                    listing.add(FoundItem {
+                        bare: true,
+                        ..untold(format!("{folder}/"))
+                    })?;
                     continue;
                 }
                 Err(reason) => {
@@ -249,7 +246,7 @@ impl<P: Pipe> Phone<P> {
             }
             pending.extend(folders.into_iter().rev());
         }
-        Ok(bare)
+        Ok(())
     }
 
     /// Lê uma coisa da lista. O tamanho e a data têm de ser os do plano, antes e depois.
@@ -488,15 +485,25 @@ fn file(path: String, found: Attributes) -> FoundItem {
         size_bytes: if is_file { found.size } else { 0 },
         modified_at_ms: found.modified.checked_mul(1000).filter(|_| is_file),
         rejected: (!is_file).then_some(ReasonCode::SourceNotAFile),
+        bare: false,
     }
 }
 
 fn refused(path: String, reason: ReasonCode) -> FoundItem {
     FoundItem {
+        rejected: Some(reason),
+        ..untold(path)
+    }
+}
+
+/// Sem tamanho nem data, que não se sabem.
+fn untold(path: String) -> FoundItem {
+    FoundItem {
         path,
         size_bytes: 0,
         modified_at_ms: None,
-        rejected: Some(reason),
+        rejected: None,
+        bare: false,
     }
 }
 

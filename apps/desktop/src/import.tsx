@@ -1,5 +1,6 @@
 import { Fragment, useId, useState } from "react";
 
+import { BareFolders } from "./bare-folders";
 import { isRunning, problems } from "./evidence";
 import { Checkbox, CredentialsForm, TextField, focus } from "./form";
 import type {
@@ -34,7 +35,7 @@ function AndroidNotes({ device: { iphone, otherUsers, bareFolders } }: { device:
   return (
     <>
       {otherUsers !== 0 && <p role="alert" className="caution">{text.otherUsers(otherUsers)}</p>}
-      {bareFolders !== null && bareFolders > 0 && <p>{text.bareFolders(bareFolders)}</p>}
+      <BareFolders bare={bareFolders} />
     </>
   );
 }

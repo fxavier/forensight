@@ -450,6 +450,12 @@ rejected: number,
  */
 chosen: boolean, };
 
+export type BareFoldersView = { count: number, 
+/**
+ * As primeiras. Nenhuma, se só se escolheram as mensagens, as chamadas e os contactos.
+ */
+paths: Array<string>, };
+
 export type IphoneView = { iosVersion: string, 
 /**
  * Se já tem uma palavra-passe do backup. `null` se ele não o disse.
@@ -472,11 +478,7 @@ workstationClockMs: number | null,
 /**
  * Utilizadores ou perfis de um Android além do principal, que não se leem. `null` se não se sabe.
  */
-otherUsers: number | null, 
-/**
- * Pastas de um Android que vieram sem nada: vazias, ou que ele não conseguiu ler. `null` se não se sabe.
- */
-bareFolders: number | null, areas: Array<DeviceAreaView>, 
+otherUsers: number | null, bareFolders: BareFoldersView | null, areas: Array<DeviceAreaView>, 
 /**
  * Só de um iPhone, que não tem versão de Android nem partes: extrai-se o backup inteiro.
  */
@@ -667,6 +669,10 @@ problems: Array<ProblemView>,
  * Os primeiros itens: antes de todos, os que não foram adquiridos.
  */
 items: Array<ImportItemView>, 
+/**
+ * `null` se não veio nenhuma, ou se a extração é de antes de se registarem.
+ */
+bareFolders: BareFoldersView | null, 
 /**
  * Os backups de iPhone que vieram nela. Nenhum, se foi anulada.
  */

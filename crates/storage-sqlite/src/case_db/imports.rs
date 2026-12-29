@@ -134,6 +134,8 @@ pub struct ImportRecord {
     pub problems: Vec<(Option<String>, u64)>,
     /// Os primeiros.
     pub items: Vec<ImportItemRecord>,
+    /// Como em [`CaseDb::bare_folders`]. Vazia se não se pediram itens.
+    pub bare_folders: Vec<String>,
     /// Os backups de iPhone que se podem abrir: o objeto e o caminho de cada `Manifest.db`.
     pub backups: Vec<(String, String)>,
     /// As bases em cópias cifradas do WhatsApp, e os ficheiros com nome de chave.
@@ -349,6 +351,20 @@ impl CaseDb {
             |row| row.get(0),
         );
         Ok(found.optional()?)
+    }
+
+    /// As pastas de um telefone que se abriram e vieram sem nada, tal como estão no plano.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    // ponytail: o SQLite volta a ler o JSON do plano inteiro; se pesar com muitos ficheiros, uma tabela.
+    pub fn bare_folders(&self, session_id: &str) -> Result<Vec<String>, StorageError> {
+        let mut query = self.connection.prepare(
+            "SELECT value FROM plan, json_each(plan.plan_jcs, '$.device.bareFolderPaths')
+             WHERE session_id = ?1 ORDER BY key",
+        )?;
+        let found = query.query_map([session_id], |row| row.get(0))?;
+        Ok(found.collect::<Result<_, _>>()?)
     }
 
     /// A palavra-passe temporária posta no iPhone desta importação, e o que lhe aconteceu.
@@ -629,6 +645,7 @@ impl CaseDb {
                     },
                     problems: Vec::new(),
                     items: Vec::new(),
+                    bare_folders: Vec::new(),
                     backups: Vec::new(),
                     copies: Vec::new(),
                     key_files: Vec::new(),
@@ -657,6 +674,9 @@ impl CaseDb {
             record.items = self.import_items(&record.session_id, 0, items)?;
             // Também se foi anulada: pode ter ficado no telefone.
             record.backup_password = self.backup_password(&record.session_id)?;
+            if record.source_type == "ACQUISITION" && items > 0 {
+                record.bare_folders = self.bare_folders(&record.session_id)?;
+            }
             // Só para quem as mostra: com muitos ficheiros, custa.
             if record.voided.is_none() && items > 0 {
                 record.backups = self.backup_sources(&record.session_id)?;
@@ -999,6 +1019,28 @@ pub(super) mod tests {
             assert!(db.connection.execute_batch(change).is_err(), "{change}");
         }
         assert_eq!(db.imports(9).unwrap(), before);
+    }
+
+    #[test]
+    fn the_folders_that_came_with_nothing_are_read_from_the_plan() {
+        for (plan, expected) in [
+            (
+                r#"{"device":{"bareFolderPaths":["/b/","/a \"ç\"/"]}}"#,
+                &["/b/", "/a \"ç\"/"][..],
+            ),
+            (r#"{"device":{}}"#, &[]),
+            ("{}", &[]),
+        ] {
+            let (_folder, mut db) = database();
+            let items = items();
+            let ImportChange::Confirmed(mut new) = import(&items) else {
+                panic!("not a confirmation");
+            };
+            new.plan_jcs = plan;
+            db.change_import(&ImportChange::Confirmed(new), &event("2"))
+                .unwrap();
+            assert_eq!(db.bare_folders("s").unwrap(), expected);
+        }
     }
 
     /// Fica no caso com a confirmação, e nunca se perde nem se troca.

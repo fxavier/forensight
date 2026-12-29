@@ -168,6 +168,7 @@ const imported = (
       ...item,
     },
   ],
+  bareFolders: null,
   backups: [],
   backupPassword: null,
   copies: [],
@@ -1668,7 +1669,7 @@ it("says when a phone has other users, before and in the plan", async () => {
       clockMs: null,
       workstationClockMs: null,
       otherUsers,
-      bareFolders: 309,
+      bareFolders: { count: 309, paths: ["/storage/emulated/0/Vazia/"] },
       areas: [{ area: "RECORDS", files: 7, sizeBytes: 0, rejected: 0, chosen: true }],
       iphone: null,
     };
@@ -3827,6 +3828,16 @@ it("identifies the files of an import by content, and follows it to the end", as
   expect(facts().has("Por identificar")).toBe(false);
   expect(seen()).not.toContain("Estes números ainda não são de todos os ficheiros.");
   expect(seen()).not.toContain("Parar a identificação");
+});
+
+it("says which folders of a phone came with nothing", async () => {
+  imports = [{ ...sealed(), bareFolders: { count: 501, paths: ["/storage/emulated/0/Vazia/"] } }];
+  await openCase("REVIEWER");
+  await press("Evidência");
+  const seen = document.body.textContent;
+  expect(seen).toContain("501 pastas do telefone vieram sem nada");
+  expect(seen).toContain("/storage/emulated/0/Vazia/");
+  expect(seen).toContain("E mais 500, que saem no relatório");
 });
 
 it("stops an identification without losing what was read", async () => {

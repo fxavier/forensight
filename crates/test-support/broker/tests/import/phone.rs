@@ -326,12 +326,16 @@ fn the_report_says_which_phone_and_what_stayed_in_it() {
     let phone = lab.plug();
     fs::write(phone.join("users"), users).unwrap();
     fs::create_dir(phone.join("files/Vazia")).unwrap();
-    let plan = lab.plan_device(&[DeviceArea::Records]);
+    let plan = lab.plan_device(&[DeviceArea::Records, DeviceArea::Media]);
     let seen = plan.device.as_ref().unwrap();
-    assert_eq!((seen.other_users, seen.bare_folders), (Some(1), Some(1)));
+    assert_eq!(seen.other_users, Some(1));
+    let bare = seen.bare_folders.as_ref().unwrap();
+    assert_eq!((bare.count, bare.paths.len()), (1, 1));
     // Uma pasta sem nada não é um problema.
     assert!(seen.areas.iter().all(|area| area.rejected == 0));
     let done = lab.extract(&plan);
+    let bare = done.bare_folders.unwrap();
+    assert_eq!(bare.paths, ["/storage/emulated/0/Vazia/"]);
     lab.enter("rui", &phrase("rui"));
     let input = ExportPackageInput {
         case_id: lab.case_id.clone(),
@@ -355,6 +359,10 @@ fn the_report_says_which_phone_and_what_stayed_in_it() {
     assert_eq!(plan["device"]["serial"], "SERIE123");
     assert_eq!(plan["device"]["otherUsers"], 1);
     assert_eq!(plan["device"]["bareFolders"], 1);
+    // Na custódia só o número: quais são está no plano, e no relatório.
+    assert!(plan.get("bareFolderPaths").is_none());
+    let bare = &report["imports"][0]["bareFolders"];
+    assert_eq!(*bare, serde_json::json!(["/storage/emulated/0/Vazia/"]));
     // Só o número: o nome de um perfil é de quem o tem.
     assert!(!text.contains("Segredo"));
     assert!(plan["workstationClockMs"].is_i64());
@@ -367,5 +375,5 @@ fn the_report_says_which_phone_and_what_stayed_in_it() {
             )
         })
         .collect();
-    assert_eq!(left, [("WHATSAPP", 1), ("MEDIA", 1)]);
+    assert_eq!(left, [("WHATSAPP", 1)]);
 }

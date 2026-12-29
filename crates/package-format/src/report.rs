@@ -75,6 +75,10 @@ pub struct ReportCase {
 pub struct ReportImport {
     /// Texto livre, nunca validado.
     pub authorization_reference: Option<String>,
+    /// Pastas de um telefone que se abriram e vieram sem nada: vazias, ou que ele não conseguiu ler. Não são
+    /// itens nem falhas. O número, também o das extrações sem ficheiros, está na custódia.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bare_folders: Vec<String>,
     /// `CONFIRMED`: por quem importou, e não por outra pessoa.
     pub clearance: String,
     pub counts: Counts,
@@ -531,6 +535,7 @@ mod tests {
             }],
             imports: vec![ReportImport {
                 authorization_reference: None,
+                bare_folders: vec![text("/ação/")],
                 clearance: text("a"),
                 counts: Counts {
                     acquired: 1,

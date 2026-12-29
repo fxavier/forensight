@@ -694,19 +694,26 @@ fn import(page: &mut Layout, number: usize, one: &ReportImport, device: Option<&
     small(page, "Hash do plano:", &one.plan_hash);
 
     let left = one.items.iter().filter(|item| item.outcome != "ACQUIRED");
-    listed(page, "Ficheiros que não foram importados:", left, |item| {
-        let reason = item
-            .reason_code
-            .as_deref()
-            .unwrap_or("sem motivo registado");
-        format!("{}, {reason}: {}", item.outcome, item.path)
-    });
+    let red = Color::Red;
+    listed(
+        page,
+        red,
+        "Ficheiros que não foram importados:",
+        left,
+        |item| {
+            let reason = item
+                .reason_code
+                .as_deref()
+                .unwrap_or("sem motivo registado");
+            format!("{}, {reason}: {}", item.outcome, item.path)
+        },
+    );
     let failed = one.items.iter().filter(|item| {
         let object = item.object.as_ref();
         object.is_some_and(|object| !object.incidents.is_empty() || object.state != "SEALED")
     });
     let title = "Ficheiros em quarentena, ou que falharam uma verificação:";
-    listed(page, title, failed, |item| {
+    listed(page, red, title, failed, |item| {
         let incidents = item.object.iter().flat_map(|object| &object.incidents);
         let incidents = incidents.map(|one| {
             let when = instant(&one.detected_at);
@@ -716,6 +723,15 @@ fn import(page: &mut Layout, number: usize, one: &ReportImport, device: Option<&
         let incidents: String = incidents.collect();
         format!("{}{incidents}: {}", state.unwrap_or_default(), item.path)
     });
+    // Não é um problema: não vai a vermelho.
+    let title = "As pastas que vieram sem nada:";
+    listed(
+        page,
+        Color::Black,
+        title,
+        one.bare_folders.iter(),
+        String::clone,
+    );
     page.leave();
     page.space(6.0);
 }
@@ -723,6 +739,7 @@ fn import(page: &mut Layout, number: usize, one: &ReportImport, device: Option<&
 /// Os primeiros de uma lista, e quantos mais há.
 fn listed<T>(
     page: &mut Layout,
+    color: Color,
     title: &str,
     mut all: impl Iterator<Item = T>,
     show: impl Fn(T) -> String,
@@ -731,14 +748,14 @@ fn listed<T>(
     if first.is_empty() {
         return;
     }
-    page.text(Style::Strong, Color::Red, title);
+    page.text(Style::Strong, color, title);
     for one in &first {
         page.labelled(Style::Small, Color::Black, "•", one);
     }
     let more = all.count();
     if more > 0 {
         let more = format!("E mais {more}, que estão no ficheiro de referência.");
-        page.text(Style::Small, Color::Red, &more);
+        page.text(Style::Small, color, &more);
     }
 }
 

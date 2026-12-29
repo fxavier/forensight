@@ -169,8 +169,12 @@ fn an_extraction_says_how_many_folders_came_with_nothing() {
         event.payload = json!({"action": "IMPORT_CONFIRMED", "detail": {"sessionId": "s1", "device": {
             "device": {"model": "SM-A515F", "bareFolders": bare}, "omitted": [], "workstationClockMs": null}}});
         report.custody.events.push(event);
+        if bare > 0 {
+            report.imports[0].bare_folders = vec!["/storage/emulated/0/Vazia/".to_owned()];
+        }
         written(&report)
     };
+    assert!(said(309).contains("/storage/emulated/0/Vazia/"));
     assert!(said(309).contains("309. O telefone responde"));
     assert!(!said(0).contains("vieram sem nada"));
 }
