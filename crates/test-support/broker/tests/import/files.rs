@@ -354,7 +354,7 @@ fn cancelling_an_identification_keeps_what_was_read() {
     const FILES: u32 = 1_500;
     let lab = Lab::new();
     // Demora a ler, e por isso há tempo de parar a meio.
-    let slow = [&b"["[..], &b"-1.5e-3,".repeat(2_500), b"1]"].concat();
+    let slow = [&b"["[..], &b"-1.5e-3,".repeat(40_000), b"1]"].concat();
     for number in 0..FILES {
         lab.source(&format!("{number}.json"), &slow);
     }
