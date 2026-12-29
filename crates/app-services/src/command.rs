@@ -67,6 +67,7 @@ pub enum Command {
     SearchArtifacts(SearchInput),
     ListLinks(LinksInput),
     Bookmark(BookmarkInput),
+    BookmarkFile(BookmarkFileInput),
     GetConversation(ConversationInput),
     ListBackupFiles(BackupFilesInput),
     ListImages(ImagesInput),
@@ -471,6 +472,7 @@ impl Command {
             | Self::ReadImages(_)
             | Self::IdentifyFiles(_)
             | Self::Bookmark(_)
+            | Self::BookmarkFile(_)
             | Self::CancelJob(_) => only(&[Role::Examiner, Role::LabManager])?,
             // A pertença ao caso é verificada a seguir, pela cópia da chave.
             Self::GetCase(_)
@@ -965,7 +967,7 @@ pub struct ExportPreview {
     /// Último evento da custódia que se incluiu.
     #[cfg_attr(test, ts(type = "number"))]
     pub custody_seq: i64,
-    /// Última mudança de uma marca.
+    /// Mudanças de marcas, de registos e de ficheiros, até agora: cresce com cada uma.
     #[cfg_attr(test, ts(type = "number"))]
     pub marks: i64,
     pub included: Vec<ExportImport>,
@@ -987,6 +989,8 @@ pub struct ExportImport {
     /// Registos marcados nas bases desta importação, e quantos deles foram recuperados.
     pub marked: u32,
     pub marked_lost: u32,
+    /// Ficheiros marcados desta importação.
+    pub marked_files: u32,
     /// Porque fica de fora. `null` se é incluída.
     pub exclusion: Option<ExclusionReason>,
 }
@@ -1435,6 +1439,8 @@ pub struct EvidenceView {
     pub incident: Option<IncidentView>,
     /// O que é, pelo conteúdo. `null` se ainda não se identificou.
     pub identity: Option<FileIdentityView>,
+    /// De quem examina, e não da evidência. `null` se não está marcado.
+    pub bookmark: Option<BookmarkView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1639,6 +1645,19 @@ pub struct BookmarkInput {
     pub case_id: String,
     #[cfg_attr(test, ts(type = "number"))]
     pub artifact_id: i64,
+    /// Falso para lhe tirar a marca.
+    pub marked: bool,
+    /// Vazia se não tiver nenhuma.
+    pub note: String,
+}
+
+/// Como em [`BookmarkInput`].
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BookmarkFileInput {
+    pub case_id: String,
+    pub object_id: String,
     /// Falso para lhe tirar a marca.
     pub marked: bool,
     /// Vazia se não tiver nenhuma.

@@ -363,6 +363,10 @@ createdAt: string, total: number, acquired: number,
  */
 marked: number, markedLost: number, 
 /**
+ * Ficheiros marcados desta importação.
+ */
+markedFiles: number, 
+/**
  * Porque fica de fora. `null` se é incluída.
  */
 exclusion: ExclusionReason | null, };
@@ -373,7 +377,7 @@ export type ExportPreview = {
  */
 custodySeq: number, 
 /**
- * Última mudança de uma marca.
+ * Mudanças de marcas, de registos e de ficheiros, até agora: cresce com cada uma.
  */
 marks: number, included: Array<ExportImport>, excluded: Array<ExportImport>, 
 /**
@@ -592,7 +596,11 @@ incident: IncidentView | null,
 /**
  * O que é, pelo conteúdo. `null` se ainda não se identificou.
  */
-identity: FileIdentityView | null, };
+identity: FileIdentityView | null, 
+/**
+ * De quem examina, e não da evidência. `null` se não está marcado.
+ */
+bookmark: BookmarkView | null, };
 
 export type ImportItemView = { path: string, 
 /**
@@ -1079,6 +1087,16 @@ marked: boolean,
 skip: number, };
 
 export type BookmarkInput = { caseId: string, artifactId: number, 
+/**
+ * Falso para lhe tirar a marca.
+ */
+marked: boolean, 
+/**
+ * Vazia se não tiver nenhuma.
+ */
+note: string, };
+
+export type BookmarkFileInput = { caseId: string, objectId: string, 
 /**
  * Falso para lhe tirar a marca.
  */
