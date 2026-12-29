@@ -19,3 +19,5 @@ mod markup;
 mod xml;
 
 pub use analyze::{BOOLEAN, COLUMNS, Format, analyze};
+/// Para o leitor de documentos, que tem outro XML.
+pub use {markup::attributes, xml::unescape};

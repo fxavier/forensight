@@ -18,6 +18,7 @@ mod labels;
 mod layout;
 mod sections;
 
+pub use layout::is_hidden;
 use package_format::Report;
 
 /// Porque não se fez o PDF.
