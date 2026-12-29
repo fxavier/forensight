@@ -178,6 +178,15 @@ Assert ($setup.ExitCode -eq 0) 'instalado'
 try {
   if (-not $Resume) {
   Start-App
+  # Às vezes a acessibilidade do WebView2 não se liga neste arranque: o ecrã está certo, e o texto vem sempre vazio.
+  # Reabre-se uma só vez, aqui, onde ainda não há nada feito. Com texto, mesmo errado, não se reabre.
+  $limit = (Get-Date).AddSeconds(30)
+  while (-not ($first = Get-Page) -and (Get-Date) -lt $limit) { Start-Sleep -Milliseconds 300 }
+  if (-not $first) {
+    Write-Host 'aviso: a acessibilidade não deu texto em 30 s; a aplicação foi reaberta uma vez'
+    Stop-App
+    Start-App
+  }
   [void](Wait-Page 'Criar a conta de administrador')
   Go-To 'Nome da pessoa' Edit
   Send-Form 'Ana', 'ana', $people.ana, $people.ana
