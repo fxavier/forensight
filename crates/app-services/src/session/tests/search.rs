@@ -398,6 +398,7 @@ fn measure(app: &App, id: &str, path: &PathBuf, searches: &[Asked<'_>]) {
 /// `FORENSIGHT_MESSAGES` é quantas mensagens (5 milhões), e `FORENSIGHT_ROUNDS` quantas vezes se repete cada pesquisa
 /// (20, ou só 5 das que demoram muito). `FORENSIGHT_COLD_ROUNDS` é o mesmo a frio (5).
 /// `FORENSIGHT_COLD` é um programa que tira da memória do sistema o ficheiro que recebe; sem ele, só se mede a quente.
+/// Com `FORENSIGHT_BEFORE=0`, sem o índice só se vê o que se encontra.
 #[test]
 #[ignore = "faz uma base de muitos gigabytes e demora"]
 fn measure_a_large_case() {
@@ -416,8 +417,10 @@ fn measure_a_large_case() {
     ];
     let before = searches.map(|asked| told(&app, &id, asked));
     println!("{}", before.join("\n"));
-    println!("sem índice");
-    measure(&app, &id, &path, &searches);
+    if number("FORENSIGHT_BEFORE", 1) > 0 {
+        println!("sem índice");
+        measure(&app, &id, &path, &searches);
+    }
 
     let size = || {
         // O que ainda está no diário também conta.

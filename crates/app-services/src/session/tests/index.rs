@@ -313,6 +313,18 @@ fn the_index_can_be_thrown_away() {
     assert_eq!((total(), person()), (0, 0));
     app.tamper(&id, "UPDATE search_index SET rule = 0");
     assert_eq!((total(), person()), (expected, theirs));
+    // DB-001: as letras que ele guarda também não estão em claro.
+    let home = app.data().join("cases").join(&id);
+    for file in fs::read_dir(home).unwrap() {
+        let bytes = fs::read(file.unwrap().path()).unwrap();
+        for clear in ["trigram", "caleid", "machibombo"] {
+            assert!(
+                !bytes
+                    .windows(clear.len())
+                    .any(|part| part == clear.as_bytes())
+            );
+        }
+    }
     app.index(&id, usize::MAX);
     assert_eq!((total(), person()), (expected, theirs));
     assert!(app.indexed(&id) == whole);
