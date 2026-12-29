@@ -584,6 +584,15 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - `list_links` keeps no table: it counts again each time, in one pass over the messages and calls of the case.
 - `PARSED_ROW(id)` only where `truncated = 1`: to know whether an artifact was cut, a search no longer reads its row.
 - No index over artifact content: `search_artifacts` reads it all, except for the empty timeline, which comes from `ARTIFACT_TOTAL` and from the end of the first `ARTIFACT` index. The measurements and the index that is proposed are below.
+- No index for the search in files either (DF-017.5): when it is asked for, names, dates and the text of the documents are read each time, in entry order, and joined in memory (tens of bytes for each file, until the end of the search).
+
+### Search in files (DF-017.5, `SEARCH-002`, `TL-002`)
+
+Measured on 2026-12-29 on the machine described below, with synthetic data and other work running (load of 8 to 78 for 16 threads), so the seconds are an upper bound:
+
+- **1000 documents with 26 MiB of text,** whole command, hot: a word took 2.2 to 2.7 s in the median (1.6 to 2.2 s at best), and the timeline without words 27 ms. **This does not reach the target of 1 s of the PRD.**
+- **300 000 files and 171 000 images already read,** only the names and dates, without documents: 0.7 s for the images, and 0.8 to 1.0 s for the files, or 1.5 to 2.2 s when they come from an iPhone backup.
+- **A search that does not ask for files costs the same as before.** With 1 million messages, cold, each search ran 29 to 34 thousand million instructions and read 270 MiB before and after, within 2 %, and found the same number of results.
 
 ### Search with 5 million artifacts (DF-017.6, `SEARCH-003`)
 

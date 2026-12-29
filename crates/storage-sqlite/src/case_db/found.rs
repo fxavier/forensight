@@ -49,24 +49,27 @@ pub struct ReadDocument {
 const BACKED_UP: &str = "SELECT object_id, domain || '/' || path, modified_ms FROM backup_file
      WHERE lost = 0 AND +object_id IS NOT NULL ORDER BY id";
 
+/// Pela ordem em que entraram: um índice, que não tem tudo, obrigava a saltar de um lado para o outro da tabela.
 fn files_query() -> String {
     format!(
-        "SELECT e.rowid, e.id, e.source_path, p.descriptor_json ->> '$.modifiedAtMs'
-         FROM evidence_object AS e JOIN plan_item AS p ON p.id = e.plan_item_id
-         WHERE e.state = 'SEALED' AND e.session_id IN {SESSIONS}"
+        "SELECT rowid, id, source_path, plan_item_id FROM evidence_object NOT INDEXED
+         WHERE state = 'SEALED' AND session_id IN {SESSIONS}"
     )
 }
 
-/// A última vez que uma imagem se leu. As que não eram imagens não contam.
-fn images_query() -> String {
+/// Quando cada ficheiro mudou, na origem. Só vem o que se sabe.
+fn dates_query() -> String {
     format!(
-        "SELECT e.rowid, i.taken_raw IS NOT NULL, i.taken_ms, i.gps_ms
-         FROM image AS i JOIN evidence_object AS e ON e.id = i.object_id
-         WHERE e.state = 'SEALED' AND e.session_id IN {SESSIONS} AND i.state IN ('READ', 'PARTIAL')
-           AND NOT EXISTS (SELECT 1 FROM image AS n
-                           WHERE n.object_id = i.object_id AND n.state <> 'UNREADABLE' AND n.id > i.id)"
+        "SELECT t.id, t.descriptor_json ->> '$.modifiedAtMs' AS modified
+         FROM plan AS p JOIN plan_item AS t ON t.plan_id = p.id
+         WHERE p.session_id IN {SESSIONS} AND modified IS NOT NULL"
     )
 }
+
+/// O que se leu das imagens, da primeira leitura para a última. As que não eram imagens dizem-no.
+const IMAGES: &str =
+    "SELECT object_id, state IN ('READ', 'PARTIAL'), taken_raw IS NOT NULL, taken_ms, gps_ms
+     FROM image WHERE state <> 'UNREADABLE' ORDER BY id";
 
 fn documents_query(chosen: &str) -> String {
     format!(
@@ -110,6 +113,13 @@ impl CaseDb {
             let name = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
             backed_up.insert(row.get(0)?, (serves(name), row.get(2)?));
         }
+        // O mesmo com o plano. São umas dezenas de bytes por ficheiro na memória, e só até ao fim.
+        let mut dates: HashMap<String, i64> = HashMap::new();
+        let mut rows = self.connection.prepare(&dates_query())?;
+        let mut rows = rows.query([session])?;
+        while let Some(row) = rows.next()? {
+            dates.insert(row.get(0)?, row.get(1)?);
+        }
         let mut rows = self.connection.prepare(&files_query())?;
         let mut rows = rows.query([session])?;
         while let Some(row) = rows.next()? {
@@ -118,7 +128,8 @@ impl CaseDb {
                 Some(known) => *known,
                 None => {
                     let path = row.get_ref(2)?.as_str().map_err(rusqlite::Error::from)?;
-                    (serves(path), row.get(3)?)
+                    let item = row.get_ref(3)?.as_str().map_err(rusqlite::Error::from)?;
+                    (serves(path), dates.get(item).copied())
                 }
             };
             visit(DatedFile {
@@ -139,15 +150,32 @@ impl CaseDb {
         session: Option<&str>,
         visit: &mut dyn FnMut(DatedImage),
     ) -> Result<(), StorageError> {
-        let mut rows = self.connection.prepare(&images_query())?;
+        // Como em [`CaseDb::dated_files`]. A última leitura de cada uma fica no lugar das outras.
+        let mut images: HashMap<String, Option<DatedImage>> = HashMap::new();
+        let mut rows = self.connection.prepare(IMAGES)?;
+        let mut rows = rows.query([])?;
+        while let Some(row) = rows.next()? {
+            let image = DatedImage {
+                entry: 0,
+                taken: row.get(2)?,
+                taken_ms: row.get(3)?,
+                gps_ms: row.get(4)?,
+            };
+            images.insert(row.get(0)?, row.get::<_, bool>(1)?.then_some(image));
+        }
+        if images.is_empty() {
+            return Ok(());
+        }
+        let mut rows = self.connection.prepare(&files_query())?;
         let mut rows = rows.query([session])?;
         while let Some(row) = rows.next()? {
-            visit(DatedImage {
-                entry: row.get(0)?,
-                taken: row.get(1)?,
-                taken_ms: row.get(2)?,
-                gps_ms: row.get(3)?,
-            });
+            let id = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+            if let Some(Some(image)) = images.get(id) {
+                visit(DatedImage {
+                    entry: row.get(0)?,
+                    ..*image
+                });
+            }
         }
         Ok(())
     }
@@ -378,15 +406,15 @@ mod tests {
         assert_eq!(found, [(true, false), (false, true), (false, false)]);
     }
 
-    /// Com centenas de milhares de ficheiros, cada um procura-se num índice.
+    /// Com centenas de milhares de ficheiros, só se lê do princípio ao fim o que se junta de uma vez na memória.
     #[test]
     fn nothing_is_read_whole_for_each_file() {
         let (_folder, db) = database();
-        for query in [files_query(), images_query(), documents_query("")] {
+        for query in [dates_query(), documents_query("")] {
             let plan = plan(&db, &query, &[""]);
             for table in [
                 "SCAN e",
-                "SCAN p",
+                "SCAN t",
                 "SCAN n",
                 "SCAN j",
                 "SCAN evidence_object",

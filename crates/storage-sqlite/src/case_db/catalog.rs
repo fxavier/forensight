@@ -733,6 +733,19 @@ mod tests {
                 );
             }
             // O que a pesquisa e a timeline leem de todos.
+            let db = CaseDb::open(folder.path(), CASE, KEY).unwrap();
+            db.connection
+                .execute_batch(
+                    "PRAGMA foreign_keys = OFF; DROP TRIGGER image_once;
+                     INSERT INTO image (job_number, object_id, position, state, tags, taken_raw, taken_kind, taken_offset, taken_ms)
+                       SELECT 1, object_id, id, 'READ', 1, 'x', 'ORIGINAL', '+02:00', id FROM file_identity WHERE format = 'JPEG'",
+                )
+                .unwrap();
+            drop(db);
+            let db = CaseDb::open(folder.path(), CASE, KEY).unwrap();
+            let (timed, mut images) = (Instant::now(), 0);
+            db.dated_images(None, &mut |_| images += 1).unwrap();
+            println!("datas das imagens: {:?}, {images}", timed.elapsed());
             for (name, serves) in [("sem nome", None), ("nome raro", Some(&rare))] {
                 let db = CaseDb::open(folder.path(), CASE, KEY).unwrap();
                 let (timed, mut dated) = (Instant::now(), 0);

@@ -36,6 +36,7 @@ type Photo = (&'static str, Option<&'static str>, &'static str, bool);
 impl Case {
     /// Com estes ficheiros selados, modificados nestas datas.
     fn new(files: &[(&'static str, i64)]) -> Self {
+        let mut paths = Vec::new();
         let (app, id, objects) = App::with_sealed(|app, id| {
             let folder = app.folder.path().join("origem");
             fs::create_dir(&folder).unwrap();
@@ -49,26 +50,23 @@ impl Case {
             let source = app.select(&folder).unwrap();
             let plan = app.prepare(id, &source, "Pasta");
             assert_eq!(app.code(start(id, &plan.plan_hash)), None);
-            app.received().1
+            let plan = app.received().1;
+            // A ordem do plano não é a dos nomes que se deram.
+            let named = |item: &protocol::PlanItem| {
+                let mut names = files.iter().map(|(name, _)| *name);
+                names.find(|name| item.path.ends_with(&format!("/{name}")))
+            };
+            paths = plan.items.iter().map(|item| named(item).unwrap()).collect();
+            plan
         });
         let session = app.evidence(&id).remove(0).session_id;
-        let mut case = Self {
+        assert_eq!(objects.len(), files.len());
+        Self {
             app,
             id,
             session,
-            objects: HashMap::new(),
-        };
-        // A ordem do plano não é a dos nomes que se deram.
-        let all = case.search(&input("", &[Included::Files]));
-        for view in &all.found {
-            let (object, path) = file_of(view);
-            let name = files.iter().map(|(name, _)| *name);
-            let name = name.max_by_key(|name| path.ends_with(name)).unwrap();
-            let object = objects.iter().find(|id| String::from(**id) == object);
-            case.objects.insert(name, *object.unwrap());
+            objects: paths.into_iter().zip(objects).collect(),
         }
-        assert_eq!(case.objects.len(), files.len());
-        case
     }
 
     /// Os nomes do último lote que se enviou, com o número de cada um.
@@ -154,7 +152,7 @@ impl Case {
 
     fn line(&self, view: &FoundView) -> String {
         let name = |view| {
-            let (object, _) = file_of(view);
+            let object = file_of(view);
             let mut names = self.objects.iter();
             *names
                 .find(|(_, id)| String::from(**id) == object)
@@ -164,7 +162,7 @@ impl Case {
         match view {
             FoundView::Record(record) => record.artifact.text.clone().unwrap(),
             FoundView::Image { time_ms, image, .. } => {
-                assert_eq!(image.object_id, file_of(view).0);
+                assert_eq!(image.object_id, file_of(view));
                 format!("IMAGE {} {time_ms:?}", name(view))
             }
             FoundView::File { .. } => format!("FILE {}", name(view)),
@@ -181,16 +179,14 @@ impl Case {
     }
 }
 
-/// O objeto e o caminho.
-fn file_of(view: &FoundView) -> (&str, &str) {
+fn file_of(view: &FoundView) -> &str {
     let (FoundView::Image { file, .. }
     | FoundView::File { file, .. }
     | FoundView::Document { file, .. }) = view
     else {
         panic!("a record");
     };
-    let evidence = file.item.evidence.as_ref().unwrap();
-    (&evidence.object_id, &file.item.path)
+    &file.item.evidence.as_ref().unwrap().object_id
 }
 
 const fn is(format: &'static str) -> Said {
@@ -585,7 +581,7 @@ fn measure_many_documents() {
         let mut text = String::new();
         let mut word = from;
         while text.len() < bytes {
-            text.push_str(WORDS[word % 8 ^ word / 8 % 8]);
+            text.push_str(WORDS[(word % 8) ^ (word / 8 % 8)]);
             text.push(' ');
             word += 1;
         }
