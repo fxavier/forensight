@@ -111,6 +111,47 @@ pub const NOTES: Labels = &[
     ),
 ];
 
+/// Dos outros formatos mostra-se o código, que é o nome por que se conhecem.
+pub const FORMATS: Labels = &[("UNKNOWN", "Não reconhecido"), ("EMPTY", "Vazio")];
+
+pub const NAMES: Labels = &[
+    ("MATCH", "condiz com o formato"),
+    (
+        "MISMATCH",
+        "não condiz com o formato. Acontece também quando uma aplicação guarda o ficheiro com outro nome",
+    ),
+    ("NO_EXTENSION", "não tem"),
+    ("UNKNOWN", "não se pôde comparar com o formato"),
+];
+
+pub const ENCRYPTION: Labels = &[
+    (
+        "ENCRYPTED",
+        "cifrado, segundo a própria estrutura do ficheiro. Num arquivo, pode ser só uma parte do que lá está",
+    ),
+    (
+        "POSSIBLE",
+        "possível. Não se reconhece o formato, e os dados parecem ao acaso. Pode ser cifra, ou só compressão",
+    ),
+    ("NOT_SEEN", "sem sinais vistos. Não quer dizer que não haja"),
+];
+
+/// O que o parser diz que prova a cifra (`docs/06-INTEGRATION-CONTRACTS.md`, secção 9).
+pub const PROOFS: Labels = &[
+    ("ZIP_ENTRY", "num ficheiro de dentro do ZIP"),
+    ("ZIP_DIRECTORY", "na lista de ficheiros do ZIP"),
+    (
+        "OFFICE_PACKAGE",
+        "num documento do Office com o conteúdo cifrado",
+    ),
+    ("PDF_TRAILER", "no fim ou nas referências do PDF"),
+    ("RAR_FILE", "num ficheiro de dentro do RAR"),
+    ("RAR_HEADERS", "nos cabeçalhos do RAR"),
+    ("SEVENZIP_FILE", "num ficheiro de dentro do 7z"),
+    ("SEVENZIP_HEADERS", "nos cabeçalhos do 7z"),
+    ("ODF_MANIFEST", "no manifesto do documento ODF"),
+];
+
 /// Estes não estão no ecrã com estas palavras.
 pub const APPLICATIONS: Labels = &[
     ("ANDROID", "Telefone Android"),
@@ -179,9 +220,28 @@ mod tests {
             let note = screen.split(&format!("case \"{code}\":")).nth(1).unwrap();
             assert!(note.split("case").next().unwrap().contains(label), "{code}");
         }
+        for (_, label) in FORMATS {
+            assert!(screen.contains(&format!("\"{label}\"")), "{label}");
+        }
         // Um estado novo no ecrã tem de chegar aqui.
         let states = screen.split("const artifactStates = new Map([").nth(1);
         let states = states.unwrap().split("]);").next().unwrap();
         assert_eq!(states.matches("  [\"").count(), STATES.len());
+    }
+
+    /// Uma prova nova no parser também tem de ter palavras aqui.
+    #[test]
+    fn every_proof_has_words() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../app-services/src/session/files.rs"
+        );
+        let known = std::fs::read_to_string(path).unwrap();
+        let known = known.split("const PROOFS").nth(1).unwrap();
+        let known = known.split("];").next().unwrap();
+        for (code, _) in PROOFS {
+            assert!(known.contains(&format!("\"{code}\"")), "{code}");
+        }
+        assert_eq!(known.matches("    \"").count(), PROOFS.len());
     }
 }

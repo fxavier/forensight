@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use package_format::{
-    ExcludedImport, Exclusion, Report, ReportAnalysis, ReportFile, ReportImport, ReportNote,
-    ReportObject, ReportRecord,
+    ExcludedImport, Exclusion, Report, ReportAnalysis, ReportFile, ReportImport, ReportMark,
+    ReportMarkedFile, ReportNote, ReportObject, ReportRecord,
 };
 use serde_json::Value;
 use time::{OffsetDateTime, macros::format_description};
@@ -87,7 +87,19 @@ pub fn write(page: &mut Layout, report: &Report, file: &str, sha256: &str) {
         record(page, &format!("2.{}", index + 1), one, &analyses, &objects);
     }
 
-    heading(page, "3. Bases de onde vieram os registos");
+    heading(page, "3. Ficheiros marcados");
+    let marked = report.marked_files.as_deref().unwrap_or_default();
+    if marked.is_empty() {
+        nothing(page, "Nenhum.");
+    }
+    for (index, one) in marked.iter().enumerate() {
+        let mut imports = report.imports.iter().enumerate();
+        let import = imports.find(|(_, import)| import.session_id == one.session_id);
+        let import = import.map(|(index, import)| (index + 1, import));
+        marked_file(page, index + 1, one, import, &objects);
+    }
+
+    heading(page, "4. Bases de onde vieram os registos");
     if report.analyses.is_empty() {
         nothing(page, "Nenhuma.");
     }
@@ -95,7 +107,7 @@ pub fn write(page: &mut Layout, report: &Report, file: &str, sha256: &str) {
         analysis(page, index + 1, one, &objects);
     }
 
-    heading(page, "4. Importações incluídas");
+    heading(page, "5. Importações incluídas");
     if report.imports.is_empty() {
         nothing(page, "Nenhuma.");
     }
@@ -103,7 +115,7 @@ pub fn write(page: &mut Layout, report: &Report, file: &str, sha256: &str) {
         import(page, index + 1, one, device(report, &one.session_id));
     }
 
-    heading(page, "5. Importações que ficaram de fora");
+    heading(page, "6. Importações que ficaram de fora");
     if report.excluded.is_empty() {
         nothing(page, "Nenhuma.");
     }
@@ -113,7 +125,7 @@ pub fn write(page: &mut Layout, report: &Report, file: &str, sha256: &str) {
 
     integrity(page, report);
 
-    heading(page, "7. O que este relatório não prova");
+    heading(page, "8. O que este relatório não prova");
     for one in &report.limitations {
         page.keep(30.0);
         page.text(Style::Body, Color::Black, &format!("•  {}", one.text));
@@ -123,7 +135,7 @@ pub fn write(page: &mut Layout, report: &Report, file: &str, sha256: &str) {
 
 fn excluded(page: &mut Layout, number: usize, one: &ExcludedImport) {
     page.keep(75.0);
-    let title = format!("5.{number}  Importação de {}", instant(&one.created_at));
+    let title = format!("6.{number}  Importação de {}", instant(&one.created_at));
     page.text(Style::Strong, Color::Black, &title);
     page.enter(None);
     field(page, "Origem:", &one.source_description);
@@ -228,7 +240,7 @@ fn record(
             && analysis.notes.iter().any(|note| of_calls(&note))
         {
             let what =
-                format!("Veja em 3.{number} o aviso sobre as pessoas das chamadas desta base.");
+                format!("Veja em 4.{number} o aviso sobre as pessoas das chamadas desta base.");
             page.text(Style::Small, Color::Red, &what);
         }
     }
@@ -265,12 +277,65 @@ fn record(
     for file in &one.files {
         attached(page, file, objects);
     }
-    let by = format!("{}, em {}", one.mark.by, instant(&one.mark.at));
+    mark(page, &one.mark);
+    origin(page, one, analyses);
+    page.leave();
+    page.space(8.0);
+}
+
+fn mark(page: &mut Layout, mark: &ReportMark) {
+    let by = format!("{}, em {}", mark.by, instant(&mark.at));
     field(page, "Marcado por:", &by);
-    if let Some(note) = &one.mark.note {
+    if let Some(note) = &mark.note {
         page.written(Style::Body, Color::Black, "Nota de quem marcou:", note);
     }
-    origin(page, one, analyses);
+}
+
+/// Só se diz o que está no relatório: o conteúdo do ficheiro nunca aparece, nem se conclui nada dele.
+fn marked_file(
+    page: &mut Layout,
+    number: usize,
+    one: &ReportMarkedFile,
+    import: Option<(usize, &ReportImport)>,
+    objects: &Objects<'_>,
+) {
+    page.keep(75.0);
+    page.enter(Some(Color::Grey));
+    let title = format!("3.{number}  Ficheiro");
+    page.text(Style::Strong, Color::Black, &title);
+    if let Some(original) = &one.original_path {
+        field(page, "Nome no telefone:", original);
+    }
+    field(page, "Ficheiro importado:", &one.path);
+    if let Some((number, import)) = import {
+        let from = format!("importação 5.{number}, {}", import.source_description);
+        field(page, "Origem:", &from);
+    }
+    field(page, "SHA-256:", &one.sha256);
+    field(page, "Tamanho:", &format!("{} bytes", one.size_bytes));
+    let format = one.format.as_deref();
+    let shown = format.map_or("por identificar", |format| label(labels::FORMATS, format));
+    field(page, "Formato reconhecido nos bytes:", shown);
+    if let Some(found) = &one.name_match {
+        field(page, "Extensão do nome:", label(labels::NAMES, found));
+    }
+    // Um ficheiro vazio não tem nada para cifrar.
+    if let Some(found) = one.encryption.as_ref().filter(|_| format != Some("EMPTY")) {
+        field(page, "Cifra:", label(labels::ENCRYPTION, found));
+    }
+    if let Some(proof) = &one.proof {
+        small(page, "Onde se viu a cifra:", label(labels::PROOFS, proof));
+    }
+    if one.partial == Some(true) {
+        let what = "Reconheceu-se o formato, mas ao ficheiro falta uma parte, ou não se leu tudo o que podia dizer mais.";
+        page.text(Style::Small, Color::Grey, what);
+    }
+    let object = objects.get(&*one.object_id);
+    if object.is_some_and(|(_, object)| !object.incidents.is_empty()) {
+        let what = "Atenção: este ficheiro falhou uma verificação da evidência. Os incidentes estão na importação dele.";
+        page.text(Style::Body, Color::Red, what);
+    }
+    mark(page, &one.mark);
     page.leave();
     page.space(8.0);
 }
@@ -473,7 +538,7 @@ fn origin(
         parts.push(label(labels::APPLICATIONS, application).to_owned());
     }
     if let Some((number, _)) = analyses.get(&*one.analysis_id) {
-        parts.push(format!("base 3.{number}"));
+        parts.push(format!("base 4.{number}"));
     }
     if one.live && one.origin != "LIVE" {
         parts.push(label(labels::ORIGINS, &one.origin).to_owned());
@@ -520,7 +585,7 @@ fn origin(
 
 fn analysis(page: &mut Layout, number: usize, one: &ReportAnalysis, objects: &Objects<'_>) {
     page.keep(60.0);
-    page.text(Style::Strong, Color::Black, &format!("3.{number}  Base"));
+    page.text(Style::Strong, Color::Black, &format!("4.{number}  Base"));
     page.enter(None);
     field(page, "Ficheiro:", &one.source_path);
     if let Some((path, object)) = objects.get(&*one.object_id) {
@@ -664,7 +729,7 @@ fn telephone(page: &mut Layout, plan: &Value) {
 
 fn import(page: &mut Layout, number: usize, one: &ReportImport, device: Option<&Value>) {
     page.keep(75.0);
-    let title = format!("4.{number}  Importação de {}", instant(&one.created_at));
+    let title = format!("5.{number}  Importação de {}", instant(&one.created_at));
     page.text(Style::Strong, Color::Black, &title);
     page.enter(None);
     field(page, "Origem:", &one.source_description);
@@ -765,7 +830,7 @@ fn listed<T>(
 }
 
 fn integrity(page: &mut Layout, report: &Report) {
-    heading(page, "6. Integridade");
+    heading(page, "7. Integridade");
     let events = &report.custody.events;
     let custody = match (&report.custody.broken, events.last()) {
         (Some(broken), _) => {
