@@ -2676,7 +2676,7 @@ pub enum CommandErrorCode {
     HashListNameTaken,
     /// O ficheiro não se consegue ler, ou não tem nenhum SHA-256.
     InvalidHashList,
-    /// Tem hashes de outro tipo, como MD5 ou SHA-1.
+    /// Basta uma linha com o tamanho de um hash de outro tipo, como MD5 ou SHA-1.
     HashListOfAnotherKind,
     /// Tem mais linhas, ou mais bytes, do que cabem. Nunca se corta.
     HashListTooLarge,

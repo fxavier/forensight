@@ -71,6 +71,13 @@ const storageUnavailable =
 /** Uma lista de hashes, com a versão se a tiver. */
 const listName = ({ name, version }: ListedInView) => (version === null ? name : `${name} (${version})`);
 
+/** O que entrou de uma lista e, sempre à vista, o que não entrou. */
+const listCounts = (list: HashListView) => {
+  const { hashes, invalid } = list;
+  const refused = `. ${number.format(invalid)} ${invalid === 1 ? "linha não serviu" : "linhas não serviram"}`;
+  return `${listName(list)}: ${number.format(hashes)} ${hashes === 1 ? "hash" : "hashes"}${invalid > 0 ? refused : ""}`;
+};
+
 const errors: Record<
   Exclude<CommandErrorCode, "THROTTLED">,
   string
@@ -198,9 +205,9 @@ const errors: Record<
   HASH_LIST_NAME_TAKEN:
     "Já há neste caso uma lista com este nome e esta versão, mesmo que não se use. Escreva outra versão.",
   INVALID_HASH_LIST:
-    "Não se conseguiu ler este ficheiro como lista, ou não tem nenhum SHA-256. Tem de ser um ficheiro de texto com um SHA-256 em cada linha, e mais nada. Não entrou nada.",
+    "Não se conseguiu ler este ficheiro como lista, ou nenhuma linha é só um SHA-256. Tem de ser um ficheiro de texto com um SHA-256 em cada linha, e mais nada: com o nome do ficheiro ao lado, como o sha256sum e o md5sum escrevem, não serve. Também não servem MD5 nem SHA-1. Não entrou nada.",
   HASH_LIST_OF_ANOTHER_KIND:
-    "Esta lista tem hashes de outro tipo, como MD5 ou SHA-1. O caso só guarda o SHA-256 dos ficheiros, e os outros nunca coincidiam. Não entrou nada: peça a lista em SHA-256.",
+    "Pelo menos uma linha desta lista tem o tamanho de um hash de outro tipo, como MD5 ou SHA-1. Basta uma para recusar a lista inteira; também pode ser um SHA-256 cortado. O caso só guarda o SHA-256 dos ficheiros, e os outros nunca coincidiam. Não entrou nada: corrija essa linha, ou peça a lista em SHA-256.",
   HASH_LIST_TOO_LARGE:
     "Esta lista é grande de mais: cabem 2 milhões de linhas e 256 MiB. Não entrou nada, para não ficar uma lista incompleta. Divida-a em várias.",
   BROKER_UNAVAILABLE:
@@ -1481,8 +1488,9 @@ export const messages = {
       title: "Listas de hashes",
       hint: "Um ficheiro está numa lista se o SHA-256 dele lá estiver. A lista não diz o que o ficheiro é, e não estar em nenhuma não diz nada sobre ele.",
       nameOf: listName,
+      joined: (list: HashListView) => `Lista junta: ${listCounts(list)}.`,
       summary: (list: HashListView) =>
-        `${listName(list)}: ${number.format(list.hashes)} ${list.hashes === 1 ? "hash" : "hashes"}${list.used ? "" : ". Já não se usa"}`,
+        `${listCounts(list)}${list.used ? "" : ". Já não se usa"}`,
       counts: (list: HashListView) =>
         `${number.format(list.repeated)} ${list.repeated === 1 ? "linha repetida" : "linhas repetidas"}. ${number.format(list.invalid)} ${list.invalid === 1 ? "linha que não é um SHA-256, e que não se guardou" : "linhas que não são um SHA-256, e que não se guardaram"}.`,
       added: (list: HashListView) =>
@@ -1496,7 +1504,7 @@ export const messages = {
       version: "Versão (opcional)",
       origin: "Origem da lista",
       originHint: "De quem veio. O nome, a versão e a origem ficam na cadeia de custódia.",
-      fileHint: "Um ficheiro de texto com um SHA-256 em cada linha. Não serve MD5 nem SHA-1.",
+      fileHint: "Um ficheiro de texto com um SHA-256 em cada linha, sem o nome do ficheiro ao lado. Não serve MD5 nem SHA-1.",
       filter: "Lista de hashes",
       filterHint:
         "Ficheiros cujo SHA-256 está na lista. Estar nela não diz o que o ficheiro é, e não estar não diz nada sobre ele.",

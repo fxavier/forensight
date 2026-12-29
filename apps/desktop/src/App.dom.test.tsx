@@ -46,6 +46,7 @@ import type {
   FilesView,
   FileView, HashListView,
 } from "./generated";
+import { errorText } from "./run";
 
 const { invoke } = vi.hoisted(() => ({
   invoke:
@@ -5183,6 +5184,70 @@ it("finds the files of a list of hashes and never says what they are", async () 
   expect(filterField("hashList").value).toBe("");
   await wait(300);
   expect(right()).toContain("Não está em nenhuma lista em uso. Isso não diz nada sobre o ficheiro.");
+});
+
+it("keeps the filter chosen while a list of hashes was being added, and never one that leaves it out", async () => {
+  const list = (id: string): HashListView => ({
+    id, name: id, version: null, origin: "X", sha256: "ab12", hashes: 1, repeated: 0, invalid: 0, addedBy: "Rui (rui)", addedAt: "2026-12-29T09:00:00Z", used: true,
+  });
+  const submit = "Escolher o ficheiro da lista";
+  const base = invoke.getMockImplementation();
+  for (const [chosen, left] of [
+    ["ANY", null],
+    ["h2", ["h2"]],
+  ] as const) {
+    hashLists = [list("h1"), list("h2")];
+    imports = [filled(), { ...filled(), sessionId: "i2" }];
+    let done: () => void = () => undefined;
+    invoke.mockImplementation((command, args) =>
+      command === "add_hash_list" || !base
+        ? new Promise((resolve) => {
+            done = () => {
+              hashLists = [...hashLists, list("h3")];
+              resolve(list("h3"));
+            };
+          })
+        : base(command, args),
+    );
+    await openCase("EXAMINER");
+    await press("Evidência");
+    await press(submit);
+    // Enquanto se guarda, escolhe-se outra importação e um filtro.
+    await pickImport(1);
+    filterField("hashList").value = chosen;
+    await press("Procurar");
+    done();
+    await wait(0);
+    expect(lastFiles()).toMatchObject({ input: { sessionId: "i2", hashLists: left } });
+    expect(filterField("hashList").value).toBe(left === null ? "" : chosen);
+  }
+});
+
+it("always shows how many lines of a list of hashes were refused", async () => {
+  imports = [filled()];
+  await openCase("EXAMINER");
+  await press("Evidência");
+  const base = invoke.getMockImplementation();
+  const list: HashListView = { id: "h1", name: "Nova", version: null, origin: "X", sha256: "ab12", hashes: 1, repeated: 0, invalid: 999_999, addedBy: "Ana (ana)", addedAt: "2026-12-29T09:00:00Z", used: true };
+  invoke.mockImplementation((command, args) => {
+    if (command !== "add_hash_list" && base) return base(command, args);
+    hashLists = [list];
+    return Promise.resolve(list);
+  });
+  await press("Escolher o ficheiro da lista");
+  const says = /Nova: 1 hash\. 999\s999 linhas não serviram/;
+  const seen = (selector: string) => [...document.querySelectorAll(`.pane.left ${selector}`)].map((one) => one.textContent).join("|");
+  expect(seen("summary")).toMatch(says);
+  expect(seen("[role=status]")).toMatch(says);
+});
+
+it("says why a list of hashes was refused, and what to look for in it", () => {
+  const kind = errorText({ code: "HASH_LIST_OF_ANOTHER_KIND", retryAfterSeconds: null });
+  expect(kind).toContain("Basta uma");
+  expect(kind).toContain("SHA-256 cortado");
+  const none = errorText({ code: "INVALID_HASH_LIST", retryAfterSeconds: null });
+  expect(none).toContain("sha256sum");
+  expect(none).toContain("MD5");
 });
 
 it("says that a file cannot be compared with the lists of hashes", async () => {

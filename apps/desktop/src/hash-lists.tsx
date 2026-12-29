@@ -27,17 +27,20 @@ export function HashListsPanel(props: {
   error: string | null;
   canChange: boolean;
   run: Run;
-  onChanged: () => Promise<void>;
+  /** `retired` é a que se deixou de usar, se foi isso que mudou. */
+  onChanged: (retired: string | null) => Promise<void>;
 }) {
   const { caseId, lists, canChange, run } = props;
   const [failure, setFailure] = useState<string | null>(null);
+  const [joined, setJoined] = useState<HashListView | null>(null);
   const [busy, setBusy] = useState(false);
   const use = async (listId: string, used: boolean) => {
     if (busy) return;
     setBusy(true);
+    setJoined(null);
     const failed = await run("use_hash_list", { caseId, listId, used });
     setFailure(failed);
-    if (failed === null) await props.onChanged();
+    if (failed === null) await props.onChanged(used ? null : listId);
     setBusy(false);
   };
   const error = failure ?? props.error;
@@ -48,6 +51,11 @@ export function HashListsPanel(props: {
       <h5>{text.title}</h5>
       {error !== null && <p role="alert">{error}</p>}
       <p>{text.hint}</p>
+      {joined && (
+        <p role="status" className="free">
+          {text.joined(joined)}
+        </p>
+      )}
       {lists !== null && lists.length > 0 && (
         <ul className="free">
           {lists.map((list) => (
@@ -87,7 +95,8 @@ export function HashListsPanel(props: {
             title={text.add}
             submit={text.choose}
             onValues={async (values) => {
-              let added = false as boolean;
+              let added = null as HashListView | null;
+              setJoined(null);
               const failed = await run(
                 "add_hash_list",
                 {
@@ -97,10 +106,13 @@ export function HashListsPanel(props: {
                   origin: values.get("origin") ?? "",
                 },
                 (list) => {
-                  added = list !== null;
+                  added = list;
                 },
               );
-              if (added) await props.onChanged();
+              if (added) {
+                setJoined(added);
+                await props.onChanged(null);
+              }
               return failed;
             }}
           >

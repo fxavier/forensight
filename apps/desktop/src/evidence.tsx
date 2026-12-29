@@ -1,4 +1,12 @@
-import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
+import {
+  type Dispatch,
+  Fragment,
+  type KeyboardEvent,
+  type ReactNode,
+  type SetStateAction,
+  useEffect,
+  useRef,
+} from "react";
 import { flushSync } from "react-dom";
 
 import { BareFolders } from "./bare-folders";
@@ -701,7 +709,7 @@ export function EvidenceBench(
     /** Os ficheiros adquiridos que já se leram, por importação. */
     acquired: Record<string, ImportItemView[]>;
     picked: Picked | null;
-    onPick: (picked: Picked) => void;
+    onPick: Dispatch<SetStateAction<Picked | null>>;
     /** O que verifica todo o caso. */
     verification: ReactNode;
     activity: Activity | null;
@@ -795,12 +803,15 @@ export function EvidenceBench(
           error={hashLists.error}
           canChange={props.onAnalyse !== null}
           run={props.run}
-          onChanged={async () => {
-            // O filtro podia ser por uma lista que já não se usa, ou por todas menos a nova.
-            if (picked && wanted?.hashLists) {
-              onPick({ ...picked, wanted: { ...wanted, hashLists: null }, form: picked.form + 1 });
-            }
+          onChanged={async (retired) => {
             await hashLists.read();
+            // Enquanto se esperava pode ter-se escolhido outra coisa: conta o filtro de agora. Sai se for por várias
+            // listas, que já não são as mesmas, ou pela que se deixou de usar.
+            onPick((now) => {
+              const lists = now?.wanted?.hashLists;
+              if (!now?.wanted || !lists || (lists.length === 1 && lists[0] !== retired)) return now;
+              return { ...now, wanted: { ...now.wanted, hashLists: null }, form: now.form + 1 };
+            });
             await onSettled();
           }}
         />
