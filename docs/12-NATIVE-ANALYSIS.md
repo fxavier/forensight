@@ -146,31 +146,48 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
 - Texto simples fora de UTF-8 e de UTF-16 com marca. Em Windows-1252 fica «não reconhecido», contado à parte, porque adivinhar a codificação trocaria letras.
 - As caixas de texto e os cabeçalhos e rodapés de impressão de um XLSX.
 - Um símbolo de uma fonte como a Wingdings (`w:sym`): fica «�» no lugar dele, porque o ficheiro não diz que letra é.
-**Medido em 2026-12-29 (DF-018.2)**, as imagens parecidas. **Tudo com imagens geradas no computador, nenhuma verdadeira:** 1 000 «cenas» (manchas, como uma fotografia desfocada), 1 000 «conversas» (balões de mensagens) e 1 000 «folhas» (linhas de texto), cada uma com 15 mudanças. O resumo é um dHash de 64 bits, e a distância são os bits diferentes. Com o limite escolhido, 10:
+**Medido em 2026-12-29 (DF-018.2)**, as imagens parecidas, com o resumo `DHASH64-2`. **Tudo com imagens geradas no computador, nenhuma verdadeira:** 1 000 de cada um de sete tipos, cada uma com 15 mudanças. São «cenas» (manchas, como uma fotografia desfocada), «conversas» (balões de mensagens), «folhas» (linhas de texto), «autocolantes» (3 a 7 formas sobre transparente), «objetos» (um pequeno sobre branco), «paredes» (luz de um lado só) e «lisas». O resumo é um dHash de 64 bits, e a distância são os bits diferentes. Com o limite escolhido, 10:
 
-| Mudança | Cenas | Conversas | Folhas |
-|---|---|---|---|
-| JPEG 85 / 50 / 20 | 100 / 99,9 / 98,8% | 100 / 100 / 100% | 100 / 100 / 100% |
-| Reduzida a 50% / 25% | 100 / 99,7% | 100 / 96,1% | 99,6 / 18,5% |
-| Mais clara / mais contraste | 99,5 / 97,3% | 99,7 / 99,5% | 100 / 100% |
-| Cortada 2% / 5% / 10% / 20% | 100 / 97,5 / 64,7 / 8,7% | 95,2 / 56,7 / 3,6 / 0% | 22,8 / 0 / 0 / 0% |
-| Rodada 2 / 5 / 90 graus | 94,2 / 56,6 / 0,2% | 7,6 / 0,1 / 0% | 0 / 0 / 1,6% |
-| Ao espelho | 0,3% | 0% | 24,5% |
-| **Pares de imagens diferentes que passam por parecidas** | **0,009%** | **0,002%** | **51,4%** |
+| Mudança | Cenas | Conversas | Folhas | Autocolantes |
+|---|---|---|---|---|
+| JPEG 85 / 50 / 20 | 100 / 99,8 / 99,0% | 100 / 100 / 100% | 100 / 100 / 100% | 100 / 99,9 / 99,4% |
+| Reduzida a 50% / 25% | 99,8 / 99,5% | 100 / 96,1% | 99,6 / 18,5% | 99,2 / 97,9% |
+| Mais clara / mais contraste | 99,4 / 97,3% | 99,7 / 99,5% | 100 / 100% | 95,8 / 96,9% |
+| Cortada 2% / 5% / 10% / 20% | 99,5 / 96,4 / 63,7 / 7,4% | 95,2 / 56,7 / 3,6 / 0% | 22,8 / 0 / 0 / 0% | 98,9 / 98,6 / 94,3 / 44,8% |
+| Rodada 2 / 5 / 90 graus | 94,2 / 56,7 / 0,1% | 7,6 / 0,1 / 0% | 0 / 0 / 1,6% | 89,5 / 36,5 / 1,4% |
+| Ao espelho | 0,3% | 0% | 24,5% | 9,5% |
+| **Pares de imagens diferentes que passam por parecidas** | **0,004%** | **0,002%** | **51,4%** | **2,9%** |
+| Ficam sem resumo (`FLAT`) | 3,2% | 0% | 0% | 28,5% |
+
+As percentagens são das imagens que têm resumo; uma cópia que o perde conta como não encontrada. As 1 000 lisas, as 1 000 paredes e os 1 000 objetos ficaram todos sem resumo, de propósito.
 
 O limite saiu daqui:
 
 | Até | 4 | 6 | 8 | **10** | 12 | 14 | 16 |
 |---|---|---|---|---|---|---|---|
-| Cenas diferentes que passam | 0% | 0,001% | 0,003% | **0,009%** | 0,033% | 0,099% | 0,295% |
+| Cenas diferentes que passam | 0% | 0% | 0,001% | **0,004%** | 0,020% | 0,078% | 0,257% |
 | Conversas diferentes que passam | 0% | 0% | 0% | **0,002%** | 0,011% | 0,073% | 0,389% |
-| Cenas cortadas 5% que se encontram | 48,8% | 78,0% | 92,5% | **97,5%** | 99,3% | 99,9% | 100% |
-| Cenas rodadas 2 graus que se encontram | 34,4% | 63,0% | 83,6% | **94,2%** | 97,4% | 99,4% | 99,7% |
+| Autocolantes diferentes que passam | 0,022% | 0,155% | 0,815% | **2,912%** | 8,005% | 17,830% | 32,772% |
+| Cenas cortadas 5% que se encontram | 48,3% | 77,3% | 91,6% | **96,4%** | 98,2% | 98,9% | 99,0% |
+| Cenas rodadas 2 graus que se encontram | 34,5% | 63,0% | 83,6% | **94,2%** | 97,3% | 99,2% | 99,4% |
 
-- Acima de 10, os enganos triplicam a cada dois bits, e só se ganham poucas cópias. Com 100 000 fotografias, 0,009% são umas 9 erradas por pesquisa; vêm depois das mais próximas.
-- **Páginas de texto parecem-se todas.** Metade dos pares de folhas diferentes passa, com qualquer limite que ainda encontre as cópias. O ecrã avisa.
-- As 1 000 imagens quase lisas ficaram todas sem resumo (`FLAT`), de propósito: pareciam-se umas com as outras. Contam-se à parte.
-- Um corte grande, uma rotação de 90 graus e o espelho não se encontram. O ecrã di-lo.
+**O que é liso.** Células vizinhas iguais dão bits a zero, e as imagens com muitas pareciam-se todas. Só há resumo se, das 64 vizinhas, pelo menos 20 diferirem 2 níveis de cinzento ou mais, e pelo menos 4 clarearem e 4 escurecerem. Antes (`DHASH64-1`) só se via a diferença entre a célula mais clara e a mais escura. Pares diferentes que passavam até 10, com 300 imagens de cada tipo:
+
+| | Antes | Agora |
+|---|---|---|
+| Objeto sobre branco | 77,6% | nenhum tem resumo |
+| Parede com luz de um lado | 49,8% | nenhuma tem resumo |
+| Autocolantes | 5,2% | 2,7% (ficam 204 dos 300) |
+| Cenas | 0,011% | 0,005% (ficam 294 das 300) |
+
+Pedir mais de 20 vizinhas tirava o resumo a mais autocolantes e pouco baixava os enganos deles; com 16 ainda ficavam objetos sobre branco. Contar a partir de 3 níveis em vez de 2 quase não muda nada.
+
+- Acima de 10, os enganos entre cenas crescem três a cinco vezes a cada dois bits, e só se ganham poucas cópias. Com 100 000 fotografias, 0,004% são umas 4 erradas por pesquisa; vêm depois das mais próximas.
+- **Páginas de texto parecem-se todas.** Metade dos pares de folhas diferentes passa, com qualquer limite que ainda encontre as cópias. **Os autocolantes também se confundem.** O ecrã avisa das duas coisas.
+- **Uma imagem lisa não se encontra por aqui**, e isso inclui um objeto pequeno sobre branco e umas 3 cenas em cada 100. Conta-se e diz-se; a cópia exata encontra-se na Evidência, com «Cópias idênticas».
+- Um corte grande, uma rotação de 90 graus e o espelho quase não se encontram. O ecrã di-lo.
+- **Um JPEG cortado** a meio não tem resumo: conta como estragado. O leitor pinta de cinzento o que falta, e dois diferentes cortados cedo pareciam-se. Vê-se se o ficheiro chega à marca do fim. Um JPEG estragado no meio, mas com a marca do fim, não se deteta. A cópia para o ecrã continua a mostrar o que houver.
+- **GIF e BMP como origem ficam de fora.** Resumem-se e aparecem entre as parecidas de outra, mas não se pode partir deles: as parecidas pedem-se no pormenor de uma imagem do ecrã «Imagens», que só tem as que se leem para o EXIF.
 
 O resumo calcula-se no módulo WebAssembly das imagens, uma imagem de cada vez com memória nova, até 200 mil milhões de instruções. Em release, no mesmo Mac, com outros trabalhos a correr:
 
@@ -185,8 +202,8 @@ O resumo calcula-se no módulo WebAssembly das imagens, uma imagem de cada vez c
 
 A memória é a de um processo de teste que compila o módulo e lê uma só imagem. A de cada imagem não pode passar de 512 MiB no WebAssembly.
 
-- **É lento.** 10 000 fotografias de 12 MP devem levar umas 2,8 horas, e 100 000 mais de um dia (calculado). Por isso só corre a pedido, em lotes de até 1 000 que se podem parar e retomar. A mesma cena deu o mesmo resumo em todos os tamanhos e formatos medidos.
-- **Procurar as parecidas é rápido sem índice próprio.** Numa `case.db` cifrada com 100 000 resumos, comparar uma imagem com todas leva 0,2 a 0,3 s (1,1 s da primeira vez depois de escrever a base), e contar o que falta 1,1 a 1,2 s: o que custa é a contagem, não a comparação. Escolher um lote de 1 000 levou até 1,3 s.
+- **É lento.** 10 000 fotografias de 12 MP devem levar umas 2,8 horas, e 100 000 mais de um dia (calculado). Por isso só corre a pedido, em lotes de até 1 000 que se podem parar e retomar. O que já se resumiu guarda-se de 5 em 5 segundos: parar, fechar ou matar a aplicação só perde o resto. A mesma cena deu o mesmo resumo em todos os tamanhos e formatos medidos.
+- **Procurar as parecidas é rápido sem índice próprio.** Numa `case.db` cifrada com 100 000 resumos, comparar uma imagem com todas leva 0,2 a 0,3 s (1,1 s da primeira vez depois de escrever a base), e contar o que falta 1,1 a 1,2 s: o que custa é a contagem, não a comparação. Por isso só se conta com a primeira página. Escolher um lote de 1 000 levou até 1,3 s.
 - **Falta medir** com fotografias verdadeiras, a memória do worker verdadeiro num trabalho longo, um backup de iPhone cifrado grande, e um computador como os do cliente.
 
 **Recomendação:** correr sozinha depois de uma extração, a seguir à análise de contactos, SMS e chamadas, e podendo parar-se. O tempo é pequeno ao lado do da extração. **Antes de a ligar, medir num computador como os do cliente,** porque enquanto corre não se pode importar nem analisar outra coisa. A decisão é do Xavier; por agora só corre a pedido.
