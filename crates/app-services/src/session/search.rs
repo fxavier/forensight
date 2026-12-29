@@ -629,11 +629,10 @@ mod tests {
 
     #[test]
     fn what_is_kept_has_the_whole_page() {
-        for last in [50, 7000] {
+        // Todos os números até 60 000, fora de ordem, e do maior para o menor: os primeiros já são a página.
+        for (last, order) in [(50, 7919), (7000, 7919), (50, 59_999), (7000, 59_999)] {
             let mut kept = Vec::new();
-            // Todos os números até 60 000, fora de ordem.
-            let all = (0..60_000_u32).map(|one| one * 7919 % 60_000);
-            for one in all {
+            for one in (1..=60_000_u64).map(|one| one * order % 60_000) {
                 keep(&mut kept, one, last);
                 assert!(kept.len() <= KEPT.max(2 * last));
             }
