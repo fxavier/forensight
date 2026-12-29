@@ -6,7 +6,8 @@ use super::{
     CaseDb,
     analyses::{AnalysisSource, BesideRecord, SourceObject, VISIBLE},
     backups::ORIGINAL,
-    catalog::{LATEST, jobs},
+    catalog::{LATEST, SESSIONS, count_query, identified_query, jobs},
+    files::IN_ORDER,
 };
 use crate::connection::StorageError;
 
@@ -82,23 +83,39 @@ const UNREAD: &str = "NOT EXISTS (SELECT 1 FROM image AS i
 /// As imagens seladas de uma importação: pelo conteúdo, se já se sabe o que é, e senão pelo nome que tinham no
 /// telefone. `known` é o formato, se é o conteúdo que o diz.
 fn sealed(select: &str) -> String {
-    let endings = ENDINGS.map(|end| format!("name GLOB '*{end}'"));
+    let endings = ENDINGS
+        .map(|end| format!("name GLOB '*{end}'"))
+        .join(" OR ");
     let formats = FORMATS.map(|format| format!("'{format}'")).join(", ");
+    let by_name = |files: &str| {
+        format!(
+            "SELECT id, NULL FROM (
+               SELECT e.id AS id, lower(COALESCE({ORIGINAL}, e.source_path)) AS name FROM {files})
+             WHERE {endings}"
+        )
+    };
+    let unknown = by_name(
+        "content CROSS JOIN evidence_object AS e ON e.id = content.object_id
+         WHERE content.format = 'UNKNOWN'",
+    );
+    // Os ficheiros da importação só se percorrem se faltar identificar algum: a comparação faz-se uma vez, antes.
+    let unidentified = by_name(&format!(
+        "{IN_ORDER}
+         WHERE e.state = 'SEALED' AND e.session_id IN {SESSIONS} AND ({}) > ({})
+           AND e.id NOT IN (SELECT object_id FROM content)",
+        count_query(),
+        identified_query()
+    ));
     format!(
-        // O que se identificou junta-se de uma vez: procurar cada ficheiro pelo identificador, que é ao acaso,
-        // demora várias vezes mais.
-        "WITH content AS MATERIALIZED (
+        "WITH content AS (
            SELECT i.object_id, i.format FROM file_identity AS i
-           WHERE i.job_number IN ({}) AND i.format <> 'UNKNOWN' AND {LATEST}),
-         named AS (
-           SELECT e.id AS id, lower(COALESCE({ORIGINAL}, e.source_path)) AS name, content.format AS known
-           FROM evidence_object AS e JOIN ingest_session AS s ON s.id = e.session_id
-           LEFT JOIN content ON content.object_id = e.id
-           WHERE e.session_id = ?1 AND e.state = 'SEALED' AND s.voided_at IS NULL)
-         SELECT {select} FROM named
-         WHERE CASE WHEN known IS NULL THEN {} ELSE known IN ({formats}) END",
-        jobs(),
-        endings.join(" OR ")
+           WHERE i.job_number IN ({}) AND {LATEST}),
+         named (id, known) AS (
+           SELECT object_id, format FROM content WHERE format IN ({formats})
+           UNION ALL {unknown}
+           UNION ALL {unidentified})
+         SELECT {select} FROM named",
+        jobs()
     )
 }
 
@@ -127,7 +144,7 @@ impl CaseDb {
     ) -> Result<Option<AnalysisSource>, StorageError> {
         // As que já falharam ficam para o fim: podiam ocupar o pedido todo, e as outras nunca se liam.
         let query = format!(
-            "{} AND {UNREAD} ORDER BY EXISTS (SELECT 1 FROM image AS i WHERE i.object_id = named.id),
+            "{} WHERE {UNREAD} ORDER BY EXISTS (SELECT 1 FROM image AS i WHERE i.object_id = named.id),
                known IS NULL, id",
             sealed("id, known")
         );
