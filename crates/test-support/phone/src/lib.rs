@@ -23,6 +23,8 @@ pub enum Node {
         modified: u32,
     },
     Folder,
+    /// Uma pasta vazia que vem sem `.` nem `..`, como no armazenamento de um Android 11 ou mais recente.
+    Bare,
     /// Uma pasta que o utilizador da depuração não pode abrir.
     Closed,
     Link,
@@ -155,7 +157,7 @@ impl FakePhone {
 
     /// Um telefone descrito por uma pasta: `files/` é o armazenamento partilhado e cada ficheiro de
     /// `answers/` a resposta sobre `content://<nome>`, com `+` em vez de `/`. Com um ficheiro `ask`, pergunta primeiro; com `silent`,
-    /// ninguém aceita; `serial` tem outro número de série; `unplug` diz ao fim de quantos bytes se tira o cabo. `None` se a pasta não existir.
+    /// ninguém aceita; uma pasta vazia vem sem `.` nem `..`; `serial` tem outro número de série; `unplug` diz ao fim de quantos bytes se tira o cabo. `None` se a pasta não existir.
     ///
     /// # Errors
     /// Se não se conseguir ler.
@@ -169,12 +171,16 @@ impl FakePhone {
         while let Some(folder) = pending.pop() {
             for entry in fs::read_dir(folder)? {
                 let path = entry?.path();
+                let inside = path.strip_prefix(&root).map_err(io::Error::other)?;
+                let inside = inside.to_string_lossy().replace('\\', "/");
                 if path.is_dir() {
+                    if fs::read_dir(&path)?.next().is_none() {
+                        let bare = format!("/storage/emulated/0/{inside}");
+                        phone.nodes.insert(bare.into_bytes(), Node::Bare);
+                    }
                     pending.push(path);
                     continue;
                 }
-                let inside = path.strip_prefix(&root).map_err(io::Error::other)?;
-                let inside = inside.to_string_lossy().replace('\\', "/");
                 phone.add(&inside, &fs::read(&path)?);
                 let modified = fs::metadata(&path)?.modified()?;
                 let seconds = modified.duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -385,7 +391,7 @@ impl FakePhone {
         let (mode, size, modified): (u32, u64, u32) = match node {
             None => (0, 0, 0),
             Some(Node::File { content, modified }) => (0o100_660, content.len() as u64, *modified),
-            Some(Node::Folder | Node::Closed) => (0o040_771, 4096, 1_600_000_000),
+            Some(Node::Folder | Node::Bare | Node::Closed) => (0o040_771, 4096, 1_600_000_000),
             Some(Node::Link) => (0o120_777, 10, 1_600_000_000),
         };
         if v2 {
@@ -445,7 +451,7 @@ impl FakePhone {
                 self.queue.extend(reply);
                 return;
             }
-            Some(Node::Folder | Node::Link) => "read failed: Is a directory",
+            Some(Node::Folder | Node::Bare | Node::Link) => "read failed: Is a directory",
             Some(Node::Closed) => "open failed: Permission denied",
             None => "open failed: No such file or directory",
         };

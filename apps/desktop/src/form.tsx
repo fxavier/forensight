@@ -94,7 +94,7 @@ export function ChoiceField(props: {
 export function CredentialsForm(props: {
   title: string;
   submit: string;
-  children: ReactNode;
+  children?: ReactNode;
   /** Devolve o texto do erro, ou `null` se correu bem. */
   onValues: (values: Map<string, string>) => Promise<string | null>;
   /** Fica como está depois de correr bem, para se mudar só uma parte. */

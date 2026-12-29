@@ -144,8 +144,8 @@ where
                 answer(request, &opened)
             }
             DEVICE_LIST => {
-                let failure = self.list()?;
-                answer(request, &DeviceListed { failure })
+                let listed = self.list()?;
+                answer(request, &listed)
             }
             DEVICE_BACKUP => {
                 let failure = self.backup(&from_payload(payload).ok()?)?;
@@ -257,7 +257,11 @@ where
         phone.change_password(password, request.set, &mut || data(&[]).is_ok())
     }
 
-    fn list(&mut self) -> Option<Option<DeviceFailure>> {
+    fn list(&mut self) -> Option<DeviceListed> {
+        let failed = |failure| DeviceListed {
+            failure: Some(failure),
+            bare_folders: None,
+        };
         let mut lines = Vec::new();
         let phone = match &mut self.phone {
             Some(Connected::Android(phone)) => phone,
@@ -272,9 +276,12 @@ where
                 serde_json::to_writer(&mut lines, &item?).ok()?;
                 lines.push(b'\n');
                 data(&lines).ok()?;
-                return Some(None);
+                return Some(DeviceListed {
+                    failure: None,
+                    bare_folders: None,
+                });
             }
-            None => return Some(Some(DeviceFailure::Lost)),
+            None => return Some(failed(DeviceFailure::Lost)),
         };
         let mut sink = |item| {
             serde_json::to_writer(&mut lines, &item).map_err(|_| Fault::Stopped)?;
@@ -285,17 +292,20 @@ where
             }
             Ok(())
         };
-        let failure = match phone.list(&mut sink) {
-            Ok(()) => None,
-            Err(ListStop::TooMany) => Some(DeviceFailure::TooManyFiles),
+        let listed = match phone.list(&mut sink) {
+            Ok(bare) => DeviceListed {
+                failure: None,
+                bare_folders: Some(bare),
+            },
+            Err(ListStop::TooMany) => failed(DeviceFailure::TooManyFiles),
             Err(ListStop::Phone(Fault::Stopped)) => return None,
-            Err(ListStop::Phone(_)) => Some(DeviceFailure::Lost),
+            Err(ListStop::Phone(_)) => failed(DeviceFailure::Lost),
         };
         data(&lines).ok()?;
-        if failure.is_some() {
+        if listed.failure.is_some() {
             self.phone = None;
         }
-        Some(failure)
+        Some(listed)
     }
 
     fn read(&mut self, item: &PlanItem) -> Option<Option<ReasonCode>> {
@@ -447,6 +457,7 @@ struct Seen {
     text: String,
     /// `Some` quando acabou, com a falha se houve.
     ended: Option<Option<DeviceFailure>>,
+    bare_folders: Option<u64>,
     /// Quando pediram a última parte.
     asked: Instant,
 }
@@ -520,12 +531,16 @@ impl Scan {
         if too_many {
             return Err(DeviceFailure::TooManyFiles);
         }
-        let DeviceListed { failure } = listed
+        let DeviceListed {
+            failure,
+            bare_folders,
+        } = listed
             .and_then(|payload| from_payload(payload).ok())
             .ok_or(failed)?;
         if let Some(failure) = failure {
             return Err(failure);
         }
+        self.state().bare_folders = bare_folders;
         // Com o lugar na mão: quem o esvazia primeiro cancela.
         let mut place = slot.lock().unwrap_or_else(PoisonError::into_inner);
         if self.wanted().is_some() {
@@ -559,6 +574,7 @@ impl Devices {
             state: Mutex::new(Seen {
                 text: String::new(),
                 ended: None,
+                bare_folders: None,
                 asked: Instant::now(),
             }),
             cancelled: AtomicBool::new(false),
@@ -593,15 +609,17 @@ impl Devices {
         let text = rest.get(..rest.floor_char_boundary(SCAN_PART));
         let text = text.unwrap_or_default().to_owned();
         let failure = state.ended.flatten();
+        // Do que falhou não serve nada.
+        let done = failure.is_some() || (state.ended.is_some() && text.len() == rest.len());
         let part = ScanPart {
-            // Do que falhou não serve nada.
-            done: failure.is_some() || (state.ended.is_some() && text.len() == rest.len()),
+            done,
             text: if failure.is_some() {
                 String::new()
             } else {
                 text
             },
             failure,
+            bare_folders: state.bare_folders.filter(|_| done),
         };
         drop(state);
         if part.done {

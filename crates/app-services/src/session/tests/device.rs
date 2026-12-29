@@ -26,6 +26,7 @@ pub(super) fn info() -> DeviceInfo {
         serial: "R58".to_owned(),
         clock_ms: Some(1_790_000_060_000),
         other_users: Some(1),
+        bare_folders: None,
         iphone: None,
     }
 }
@@ -79,7 +80,7 @@ fn a_phone_is_extracted_by_the_parts_that_were_chosen() {
     let seen = source.device.clone().unwrap();
     assert_eq!((&*seen.model, &*seen.serial), ("SM-A515F", "R58"));
     assert!(seen.workstation_clock_ms.is_some());
-    assert_eq!(seen.other_users, Some(1));
+    assert_eq!((seen.other_users, seen.bare_folders), (Some(1), Some(3)));
     let counts: Vec<_> = seen.areas.iter().map(|area| area.files).collect();
     assert_eq!(counts, [1, 1, 1, 0]);
     // O que o telefone não deixa ler também se vê.
@@ -107,7 +108,11 @@ fn a_phone_is_extracted_by_the_parts_that_were_chosen() {
     let paths: Vec<_> = plan.items.iter().map(|item| &*item.path).collect();
     assert_eq!(paths, [SMS, CHAT, CLOSED]);
     let device = plan.device.clone().unwrap();
-    assert_eq!(device.device, info());
+    let seen_info = DeviceInfo {
+        bare_folders: Some(3),
+        ..info()
+    };
+    assert_eq!(device.device, seen_info);
     let left = OmittedArea {
         area: DeviceArea::Media,
         files: 1,
@@ -391,7 +396,7 @@ fn a_password_left_in_the_phone_can_be_removed_later() {
 /// O que não se escolheu conta-se todo, mesmo o que o telefone não deixou ler.
 #[test]
 fn what_stays_in_the_phone_includes_what_it_refused() {
-    let source = crate::session::device::source(&phone(), Some(5)).unwrap();
+    let source = crate::session::device::source(&phone(), Some(5), None).unwrap();
     let device = source.device.unwrap();
     let choose = |areas: &[DeviceArea]| {
         let (items, plan) = crate::session::device::choose(&device, &source.items, areas);

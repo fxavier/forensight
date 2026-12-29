@@ -28,9 +28,15 @@ const deviceFacts = (device: DeviceView): [string, string][] => [
   [text.clock, text.clockOf(device)],
 ];
 
-/** Um Android pode ter mais do que o utilizador principal, e o resto não sai. */
-function OtherUsers({ device: { iphone, otherUsers } }: { device: DeviceView }) {
-  return iphone || otherUsers === 0 ? null : <p role="alert" className="caution">{text.otherUsers(otherUsers)}</p>;
+/** O que de um Android não sai, ou não se sabe se saiu: outros utilizadores, e pastas que vieram sem nada. */
+function AndroidNotes({ device: { iphone, otherUsers, bareFolders } }: { device: DeviceView }) {
+  if (iphone) return null;
+  return (
+    <>
+      {otherUsers !== 0 && <p role="alert" className="caution">{text.otherUsers(otherUsers)}</p>}
+      {bareFolders !== null && bareFolders > 0 && <p>{text.bareFolders(bareFolders)}</p>}
+    </>
+  );
 }
 
 /** O que é preciso saber antes de pedir um backup a um iPhone. */
@@ -182,7 +188,7 @@ export function ImportSourceForm(props: {
                 ) : (
                   <p>{text.sizeLater}</p>
                 )}
-                <OtherUsers device={plan.device} />
+                <AndroidNotes device={plan.device} />
                 <p>{text.keepConnected}</p>
                 {props.analyses &&
                   plan.device.areas.some(
@@ -260,7 +266,7 @@ export function ImportSourceForm(props: {
             {source.device ? (
               <>
                 <Facts facts={deviceFacts(source.device)} />
-                <OtherUsers device={source.device} />
+                <AndroidNotes device={source.device} />
                 {source.device.iphone ? (
                   <>
                     <IphoneNotes iphone={source.device.iphone} password={false} />

@@ -147,7 +147,7 @@ impl<P: Pipe> Adb<P> {
     }
 
     /// O que há numa pasta, sem `.` nem `..`. `None` se tem mais de `most`. O erro é o motivo de não se ter
-    /// podido ver.
+    /// podido ver; `SourceNotAFile` é a pasta que se abriu e veio sem nada, nem `.` nem `..`.
     pub(crate) fn list(
         &mut self,
         path: &str,
@@ -186,8 +186,9 @@ impl<P: Pipe> Adb<P> {
             }
             entries.push(Entry { name, found });
         }
-        // Uma pasta que se abre traz sempre `.` e `..`. Uma que não se abre vem sem nada, sem dizer
-        // porquê; pedi-la como se fosse um ficheiro di-lo.
+        // Uma pasta que não se abre vem sem nada, sem dizer porquê; pedi-la como se fosse um ficheiro
+        // di-lo. No armazenamento partilhado, desde o Android 11, uma vazia também vem assim; e uma que se
+        // abre mas falha a meio da leitura não se distingue dela, porque o telefone cala esse erro.
         if !readable {
             return match self.receive_file(path, serving, &mut |_| Ok(())) {
                 Err(ReadStop::Phone(fault)) => Err(fault),
@@ -221,6 +222,8 @@ impl<P: Pipe> Adb<P> {
                         ReasonCode::PermissionDenied
                     } else if text.contains("o such file") {
                         ReasonCode::SourceNotFound
+                    } else if text.contains("s a directory") {
+                        ReasonCode::SourceNotAFile
                     } else {
                         ReasonCode::SourceUnreadable
                     }));

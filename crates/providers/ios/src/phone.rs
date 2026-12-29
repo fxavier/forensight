@@ -389,6 +389,7 @@ fn describe(
         model: text("ProductType").unwrap_or_default(),
         android_version: String::new(),
         other_users: None,
+        bare_folders: None,
         security_patch: String::new(),
         serial: text("SerialNumber").unwrap_or_default(),
         #[allow(clippy::cast_possible_truncation, reason = "os limites estão acima")]

@@ -160,6 +160,21 @@ fn an_extraction_says_when_the_phone_has_other_users() {
     assert!(said(json!(null)).contains("não se sabe se há mais do que o principal"));
 }
 
+/// Uma pasta sem nada pode ser uma que o telefone não leu: não é um problema, mas o relatório di-lo.
+#[test]
+fn an_extraction_says_how_many_folders_came_with_nothing() {
+    let said = |bare: u64| {
+        let mut report = sample();
+        let mut event = report.custody.events[0].clone();
+        event.payload = json!({"action": "IMPORT_CONFIRMED", "detail": {"sessionId": "s1", "device": {
+            "device": {"model": "SM-A515F", "bareFolders": bare}, "omitted": [], "workstationClockMs": null}}});
+        report.custody.events.push(event);
+        written(&report)
+    };
+    assert!(said(309).contains("309. O telefone responde"));
+    assert!(!said(0).contains("vieram sem nada"));
+}
+
 /// De um iPhone, o que o backup dele não tem.
 #[test]
 fn a_backup_says_what_apple_leaves_out() {

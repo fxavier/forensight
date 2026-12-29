@@ -63,6 +63,14 @@ pub struct DeviceInfo {
         skip_serializing_if = "Option::is_none"
     )]
     pub other_users: Option<u32>,
+    /// Quantas pastas de um Android se abriram e vieram sem nada, nem `.` nem `..`. O telefone responde assim a
+    /// uma vazia, mas também a uma que não conseguiu ler: não são itens, e o número fica dito.
+    #[serde(
+        default,
+        deserialize_with = "crate::values::not_null",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub bare_folders: Option<u64>,
     /// Só num iPhone.
     #[serde(
         default,
@@ -211,6 +219,8 @@ pub struct ScanPart {
     pub done: bool,
     /// Só com `done`: o texto recebido não serve.
     pub failure: Option<DeviceFailure>,
+    /// Só com `done`, e de um Android: ver [`DeviceInfo::bare_folders`].
+    pub bare_folders: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -239,6 +249,8 @@ pub struct DeviceOpened {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeviceListed {
     pub failure: Option<DeviceFailure>,
+    /// Só de um Android: ver [`DeviceInfo::bare_folders`].
+    pub bare_folders: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
