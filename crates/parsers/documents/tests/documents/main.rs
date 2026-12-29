@@ -71,6 +71,9 @@ fn int(value: &Owned) -> Option<i64> {
     }
 }
 
+/// O que se cobra por cada linha, seja o que for que ela leve.
+const ROW: usize = 64;
+
 /// O que sai, já passado pelo formato em que chega à aplicação, e com o que é sempre verdade já visto.
 fn read<I: ReadAt>(files: impl IntoIterator<Item = I>, limits: Limits) -> (Vec<Doc>, Totals) {
     let mut blocks = Vec::new();
@@ -79,6 +82,7 @@ fn read<I: ReadAt>(files: impl IntoIterator<Item = I>, limits: Limits) -> (Vec<D
     let mut decoder = Decoder::default();
     let (mut docs, mut doc, mut warnings) = (Vec::new(), Doc::default(), Vec::new());
     let mut spent = 0;
+    let written: usize = blocks.iter().map(Vec::len).sum();
     for block in blocks {
         let decoded = decoder.decode(&block, |tables, event| match event {
             Event::Row { table, values, .. } => {
@@ -94,15 +98,15 @@ fn read<I: ReadAt>(files: impl IntoIterator<Item = I>, limits: Limits) -> (Vec<D
                         };
                         assert!(!piece.text.trim().is_empty());
                         assert!(piece.part.is_none_or(|part| part > 0));
-                        spent += piece.text.len();
+                        spent += ROW + piece.name.len() + piece.text.len();
                         doc.text.push(piece);
                     }
                     ("metadata", [name, value]) => {
-                        spent += text(value).len();
+                        spent += ROW + text(name).len() + text(value).len();
                         doc.metadata.push(format!("{}={}", text(name), text(value)));
                     }
                     ("entries", [name, guessed, size, packed, modified, encrypted]) => {
-                        spent += text(name).len();
+                        spent += ROW + text(name).len();
                         doc.entries.push(Listed {
                             name: text(name),
                             guessed: int(guessed) == Some(1),
@@ -154,6 +158,11 @@ fn read<I: ReadAt>(files: impl IntoIterator<Item = I>, limits: Limits) -> (Vec<D
     }
     assert!(decoder.ended());
     assert!(totals.work <= limits.work);
+    // O que uma linha ocupa além do que leva é menos do dobro do que se cobra por ela.
+    assert!(
+        written <= 4096 + docs.len() * (2 * limits.text + 1024),
+        "{written}"
+    );
     for (number, doc) in (1..).zip(&docs) {
         for (code, expected) in [
             ("FILE_UNREADABLE", doc.state == "UNREADABLE"),
@@ -280,7 +289,7 @@ fn a_broken_part_hides_no_other() {
         parts.extend(second.map(|second| ("ppt/slides/s2.xml", second)));
         zip(&package(
             "ppt/presentation.xml",
-            r#"<p:presentation><p:sldId id="1" r:id="c"/><p:sldId id="2" r:id="b"/><p:sldId id="3" r:id="a"/></p:presentation>"#,
+            r#"<p:presentation><p:sldIdLst><p:sldId id="1" r:id="c"/><p:sldId id="2" r:id="b"/><p:sldId id="3" r:id="a"/></p:sldIdLst></p:presentation>"#,
             &[
                 ("a", "slide", "slides/s1.xml"),
                 ("b", "slide", "slides/s2.xml"),
@@ -493,4 +502,142 @@ fn an_unreadable_file_stops_no_other() {
         (docs[0].of("PAGE"), &docs[3]),
         ("bom\n".to_owned(), &docs[0])
     );
+}
+
+/// As secções de um PPTX têm outra lista, com os mesmos nomes, que aponta de outra maneira.
+#[test]
+fn the_sections_of_a_show_are_not_its_slides() {
+    let slide = "<p:sld><a:p><a:r><a:t>um</a:t></a:r></a:p></p:sld>";
+    let main = r#"<p:presentation><p:sldIdLst><p:sldId id="256" r:id="a"/></p:sldIdLst><p:extLst><p:ext uri="{521415D9}">
+        <p14:sectionLst><p14:section name="Um"><p14:sldIdLst><p14:sldId id="256"/></p14:sldIdLst></p14:section></p14:sectionLst>
+        </p:ext></p:extLst></p:presentation>"#;
+    let doc = one(&zip(&package(
+        "ppt/presentation.xml",
+        main,
+        &[("a", "slide", "slides/a.xml")],
+        &[("ppt/slides/a.xml", slide)],
+    )));
+    assert!(doc.whole(), "{doc:?}");
+    assert_eq!((doc.parts, &*doc.of("SLIDE")), (Some(1), "um\n"));
+}
+
+/// Um comentário sem autor não é de quem comentou antes.
+#[test]
+fn a_comment_without_an_author_is_nobodys() {
+    let comments = r#"<w:comments><w:comment w:author="Rui"><w:p><w:r><w:t>um</w:t></w:r></w:p></w:comment>
+        <w:comment><w:p><w:r><w:t>dois</w:t></w:r></w:p></w:comment>
+        <w:comment w:author="Ana"><w:p><w:r><w:t>três</w:t></w:r></w:p></w:comment>
+        <w:p><w:r><w:t>fora</w:t></w:r></w:p></w:comments>"#;
+    let doc = one(&zip(&package(
+        "word/document.xml",
+        "<w:document/>",
+        &[("c", "comments", "comments.xml")],
+        &[("word/comments.xml", comments)],
+    )));
+    assert!(doc.whole());
+    let expected = [
+        piece("COMMENT", None, "Rui", "um\n"),
+        piece("COMMENT", None, "", "dois\n"),
+        piece("COMMENT", None, "Ana", "três\n"),
+        piece("COMMENT", None, "", "fora\n"),
+    ];
+    assert_eq!(doc.text, expected);
+}
+
+/// Do mesmo escrito de várias maneiras lê-se a primeira que tenha texto, e só essa.
+#[test]
+fn text_only_in_the_fallback_is_read() {
+    let choices = |all: &[&str]| {
+        let last = all.len() - 1;
+        let all = (0..).zip(all).map(|(at, body)| {
+            let name = if at == last { "Fallback" } else { "Choice" };
+            format!("<mc:{name}>{body}</mc:{name}>")
+        });
+        let all: String = all.collect();
+        let body = format!("<mc:AlternateContent>{all}</mc:AlternateContent>");
+        let doc = one(&zip(&word(
+            &[&paragraph("a"), &*body, &paragraph("z")].concat(),
+        )));
+        assert!(doc.whole());
+        doc.of("PAGE")
+    };
+    let (one, two) = (paragraph("um"), paragraph("dois"));
+    let shape = "<w:drawing/><w:p><w:r><w:t> </w:t></w:r></w:p>";
+    assert_eq!(choices(&[shape, &one]), "a\n \num\nz\n");
+    assert_eq!(choices(&[&one, &two]), "a\num\nz\n");
+    assert_eq!(choices(&[shape, &one, &two]), "a\n \num\nz\n");
+    assert_eq!(choices(&[&one, &two, &two]), "a\num\nz\n");
+    // Uma dentro da outra.
+    let inner = format!(
+        "<mc:AlternateContent><mc:Choice/><mc:Fallback>{two}</mc:Fallback></mc:AlternateContent>"
+    );
+    assert_eq!(choices(&[&inner, &one]), "a\ndois\nz\n");
+    let empty = "<mc:AlternateContent><mc:Choice/></mc:AlternateContent>";
+    assert_eq!(choices(&[&format!("{one}{empty}"), &two]), "a\num\nz\n");
+}
+
+/// O nome das partes é o que as relações dizem, e não o que os programas costumam dar-lhes.
+#[test]
+fn the_parts_are_the_ones_the_relations_name() {
+    let mut parts = package(
+        "word/document2.xml",
+        &format!("<w:document>{}</w:document>", paragraph("corpo")),
+        &[],
+        &[("meta/a.xml", "<c><dc:title>Nome</dc:title></c>")],
+    );
+    let all = [
+        ("a", "officeDocument", "word/document2.xml"),
+        ("b", "metadata/core-properties", "/meta/a.xml"),
+    ];
+    parts[1] = entry("_rels/.rels", build::relations(&all));
+    let doc = one(&zip(&parts));
+    assert!(doc.whole());
+    assert_eq!((&*doc.format, &*doc.of("PAGE")), ("DOCX", "corpo\n"));
+    assert_eq!(doc.metadata, ["TITLE=Nome"]);
+    // Outra coisa feita da mesma maneira é só um arquivo.
+    let other = one(&zip(&package(
+        "visio/document.xml",
+        "<VisioDocument/>",
+        &[],
+        &[],
+    )));
+    assert!(other.whole() && other.format == "ZIP" && other.entries.len() == 4);
+}
+
+/// Bytes a mais depois do fim não estragam um ZIP inteiro.
+#[test]
+fn bytes_after_the_end_are_tolerated() {
+    let bytes = zip(&word(&paragraph("corpo")));
+    let doc = one(&[&*bytes, b"\r\n\0\0"].concat());
+    assert!(doc.whole());
+    assert_eq!(doc.of("PAGE"), "corpo\n");
+    // O fim de um ZIP guardado dentro de outro, a que falta o fim, não é o fim deste.
+    let inner = zip(&[entry("dentro.txt", "x")]);
+    let outer = zip(&[entry("a.zip", inner.clone()).stored()]);
+    let doc = one(&outer[..30 + 5 + inner.len() + 10]);
+    assert!(doc.damaged && doc.entries.is_empty());
+}
+
+/// Uma quebra que a pessoa pôs e outra que o Word viu só são a mesma se não há texto entre elas, por muito que seja.
+#[test]
+fn a_page_seen_after_much_text_is_another_page() {
+    let long = paragraph(&"a".repeat(20_000));
+    let body = [
+        r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#,
+        &long,
+        "<w:p><w:r><w:lastRenderedPageBreak/><w:t>fim</w:t></w:r></w:p>",
+    ]
+    .concat();
+    let doc = one(&zip(&word(&body)));
+    assert_eq!(doc.parts, Some(3));
+    assert_eq!(doc.text.last(), Some(&piece("PAGE", 3, "", "fim\n")));
+}
+
+/// Um símbolo que não diz que letra é fica no seu lugar, sem se inventar qual.
+#[test]
+fn a_symbol_is_not_lost_nor_guessed() {
+    let body = r#"<w:p><w:r><w:t>a</w:t><w:sym w:font="Wingdings" w:char="F0E0"/><w:t>b</w:t><w:softHyphen/><w:t>c</w:t></w:r></w:p>"#;
+    let doc = one(&zip(&word(body)));
+    assert!(doc.whole());
+    assert_eq!(doc.of("PAGE"), "a\u{fffd}b\u{ad}c\n");
 }

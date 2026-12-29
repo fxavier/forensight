@@ -113,8 +113,8 @@ impl Limits {
 
     /// Ler o texto de muitos documentos. O parser gasta de cada um só até um limite, por maior que seja, e di-lo:
     /// conta quantos são. O pior que se fez para isto gasta 14 mil milhões de instruções, 9 s numa máquina
-    /// ocupada, 18 MiB de memória e 5,5 MiB de saída; um normal, uns milhões, 2 ms e 2 MiB. Aqui há três vezes
-    /// isso.
+    /// ocupada, 18 MiB de memória e 4,6 MiB de saída; um normal, uns milhões, 2 ms e 2 MiB. Aqui há três vezes
+    /// as instruções e a memória, e quase o dobro da saída.
     #[must_use]
     pub const fn for_documents(count: u64) -> Self {
         Self {
@@ -665,21 +665,29 @@ mod tests {
     /// Células sem nada, e mais do que o parser lê: para ele antes de o Wasmtime o parar, e diz que cortou.
     #[test]
     fn the_worst_document_fits_its_share_of_the_limits() {
-        let cells = r#"<c t="s"><v>0</v></c>"#.repeat((70 << 20) / 21);
-        let bytes = crate::build::zip(&crate::build::sheet(
-            "<si><t/></si>",
-            &format!("<row>{cells}</row>"),
-        ));
         let module = Compiled::new(DOCUMENTS).unwrap();
         let limits = Limits::for_documents(1);
-        let sources: Sources = vec![Some(Box::new(Bytes(bytes.leak())))];
-        let (started, mut left) = (std::time::Instant::now(), 0);
-        let result = counted(&module, sources, limits, Box::new(|_| true), &mut left);
-        assert_eq!(result, Ok(()));
-        let spent = limits.instructions - left;
-        println!("{spent} instruções, {:?}", started.elapsed());
-        let share = Limits::for_documents(2).instructions - limits.instructions;
-        assert!(spent > 0 && spent * 3 < share, "{spent} de {share}");
+        let two = Limits::for_documents(2);
+        let share = two.instructions - limits.instructions;
+        for (name, bytes) in crate::build::worst() {
+            let sources: Sources = vec![Some(Box::new(Bytes(bytes.leak())))];
+            let (started, mut left) = (std::time::Instant::now(), 0);
+            let written = Arc::new(Mutex::new(0));
+            let copy = Arc::clone(&written);
+            let output = move |block: &[u8]| {
+                *copy.lock().unwrap() += block.len() as u64;
+                true
+            };
+            let result = counted(&module, sources, limits, Box::new(output), &mut left);
+            assert_eq!(result, Ok(()), "{name}");
+            let (spent, written) = (limits.instructions - left, *written.lock().unwrap());
+            println!(
+                "{name}: {spent} instruções, saem {written} bytes, {:?}",
+                started.elapsed()
+            );
+            assert!(spent > 0 && spent * 3 < share, "{name}: {spent} de {share}");
+            assert!(written < two.output - limits.output, "{name}: {written}");
+        }
     }
 
     /// Medição, e não verificação: `FORENSIGHT_FILES` é uma pasta com ficheiros por identificar. Cada um vai

@@ -45,6 +45,13 @@ impl Lab {
         }
     }
 
+    /// O que a `case.db` ocupa, com o que ainda está na `-wal`.
+    fn database_size(&self) -> u64 {
+        let folder = fs::read_dir(self.case_folder()).unwrap().flatten();
+        let own = folder.filter(|file| file.file_name().to_string_lossy().starts_with("case.db"));
+        own.map(|file| file.metadata().unwrap().len()).sum()
+    }
+
     fn document(&self, name: &str) -> DocumentView {
         self.try_document(name, 0).unwrap()
     }
@@ -123,6 +130,8 @@ fn every_document_says_its_text_and_a_hostile_one_takes_nothing_from_the_others(
     lab.source("carta.pdf", b"%PDF-1.4\n%%EOF\n");
     lab.source("antiga.rtf", b"{\\rtf1 ola}");
     lab.source("foto.jpg", images::JPEG);
+    // «ação» em Windows-1252.
+    lab.source("antigo.txt", b"a\xe7\xe3o \x96 mal");
     lab.import_all();
 
     // Sem se saber o que são, não há o que ler.
@@ -154,6 +163,7 @@ fn every_document_says_its_text_and_a_hostile_one_takes_nothing_from_the_others(
         pdf: 1,
         unsupported: 1,
         archives: 0,
+        unrecognised: 1,
     };
     assert_eq!(totals, expected);
     let jobs = lab.batches("documents");
@@ -193,6 +203,10 @@ fn every_document_says_its_text_and_a_hostile_one_takes_nothing_from_the_others(
     assert_eq!(lab.document("mudada.txt").state, DocumentState::Unreadable);
     assert_eq!(lab.document("carta.pdf").state, DocumentState::PdfNotRead);
     assert_eq!(lab.document("antiga.rtf").state, DocumentState::Unsupported);
+    assert_eq!(
+        lab.document("antigo.txt").state,
+        DocumentState::Unrecognised
+    );
     assert_eq!(lab.document("foto.jpg").state, DocumentState::NotADocument);
 
     let bomb = lab.document("bomba.docx");
@@ -250,6 +264,34 @@ fn every_document_says_its_text_and_a_hostile_one_takes_nothing_from_the_others(
     assert_eq!(lab.read_documents(), Err(CommandErrorCode::Forbidden));
 }
 
+/// DOC-002: um ficheiro de poucos KiB que repete um nome enorme, ou milhões de linhas de uma letra, fica registado
+/// como cortado, e a `case.db` não cresce mais do que o limite dele.
+#[test]
+fn a_small_file_cannot_fill_the_case() {
+    let lab = Lab::new();
+    let author = zip(&build::commented(200_000, 20_000));
+    let pages = zip(&word(
+        &r#"<w:t>a</w:t><w:br w:type="page"/>"#.repeat(500_000),
+    ));
+    assert!(author.len() < 10_000 && pages.len() < 100_000);
+    lab.source("autor.docx", &author);
+    lab.source("quebras.docx", &pages);
+    lab.source("nota.txt", b"nota");
+    lab.import_all();
+    lab.identified();
+    let before = lab.database_size();
+    let totals = lab.documents_read();
+    let grown = lab.database_size() - before;
+    println!("mais {} KiB", grown >> 10);
+    assert_eq!((totals.read, totals.cut, totals.pending), (3, 2, 0));
+    // Duas vezes 4 MiB, e o que a `case.db` põe à volta de cada linha.
+    assert!(grown < 24 << 20, "{grown}");
+    let author = lab.document("autor.docx");
+    assert_eq!(author.text[0].name.as_ref().map(String::len), Some(1024));
+    assert_eq!((author.text[1].name.as_deref(), author.cut), (None, true));
+    assert_eq!(lab.document("nota.txt").text[0].text, "nota");
+}
+
 /// Um texto maior do que uma página do ecrã vem inteiro, pedaço a pedaço e pela ordem.
 #[test]
 fn a_long_text_comes_whole_page_by_page() {
@@ -298,11 +340,7 @@ fn measure_many_documents() {
         thread::sleep(Duration::from_secs(1));
     }
     lab.enter("rui", &phrase("rui"));
-    let database = || {
-        let folder = fs::read_dir(lab.case_folder()).unwrap().flatten();
-        let own = folder.filter(|file| file.file_name().to_string_lossy().starts_with("case.db"));
-        own.map(|file| file.metadata().unwrap().len()).sum::<u64>()
-    };
+    let database = || lab.database_size();
     let imported = database();
     lab.identified();
     let identified = database();

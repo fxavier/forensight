@@ -32,6 +32,14 @@ fn tolerate(out: &mut Out<'_>, result: Result<(), Stop>) -> Result<(), Stop> {
     result
 }
 
+/// Para o que se pode saber de outra maneira. Num documento cifrado, os nomes das partes ainda se veem.
+fn or_nothing<T: Default>(result: Result<T, Stop>) -> Result<T, Stop> {
+    match result {
+        Err(Stop::Unreadable) => result,
+        result => Ok(result.unwrap_or_default()),
+    }
+}
+
 pub(crate) fn read(
     file: &dyn ReadAt,
     out: &mut Out<'_>,
@@ -72,22 +80,20 @@ pub(crate) fn read(
         }
         other => other,
     };
-    let has = |name: &str| parts.contains_key(name);
-    let office = has("[content_types].xml") && has("_rels/.rels");
-    let kinds = [
-        ("DOCX", "word/document.xml"),
-        ("XLSX", "xl/workbook.xml"),
-        ("PPTX", "ppt/presentation.xml"),
-    ];
-    let mut found = kinds.into_iter().filter(|(_, main)| office && has(main));
-    let (Some((format, main)), None) = (found.next(), found.next()) else {
-        // Num arquivo qualquer, dois nomes iguais veem-se na lista.
-        out.damaged = false;
-        let listed = directory.each(file, out, |out, entry| out.entry(entry));
-        return (zip, listed.and(stopped));
-    };
-    let result = Document { file, parts }.read(format, main, out);
-    (Some(format), result.and(stopped))
+    let document = Document { file, parts };
+    match document.find(out) {
+        Ok(Some((format, main, relations))) => {
+            let result = document.read(format, &main, &relations, out);
+            (Some(format), result.and(stopped))
+        }
+        Ok(None) => {
+            // Num arquivo qualquer, dois nomes iguais veem-se na lista.
+            out.damaged = false;
+            let listed = directory.each(file, out, |out, entry| out.entry(entry));
+            (zip, listed.and(stopped))
+        }
+        Err(stop) => (zip, Err(stop)),
+    }
 }
 
 struct Document<'f> {
@@ -102,6 +108,9 @@ struct Relation {
     target: String,
 }
 
+/// O formato, a parte principal e as relações do pacote.
+type Found = (&'static str, String, Vec<Relation>);
+
 /// O texto de uma parte com parágrafos.
 #[derive(Clone, Copy, PartialEq)]
 enum Flow {
@@ -113,26 +122,86 @@ enum Flow {
 }
 
 impl<'f> Document<'f> {
-    fn read(&self, format: &str, main: &str, out: &mut Out<'_>) -> Result<(), Stop> {
+    /// O que o pacote é, ou `None` se não é um documento que se conheça.
+    ///
+    /// A parte principal é a que as relações dizem (ECMA-376, parte 1, 11.3.10, 12.3.23 e 13.3.6), e o primeiro
+    /// elemento dela diz o que é. Se não se consegue ler, vale o nome que os programas costumam dar-lhe.
+    fn find(&self, out: &mut Out<'_>) -> Result<Option<Found>, Stop> {
+        if !["[content_types].xml", "_rels/.rels"]
+            .iter()
+            .all(|name| self.parts.contains_key(*name))
+        {
+            return Ok(None);
+        }
+        let relations = or_nothing(self.relations("", out))?;
+        let main = relations.iter().find(|one| one.kind == "officeDocument");
+        let main = main.map(|one| one.target.clone());
+        if let Some(main) = &main
+            && let Some(format) = or_nothing(self.root(main, out))?
+        {
+            return Ok(Some((format, main.clone(), relations)));
+        }
+        let mut usual = [
+            ("DOCX", "word/document.xml"),
+            ("XLSX", "xl/workbook.xml"),
+            ("PPTX", "ppt/presentation.xml"),
+        ]
+        .into_iter()
+        .filter(|(_, name)| self.parts.contains_key(*name));
+        let (Some((format, name)), None) = (usual.next(), usual.next()) else {
+            return Ok(None);
+        };
+        Ok(Some((
+            format,
+            main.unwrap_or_else(|| name.to_owned()),
+            relations,
+        )))
+    }
+
+    fn root(&self, part: &str, out: &mut Out<'_>) -> Result<Option<&'static str>, Stop> {
+        let mut xml = self.open(part, out)?;
+        // Antes do primeiro elemento só há espaços. Se são muitos, não se gasta com eles o que é do texto.
+        for _ in 0..16 {
+            if let Some(Token::Open(tag)) = xml.next(out)? {
+                return Ok(match tag.name {
+                    b"document" => Some("DOCX"),
+                    b"workbook" => Some("XLSX"),
+                    b"presentation" => Some("PPTX"),
+                    _ => None,
+                });
+            }
+        }
+        Ok(None)
+    }
+
+    fn read(
+        &self,
+        format: &str,
+        main: &str,
+        relations: &[Relation],
+        out: &mut Out<'_>,
+    ) -> Result<(), Stop> {
         // Primeiro os metadados: não se perdem por o texto ser demais.
-        for (part, known) in [
-            ("docprops/core.xml", CORE),
-            ("docprops/app.xml", APPLICATION),
+        for (kinds, usual, known) in [
+            (["core-properties"; 2], "docprops/core.xml", CORE),
+            // O segundo é o da versão estrita da norma.
+            (
+                ["extended-properties", "extendedProperties"],
+                "docprops/app.xml",
+                APPLICATION,
+            ),
         ] {
+            let mut found = relations.iter().filter(|one| kinds.contains(&&*one.kind));
+            let part = found.next().map_or(usual, |one| &one.target);
             if self.parts.contains_key(part) {
                 let result = self.metadata(part, known, out);
                 tolerate(out, result)?;
             }
         }
-        let relations = self.relations("", out)?;
-        let main = relations
-            .into_iter()
-            .find(|one| one.kind == "officeDocument")
-            .map_or_else(|| main.to_owned(), |one| one.target);
         match format {
-            "DOCX" => self.word(&main, out),
-            "XLSX" => self.sheets(&main, out),
-            _ => self.slides(&main, out),
+            "DOCX" => self.word(main, out),
+            "XLSX" => self.sheets(main, out),
+            _ => self.slides(main, out),
         }
     }
 
@@ -245,7 +314,7 @@ impl<'f> Document<'f> {
 
     fn slides(&self, main: &str, out: &mut Out<'_>) -> Result<(), Stop> {
         let mut ids = Vec::new();
-        let listed = self.list(main, b"sldId", out, |tag| {
+        let listed = self.list(main, [b"sldIdLst", b"sldId"], out, |tag| {
             ids.push(tag.relation()?);
             ids.last().map(String::len)
         });
@@ -277,20 +346,27 @@ impl<'f> Document<'f> {
         Ok(())
     }
 
-    /// Dá a `take` cada elemento com este nome. Ela diz quantos bytes guardou dele, ou `None` se lhe falta alguma
+    /// Dá a `take` cada elemento da lista, que está logo dentro do primeiro: as secções de um PPTX têm outra, com os
+    /// mesmos nomes, mais abaixo. Ela diz quantos bytes guardou dele, ou `None` se lhe falta alguma
     /// coisa.
     fn list(
         &self,
         part: &str,
-        name: &[u8],
+        [list, name]: [&[u8]; 2],
         out: &mut Out<'_>,
         mut take: impl FnMut(&crate::xml::Tag<'_>) -> Option<usize>,
     ) -> Result<(), Stop> {
         let mut xml = self.open(part, out)?;
-        let (mut count, mut bytes) = (0, 0);
-        while let Some(token) = xml.next(out)? {
+        let (mut count, mut bytes, mut inside) = (0, 0, false);
+        loop {
+            let depth = xml.depth;
+            let Some(token) = xml.next(out)? else {
+                return Ok(());
+            };
             let Token::Open(tag) = token else { continue };
-            if tag.name == name {
+            if depth == 1 {
+                inside = tag.name == list;
+            } else if inside && tag.name == name {
                 count += 1;
                 bytes += take(&tag).ok_or(Stop::Broken)?;
                 if count >= MAX_LIST || bytes > MAX_LIST_BYTES {
@@ -298,7 +374,6 @@ impl<'f> Document<'f> {
                 }
             }
         }
-        Ok(())
     }
 
     /// Os parágrafos de uma parte de um DOCX ou de um PPTX. O que foi apagado com o registo de alterações sai à
@@ -314,7 +389,7 @@ impl<'f> Document<'f> {
 
     fn sheets(&self, main: &str, out: &mut Out<'_>) -> Result<(), Stop> {
         let mut sheets = Vec::new();
-        let listed = self.list(main, b"sheet", out, |tag| {
+        let listed = self.list(main, [b"sheets", b"sheet"], out, |tag| {
             let (name, id) = tag.text(b"name").zip(tag.relation())?;
             let bytes = name.len() + id.len();
             sheets.push((name, id));
@@ -335,6 +410,7 @@ impl<'f> Document<'f> {
                 out.damaged = true;
                 continue;
             };
+            let name = out.name(name);
             let place = |kind| Place {
                 kind,
                 part: Some(number),
@@ -430,6 +506,8 @@ fn cells_in(
                         b"b" if value == b"0" => b"FALSE",
                         _ => &value,
                     };
+                    // Muitas células podem apontar para o mesmo texto.
+                    out.work(shown.len())?;
                     if !shown.is_empty() {
                         if !first {
                             text.push(b'\t');
@@ -487,6 +565,8 @@ impl Shared {
 /// O texto de uma parte à medida que se lê, com a página em que se vai.
 struct Writer {
     place: Place,
+    /// O nome da parte, para o que não é de um comentário com autor.
+    name: Option<String>,
     live: Vec<u8>,
     deleted: Vec<u8>,
     /// A primeira página, à espera da primeira quebra: sem nenhuma, não se sabe em que página está o texto.
@@ -499,6 +579,7 @@ struct Writer {
 impl Writer {
     fn new(place: Place, paged: bool) -> Self {
         Self {
+            name: place.name.clone(),
             place,
             live: Vec::new(),
             deleted: Vec::new(),
@@ -509,7 +590,17 @@ impl Writer {
         }
     }
 
+    /// O que se segue é desta pessoa. Sem nome, não é de quem comentou antes.
+    fn author(&mut self, name: Option<String>, out: &mut Out<'_>) -> Result<(), Stop> {
+        self.flush(out)?;
+        let name = name.map(|name| out.name(name));
+        self.place.name = name.or_else(|| self.name.clone());
+        Ok(())
+    }
+
     fn flush(&mut self, out: &mut Out<'_>) -> Result<(), Stop> {
+        // Já há texto depois da quebra: a próxima é outra.
+        self.broken &= self.live.trim_ascii().is_empty();
         for (kind, text) in [
             (self.place.kind, &mut self.live),
             ("DELETED", &mut self.deleted),
@@ -590,6 +681,8 @@ fn paragraphs(
     let mut runs = 0_usize;
     // Onde começou o que se salta, e o que foi movido daqui.
     let (mut skipped, mut moved): (Option<usize>, Option<usize>) = (None, None);
+    // O mesmo escrito de várias maneiras (ECMA-376, parte 3, 7.6): o texto que havia antes de cada um desses sítios.
+    let (mut read, mut choices) = (0_usize, Vec::new());
     loop {
         let depth = xml.depth;
         let Some(token) = xml.next(out)? else {
@@ -609,8 +702,11 @@ fn paragraphs(
         };
         match token {
             Token::Open(tag) => match tag.name {
-                // O mesmo outra vez, para programas antigos (ECMA-376, parte 3, 7.6).
-                b"Fallback" => skipped = Some(depth),
+                b"AlternateContent" => choices.push(read),
+                // Só a primeira maneira que tenha texto.
+                b"Choice" | b"Fallback" if choices.last().is_some_and(|before| *before < read) => {
+                    skipped = Some(depth);
+                }
                 b"moveFrom" if !gone => moved = Some(depth),
                 b"t" if gone => into = Into::Deleted,
                 b"t" => into = Into::Live,
@@ -619,6 +715,9 @@ fn paragraphs(
                 b"r" => runs += 1,
                 b"tab" if runs > 0 => text.push(b'\t'),
                 b"noBreakHyphen" => text.push(b'-'),
+                b"softHyphen" => text.extend("\u{ad}".bytes()),
+                // Um desenho de uma fonte de símbolos, que não diz que letra é.
+                b"sym" => text.extend("\u{fffd}".bytes()),
                 b"br"
                     if flow == Flow::Pages
                         && tag.attribute(b"type").as_deref() == Some(b"page") =>
@@ -629,14 +728,17 @@ fn paragraphs(
                 b"lastRenderedPageBreak" if flow == Flow::Pages => writer.turn(true, out)?,
                 // Uma caixa de texto está a meio do parágrafo a que se prende.
                 b"txbxContent" if !text.is_empty() => text.push(b'\n'),
-                b"comment" => writer.place.name = tag.text(b"author").or(writer.place.name.take()),
+                b"comment" => writer.author(tag.text(b"author"), out)?,
                 _ => {}
             },
-            Token::Text(more) => match into {
-                Into::Nothing => {}
-                Into::Live => writer.live.extend_from_slice(&more),
-                Into::Deleted => writer.deleted.extend_from_slice(&more),
-            },
+            Token::Text(more) => {
+                match into {
+                    Into::Nothing => continue,
+                    Into::Live => writer.live.extend_from_slice(&more),
+                    Into::Deleted => writer.deleted.extend_from_slice(&more),
+                }
+                read += more.trim_ascii().len();
+            }
             Token::Close(name) => match name {
                 b"t" | b"delText" | b"text" => into = Into::Nothing,
                 b"r" => runs = runs.saturating_sub(1),
@@ -652,7 +754,11 @@ fn paragraphs(
                     }
                 }
                 // Cada comentário tem o seu autor.
-                b"comment" | b"cm" => writer.flush(out)?,
+                b"comment" => writer.author(None, out)?,
+                b"cm" => writer.flush(out)?,
+                b"AlternateContent" => {
+                    choices.pop();
+                }
                 b"moveFrom" if moved == Some(depth - 1) => moved = None,
                 _ => {}
             },

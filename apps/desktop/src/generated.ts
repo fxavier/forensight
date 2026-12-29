@@ -688,7 +688,11 @@ unsupported: number,
 /**
  * Arquivos que não são ZIP, e aplicações: não se lista o que têm.
  */
-archives: number, };
+archives: number, 
+/**
+ * Não se reconheceram: podem ser texto numa codificação que não se lê, como Windows-1252.
+ */
+unrecognised: number, };
 
 export type DocumentInput = { caseId: string, objectId: string, 
 /**
@@ -696,7 +700,7 @@ export type DocumentInput = { caseId: string, objectId: string,
  */
 after: number, };
 
-export type DocumentState = "NOT_IDENTIFIED" | "PENDING" | "READ" | "ENCRYPTED" | "UNREADABLE" | "PDF_NOT_READ" | "UNSUPPORTED" | "ARCHIVE_NOT_LISTED" | "NOT_A_DOCUMENT";
+export type DocumentState = "NOT_IDENTIFIED" | "PENDING" | "READ" | "ENCRYPTED" | "UNREADABLE" | "PDF_NOT_READ" | "UNSUPPORTED" | "ARCHIVE_NOT_LISTED" | "UNRECOGNISED" | "NOT_A_DOCUMENT";
 
 export type DocumentMetadataView = { 
 /**

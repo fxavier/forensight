@@ -1434,7 +1434,7 @@ export const messages = {
       /** Só se lê o que já se identificou. */
       unidentified: (count: number) =>
         `${files(count)} desta importação ainda não ${count === 1 ? "se identificou" : "se identificaram"} pelo conteúdo, e pode haver documentos entre eles. Identifique-os primeiro.`,
-      nothing: "Entre os ficheiros já identificados não há documentos.",
+      nothing: "Nenhum dos ficheiros já identificados é um documento, texto simples ou um arquivo.",
       read: "Lidos",
       listed: "Arquivos ZIP listados",
       listedHint: "Vê-se o que têm dentro. Nada se abre, nem um arquivo que esteja dentro de outro.",
@@ -1457,9 +1457,12 @@ export const messages = {
       unsupportedHint: "Não se leem.",
       archives: "Outros arquivos e aplicações",
       archivesHint: "Só se lista o que têm os ZIP.",
+      unrecognised: "Não reconhecidos",
+      unrecognisedHint:
+        "Não se sabe o que são. Podem ser texto noutra codificação, como Windows-1252, que ainda não se lê.",
       start: (count: number) => `Ler ${count === 1 ? "1 documento" : `${number.format(count)} documentos`}`,
       startHint:
-        "Lê o texto e os dados de DOCX, XLSX, PPTX e texto simples, e a lista do que há nos ZIP. O texto fica guardado no caso, que cresce com isso.",
+        "Lê o texto e os dados de DOCX, XLSX, PPTX e texto simples em UTF-8 ou UTF-16, e a lista do que há nos ZIP. O texto fica guardado no caso, que cresce com isso.",
       startLimits:
         "Só corre um trabalho de cada vez: até acabar, não se pode importar, verificar nem analisar outra coisa. Pode parar quando quiser. Pedir outra vez continua: só os últimos ficheiros podem ter de se ler de novo.",
       startWaits:
@@ -1476,13 +1479,16 @@ export const messages = {
       states: {
         NOT_IDENTIFIED:
           "Ainda não se sabe o que este ficheiro é. Se for um documento, o texto só se lê depois de se identificarem os ficheiros da importação.",
-        PENDING: "Pode ler-se, e ainda não se leu. O botão que lê os documentos está na importação.",
+        PENDING:
+          "Pode ler-se, e ainda não se leu. O botão que lê os documentos está na importação. Se já se pediu e chegou ao fim, o leitor falhou com este ficheiro, ou parou antes de lá chegar. Pedir outra vez continua.",
         READ: null,
         ENCRYPTED: "Precisa de uma palavra-passe. Não se lê, e não se tenta nenhuma.",
         UNREADABLE: "O cofre não deu este ficheiro. Verifique a integridade dele.",
         PDF_NOT_READ: "É um PDF, e esta versão ainda não lê o texto dos PDF.",
         UNSUPPORTED: "É um documento de um formato que não se lê: DOC, XLS, PPT, RTF ou ODF.",
         ARCHIVE_NOT_LISTED: "É um arquivo ou uma aplicação. Só se lista o que têm os ZIP.",
+        UNRECOGNISED:
+          "Não se reconheceu o formato. Pode ser texto noutra codificação, como Windows-1252, que ainda não se lê.",
         NOT_A_DOCUMENT: null,
       } satisfies Record<DocumentState, string | null>,
       empty: "Não tem texto nenhum. Pode ter imagens, e o texto que está numa imagem não se lê.",
@@ -1495,11 +1501,11 @@ export const messages = {
       limits: new Map([
         [
           "DOCX",
-          "As páginas são as que o ficheiro marca, e podem não ser as que se veem no Word. Não se leem gráficos, desenhos, objetos incorporados nem o endereço das ligações.",
+          "As páginas são as que o ficheiro marca, e podem não ser as que se veem no Word. Não se leem gráficos, desenhos, objetos incorporados nem o endereço das ligações. Um «\uFFFD» pode estar no lugar de um símbolo que o ficheiro não diz qual é.",
         ],
         [
           "XLSX",
-          "Uma data aparece como o número que o ficheiro guarda. Não se leem fórmulas, gráficos nem objetos incorporados. Uma folha escondida lê-se como as outras.",
+          "Uma data aparece como o número que o ficheiro guarda. Não se leem fórmulas, gráficos, caixas de texto, cabeçalhos e rodapés de impressão, nem objetos incorporados. Uma folha escondida lê-se como as outras.",
         ],
         [
           "PPTX",

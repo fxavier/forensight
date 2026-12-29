@@ -141,3 +141,185 @@ pub fn sheet(shared: &str, cells: &str) -> Vec<Entry> {
         ],
     )
 }
+
+/// Um comentário de um autor com um nome deste tamanho, e muitos sem autor.
+pub fn commented(name: usize, more: usize) -> Vec<Entry> {
+    let comments = format!(
+        r#"<w:comments><w:comment w:author="{}"><w:t>x</w:t></w:comment>{}</w:comments>"#,
+        "n".repeat(name),
+        "<w:comment><w:t>a</w:t></w:comment>".repeat(more)
+    );
+    package(
+        "word/document.xml",
+        "<w:document/>",
+        &[("c", "comments", "comments.xml")],
+        &[("word/comments.xml", &comments)],
+    )
+}
+
+/// Um bloco vazio que não é o último, em bits: guardado, com as tabelas fixas, e com as suas.
+const STORED: &str = "00000000 0000000000000000 1111111111111111";
+pub const FIXED: &str = "010 0000000";
+/// 257 letras e uma distância: só o fim do bloco tem código. Os comprimentos vêm em 18 códigos: 118 e 138 zeros de
+/// seguida (18), um 1 e um 0.
+const DYNAMIC: &str = "001 00000 00000 0111 000 000 100 010 000 000 000 000 000 000 000 000 000 000 000 000 000 010 \
+                       0 1111111 0 1101011 11 10 0";
+
+/// Um PPTX com o mesmo diapositivo repetido, que traz `size` bytes destes blocos antes do fim.
+pub fn empty_blocks(bits: &str, size: usize, repeat: usize) -> Vec<u8> {
+    let bits: Vec<u8> = bits.bytes().filter(|bit| *bit != b' ').collect();
+    // Oito vezes, para acabar no fim de um byte.
+    let eight: Vec<u8> = bits
+        .repeat(8)
+        .chunks(8)
+        .map(|byte| (0..).zip(byte).map(|(at, bit)| (bit - b'0') << at).sum())
+        .collect();
+    let mut slide = eight.repeat(size / eight.len());
+    slide.extend(compress_to_vec(b"<p:sld/>", 6));
+    slides(&slide, repeat)
+}
+
+/// Um diapositivo vazio, com lixo a seguir.
+pub fn with_rubbish(size: usize) -> Vec<u8> {
+    [compress_to_vec(b"<p:sld/>", 6), vec![0; size]].concat()
+}
+
+pub fn slides(packed: &[u8], repeat: usize) -> Vec<u8> {
+    let ids = r#"<p:sldId r:id="a"/>"#.repeat(repeat);
+    let mut parts = package(
+        "ppt/presentation.xml",
+        &format!("<p:presentation><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>"),
+        &[("a", "slide", "slides/a.xml")],
+        &[("ppt/slides/a.xml", "<p:sld/>")],
+    );
+    if let Some(slide) = parts.last_mut() {
+        slide.packed = packed.to_vec();
+    }
+    zip(&parts)
+}
+
+/// Também para medir no Wasmtime: `write_the_worst_files`.
+pub fn worst() -> Vec<(&'static str, Vec<u8>)> {
+    let much = 70 << 20;
+    let cells = r#"<c t="s"><v>0</v></c>"#;
+    let shared: String = "<si><t>abcdefg</t></si>".repeat((1 << 20) - 8);
+    vec![
+        ("vazios.docx", zip(&word(&"<w:p/>".repeat(much / 6)))),
+        (
+            "atributos.docx",
+            zip(&word(&"<w:br a='' b=\"\" c='' type=''/>".repeat(much / 32))),
+        ),
+        (
+            "entidades.docx",
+            zip(&word(&format!("<w:t>{}</w:t>", "&#9;".repeat(much / 4)))),
+        ),
+        (
+            "comentario.docx",
+            zip(&word(&format!("<!--{}", "-".repeat(much)))),
+        ),
+        (
+            "etiquetas.docx",
+            zip(&word(
+                &format!("<w:p a='{}'/>", "x".repeat(250_000)).repeat(much / 250_000),
+            )),
+        ),
+        (
+            "celulas.xlsx",
+            zip(&sheet(
+                "<si><t/></si>",
+                &format!("<row>{}</row>", cells.repeat(much / 21)),
+            )),
+        ),
+        (
+            "partilhado.xlsx",
+            zip(&sheet(
+                &shared,
+                &format!("<row>{}</row>", cells.repeat(100)),
+            )),
+        ),
+        // Tudo o que é de uma célula conta de cada vez: também o que não se vê.
+        (
+            "brancos.xlsx",
+            zip(&sheet(
+                &format!("<si><t>{}</t></si>", " ".repeat(8 << 20)),
+                &format!("<row>{}</row>", cells.repeat(100_000)),
+            )),
+        ),
+        // O nome sai em cada linha, e cada linha custa, por pouco que leve.
+        ("autor.docx", zip(&commented(200_000, 20_000))),
+        (
+            "autores.docx",
+            zip(&package(
+                "word/document.xml",
+                "<w:document/>",
+                &[("c", "comments", "comments.xml")],
+                &[(
+                    "word/comments.xml",
+                    &format!(
+                        "<w:comments>{}</w:comments>",
+                        format!(
+                            r#"<w:comment w:author="{}"><w:t>a</w:t></w:comment>"#,
+                            "n".repeat(1_000)
+                        )
+                        .repeat(20_000)
+                    ),
+                )],
+            )),
+        ),
+        (
+            "folha.xlsx",
+            zip(&package(
+                "xl/workbook.xml",
+                &format!(
+                    r#"<workbook><sheets><sheet name="{}" r:id="a"/></sheets></workbook>"#,
+                    "n".repeat(200_000)
+                ),
+                &[("a", "worksheet", "s.xml")],
+                &[
+                    ("xl/s.xml", "<worksheet/>"),
+                    (
+                        "xl/_rels/s.xml.rels",
+                        &relations(&[("c", "comments", "c.xml")]),
+                    ),
+                    (
+                        "xl/c.xml",
+                        &format!("<c>{}</c>", "<comment><t>a</t></comment>".repeat(20_000)),
+                    ),
+                ],
+            )),
+        ),
+        (
+            "quebras.docx",
+            zip(&word(
+                &r#"<w:t>a</w:t><w:br w:type="page"/>"#.repeat(much / 33),
+            )),
+        ),
+        (
+            "titulos.docx",
+            zip(&package(
+                "word/document.xml",
+                "<w:document/>",
+                &[],
+                &[(
+                    "docProps/core.xml",
+                    &format!("<c>{}</c>", "<title>a</title>".repeat(much / 16)),
+                )],
+            )),
+        ),
+        ("vazios.zip", zip(&vec![entry("", ""); 60_000])),
+        // Blocos do DEFLATE que não trazem nada, muitas vezes ou de seguida (RFC 1951, 3.2.4, 3.2.6 e 3.2.7).
+        ("guardados.pptx", empty_blocks(STORED, 60_000, 15_000)),
+        ("fixos.pptx", empty_blocks(FIXED, 60_000, 15_000)),
+        ("dinamicos.pptx", empty_blocks(DYNAMIC, 60_000, 15_000)),
+        ("fixos.docx", empty_blocks(FIXED, much, 1)),
+        // Pouco conteúdo, e muito lixo para ler a seguir.
+        ("lixo.pptx", slides(&with_rubbish(60_000), 15_000)),
+        ("texto.txt", "ç\n".repeat(10 << 20).into_bytes()),
+        (
+            "nomes.zip",
+            zip(&(0..60_000)
+                .map(|number| entry(&format!("{number:0>300}"), "").stored())
+                .collect::<Vec<_>>()),
+        ),
+    ]
+}

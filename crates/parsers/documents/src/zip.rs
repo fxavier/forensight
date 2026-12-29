@@ -4,7 +4,10 @@ use std::borrow::Cow;
 
 use miniz_oxide::inflate::{
     TINFLStatus,
-    core::{DecompressorOxide, decompress, inflate_flags::TINFL_FLAG_HAS_MORE_INPUT},
+    core::{
+        DecompressorOxide, decompress,
+        inflate_flags::{TINFL_FLAG_HAS_MORE_INPUT, TINFL_FLAG_STOP_ON_BLOCK_BOUNDARY},
+    },
 };
 use parser_api::ReadAt;
 
@@ -25,6 +28,9 @@ const CHUNK: usize = 64 << 10;
 const WINDOW: usize = 32 << 10;
 /// Abrir uma entrada também é trabalho, mesmo que esteja vazia.
 const OPENING: usize = 4 << 10;
+/// E começar um bloco do DEFLATE (RFC 1951, 3.2.3): fazer as tabelas dele leva umas 80 mil instruções, mesmo que não
+/// traga nada.
+const BLOCK: usize = 512;
 
 fn array<const N: usize>(data: &[u8], at: usize) -> Option<[u8; N]> {
     data.get(at..)?.first_chunk().copied()
@@ -80,9 +86,10 @@ impl<'f> Stream<'f> {
         self.left == 0 && self.ready().is_empty()
     }
 
-    /// Lê mais um bocado, se o houver.
-    fn more(&mut self) -> Result<(), Stop> {
+    /// Lê mais um bocado, se o houver, e conta-o.
+    fn more(&mut self, out: &mut Out<'_>) -> Result<(), Stop> {
         let size = usize::try_from(self.left).unwrap_or(CHUNK).min(CHUNK);
+        out.work(size)?;
         self.buffer.drain(..self.used);
         self.used = 0;
         let start = self.buffer.len();
@@ -95,12 +102,12 @@ impl<'f> Stream<'f> {
     }
 
     /// Os próximos `size` bytes, que têm de existir.
-    fn take(&mut self, size: usize) -> Result<&[u8], Stop> {
+    fn take(&mut self, size: usize, out: &mut Out<'_>) -> Result<&[u8], Stop> {
         while self.ready().len() < size {
             if self.left == 0 {
                 return Err(Stop::Broken);
             }
-            self.more()?;
+            self.more(out)?;
         }
         let start = self.used;
         self.used += size;
@@ -183,11 +190,16 @@ impl Directory {
         out.work(data.len())?;
         fill(file, start, &mut data)?;
         let last = data.len().checked_sub(22).ok_or(Stop::Broken)?;
-        let ends = |at: &usize| {
-            let comment = le16(&data, at + 20).map(usize::from);
-            data.get(*at..).is_some_and(|data| data.starts_with(END)) && comment == Some(last - at)
+        // Quanto há a seguir ao fim e ao comentário dele.
+        let after = |at: usize| {
+            let end = data.get(at..).filter(|data| data.starts_with(END));
+            let comment = le16(end?, 20)?;
+            (last - at).checked_sub(comment.into())
         };
-        let at = (0..=last).rev().find(ends).ok_or(Stop::Broken)?;
+        let find =
+            |good: fn(usize) -> bool| (0..=last).rev().find(|at| after(*at).is_some_and(good));
+        let exact = find(|after| after == 0);
+        let at = exact.or_else(|| find(|_| true)).ok_or(Stop::Broken)?;
         let field = |place| le32(&data, at + place).map(u64::from).ok_or(Stop::Broken);
         let (mut size, mut offset) = (field(12)?, field(16)?);
         let mut end = start + at as u64;
@@ -206,6 +218,11 @@ impl Directory {
         }
         let begin = end.checked_sub(size).ok_or(Stop::Broken)?;
         let moved = begin.checked_sub(offset).ok_or(Stop::Broken)?;
+        // Bytes a mais depois de um ZIP inteiro não o estragam. Se ele não começa no princípio do ficheiro, é outro,
+        // guardado dentro deste, a que falta o fim.
+        if exact.is_none() && moved != 0 {
+            return Err(Stop::Broken);
+        }
         Ok(Self { begin, size, moved })
     }
 
@@ -218,7 +235,7 @@ impl Directory {
     ) -> Result<(), Stop> {
         let mut stream = Stream::new(file, self.begin, self.size);
         while !stream.done() {
-            let fixed: [u8; FIXED] = array(stream.take(FIXED)?, 0).ok_or(Stop::Broken)?;
+            let fixed: [u8; FIXED] = array(stream.take(FIXED, out)?, 0).ok_or(Stop::Broken)?;
             if !fixed.starts_with(ENTRY) {
                 return Err(Stop::Broken);
             }
@@ -226,8 +243,7 @@ impl Directory {
             let long = |at| le32(&fixed, at).ok_or(Stop::Broken);
             let lengths = [short(28)?, short(30)?, short(32)?].map(usize::from);
             let [name, extra, comment] = lengths;
-            out.work(FIXED + name + extra + comment)?;
-            let rest = stream.take(name + extra + comment)?;
+            let rest = stream.take(name + extra + comment, out)?;
             let mut entry = Entry {
                 raw_name: rest.get(..name).unwrap_or_default().to_vec(),
                 flags: short(8)?,
@@ -339,7 +355,7 @@ impl<'f> Content<'f> {
         let start = to.len();
         match &mut self.inflate {
             None => {
-                self.stream.more()?;
+                self.stream.more(out)?;
                 to.extend_from_slice(self.stream.ready());
                 self.stream.used = self.stream.buffer.len();
                 self.ended = self.stream.done();
@@ -347,13 +363,12 @@ impl<'f> Content<'f> {
             Some(inflate) => {
                 while to.len() == start && !self.ended {
                     if self.stream.ready().is_empty() {
-                        self.stream.more()?;
+                        self.stream.more(out)?;
                     }
-                    let flags = if self.stream.left > 0 {
-                        TINFL_FLAG_HAS_MORE_INPUT
-                    } else {
-                        0
-                    };
+                    let mut flags = TINFL_FLAG_STOP_ON_BLOCK_BOUNDARY;
+                    if self.stream.left > 0 {
+                        flags |= TINFL_FLAG_HAS_MORE_INPUT;
+                    }
                     let input = self.stream.ready();
                     let window = &mut self.window;
                     let (status, read, written) =
@@ -362,8 +377,10 @@ impl<'f> Content<'f> {
                     to.extend_from_slice(new.ok_or(Stop::Broken)?);
                     self.stream.used += read;
                     self.at = (self.at + written) % WINDOW;
+                    out.work(written)?;
                     match status {
                         TINFLStatus::Done => self.ended = true,
+                        TINFLStatus::BlockBoundary => out.work(BLOCK)?,
                         TINFLStatus::HasMoreOutput => {}
                         TINFLStatus::NeedsMoreInput if self.stream.left > 0 => {}
                         _ => return Err(Stop::Broken),
@@ -373,7 +390,6 @@ impl<'f> Content<'f> {
         }
         let new = to.get(start..).unwrap_or_default();
         self.crc = crc(self.crc, new);
-        out.work(new.len())?;
         if self.ended && !self.crc != self.expected {
             return Err(Stop::Broken);
         }

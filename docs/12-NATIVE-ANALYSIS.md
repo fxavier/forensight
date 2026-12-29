@@ -107,8 +107,14 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
 | O pior que se fez | 14 mil milhões de instruções, 8,5 s, 18 MiB; o limite é de 50 mil milhões e 30 s por ficheiro, e 64 MiB |
 | Módulo | 155 kB |
 
-- **O texto guarda-se uma só vez,** nas linhas do parser, e nunca mais de 4 MiB por ficheiro.
+- **O texto guarda-se uma só vez,** nas linhas do parser, e nunca mais de 4 MiB por ficheiro. Contam o texto, os nomes e cada linha, para que milhões de linhas quase vazias também acabem no limite.
+- **O que se descomprime conta ao sair e ao entrar,** e cada bloco do DEFLATE também: fazer as tabelas de um bloco vazio, de 10 bits, leva umas 80 mil instruções.
 - **Falta medir** com documentos de um telefone verdadeiro, em Windows e num computador básico.
+
+**O que a leitura de documentos ainda não faz (DF-017.4), e o ecrã diz:**
+- Texto simples fora de UTF-8 e de UTF-16 com marca. Em Windows-1252 fica «não reconhecido», contado à parte, porque adivinhar a codificação trocaria letras.
+- As caixas de texto e os cabeçalhos e rodapés de impressão de um XLSX.
+- Um símbolo de uma fonte como a Wingdings (`w:sym`): fica «�» no lugar dele, porque o ficheiro não diz que letra é.
 
 **Recomendação:** correr sozinha depois de uma extração, a seguir à análise de contactos, SMS e chamadas, e podendo parar-se. O tempo é pequeno ao lado do da extração. **Antes de a ligar, medir num computador como os do cliente,** porque enquanto corre não se pode importar nem analisar outra coisa. A decisão é do Xavier; por agora só corre a pedido.
 
