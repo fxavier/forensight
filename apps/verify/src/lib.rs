@@ -225,7 +225,7 @@ fn check(
     if !matches(report_file, &hash(&content), content.len() as u64) {
         return Err(Refusal::Content(REPORT.to_owned()));
     }
-    let report: Report = parse(REPORT, &content)?;
+    let report = Report::from_json(&content).map_err(|_| Refusal::Malformed(REPORT))?;
     drop(content);
     if report.case.id != manifest.case_id {
         return Err(Refusal::AnotherCase);
@@ -240,6 +240,9 @@ fn check(
         return Err(Refusal::Malformed(CUSTODY));
     }
     let known = objects_in(&report, &events)?;
+    if !marks_agree(&report) {
+        return Err(Refusal::Malformed(REPORT));
+    }
     let matched = match options.checkpoint {
         Some(given) => Some((given.seq, compare(given, &checkpoint, &events)?)),
         None => None,
@@ -377,6 +380,29 @@ fn objects_in(report: &Report, events: &[ReportEvent]) -> Result<Vec<PackagedFil
         })
         .collect::<Option<_>>()
         .ok_or(Refusal::Malformed(REPORT))
+}
+
+/// Se cada ficheiro marcado é, uma só vez, um dos que o relatório diz que foram selados, com o mesmo hash. O que ficou
+/// de fora não se pode marcar aqui.
+fn marks_agree(report: &Report) -> bool {
+    let Some(marked) = report.marked_files.as_deref().filter(|all| !all.is_empty()) else {
+        return true;
+    };
+    let items = report.imports.iter().flat_map(|import| {
+        let session_id = import.session_id.as_str();
+        import.items.iter().map(move |item| (session_id, item))
+    });
+    let mut sealed: HashMap<_, _> = items
+        .filter_map(|(session_id, item)| {
+            let object = item.object.as_ref().filter(|one| one.state == "SEALED")?;
+            let content = (object.sha256.as_deref()?, object.size_bytes?);
+            Some((&*object.object_id, (session_id, &*item.path, content)))
+        })
+        .collect();
+    marked.iter().all(|file| {
+        let content = (&*file.sha256, file.size_bytes);
+        sealed.remove(&*file.object_id) == Some((&file.session_id, &file.path, content))
+    })
 }
 
 /// Se a custódia contém o ponto de controlo dado, e se foi assinado com a mesma chave.

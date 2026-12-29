@@ -1,5 +1,5 @@
 {
-  "$id": "forensight/report/1.1",
+  "$id": "forensight/report/1.2",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Report",
   "description": "Um relatório inteiro.",
@@ -40,6 +40,13 @@
         "$ref": "#/$defs/Limitation"
       }
     },
+    "markedFiles": {
+      "description": "Os ficheiros que alguém marcou, pela ordem em que entraram no caso. A versão 1.1 não tem este campo, e as\noutras têm-no sempre.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ReportMarkedFile"
+      }
+    },
     "records": {
       "description": "Só o que alguém marcou. Primeiro o que está nas bases, e depois o que se recuperou; em cada parte, por data.",
       "type": "array",
@@ -62,6 +69,18 @@
     }
   },
   "additionalProperties": false,
+  "else": {
+    "required": [
+      "markedFiles"
+    ]
+  },
+  "if": {
+    "properties": {
+      "reportVersion": {
+        "const": "1.1"
+      }
+    }
+  },
   "required": [
     "analyses",
     "anchoring",
@@ -75,6 +94,13 @@
     "software",
     "verifications"
   ],
+  "then": {
+    "not": {
+      "required": [
+        "markedFiles"
+      ]
+    }
+  },
   "$defs": {
     "BrokenAt": {
       "type": "object",
@@ -719,7 +745,7 @@
       ]
     },
     "ReportMark": {
-      "description": "Quem marcou um registo, e o que escreveu. Não faz parte da evidência.",
+      "description": "Quem marcou um registo ou um ficheiro, e o que escreveu. Não faz parte da evidência.",
       "type": "object",
       "properties": {
         "at": {
@@ -739,6 +765,85 @@
       "required": [
         "at",
         "by"
+      ]
+    },
+    "ReportMarkedFile": {
+      "description": "Um ficheiro que alguém marcou. O conteúdo não está aqui. `encryption`, `format`, `nameMatch` e `partial` são todos\n`null` se ele ainda não se identificou.",
+      "type": "object",
+      "properties": {
+        "encryption": {
+          "description": "`ENCRYPTED`, só com a prova em `proof`; `POSSIBLE`; ou `NOT_SEEN`, que não quer dizer que não esteja cifrado.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format": {
+          "description": "O que se reconheceu nos bytes, sem contar com o nome. `UNKNOWN` se não se reconheceu, `EMPTY` se está vazio.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "mark": {
+          "$ref": "#/$defs/ReportMark"
+        },
+        "nameMatch": {
+          "description": "A extensão comparada com `format`: `MATCH`, `MISMATCH`, `NO_EXTENSION` ou `UNKNOWN`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "objectId": {
+          "description": "O mesmo de `imports`, com o hash e o tamanho com que foi selado.",
+          "type": "string"
+        },
+        "originalPath": {
+          "description": "O domínio e o caminho no telefone, se vem de um backup de iPhone já aberto.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "partial": {
+          "description": "Reconheceu-se o formato, mas falta uma parte, ou não se leu tudo o que podia dizer mais.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Onde estava quando se importou.",
+          "type": "string"
+        },
+        "proof": {
+          "description": "O que na estrutura do ficheiro prova a cifra.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sessionId": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "mark",
+        "objectId",
+        "path",
+        "sessionId",
+        "sha256",
+        "sizeBytes"
       ]
     },
     "ReportName": {
@@ -1153,9 +1258,18 @@
       ]
     },
     "ReportVersion": {
-      "type": "string",
-      "enum": [
-        "1.1"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "1.1"
+          ]
+        },
+        {
+          "description": "Com `markedFiles`.",
+          "type": "string",
+          "const": "1.2"
+        }
       ]
     },
     "ReportVoid": {
