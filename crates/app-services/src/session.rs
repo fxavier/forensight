@@ -129,6 +129,7 @@ mod bookmarks;
 mod cases;
 mod checkpoints;
 mod device;
+mod documents;
 mod exports;
 mod files;
 mod images;
@@ -245,9 +246,9 @@ struct Work {
     running: Option<imports::Running>,
     /// O que se analisa sozinho a seguir ao que está a correr. O de uma pessoa não apaga o de outra.
     follow: Vec<analyses::Follow>,
-    /// De cada importação, o último ficheiro a que a identificação chegou quando desistiu.
+    /// De cada importação, o último ficheiro a que se chegou quando se desistiu de identificar ou de ler.
     // Só em memória: sem isto recomeça-se do princípio, e os maus voltam a contar.
-    gave_up: HashMap<String, String>,
+    gave_up: HashMap<(String, files::Task), String>,
     /// Objetos que já se tentou apurar desde que o broker arrancou.
     attempted: HashSet<Id>,
     /// Casos cuja última verificação não se conseguiu registar, e os objetos que não passaram.
@@ -437,9 +438,21 @@ impl Core {
             Command::StartProcessing(input) => self.start_processing(&mut work, &input)?,
             Command::AnalyseAnswers(input) => self.analyse_answers(&mut work, input)?,
             Command::ReadImages(input) => self.read_images(&mut work, &input)?,
-            Command::IdentifyFiles(input) => self.identify_files(&mut work, input)?,
+            Command::IdentifyFiles(input) => {
+                self.start_files(&mut work, files::Task::Identify, input)?;
+            }
+            Command::ReadDocuments(input) => {
+                self.start_files(&mut work, files::Task::Read, input)?;
+            }
+            Command::GetDocument(input) => {
+                let document = self.document(&mut work, &input)?;
+                return Ok(Reply::Document(Box::new(document)));
+            }
             Command::Bookmark(input) => {
                 return Ok(Reply::Bookmark(self.bookmark(&mut work, &input)?));
+            }
+            Command::BookmarkFile(input) => {
+                return Ok(Reply::Bookmark(self.bookmark_file(&mut work, &input)?));
             }
             Command::CancelJob(input) => self.cancel_job(&mut work, &input.case_id)?,
             Command::ListJobs(input) => {
@@ -547,6 +560,9 @@ impl Core {
             }
             Command::ListImportItems(input) => {
                 return Ok(Reply::ImportItems(self.import_items(&mut work, &input)?));
+            }
+            Command::ListFiles(input) => {
+                return Ok(Reply::Files(self.files(&mut work, &input)?));
             }
             Command::ListEvidence(input) => {
                 return Ok(Reply::Evidence(self.evidence(&mut work, &input.case_id)?));

@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 
+import { Bookmarking } from "./bookmark";
 import {
   candidatesFor,
   CreateCaseForm,
@@ -318,7 +319,7 @@ export function CasesPanel({
     });
 
   const seeImport = (from: Opened, sessionId: string) => {
-    setPicked(pick(from.imports, sessionId));
+    setPicked((before) => pick(from.imports, sessionId, before));
     go("evidence");
   };
 
@@ -657,10 +658,15 @@ export function CasesPanel({
             }
             evidence={
               // A Evidência também mostra imagens: um só botão e uma só fila para todo o caso.
-              <Viewing caseId={opened.view.id} run={run}>
+              <Shared
+                caseId={opened.view.id}
+                allowed={ANALYSTS.includes(session.role) && opened.view.status === "OPEN"}
+                run={run}
+              >
                 <Screen place="evidence">
                   <EvidenceBench
                     caseId={opened.view.id}
+                    run={run}
                     acquired={opened.acquired}
                     picked={picked}
                     onPick={setPicked}
@@ -704,6 +710,16 @@ export function CasesPanel({
                       onStart: (sessionId) => {
                         const caseId = opened.view.id;
                         return thenUpdate(caseId, run("identify_files", { caseId, sessionId }));
+                      },
+                      onStop: () => {
+                        const caseId = opened.view.id;
+                        return thenUpdate(caseId, run("cancel_job", { caseId }));
+                      },
+                    }}
+                    reading={{
+                      onStart: (sessionId) => {
+                        const caseId = opened.view.id;
+                        return thenUpdate(caseId, run("read_documents", { caseId, sessionId }));
                       },
                       onStop: () => {
                         const caseId = opened.view.id;
@@ -783,7 +799,7 @@ export function CasesPanel({
                       />
                     </Screen>
                   )}
-              </Viewing>
+              </Shared>
             }
             custodyPanel={
               <CustodyPanel
@@ -823,5 +839,17 @@ export function CasesPanel({
         )}
       </Screen>
     </section>
+  );
+}
+
+/** O que os ecrãs do caso têm em comum: as imagens à vista e as marcas, que são as mesmas em todos. */
+function Shared(props: { caseId: string; allowed: boolean; run: Run; children: ReactNode }) {
+  const { caseId, allowed, run } = props;
+  return (
+    <Viewing caseId={caseId} run={run}>
+      <Bookmarking caseId={caseId} allowed={allowed} run={run}>
+        {props.children}
+      </Bookmarking>
+    </Viewing>
   );
 }

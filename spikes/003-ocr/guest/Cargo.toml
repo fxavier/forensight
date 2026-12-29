@@ -1,0 +1,12 @@
+[package]
+name = "ocr-guest"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
+ocrs = { version = "=0.14.0", default-features = false, features = ["onnx"] }
+rten = { version = "=0.28.0", default-features = false, features = ["onnx_format"] }
+rten-imageproc = "=0.28.0"
+rten-tensor = "=0.28.0"

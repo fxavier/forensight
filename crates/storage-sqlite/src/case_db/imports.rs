@@ -2,7 +2,12 @@
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
-use super::{CaseDb, CustodyEvent, FileTotals, IncidentRecord, backups::ORIGINAL};
+use super::{
+    CaseDb, CustodyEvent, DocumentTotals, FileIdentity, FileTotals, IncidentRecord,
+    backups::ORIGINAL,
+    bookmarks::{Bookmark, MARK, MARKS, file_mark},
+    catalog::{IDENTITY, file_identity, latest_identity},
+};
 use crate::connection::StorageError;
 
 /// Uma importação que o operador acabou de confirmar.
@@ -148,6 +153,8 @@ pub struct ImportRecord {
     pub unread_images: u64,
     /// `None` se foi anulada, ou se não se pediram itens.
     pub files: Option<FileTotals>,
+    /// O mesmo.
+    pub documents: Option<DocumentTotals>,
     pub voided: Option<VoidRecord>,
     /// A palavra-passe temporária do backup, e o que lhe aconteceu.
     pub backup_password: Option<(String, String)>,
@@ -215,6 +222,9 @@ pub struct EvidenceRecord {
     pub acquired_at: String,
     /// O último.
     pub incident: Option<IncidentRecord>,
+    /// `None` se ainda não se identificou.
+    pub identity: Option<FileIdentity>,
+    pub mark: Option<Bookmark>,
 }
 
 fn apply(
@@ -524,13 +534,16 @@ impl CaseDb {
                     -- Recusado ao planear, e parou-se antes de o dizer.
                     COALESCE(plan_item.reason_code, json_extract(descriptor_json, '$.rejected')),
                     e.id, e.state, e.hash_value, e.acquired_at,
-                    i.reason_code, detected_by_name, detected_at, {ORIGINAL}
+                    i.reason_code, detected_by_name, detected_at, {ORIGINAL}, {IDENTITY}, {MARK}
              FROM page JOIN plan_item ON plan_item.id = item_id
              LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id
              LEFT JOIN integrity_incident AS i ON i.id =
                (SELECT id FROM integrity_incident WHERE object_id = e.id
                 ORDER BY detected_at DESC, id DESC LIMIT 1)
-             ORDER BY rank, page.position"
+             LEFT JOIN file_identity AS f ON f.id = ({})
+             {MARKS}
+             ORDER BY rank, page.position",
+            latest_identity("e.id"),
         ))?;
         let items = items.query_map(params![session_id, offset, limit], |row| {
             let evidence = match row.get::<_, Option<String>>(4)? {
@@ -547,6 +560,8 @@ impl CaseDb {
                         }),
                         None => None,
                     },
+                    identity: file_identity(row, 12)?,
+                    mark: file_mark(row, 17)?,
                 }),
                 None => None,
             };
@@ -653,6 +668,7 @@ impl CaseDb {
                     images: 0,
                     unread_images: 0,
                     files: None,
+                    documents: None,
                     backup_password: None,
                     voided: match row.get(10)? {
                         Some(voided_by) => Some(VoidRecord {
@@ -683,7 +699,9 @@ impl CaseDb {
                 (record.copies, record.key_files) = self.copy_sources(&record.session_id)?;
                 record.answers = self.answer_sources(&record.session_id)?;
                 (record.images, record.unread_images) = self.import_images(&record.session_id)?;
-                record.files = Some(self.totals(&record.session_id, record.counts.acquired)?);
+                let files = self.totals(&record.session_id, record.counts.acquired)?;
+                record.documents = Some(self.document_totals(&record.session_id, &files)?);
+                record.files = Some(files);
             }
         }
         Ok(records)
@@ -1207,6 +1225,8 @@ pub(super) mod tests {
         // O que se sabia dos ficheiros não se mostra enquanto estiver anulada.
         assert_eq!(voided[0].files, None);
         voided[0].files.clone_from(&before[0].files);
+        assert_eq!(voided[0].documents, None);
+        voided[0].documents = before[0].documents;
         assert_eq!(voided, before);
         // O primeiro motivo não se troca por outro.
         assert!(db.change_import(&void("Outro"), &event("8")).is_err());

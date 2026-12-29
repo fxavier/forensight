@@ -32,7 +32,7 @@ passwordRequired: boolean,
  */
 key: KeyStatus | null, };
 
-export type ActivityKind = "IMPORT" | "RECOVERY" | "VERIFICATION" | "EXPORT" | "ANALYSIS" | "IDENTIFICATION";
+export type ActivityKind = "IMPORT" | "RECOVERY" | "VERIFICATION" | "EXPORT" | "ANALYSIS" | "IDENTIFICATION" | "DOCUMENTS";
 
 export type LicenceStatus = { 
 /**
@@ -363,6 +363,10 @@ createdAt: string, total: number, acquired: number,
  */
 marked: number, markedLost: number, 
 /**
+ * Ficheiros marcados desta importação.
+ */
+markedFiles: number, 
+/**
  * Porque fica de fora. `null` se é incluída.
  */
 exclusion: ExclusionReason | null, };
@@ -373,7 +377,7 @@ export type ExportPreview = {
  */
 custodySeq: number, 
 /**
- * Última mudança de uma marca.
+ * Mudanças de marcas, de registos e de ficheiros, até agora: cresce com cada uma.
  */
 marks: number, included: Array<ExportImport>, excluded: Array<ExportImport>, 
 /**
@@ -550,6 +554,32 @@ reasonCode: string, detectedBy: string,
  */
 detectedAt: string, };
 
+export type FileIdentityView = { 
+/**
+ * Como em [`FileCategoryView`].
+ */
+category: string, 
+/**
+ * `UNKNOWN` se não se reconheceu, e `EMPTY` se não tem nada.
+ */
+format: string, mime: string, 
+/**
+ * Falta-lhe uma parte.
+ */
+partial: boolean, 
+/**
+ * `ENCRYPTED`, provado pela estrutura; `POSSIBLE`, se só parece; ou `NOT_SEEN`.
+ */
+encryption: string, 
+/**
+ * O que prova que está cifrado.
+ */
+proof: string | null, 
+/**
+ * `MATCH`, `MISMATCH`, `NO_EXTENSION` ou `UNKNOWN`: a extensão comparada com o conteúdo.
+ */
+nameMatch: string, };
+
 export type EvidenceView = { objectId: string, 
 /**
  * Falhou a verificação: não é evidência selada.
@@ -562,7 +592,15 @@ acquiredAt: string,
 /**
  * A última vez que não passou numa verificação.
  */
-incident: IncidentView | null, };
+incident: IncidentView | null, 
+/**
+ * O que é, pelo conteúdo. `null` se ainda não se identificou.
+ */
+identity: FileIdentityView | null, 
+/**
+ * De quem examina, e não da evidência. `null` se não está marcado.
+ */
+bookmark: BookmarkView | null, };
 
 export type ImportItemView = { path: string, 
 /**
@@ -644,6 +682,132 @@ partial: number,
  */
 categories: Array<FileCategoryView>, };
 
+export type DocumentTotalsView = { 
+/**
+ * De que se leu o texto, com os `empty`.
+ */
+read: number, 
+/**
+ * Os ZIP de que se fez a lista.
+ */
+listed: number, 
+/**
+ * Leram-se por inteiro, e não têm texto nenhum.
+ */
+empty: number, 
+/**
+ * Precisam de uma palavra-passe, que nunca se tenta.
+ */
+encrypted: number, 
+/**
+ * Chegou-se a um limite, e falta o resto.
+ */
+cut: number, 
+/**
+ * Uma parte não se percebeu.
+ */
+damaged: number, 
+/**
+ * Os que se podem pedir agora, com os `unreadable`.
+ */
+pending: number, 
+/**
+ * Já se tentaram, e o cofre não os deu.
+ */
+unreadable: number, 
+/**
+ * Ainda não se leem.
+ */
+pdf: number, 
+/**
+ * DOC, XLS, PPT, RTF e ODF, que não se leem.
+ */
+unsupported: number, 
+/**
+ * Arquivos que não são ZIP, e aplicações: não se lista o que têm.
+ */
+archives: number, 
+/**
+ * Não se reconheceram: podem ser texto numa codificação que não se lê, como Windows-1252.
+ */
+unrecognised: number, };
+
+export type DocumentInput = { caseId: string, objectId: string, 
+/**
+ * O `more` da página anterior, ou zero.
+ */
+after: number, };
+
+export type DocumentState = "NOT_IDENTIFIED" | "PENDING" | "READ" | "ENCRYPTED" | "UNREADABLE" | "PDF_NOT_READ" | "UNSUPPORTED" | "ARCHIVE_NOT_LISTED" | "UNRECOGNISED" | "NOT_A_DOCUMENT";
+
+export type DocumentMetadataView = { 
+/**
+ * Um código do parser, como `TITLE`.
+ */
+name: string, value: string, };
+
+export type TextPieceView = { id: number, 
+/**
+ * `PAGE`, `SHEET`, `SLIDE`, `SLIDE_NOTES`, `HEADER`, `FOOTER`, `NOTE`, `COMMENT`, `DELETED` ou `LINE`.
+ */
+kind: string, 
+/**
+ * O número da página, da folha, do diapositivo ou da primeira linha.
+ */
+part: number | null, 
+/**
+ * O nome da folha, ou de quem comentou.
+ */
+name: string | null, 
+/**
+ * Tal como está no documento.
+ */
+text: string, };
+
+export type ArchiveEntryView = { id: number, name: string, 
+/**
+ * O ZIP não diz em que codificação está o nome.
+ */
+guessed: boolean, size: number, packed: number, 
+/**
+ * Como lá está, sem fuso.
+ */
+modified: string, encrypted: boolean, };
+
+export type DocumentView = { state: DocumentState, 
+/**
+ * O que os bytes dizem que é.
+ */
+format: string | null, 
+/**
+ * A análise de onde veio isto.
+ */
+jobId: string | null, cut: boolean, damaged: boolean, 
+/**
+ * Há entradas do ZIP a ocupar os mesmos bytes, o que nenhum programa faz.
+ */
+overlaps: boolean, 
+/**
+ * Leu-se por inteiro, e não tem texto nenhum.
+ */
+empty: boolean, 
+/**
+ * Páginas, folhas ou diapositivos. `None` se não os há, ou se o documento não diz onde as páginas acabam.
+ */
+parts: number | null, 
+/**
+ * Quantas entradas de um ZIP se listaram.
+ */
+entries: number, 
+/**
+ * Só na primeira página.
+ */
+metadata: Array<DocumentMetadataView>, text: Array<TextPieceView>, listed: Array<ArchiveEntryView>, 
+/**
+ * Para pedir a página seguinte. `None` se não há mais.
+ */
+more: number | null, };
+
 export type ImportView = { sessionId: string, status: ImportStatus, sourceDescription: string, purpose: string | null, authorizationReference: string | null, 
 /**
  * Quem confirmou o plano e o executou.
@@ -699,6 +863,10 @@ unreadImages: number,
  */
 files: FileTotalsView | null, 
 /**
+ * O que se leu dos documentos. `None` se foi anulada.
+ */
+documents: DocumentTotalsView | null, 
+/**
  * Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
  * aconteceu.
  */
@@ -717,6 +885,79 @@ export type ImportItemsInput = { caseId: string, sessionId: string,
  * Quantos já se têm.
  */
 offset: number, };
+
+export type FilesInput = { caseId: string, 
+/**
+ * `null` procura em todas as importações que não se anularam.
+ */
+sessionId: string | null, 
+/**
+ * Como em [`FileCategoryView`].
+ */
+category: string | null, 
+/**
+ * Palavras que o nome ou o caminho têm. É o do telefone, se se conhece.
+ */
+name: string, 
+/**
+ * Só os que têm uma extensão que não condiz com o conteúdo.
+ */
+mismatched: boolean, 
+/**
+ * `ENCRYPTED` ou `POSSIBLE`.
+ */
+encryption: string | null, 
+/**
+ * Só os que têm outro igual no caso.
+ */
+copied: boolean, 
+/**
+ * Só os que são iguais a este objeto, e ele.
+ */
+copiesOf: string | null, 
+/**
+ * O `entry` do último que já se tem, ou zero.
+ */
+after: number, 
+/**
+ * Quantos se querem. Dão-se pelo menos 50 e no máximo 1000, se os houver.
+ */
+limit: number, };
+
+export type Incomparable = "ENCRYPTED_BACKUP" | "UNOPENED_BACKUP";
+
+export type FileView = { entry: number, 
+/**
+ * A importação de onde veio.
+ */
+sessionId: string, item: ImportItemView, 
+/**
+ * Quantos outros têm o mesmo SHA-256 e o mesmo tamanho, no caso todo.
+ */
+copies: number, 
+/**
+ * Porque podem faltar cópias, se podem.
+ */
+incomparable: Incomparable | null, };
+
+export type FilesView = { 
+/**
+ * Os que servem ao todo.
+ */
+total: number, 
+/**
+ * Ficheiros da importação, ou do caso, por identificar: a categoria, a extensão e a cifra não os encontram.
+ */
+unidentified: number, 
+/**
+ * Ficheiros da importação, ou do caso, que não se podem comparar com os outros: `copied` não encontra as cópias
+ * deles. Só vem com esse filtro.
+ */
+incomparable: number | null, 
+/**
+ * Pela ordem em que entraram no caso.
+ */
+files: Array<FileView>, };
 
 export type VerifyEvidenceInput = { caseId: string, 
 /**
@@ -985,6 +1226,16 @@ marked: boolean,
 skip: number, };
 
 export type BookmarkInput = { caseId: string, artifactId: number, 
+/**
+ * Falso para lhe tirar a marca.
+ */
+marked: boolean, 
+/**
+ * Vazia se não tiver nenhuma.
+ */
+note: string, };
+
+export type BookmarkFileInput = { caseId: string, objectId: string, 
 /**
  * Falso para lhe tirar a marca.
  */

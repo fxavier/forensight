@@ -57,6 +57,12 @@ opt-level = 3
 [profile.dev.package.parser-signature]
 opt-level = 3
 
+[profile.dev.package.parser-documents]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
 # Cada análise de um teste compila o parser outra vez, e decifra tudo o que lê.
 [profile.dev.package.image]
 opt-level = 3

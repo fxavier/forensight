@@ -1723,12 +1723,12 @@ mod tests {
         }
     }
 
-    /// A migração 019 conta o que as análises acabadas têm; uma interrompida continua a contar-se de cada vez.
+    /// A migração 022 conta o que as análises acabadas têm; uma interrompida continua a contar-se de cada vez.
     #[test]
     fn earlier_analyses_have_their_totals() {
         let db = rusqlite::Connection::open_in_memory().unwrap();
         db.pragma_update(None, "foreign_keys", false).unwrap();
-        let (before, after) = super::super::MIGRATIONS.split_at(18);
+        let (before, after) = super::super::MIGRATIONS.split_at(21);
         for sql in before {
             db.execute_batch(sql).unwrap();
         }

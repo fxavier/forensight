@@ -1,11 +1,16 @@
+use package_format::Identification;
 use parser_sqlite::{Meta, Origin, Sink as _, Summary, Table, Value as Cell, wire::Encoder};
 use protocol::{INGEST_PROGRESS, IngestProgress, ParseStop, Parser};
 
-use super::{analyses::cut, *};
-use crate::command::{Activity, ActivityKind, FileTotalsView, JobStatus};
+use super::{
+    analyses::cut,
+    exports::{mark, read as read_report},
+    *,
+};
+use crate::command::{Activity, ActivityKind, FileTotalsView, FilesInput, FilesView, JobStatus};
 
 /// O que o parser diz de um ficheiro: formato, cifra, prova, entropia e estado. Vazio é NULL.
-type Said = (
+pub(super) type Said = (
     &'static str,
     &'static str,
     &'static str,
@@ -16,7 +21,7 @@ const JPEG: Said = ("JPEG", "NOT_SEEN", "", None, "READ");
 const UNREADABLE: Said = ("", "NOT_SEEN", "", None, "UNREADABLE");
 
 /// A saída do parser para estes ficheiros, com o número de cada um. Se `ended`, com o registo de fim.
-fn output(files: &[(i64, Said)], ended: bool) -> Vec<u8> {
+pub(super) fn output(files: &[(i64, Said)], ended: bool) -> Vec<u8> {
     let mut block = Vec::new();
     let mut out = Encoder::new(|bytes: &[u8]| block.extend_from_slice(bytes));
     let columns = ["file", "format", "encryption", "proof", "entropy", "state"];
@@ -65,12 +70,12 @@ fn sealed(names: &[&str]) -> (App, String, String, Vec<Id>) {
     (app, id, session_id, objects)
 }
 
-fn many(count: usize) -> (App, String, String, Vec<Id>) {
+pub(super) fn many(count: usize) -> (App, String, String, Vec<Id>) {
     let names: Vec<_> = (0..count).map(|name| format!("{name}.jpg")).collect();
     sealed(&names.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
-fn identify(case_id: &str, session_id: &str) -> Command {
+pub(super) fn identify(case_id: &str, session_id: &str) -> Command {
     Command::IdentifyFiles(ImportInput {
         case_id: case_id.to_owned(),
         session_id: session_id.to_owned(),
@@ -84,9 +89,13 @@ impl App {
 
     /// Os objetos do último lote que se enviou.
     fn batch(&self) -> Vec<Id> {
+        self.batch_for(Parser::Signature)
+    }
+
+    pub(super) fn batch_for(&self, parser: Parser) -> Vec<Id> {
         let broker = lock(&self.broker);
         let sent = broker.parses.last().unwrap();
-        assert_eq!(sent.parser, Parser::Signature);
+        assert_eq!(sent.parser, parser);
         assert!(sent.copy.is_none() && sent.backup.is_none());
         let sources = sent.sources.iter();
         sources.map(|one| one.as_ref().unwrap().object_id).collect()
@@ -105,7 +114,7 @@ impl App {
     }
 
     /// O pormenor de cada evento da custódia com este nome.
-    fn details(&self, case_id: &str, action: &str) -> Vec<Value> {
+    pub(super) fn details(&self, case_id: &str, action: &str) -> Vec<Value> {
         let mut work = lock(&self.core.work);
         let case = self
             .core
@@ -121,6 +130,183 @@ impl App {
     fn percent(&self) -> Option<u8> {
         self.core.status().activity.map(|activity| activity.percent)
     }
+}
+
+/// FILE-003: a lista filtra pelo que se identificou e pelo nome, sem maiúsculas nem acentos, e diz o que falta.
+#[test]
+fn the_catalogue_shows_what_is_known_and_what_is_missing() {
+    let names = ["Férias PRAIA.jpg", "Férias nota.txt", "base.db"];
+    let (app, id, session, objects) = sealed(&names);
+    let ask = |change: &dyn Fn(&mut FilesInput)| -> FilesView {
+        let mut input = FilesInput {
+            case_id: id.clone(),
+            ..FilesInput::default()
+        };
+        change(&mut input);
+        match app.core.dispatch(Command::ListFiles(input)) {
+            Ok(Reply::Files(view)) => view,
+            other => panic!("{other:?}"),
+        }
+    };
+    let paths = |view: &FilesView| -> Vec<String> {
+        let paths = view.files.iter().map(|file| file.item.path.clone());
+        paths.collect()
+    };
+    let all = ask(&|_| {});
+    assert_eq!((all.total, all.unidentified), (3, 3));
+    // O nome do objeto de cada lugar do lote.
+    let name = |object: Id| {
+        let mut files = all.files.iter().map(|file| &file.item);
+        let own = |item: &&crate::command::ImportItemView| {
+            item.evidence.as_ref().unwrap().object_id == String::from(object)
+        };
+        files.find(own).unwrap().path.clone()
+    };
+    app.core.dispatch(identify(&id, &session)).unwrap();
+    app.analysing();
+    let found = |object: &Id| match name(*object) {
+        name if name.ends_with(".jpg") => ("SQLITE", "NOT_SEEN", "", None, "READ"),
+        name if name.ends_with(".txt") => ("UNKNOWN", "POSSIBLE", "", Some(7990), "READ"),
+        _ => UNREADABLE,
+    };
+    let files: Vec<_> = (1..).zip(objects.iter().map(found)).collect();
+    app.output(app.parsing(), &output(&files, true));
+    app.finish(app.parsing(), None);
+
+    let photo = paths(&all).into_iter().find(|path| path.ends_with(".jpg"));
+    let photo = photo.unwrap();
+    for change in [
+        &(|input: &mut FilesInput| input.category = Some("DATABASE".to_owned()))
+            as &dyn Fn(&mut FilesInput),
+        &|input| input.mismatched = true,
+        &|input| input.name = "  ferias praia ".to_owned(),
+    ] {
+        let view = ask(change);
+        assert_eq!((paths(&view), view.unidentified), (vec![photo.clone()], 1));
+        let evidence = view.files[0].item.evidence.as_ref().unwrap();
+        let identity = evidence.identity.as_ref().unwrap();
+        assert_eq!(
+            (
+                &*identity.category,
+                &*identity.format,
+                &*identity.name_match
+            ),
+            ("DATABASE", "SQLITE", "MISMATCH")
+        );
+        assert_eq!(view.files[0].session_id, session);
+    }
+    let possible = ask(&|input| input.encryption = Some("POSSIBLE".to_owned()));
+    assert_eq!(possible.total, 1);
+    assert_eq!(ask(&|input| input.name = "praia nota".to_owned()).total, 0);
+    assert_eq!(
+        ask(&|input| input.category = Some("VIDEO".to_owned())).total,
+        0
+    );
+    let last = all.files[1].entry;
+    assert_eq!(ask(&|input| input.after = last).files.len(), 1);
+    // A lista da importação diz o mesmo de cada um.
+    let items = app.evidence(&id).remove(0).items;
+    let identity = |item: &crate::command::ImportItemView| {
+        let evidence = item.evidence.as_ref().unwrap();
+        evidence.identity.as_ref().map(|own| own.format.clone())
+    };
+    let mut formats: Vec<_> = items.iter().map(identity).collect();
+    formats.sort_unstable();
+    assert_eq!(
+        formats,
+        [None, Some("SQLITE".to_owned()), Some("UNKNOWN".to_owned())]
+    );
+}
+
+/// Uma lista já lida volta a ler-se num só pedido, mas ninguém pede o caso inteiro de uma vez.
+#[test]
+fn the_catalogue_gives_as_many_as_asked_up_to_a_ceiling() {
+    let (app, id, ..) = many(60);
+    for (limit, given) in [(0, 50), (52, 52), (u32::MAX, 55)] {
+        let input = FilesInput {
+            case_id: id.clone(),
+            limit,
+            ..FilesInput::default()
+        };
+        match app.core.dispatch(Command::ListFiles(input)) {
+            Ok(Reply::Files(view)) => {
+                assert_eq!((view.total, view.files.len()), (60, given), "{limit}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// FILE-004: quem lê é o conteúdo que escolhe, se se conhece, e a custódia diz como foi. Uma cópia do WhatsApp conhece-se
+/// pelo nome, e o que não tem leitor também fica por ele.
+#[test]
+fn the_content_chooses_the_reader_and_custody_says_so() {
+    let names = ["foto.jpg", "sem nome", "msgstore.db.crypt14", "a.json"];
+    let (app, id, session, objects) = sealed(&names);
+    let analyse = |object: Id| {
+        Command::StartProcessing(StartProcessingInput {
+            case_id: id.clone(),
+            object_id: object.into(),
+            password: None,
+            key_object_id: None,
+        })
+    };
+    let items = app.evidence(&id).remove(0).items;
+    let path = |object: &Id| {
+        let own = String::from(*object);
+        let mut items = items.iter();
+        let item = items.find(|item| item.evidence.as_ref().unwrap().object_id == own);
+        item.unwrap().path.clone()
+    };
+    let object = |end: &str| *objects.iter().find(|one| path(one).ends_with(end)).unwrap();
+    let read = |end: &str| {
+        assert_eq!(app.code(analyse(object(end))), None, "{end}");
+        let parser = lock(&app.broker).parses.last().unwrap().parser;
+        app.finish(app.parsing(), Some(ParseStop::Cancelled));
+        let started = app.details(&id, "ANALYSIS_STARTED").pop().unwrap();
+        assert_eq!(started["parser"], parser.as_str());
+        (parser, started["chosenBy"].as_str().unwrap().to_owned())
+    };
+    let by = |parser, chosen: &str| (parser, chosen.to_owned());
+    assert_eq!(read("foto.jpg"), by(Parser::Exif, "NAME"));
+    let before = app.details(&id, "ANALYSIS_STARTED");
+
+    app.core.dispatch(identify(&id, &session)).unwrap();
+    app.analysing();
+    let format = |object: &Id| match &*path(object) {
+        name if name.ends_with(".jpg") => "SQLITE",
+        name if name.ends_with(".json") => "ZIP",
+        _ => "JPEG",
+    };
+    let files: Vec<_> = (1..)
+        .zip(
+            objects
+                .iter()
+                .map(|one| (format(one), "NOT_SEEN", "", None, "READ")),
+        )
+        .collect();
+    app.output(app.parsing(), &output(&files, true));
+    app.finish(app.parsing(), None);
+    let own = app.details(&id, "ANALYSIS_STARTED").pop().unwrap();
+    assert!(own["chosenBy"].is_null(), "nothing was chosen");
+
+    assert_eq!(read("foto.jpg"), by(Parser::Sqlite, "CONTENT"));
+    assert_eq!(read("sem nome"), by(Parser::Exif, "CONTENT"));
+    assert_eq!(read("a.json"), by(Parser::Json, "NAME"));
+    // São as duas que o conteúdo diz que são imagens. A que só tem o nome de uma é uma base, e fica de fora.
+    let images = Command::ReadImages(crate::command::ReadImagesInput {
+        case_id: id.clone(),
+        session_id: session.clone(),
+    });
+    app.core.dispatch(images).unwrap();
+    assert_eq!(lock(&app.broker).parses.last().unwrap().sources.len(), 2);
+    app.finish(app.parsing(), Some(ParseStop::Cancelled));
+    let own = app.details(&id, "ANALYSIS_STARTED").pop().unwrap();
+    assert_eq!(own["chosenBy"], "CONTENT");
+    assert_eq!(read(".crypt14"), by(Parser::Sqlite, "NAME"));
+    assert!(lock(&app.broker).parses.last().unwrap().copy.is_some());
+    // O que já se tinha analisado não muda.
+    assert_eq!(app.details(&id, "ANALYSIS_STARTED")[..1], before);
 }
 
 /// FILE-002: um pedido só, em lotes que se seguem sozinhos, e na custódia o que leu cada um.
@@ -371,6 +557,47 @@ fn the_totals_say_what_the_files_are() {
     let nothing = Some(CommandErrorCode::NothingToAnalyse);
     assert_eq!(app.code(identify(&id, &session)), nothing);
     assert_eq!(app.jobs(&id), []);
+}
+
+/// O relatório não diz que ninguém tentou quando a leitura falhou, nem perde o que já se sabia.
+#[test]
+fn a_marked_file_that_could_not_be_read_is_not_shown_as_untried() {
+    let (app, id, session, objects) = many(3);
+    for object in &objects {
+        assert_eq!(app.code(mark(&id, &String::from(*object), true, "")), None);
+    }
+    let outside = tempfile::tempdir().unwrap();
+    let said = || {
+        let done = app.export(&id, &[&session], outside.path());
+        let (_, report) = read_report(outside.path(), &done);
+        let files = report.marked_files.unwrap();
+        let of = |object: &Id| {
+            let own = files
+                .iter()
+                .find(|one| one.object_id == String::from(*object));
+            let own = own.unwrap();
+            (
+                own.identification,
+                own.format.clone(),
+                own.encryption.clone(),
+            )
+        };
+        objects.iter().map(of).collect::<Vec<_>>()
+    };
+    let jpeg = || {
+        let some = |text: &str| Some(text.to_owned());
+        (Identification::Read, some("JPEG"), some("NOT_SEEN"))
+    };
+    let pending = (Identification::Pending, None, None);
+    let unreadable = (Identification::Unreadable, None, None);
+    assert_eq!(said(), [pending.clone(), pending.clone(), pending.clone()]);
+
+    // O último não chegou a ser visto: a análise parou antes dele.
+    assert_eq!(app.code(identify(&id, &session)), None);
+    let files = [(1, JPEG), (2, UNREADABLE)];
+    app.output(app.parsing(), &output(&files, false));
+    app.finish(app.parsing(), Some(ParseStop::Cancelled));
+    assert_eq!(said(), [jpeg(), unreadable, pending]);
 }
 
 /// O que não se consegue ler não prende os outros, e tenta-se uma vez em cada pedido.

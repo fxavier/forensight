@@ -10,3 +10,5 @@ wasmtime = { version = "48.0.12", default-features = false, features = ["craneli
 
 [dev-dependencies]
 wat = "1"
+# Faz os documentos que se dão ao parser. A mesma versão da que ele usa.
+miniz_oxide = "0.9.1"

@@ -1,4 +1,4 @@
-//! O que é cada ficheiro da evidência, pelos bytes e não pelo nome.
+//! O que é cada ficheiro da evidência, pelos bytes e não pelo nome; e a fila de lotes, que também serve aos documentos.
 //!
 //! Podem ser centenas de milhares: vão em lotes, um a seguir ao outro, até não faltar nenhum ou até alguém parar.
 //! Um ficheiro que faça falhar o parser não impede os outros.
@@ -8,34 +8,26 @@ use std::collections::BTreeMap;
 use domain_processing::files::{self as rules, Category, NameMatch};
 use parser_sqlite::wire::{Layout, Owned};
 use protocol::Parser;
-use storage_sqlite::{CaseDb, FileData, FileTotals};
+use storage_sqlite::{CaseDb, FileData, FileFilter, FileIdentity, FileRecord, FileTotals};
 
 use super::{
     Core, Work,
     analyses::{Asked, Follow, Next},
     artifacts::{content, each_batch},
+    bookmarks,
     cases::change_error,
     imports::{Job, Running},
     lock, report,
+    search::{has_all, words},
+    verifications::incident_view,
 };
-use crate::command::{ActivityKind, CommandError, FileCategoryView, FileTotalsView, ImportInput};
+use crate::command::{
+    ActivityKind, CommandError, EvidenceView, FileCategoryView, FileIdentityView, FileTotalsView,
+    FileView, FilesInput, FilesView, ImportInput, ImportItemView, Incomparable,
+};
 
-/// Ficheiros num lote (poucos nos testes, para haver mais do que um), e bytes que cabem num pedido ao broker, com folga para o resto da mensagem.
-const BATCH: usize = if cfg!(test) { 4 } else { 5_000 };
+/// Bytes que cabem num pedido ao broker, com folga para o resto da mensagem.
 const REQUEST: usize = 800_000;
-
-/// O que um parser pode dizer que prova a cifra.
-const PROOFS: [&str; 9] = [
-    "ZIP_ENTRY",
-    "ZIP_DIRECTORY",
-    "OFFICE_PACKAGE",
-    "PDF_TRAILER",
-    "RAR_FILE",
-    "RAR_HEADERS",
-    "SEVENZIP_FILE",
-    "SEVENZIP_HEADERS",
-    "ODF_MANIFEST",
-];
 
 /// As paragens do parser: outro lote, mais pequeno, pode correr bem.
 const PARSER_STOPS: [&str; 8] = [
@@ -49,8 +41,47 @@ const PARSER_STOPS: [&str; 8] = [
     "NO_END",
 ];
 
+/// Ficheiros de cada vez no ecrã, e os que se dão no máximo (menos nos testes), para voltar a ler uma lista já comprida.
+const PAGE: u32 = 50;
+const MOST: u32 = if cfg!(test) { 55 } else { 1_000 };
+
 /// Ficheiros seguidos que fazem falhar o parser sozinhos, até se desistir: o problema já não é deles.
 const GIVE_UP: u8 = 8;
+
+/// O que se faz a muitos ficheiros de uma importação, em lotes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Task {
+    /// Dizer o que são.
+    Identify,
+    /// Ler o texto dos documentos já identificados, e a lista do que há nos ZIP.
+    Read,
+}
+
+impl Task {
+    const fn parser(self) -> Parser {
+        match self {
+            Self::Identify => Parser::Signature,
+            Self::Read => Parser::Documents,
+        }
+    }
+
+    /// Ficheiros num lote; poucos nos testes, para haver mais do que um. De um documento lê-se tudo: com menos em
+    /// cada lote, perde-se menos quando ele não chega ao fim.
+    const fn batch(self) -> usize {
+        match self {
+            _ if cfg!(test) => 4,
+            Self::Identify => 5_000,
+            Self::Read => 200,
+        }
+    }
+
+    pub(super) const fn activity(self) -> ActivityKind {
+        match self {
+            Self::Identify => ActivityKind::Identification,
+            Self::Read => ActivityKind::Documents,
+        }
+    }
+}
 
 /// Que parte de um pedido é um lote, em ficheiros.
 #[derive(Debug, Clone, Copy)]
@@ -71,8 +102,9 @@ impl Span {
     }
 }
 
-/// Os ficheiros de uma importação que alguém pediu para identificar, e até onde já se chegou.
+/// Os ficheiros de uma importação que alguém pediu para identificar ou ler, e até onde já se chegou.
 pub(super) struct Files {
+    pub(super) task: Task,
     pub(super) session_id: String,
     /// O último a que já se chegou, pelo identificador: cada um só se tenta uma vez em cada pedido.
     after: Option<String>,
@@ -94,13 +126,14 @@ struct Sent {
 }
 
 impl Files {
-    const fn new(session_id: String) -> Self {
+    const fn new(task: Task, session_id: String) -> Self {
         Self {
+            task,
             session_id,
             after: None,
             done: 0,
             whole: 0,
-            most: BATCH,
+            most: task.batch(),
             failed_alone: 0,
             sent: None,
         }
@@ -116,7 +149,7 @@ impl Files {
             // Acabou bem, e nada se guardou.
             None if done.is_none() => return false,
             None => {
-                self.most = self.most.saturating_mul(2).min(BATCH);
+                self.most = self.most.saturating_mul(2).min(self.task.batch());
                 self.failed_alone = 0;
                 (sent.count, Some(sent.last))
             }
@@ -159,29 +192,31 @@ impl Files {
 }
 
 impl Core {
-    /// Começa a identificar os ficheiros de uma importação que ainda não se identificaram. O primeiro lote começa
-    /// já, e os outros seguem-se.
-    pub(super) fn identify_files(
+    /// Começa a identificar os ficheiros de uma importação que ainda não se identificaram, ou a ler os documentos
+    /// que ainda não se leram. O primeiro lote começa já, e os outros seguem-se.
+    pub(super) fn start_files(
         &self,
         work: &mut Work,
+        task: Task,
         input: ImportInput,
     ) -> Result<(), CommandError> {
         let user_id = self.session()?.user_id;
-        let mut files = Files::new(input.session_id);
+        let mut files = Files::new(task, input.session_id);
+        let key = (files.session_id.clone(), task);
         // Depois dos que fizeram desistir: se voltassem a ser os primeiros, nunca se chegava aos outros.
-        files.after = work.gave_up.get(&files.session_id).cloned();
+        files.after = work.gave_up.get(&key).cloned();
         let mut started = self.next_files(work, &input.case_id, &mut files);
         let ended = |error: &CommandError| error.code == crate::CommandErrorCode::NothingToAnalyse;
         if files.after.is_some() && started.as_ref().is_err_and(ended) {
-            files = Files::new(files.session_id);
+            files = Files::new(task, files.session_id);
             started = self.next_files(work, &input.case_id, &mut files);
         }
         started?;
-        work.gave_up.remove(&files.session_id);
+        work.gave_up.remove(&key);
         // Um pedido novo toma o lugar do que esperava: também volta aos que falharam.
         work.follow.retain(|follow| {
             follow.user_id != user_id
-                || !matches!(&follow.next, Next::Files(old) if old.session_id == files.session_id)
+                || !matches!(&follow.next, Next::Files(old) if (&old.session_id, old.task) == (&key.0, task))
         });
         work.follow.push(Follow {
             case_id: input.case_id,
@@ -200,13 +235,17 @@ impl Core {
     ) -> Result<(), CommandError> {
         let asked = Asked {
             // Nunca pelo nome do primeiro: uma cópia ou um backup não se abrem aqui.
-            parser: Some(Parser::Signature),
+            parser: Some(files.task.parser()),
             ..Asked::default()
         };
         let mut chosen = None;
         self.start_analysis(work, case_id, &asked, |file| {
             if files.whole == 0 {
-                files.whole = file.file_totals(&files.session_id)?.pending;
+                let totals = file.file_totals(&files.session_id)?;
+                files.whole = match files.task {
+                    Task::Identify => totals.pending,
+                    Task::Read => file.document_totals(&files.session_id, &totals)?.pending,
+                };
             }
             // Sem procurar no fim da lista o que já se sabe que não há.
             let left = usize::try_from(files.whole.saturating_sub(files.done));
@@ -215,7 +254,10 @@ impl Core {
                 return Ok(None);
             }
             let after = files.after.as_deref();
-            let found = file.file_source(&files.session_id, after, most, REQUEST)?;
+            let found = match files.task {
+                Task::Identify => file.file_source(&files.session_id, after, most, REQUEST),
+                Task::Read => file.document_source(&files.session_id, after, most, REQUEST),
+            }?;
             chosen = found.as_ref().map(|source| {
                 let last = source.more.last().unwrap_or(&source.object);
                 (source.more.len() + 1, last.object_id.clone())
@@ -231,14 +273,14 @@ impl Core {
                 own: count as u64,
                 whole: files.whole,
             };
-            analysis.files = Some(span);
+            analysis.files = Some((files.task, span));
             files.sent = Some(Sent {
                 job_id: String::from(running.session_id),
                 count,
                 last,
             });
             if let Some(shown) = &mut lock(&self.view).activity {
-                shown.kind = ActivityKind::Identification;
+                shown.kind = files.task.activity();
                 shown.percent = span.percent(0, 1);
             }
         }
@@ -258,20 +300,98 @@ pub(super) fn batch_ended(work: &mut Work, running: &Running, stop: Option<&str>
         _ => None,
     });
     let Some((index, files)) = found else { return };
-    let done = running.file.files_done(&id).map_err(|error| {
-        report("identified files not counted", &change_error(error));
-    });
+    let done = match files.task {
+        Task::Identify => running.file.files_done(&id),
+        Task::Read => running.file.documents_done(&id),
+    };
+    let done = done.map_err(|error| report("read files not counted", &change_error(error)));
     if !done.is_ok_and(|done| files.goes_on(stop, done)) {
         let ended = work.follow.remove(index);
         if let Next::Files(Files {
+            task,
             session_id,
             after: Some(after),
             failed_alone: GIVE_UP,
             ..
         }) = ended.next
         {
-            work.gave_up.insert(session_id, after);
+            work.gave_up.insert((session_id, task), after);
         }
+    }
+}
+
+impl Core {
+    /// Uma página dos ficheiros selados do caso, com o que se sabe deles e as suas cópias.
+    pub(super) fn files(
+        &self,
+        work: &mut Work,
+        input: &FilesInput,
+    ) -> Result<FilesView, CommandError> {
+        let db = self.db(&mut work.db)?;
+        let case = self.open_case(db, &input.case_id)?;
+        let formats = input.category.as_deref().map(rules::formats);
+        let words = words(&input.name);
+        let named = |name: &str| has_all(&words, std::iter::once(name));
+        let filter = FileFilter {
+            session_id: input.session_id.as_deref(),
+            formats: formats.as_deref(),
+            mismatched: input.mismatched,
+            encryption: input.encryption.as_deref(),
+            copied: input.copied,
+            same_as: input.copies_of.as_deref(),
+            name: (!words.is_empty()).then_some(&named),
+        };
+        let limit = input.limit.clamp(PAGE, MOST);
+        let page = case.file.files(&filter, input.after, limit as usize);
+        let page = page.map_err(change_error)?;
+        Ok(FilesView {
+            total: page.total,
+            unidentified: page.unidentified,
+            incomparable: page.incomparable,
+            files: page.files.into_iter().map(file_view).collect(),
+        })
+    }
+}
+
+fn file_view(file: FileRecord) -> FileView {
+    FileView {
+        entry: file.entry,
+        session_id: file.session_id,
+        item: ImportItemView {
+            path: file.path,
+            original: file.original,
+            size_bytes: file.size_bytes,
+            outcome: "ACQUIRED".to_owned(),
+            reason_code: None,
+            evidence: Some(EvidenceView {
+                object_id: file.object_id,
+                quarantined: false,
+                sha256: Some(file.sha256),
+                acquired_at: file.acquired_at,
+                incident: file.incident.map(incident_view),
+                identity: file.identity.map(identity),
+                bookmark: file.mark.map(bookmarks::view),
+            }),
+        },
+        copies: file.copies,
+        incomparable: file.incomparable.map(|why| match why {
+            storage_sqlite::Incomparable::EncryptedBackup => Incomparable::EncryptedBackup,
+            storage_sqlite::Incomparable::UnopenedBackup => Incomparable::UnopenedBackup,
+        }),
+    }
+}
+
+pub(super) fn identity(found: FileIdentity) -> FileIdentityView {
+    let category = rules::category(&found.format).unwrap_or(Category::Unknown);
+    let mime = rules::mime(&found.format).unwrap_or("application/octet-stream");
+    FileIdentityView {
+        category: category.as_str().to_owned(),
+        format: found.format,
+        mime: mime.to_owned(),
+        partial: found.partial,
+        encryption: found.encryption,
+        proof: found.proof,
+        name_match: found.name_match,
     }
 }
 
@@ -325,7 +445,7 @@ fn read(values: &[Owned], names: &[String]) -> Option<(u32, FileData)> {
     };
     let proof = match proof {
         Owned::Null => None,
-        proof => Some(known(proof, &PROOFS)?),
+        proof => Some(known(proof, &rules::PROOFS)?),
     };
     let entropy = match entropy {
         Owned::Null => None,

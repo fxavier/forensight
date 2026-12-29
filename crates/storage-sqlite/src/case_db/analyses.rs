@@ -24,6 +24,8 @@ pub struct AnalysisSource {
     pub original_recovered: bool,
     /// O `Manifest.plist` que está ao lado, se isto é o `Manifest.db` de um backup de iPhone.
     pub manifest: Option<SourceObject>,
+    /// O que o conteúdo é, se já se identificou. Com muitos ficheiros, o do primeiro.
+    pub format: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,6 +268,7 @@ impl CaseDb {
         let Some((mut object, path, group, plan)) = found else {
             return Ok(None);
         };
+        let format = self.known_format(object_id)?;
         // Num backup, os companheiros só se conhecem pelo nome que tinham no telefone.
         if let Some(entry) = self.backup_entry(object_id)? {
             object.cipher.clone_from(&entry.cipher);
@@ -284,6 +287,7 @@ impl CaseDb {
                 original_recovered: entry.lost,
                 original: Some(entry.name()),
                 manifest: None,
+                format,
             }));
         }
         let (mut wal, mut journal) = (BesideRecord::None, BesideRecord::None);
@@ -330,6 +334,7 @@ impl CaseDb {
             original: None,
             original_recovered: false,
             manifest,
+            format,
         }))
     }
 

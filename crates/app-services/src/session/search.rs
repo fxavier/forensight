@@ -152,7 +152,7 @@ pub(super) fn plain(text: &str) -> String {
     all
 }
 
-fn words(text: &str) -> Vec<String> {
+pub(super) fn words(text: &str) -> Vec<String> {
     plain(text).split_whitespace().map(str::to_owned).collect()
 }
 

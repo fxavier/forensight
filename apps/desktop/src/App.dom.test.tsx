@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { App } from "./App";
 import type {
   ArtifactView,
+  BookmarkFileInput,
   BookmarkInput,
   FoundView,
   SearchView,
@@ -24,6 +25,9 @@ import type {
   PrepareImportInput,
   Exported,
   ExportPreview,
+  DocumentInput,
+  DocumentTotalsView,
+  DocumentView,
   FileTotalsView,
   ImportPlanView,
   ImageView,
@@ -40,6 +44,10 @@ import type {
   Role,
   RowView,
   UserSummary,
+  FileIdentityView,
+  FilesInput,
+  FilesView,
+  FileView,
 } from "./generated";
 
 const { invoke } = vi.hoisted(() => ({
@@ -82,6 +90,7 @@ let jobs: JobView[] = [];
 let parsed: ParsedView | null = null;
 let backupFiles: BackupFilesView = { total: 0, files: [] };
 let images: ImageView[] = [];
+let documents: DocumentView[] = [];
 let rows: RowView[] = [];
 let artifacts: ArtifactView[] = [];
 const nothing: SearchView = {
@@ -177,6 +186,7 @@ const imported = (
   images: 0,
   unreadImages: 0,
   files: null,
+  documents: null,
   voided: null,
 });
 
@@ -187,6 +197,10 @@ function button(text: string) {
   if (!found) throw new Error(`no button ${text}`);
   return found;
 }
+
+const NO_FILES: FilesView = { total: 0, unidentified: 0, incomparable: null, files: [] };
+/** O que o catálogo responde a cada pedido. */
+let listFiles: (input: FilesInput) => FilesView | Promise<FilesView> = () => NO_FILES;
 
 const calls = (command: string) =>
   invoke.mock.calls.filter(([name]) => name === command).length;
@@ -230,6 +244,7 @@ beforeEach(async () => {
   ];
   withoutManager = [];
   activity = null;
+  documents = [];
   incidents = 0;
   verifying = false;
   exporting = false;
@@ -286,6 +301,7 @@ beforeEach(async () => {
       temporaryPasswordExpiresAt: null,
     },
   ];
+  listFiles = () => NO_FILES;
   invoke.mockReset();
   invoke.mockImplementation((command, args) => {
     if (command === "get_app_status") {
@@ -381,6 +397,7 @@ beforeEach(async () => {
       return Promise.resolve(null);
     }
     if (command === "list_import_items") return Promise.resolve(moreItems);
+    if (command === "list_files") return Promise.resolve(listFiles((args as { input: FilesInput }).input));
     if (command === "list_evidence") return Promise.resolve(imports);
     if (command === "list_jobs") return Promise.resolve(jobs);
     if (command === "get_job") return Promise.resolve(parsed);
@@ -392,12 +409,16 @@ beforeEach(async () => {
     if (command === "compare_artifacts") return Promise.resolve(copies);
     if (command === "search_artifacts") return Promise.resolve(searched);
     if (command === "list_links") return Promise.resolve(linked((args as { input: LinksInput }).input));
-    if (command === "bookmark") {
-      const { marked, note } = (args as { input: BookmarkInput }).input;
+    if (command === "bookmark" || command === "bookmark_file") {
+      const { marked, note } = (args as { input: BookmarkInput | BookmarkFileInput }).input;
       const mark = { note: note || null, by: "Ana (ana)", at: "2026-12-26T10:00:00Z" };
       return Promise.resolve(marked ? mark : null);
     }
     if (command === "list_images") return Promise.resolve(images);
+    if (command === "get_document") {
+      const { after } = (args as { input: DocumentInput }).input;
+      return Promise.resolve(documents[after] ?? { ...unread, state: "NOT_A_DOCUMENT" });
+    }
     if (command === "open_media") {
       const known = JSON.stringify(args).includes("v1");
       return Promise.resolve({ format: known ? "mp4" : null, failure: known ? null : "UNKNOWN_FORMAT" });
@@ -955,7 +976,7 @@ const pickFile = (path: string) =>
 /** Escolhe uma importação na lista da evidência, pela ordem. */
 const pickImport = (index: number) =>
   act(() => {
-    const found = document.querySelectorAll<HTMLElement>(".pane.left .source")[index];
+    const found = document.querySelectorAll<HTMLElement>(".pane.left .source:not(.all)")[index];
     if (!found) throw new Error(`no import ${String(index)}`);
     found.click();
     return Promise.resolve();
@@ -1461,7 +1482,9 @@ it("shows the end of an import by itself, without taking the focus", async () =>
         quarantined: false,
         sha256: "ab".repeat(32),
         acquiredAt: "2026-12-23T09:55:00Z",
+        identity: null,
         incident: null,
+        bookmark: null,
       },
     }),
   ];
@@ -1480,7 +1503,9 @@ it("never calls something sealed when it is not", async () => {
     quarantined: true,
     sha256: null,
     acquiredAt: "2026-12-23T09:55:00Z",
+    identity: null,
     incident: null,
+    bookmark: null,
   };
   imports = [
     imported("FAILED", {
@@ -1737,8 +1762,10 @@ it("offers to analyse what the phone answered, but not its description", async (
     objectId: "o1",
     sha256: "ab",
     acquiredAt: "2026-12-26T10:00:00Z",
+    identity: null,
     quarantined: false,
     incident: null,
+    bookmark: null,
   };
   const phoneItem = (path: string) =>
     imported("COMPLETED", { path, outcome: "ACQUIRED", evidence: object }).items;
@@ -1864,6 +1891,8 @@ const sealed = (incident: IncidentView | null = null) =>
       quarantined: false,
       sha256: "ab".repeat(32),
       acquiredAt: "2026-12-23T09:55:00Z",
+      identity: null,
+      bookmark: null,
       incident,
     },
   });
@@ -2172,7 +2201,7 @@ it("shows what a report leaves out before asking for the password", async () => 
   expect(document.body.textContent).not.toContain("Ver o que sai");
 
   await openCase("OPERATOR");
-  const boxes = document.querySelectorAll<HTMLInputElement>("[type=checkbox]");
+  const boxes = document.querySelectorAll<HTMLInputElement>("form:not(.filters) [type=checkbox]");
   expect([...boxes].map((box) => box.checked)).toEqual([true, true]);
   await act(() => {
     boxes[1]?.click();
@@ -2186,6 +2215,7 @@ it("shows what a report leaves out before asking for the password", async () => 
     acquired: 1,
     marked: 3,
     markedLost: 1,
+    markedFiles: 2,
   });
   exportPreview = {
     custodySeq: 7,
@@ -2201,7 +2231,7 @@ it("shows what a report leaves out before asking for the password", async () => 
   expect(invoke).toHaveBeenCalledWith("preview_export", {
     input: { caseId: "c1", kind: "REPORT", sessionIds: ["i1"] },
   });
-  expect(document.body.textContent).toContain("3 registos marcados, 1 deles recuperados");
+  expect(document.body.textContent).toContain("3 registos marcados, 1 deles recuperados, 2 ficheiros marcados");
   expect(document.body.textContent).toContain("Foi anulada");
   expect(document.body.textContent).toContain("Não foi escolhida");
   expect(calls("export_package")).toBe(0);
@@ -2291,6 +2321,7 @@ it("shows the code of a package once and says how it ended", async () => {
         total: 1,
         acquired: 1,
         marked: 0,
+        markedFiles: 0,
         markedLost: 0,
         exclusion: null,
       },
@@ -2857,7 +2888,9 @@ it("shows the picture of an evidence file, only when asked", async () => {
       quarantined,
       sha256: "ab",
       acquiredAt: "2026-12-23T10:00:00Z",
+      identity: null,
       incident: null,
+      bookmark: null,
     },
   });
   const files = [
@@ -2923,7 +2956,9 @@ it("never leaves a picture under the name of another file, and skips those passe
       quarantined: false,
       sha256: "ab",
       acquiredAt: "2026-12-23T10:00:00Z",
+      identity: null,
       incident: null,
+      bookmark: null,
     },
   });
   const files = [
@@ -3935,6 +3970,163 @@ it("offers no identification while something else runs, nor in a closed case or 
   expect(document.body.textContent).not.toContain("Tipos de ficheiro");
 });
 
+const read = (changes: Partial<DocumentTotalsView> = {}): DocumentTotalsView => ({
+  read: 0,
+  listed: 0,
+  empty: 0,
+  encrypted: 0,
+  cut: 0,
+  damaged: 0,
+  pending: 0,
+  unreadable: 0,
+  pdf: 0,
+  unsupported: 0,
+  archives: 0,
+  unrecognised: 0,
+  ...changes,
+});
+
+it("reads the documents of an import, and says what stays unread", async () => {
+  const some = {
+    ...sealed(),
+    files: totals({ identified: 20, pending: 3 }),
+    documents: read({ pending: 6, pdf: 4, unsupported: 2, archives: 1, unrecognised: 7 }),
+  };
+  imports = [some];
+  const start = "Ler 6 documentos";
+  const seen = () => document.body.textContent;
+  await openCase("REVIEWER");
+  expect(seen()).not.toContain(start);
+  expect(facts().get("PDF")).toBe("4 ficheiros Esta versão ainda não lê PDF.");
+  expect(facts().get("DOC, XLS, PPT, RTF e ODF")).toContain("2 ficheiros");
+  expect(facts().get("Outros arquivos e aplicações")).toContain("1 ficheiro");
+  expect(facts().get("Não reconhecidos")).toContain("7 ficheiros Não se sabe o que são. Podem ser texto noutra codificação, como Windows-1252");
+  // O que falha sempre fica aqui, mesmo que não se tenha lido mais nenhum.
+  expect(facts().get("Por ler")).toContain("o leitor falhou com eles");
+  expect(seen()).toContain("3 ficheiros desta importação ainda não se identificaram pelo conteúdo");
+  await openCase("EXAMINER");
+  await press("Evidência");
+  activity = { kind: "DOCUMENTS", percent: 20, caseId: "c1" };
+  jobs = [analysis({ id: "j2", parser: "documents", files: 6, status: "RUNNING" }), analysis()];
+  button(start).focus();
+  await press(start);
+  expect(invoke).toHaveBeenCalledWith("read_documents", { input: { caseId: "c1", sessionId: "i1" } });
+  expect(document.activeElement?.textContent).toBe("Texto dos documentos");
+  expect(seen()).toContain("Há uma leitura de documentos a correr: 20%");
+  expect(facts().get("Por ler")).toBe("6");
+  // Não é a identificação que corre.
+  expect(seen()).not.toContain("Parar a identificação");
+  expect(button("Parar a leitura")).toBeTruthy();
+
+  imports = [
+    {
+      ...some,
+      files: totals({ identified: 23 }),
+      documents: read({ read: 5, empty: 1, listed: 1, encrypted: 1, cut: 1, damaged: 2 }),
+    },
+  ];
+  activity = null;
+  await wait(2000);
+  expect(facts().get("Lidos")).toBe("5");
+  expect(facts().get("Sem texto nenhum")).toContain("1 ficheiro");
+  expect(facts().get("Arquivos ZIP listados")).toContain("Nada se abre");
+  expect(facts().get("Com palavra-passe")).toContain("não se tenta nenhuma palavra-passe");
+  expect(facts().get("Lidos até ao limite")).toContain("falta uma parte");
+  expect(facts().get("Com partes estragadas")).toContain("2 ficheiros");
+  expect(facts().has("PDF")).toBe(false);
+  expect(seen()).not.toContain("ainda não se identificaram");
+  // Ler o texto não é a análise que se propõe.
+  await press("Análises por ficheiro");
+  expect(invoke).toHaveBeenCalledWith("get_job", { input: { caseId: "c1", jobId: "j1" } });
+});
+
+/** Escolhe o primeiro ficheiro da evidência. */
+const openFile = () =>
+  act(async () => {
+    document.querySelector<HTMLElement>(".files tbody tr")?.click();
+    await vi.advanceTimersByTimeAsync(0);
+  });
+const unread: DocumentView = {
+  state: "PENDING",
+  format: null,
+  jobId: null,
+  cut: false,
+  damaged: false,
+  overlaps: false,
+  empty: false,
+  parts: null,
+  entries: 0,
+  metadata: [],
+  text: [],
+  listed: [],
+  more: null,
+};
+
+it("shows the text of a document as text, with where it comes from, and never as HTML", async () => {
+  const piece = (id: number, text: string) => ({ id, kind: "PAGE", part: id, name: null, text });
+  imports = [sealed()];
+  documents[0] = {
+    ...unread,
+    state: "READ",
+    format: "DOCX",
+    parts: 3,
+    cut: true,
+    metadata: [{ name: "CREATOR", value: "<b>Rui</b>" }],
+    text: [piece(1, "<img src=x onerror=alert(1)>olá"), piece(2, "dois")],
+    more: 2,
+  };
+  documents[2] = { ...unread, state: "READ", format: "DOCX", text: [piece(3, "três")] };
+  await openCase("REVIEWER");
+  await press("Evidência");
+  await openFile();
+  const passages = () => [...document.querySelectorAll(".passage")].map((one) => one.textContent);
+  expect(passages()).toEqual(["Página 1<img src=x onerror=alert(1)>olá", "Página 2dois"]);
+  expect(document.querySelector(".passage img")).toBeNull();
+  expect(facts().get("Autor")).toBe("<b>Rui</b>");
+  expect(facts().get("Páginas")).toBe("3");
+  expect(document.body.textContent).toContain("leu-se até ao limite, e falta o resto");
+  await press("Mostrar mais");
+  expect(invoke).toHaveBeenCalledWith("get_document", { input: { caseId: "c1", objectId: "o1", after: 2 } });
+  expect(passages()).toHaveLength(3);
+  expect(facts().get("Autor")).toBe("<b>Rui</b>");
+  expect(document.body.textContent).not.toContain("Mostrar mais");
+});
+
+it("lists what a ZIP has, and says why a file has no text", async () => {
+  imports = [sealed()];
+  const entry = { id: 1, name: "foto[U+202E]gpj.exe", guessed: true, size: 9, packed: 5, modified: "2026-03-14 09:26:52", encrypted: true };
+  documents = [{ ...unread, state: "READ", format: "ZIP", entries: 1, overlaps: true, listed: [entry] }];
+  await openCase("REVIEWER");
+  await press("Evidência");
+  await openFile();
+  expect(document.querySelector(".entries li")?.textContent).toBe(
+    "foto[U+202E]gpj.exe9 bytes; 5 bytes no arquivo; 2026-03-14 09:26:52; com palavra-passe; nome com letras adivinhadas",
+  );
+  expect(document.body.textContent).toContain("Há ficheiros a ocupar o mesmo espaço");
+  for (const [state, said] of [
+    ["NOT_IDENTIFIED", "Ainda não se sabe o que este ficheiro é"],
+    ["PDF_NOT_READ", "É um PDF, e esta versão ainda não lê"],
+    ["ENCRYPTED", "Precisa de uma palavra-passe"],
+    ["UNSUPPORTED", "DOC, XLS, PPT, RTF ou ODF"],
+    ["PENDING", "o leitor falhou com este ficheiro"],
+    ["UNRECOGNISED", "Pode ser texto noutra codificação, como Windows-1252"],
+  ] as const) {
+    documents = [{ ...unread, state }];
+    await openCase("REVIEWER");
+    await press("Evidência");
+    await openFile();
+    expect(document.body.textContent).toContain(said);
+  }
+  // O que se leu de uma importação anulada não se mostra, nem se pergunta.
+  imports = [{ ...sealed(), voided: { reason: "engano", by: "Ana (ana)", at: "2026-12-26T10:00:00Z" } }];
+  invoke.mockClear();
+  await openCase("REVIEWER");
+  await press("Evidência");
+  await openFile();
+  expect(document.body.textContent).toContain("/origem/");
+  expect(invoke).not.toHaveBeenCalledWith("get_document", expect.anything());
+});
+
 it("says what the files are without claiming more than was seen", async () => {
   const all = totals({
     identified: 40,
@@ -4889,4 +5081,298 @@ it("shows who communicated with whom and the records that prove it", async () =>
   expect(visible()).toContain("500 sem pessoa conhecida");
   expect(visible()).toContain("não prova que alguém comunicou");
   expect(visible()).not.toContain("Ainda não há mensagens");
+});
+
+const known = (changes: Partial<FileIdentityView> = {}): FileIdentityView => ({
+  category: "IMAGE",
+  format: "JPEG",
+  mime: "image/jpeg",
+  partial: false,
+  encryption: "NOT_SEEN",
+  proof: null,
+  nameMatch: "MATCH",
+  ...changes,
+});
+
+/** O campo de um filtro da evidência. */
+const filterField = (name: string) => {
+  const found = document.querySelector<HTMLInputElement>(`form.filters [name=${name}]`);
+  if (!found) throw new Error(`no filter ${name}`);
+  return found;
+};
+
+/** O último pedido ao catálogo. */
+const lastFiles = () => invoke.mock.calls.filter(([name]) => name === "list_files").at(-1)?.[1];
+
+it("finds files of the whole case by what they are, and says what it could not look at", async () => {
+  const first = sealed();
+  const [item] = first.items;
+  if (!item?.evidence) throw new Error("no file");
+  const evidence = item.evidence;
+  const file = (entry: number, name: string, changes: Partial<FileView> = {}): FileView => ({
+    entry,
+    sessionId: "i1",
+    item: {
+      ...item,
+      path: `/origem/${name}`,
+      evidence: { ...evidence, objectId: `f${String(entry)}`, identity: known() },
+    },
+    copies: 0,
+    incomparable: null,
+    ...changes,
+  });
+  const hidden = file(1, "semnome", { copies: 1 });
+  const odd = file(2, "conta.pdf", { sessionId: "i2" });
+  if (odd.item.evidence) {
+    odd.item.evidence.identity = known({ nameMatch: "MISMATCH", encryption: "ENCRYPTED", category: "ARCHIVE", format: "ZIP", mime: "application/zip" });
+  }
+  listFiles = ({ copiesOf, after }) =>
+    copiesOf !== null
+      ? { total: 2, unidentified: 0, incomparable: null, files: [hidden, { ...hidden, entry: 9, sessionId: "i2", item: { ...hidden.item, path: "/outra/igual", evidence: { ...evidence, objectId: "f9" } } }] }
+      : { total: 2, unidentified: 3, incomparable: null, files: after === 0 ? [hidden] : [odd] };
+  imports = [first, { ...first, acquired: 1, sessionId: "i2", sourceDescription: "Cartão" }];
+  await openCase("REVIEWER");
+  await press("Evidência");
+  expect(calls("list_files")).toBe(0);
+
+  await press("Todas as importações");
+  const asked = { caseId: "c1", sessionId: null, category: null, name: "", mismatched: false, encryption: null, copied: false, copiesOf: null };
+  expect(lastFiles()).toEqual({ input: { ...asked, after: 0, limit: 1 } });
+  const shown = () => document.querySelector(".pane.center")?.textContent ?? "";
+  expect(shown()).toContain("2 ficheiros encontrados");
+  expect(shown()).toContain("Faltam identificar 3 ficheiros");
+  expect(shown()).toContain("1 cópia");
+  await press("Mostrar mais (faltam 1)");
+  expect(lastFiles()).toEqual({ input: { ...asked, after: 1, limit: 1 } });
+  expect(shown()).toContain("Extensão diferente");
+  expect(shown()).toContain("Cifrado");
+  expect(shown()).toContain("Cartão");
+  expect(document.querySelectorAll(".files tbody tr")).toHaveLength(2);
+
+  // O conteúdo diz que é uma imagem, sem o nome o dizer. As cópias vêm com a sua origem.
+  await pickFile("/origem/semnome");
+  await wait(300);
+  const right = () => document.querySelector(".pane.right")?.textContent ?? "";
+  expect(right()).toContain("JPEG (image/jpeg)");
+  expect(document.querySelector(".detail button[aria-pressed]")).not.toBeNull();
+  expect(right()).toContain("Há outro ficheiro igual a este no caso");
+  expect(right()).toContain("/outra/igual");
+  expect(right()).toContain("Cartão");
+  expect(right()).not.toContain("Analisar");
+
+  filterField("name").value = "conta";
+  filterField("category").value = "ARCHIVE";
+  filterField("encryption").value = "ENCRYPTED";
+  filterField("mismatched").checked = true;
+  filterField("copied").checked = true;
+  await press("Procurar");
+  expect(lastFiles()).toEqual({
+    input: { ...asked, name: "conta", category: "ARCHIVE", encryption: "ENCRYPTED", mismatched: true, copied: true, after: 0, limit: 1 },
+  });
+  await press("Limpar filtros");
+  expect(filterField("name").value).toBe("");
+  expect(filterField("copied").checked).toBe(false);
+  expect(lastFiles()).toEqual({ input: { ...asked, after: 0, limit: 1 } });
+
+  // Dentro de uma importação, o filtro é só dela, e sem ele volta a lista de sempre.
+  await pickImport(1);
+  const before = calls("list_files");
+  expect(shown()).toContain("Lista de ficheiros");
+  await press("Procurar");
+  expect(calls("list_files")).toBe(before + 1);
+  expect(lastFiles()).toEqual({ input: { ...asked, sessionId: "i2", after: 0, limit: 1 } });
+  await press("Limpar filtros");
+  expect(shown()).toContain("Lista de ficheiros");
+});
+
+it("never says that a file has no copies when it could not compare it", async () => {
+  const item = sealed();
+  const [file] = item.items;
+  if (!file) throw new Error("no file");
+  imports = [item];
+  for (const [incomparable, says] of [
+    [null, "Não há outro ficheiro igual"],
+    ["ENCRYPTED_BACKUP", "backup cifrado de iPhone"],
+    ["UNOPENED_BACKUP", "por abrir"],
+  ] as const) {
+    listFiles = () => ({
+      total: 1,
+      unidentified: 0,
+      incomparable: null,
+      files: [{ entry: 1, sessionId: "i1", item: file, copies: 0, incomparable }],
+    });
+    await openCase("REVIEWER");
+    await press("Evidência");
+    await pickFile("/origem/chat.db");
+    await wait(300);
+    const text = document.querySelector(".pane.right")?.textContent ?? "";
+    expect(text).toContain(says);
+    expect(text.includes("Não há outro ficheiro igual")).toBe(incomparable === null);
+  }
+});
+
+it("marks a file with a note, whether or not it was identified, and only for those who may", async () => {
+  const item = sealed();
+  const evidence = item.items[0]?.evidence;
+  if (!evidence) throw new Error("no file");
+  const mark = { note: "antiga", by: "Rui (rui)", at: "2026-12-29T09:00:00Z" };
+  imports = [{ ...item, items: item.items.map((file) => ({ ...file, evidence: { ...evidence, bookmark: mark } })) }];
+  const right = () => document.querySelector(".pane.right")?.textContent ?? "";
+  const flags = () => document.querySelectorAll(".files [aria-label=Marcados]").length;
+  const open = async (role: Parameters<typeof openCase>[0]) => {
+    await openCase(role);
+    await press("Evidência");
+    await pickFile("/origem/chat.db");
+  };
+  await open("REVIEWER");
+  expect(right()).toContain("Marcado. antiga");
+  expect(right()).toContain("Por identificar");
+  expect(right()).not.toContain("Mudar a nota");
+  expect(flags()).toBe(1);
+
+  await open("EXAMINER");
+  await press("Mudar a nota");
+  fill("Guardar", "note", "nova");
+  await press("Guardar");
+  expect(invoke).toHaveBeenCalledWith("bookmark_file", {
+    input: { caseId: "c1", objectId: "o1", marked: true, note: "nova" },
+  });
+  expect(right()).toContain("Marcado. nova");
+  expect(right()).toContain("Por Ana (ana)");
+  await press("Tirar a marca");
+  expect(right()).toContain("Sem marca.");
+  expect(flags()).toBe(0);
+  expect(calls("bookmark")).toBe(0);
+
+  // De uma importação anulada não se vê nem se põe.
+  imports = imports.map((one) => ({ ...one, voided: { by: "Rui (rui)", at: mark.at, reason: "Engano" } }));
+  await open("EXAMINER");
+  expect(right()).toContain("SHA-256");
+  expect(right()).not.toContain("Marcado");
+  expect(flags()).toBe(0);
+});
+
+/** Com ficheiros selados, há o que filtrar. */
+const filled = (): ImportView => ({ ...sealed(), acquired: 1 });
+/** Um ficheiro dela no catálogo. */
+const listed = (entry: number): FileView => {
+  const [item] = sealed().items;
+  if (!item) throw new Error("no file");
+  return { entry, sessionId: "i1", item: { ...item, path: `/origem/${String(entry)}` }, copies: 0, incomparable: null };
+};
+const listing = () => document.querySelector(".pane.center")?.textContent ?? "";
+
+it("says how many files the search for copies cannot compare, with or without results", async () => {
+  imports = [filled()];
+  await openCase("REVIEWER");
+  await press("Evidência");
+  for (const [files, incomparable, says] of [
+    [[], 2, "Não se podem comparar 2 ficheiros"],
+    [[listed(1)], 1, "Não se pode comparar 1 ficheiro"],
+    [[listed(1)], 0, null],
+  ] as const) {
+    listFiles = () => ({ total: files.length, unidentified: 0, incomparable, files: [...files] });
+    filterField("copied").checked = true;
+    await press("Procurar");
+    expect(listing()).toContain(files.length === 0 ? "Nenhum ficheiro serve" : "1 ficheiro encontrado");
+    if (says === null) expect(listing()).not.toContain("comparar");
+    else expect(listing()).toContain(says);
+  }
+});
+
+it("never shows filters that are not applied", async () => {
+  const first = filled();
+  imports = [first, { ...first, sessionId: "i2" }];
+  await openCase("REVIEWER");
+  await press("Evidência");
+  const filter = async () => {
+    filterField("name").value = "conta";
+    filterField("mismatched").checked = true;
+    await press("Procurar");
+    // Quem procura continua a ver o que pediu, no mesmo formulário.
+    expect(filterField("name").value).toBe("conta");
+    expect(lastFiles()).toMatchObject({ input: { name: "conta", mismatched: true } });
+  };
+  const cleared = () => {
+    expect(filterField("name").value).toBe("");
+    expect(filterField("mismatched").checked).toBe(false);
+  };
+  await press("Todas as importações");
+  await filter();
+  await press("Todas as importações");
+  expect(lastFiles()).toMatchObject({ input: { name: "", mismatched: false } });
+  cleared();
+  await pickImport(0);
+  await filter();
+  await pickImport(0);
+  expect(listing()).toContain("Lista de ficheiros");
+  cleared();
+});
+
+it("keeps the failure of one search away from the next", async () => {
+  imports = [filled()];
+  await openCase("REVIEWER");
+  await press("Evidência");
+  const failure = () => document.querySelector(".pane.center [role=alert]");
+  listFiles = () => Promise.reject(Object.assign(new Error(), { code: "INTERNAL_ERROR", retryAfterSeconds: null }));
+  await press("Procurar");
+  expect(failure()).not.toBeNull();
+  // Sem nada para dizer, não fica um título vazio.
+  expect(document.querySelector(".pane.center h5:not([hidden])")).toBeNull();
+
+  let answer: (view: FilesView) => void = () => undefined;
+  listFiles = () => new Promise((resolve) => (answer = resolve));
+  await press("Procurar");
+  expect(failure()).toBeNull();
+  expect(document.querySelector(".pane.center h5:not([hidden])")?.textContent).toContain("Aguarde");
+  answer({ ...NO_FILES, total: 1, files: [listed(1)] });
+  await wait(0);
+  expect(listing()).toContain("1 ficheiro encontrado");
+  expect(listing()).not.toContain("Aguarde");
+});
+
+it("reads again in one request all that was in sight, and says that it is working", async () => {
+  activity = { kind: "IDENTIFICATION", percent: 0, caseId: "c1" };
+  imports = [filled()];
+  const all = Array.from({ length: 130 }, (_, index) => listed(index + 1));
+  const page = ({ after, limit }: FilesInput): FilesView => ({
+    ...NO_FILES,
+    total: all.length,
+    files: all.filter((file) => file.entry > after).slice(0, Math.max(limit, 50)),
+  });
+  listFiles = page;
+  await openCase("REVIEWER");
+  await press("Evidência");
+  await press("Procurar");
+  await press("Mostrar mais (faltam 80)");
+  expect(document.querySelectorAll(".files tbody tr")).toHaveLength(100);
+
+  let answer: () => void = () => undefined;
+  listFiles = (input) =>
+    new Promise((resolve) => {
+      answer = () => {
+        resolve(page(input));
+      };
+    });
+  const before = calls("list_files");
+  imports = [filled()];
+  activity = { kind: "IDENTIFICATION", percent: 30, caseId: "c1" };
+  await wait(2000);
+  expect(calls("list_files")).toBe(before + 1);
+  expect(lastFiles()).toMatchObject({ input: { after: 0, limit: 100 } });
+  // O que já se via continua à vista, e o botão diz que agora não faz nada.
+  expect(document.querySelectorAll(".files tbody tr")).toHaveLength(100);
+  expect(listing()).toContain("Aguarde");
+  expect(button("Mostrar mais (faltam 30)").getAttribute("aria-disabled")).toBe("true");
+  await press("Mostrar mais (faltam 30)");
+  expect(calls("list_files")).toBe(before + 1);
+
+  answer();
+  await wait(0);
+  expect(calls("list_files")).toBe(before + 1);
+  expect(document.querySelectorAll(".files tbody tr")).toHaveLength(100);
+  expect(listing()).not.toContain("Aguarde");
+  listFiles = page;
+  await press("Mostrar mais (faltam 30)");
+  expect(document.querySelectorAll(".files tbody tr")).toHaveLength(130);
 });
