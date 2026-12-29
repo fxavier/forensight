@@ -43,7 +43,7 @@ O que falta é outra coisa: **o produto lê bases de dados e imagens, mas não c
 | Pesquisa | Mensagens, chamadas e contactos, com filtros | Ficheiros e documentos | DF-017.5 |
 | Timeline | Mensagens e chamadas (a pesquisa sem texto) | Imagens e ficheiros | DF-017.5 |
 | Miniaturas | Cópia segura de cada imagem (ADR-025) | HEIC, já conhecido | — |
-| OCR | Nada | Depende do spike 003 | DF-017.7 |
+| OCR | Nada | O spike 003 reprovou os dois candidatos (ADR-028, `Proposed`) | DF-017.7 |
 | Grafo de comunicação | Ligações e frequência, com `list_links` (#100) | Nada | DF-018.1, feita |
 | Imagens semelhantes | Nada | Hash percetual | DF-018.2 |
 | Hashes conhecidos | Nada. **A proposta não o refere** | Comparar com uma lista | DF-018.3 |
@@ -68,7 +68,7 @@ O caminho é o de `read_images`, que já lê milhares de ficheiros num só traba
 5. O início e o fim de cada trabalho ficam na custódia. Ver não fica.
 6. Uma importação anulada desaparece de todos os ecrãs novos.
 
-**Crates novas:** `crates/parsers/signature` (DF-017.1) e `crates/parsers/documents` (DF-017.4). A do OCR só depois do spike 003.
+**Crates novas:** `crates/parsers/signature` (DF-017.1) e `crates/parsers/documents` (DF-017.4). A do OCR não se faz: o spike 003 reprovou os dois candidatos.
 
 ### Limites que o ecrã tem de dizer
 
@@ -145,8 +145,8 @@ Consultado em 2026-12-28. Confirmar versão e licença ao adicionar; o `cargo de
 | [lopdf](https://github.com/J-F-Liu/lopdf) | MIT, só Rust; abre sozinho os PDF cifrados com palavra-passe vazia | Candidato para o PDF, dentro do WebAssembly |
 | `miniz_oxide` | Já está no `Cargo.lock` | Para o ZIP |
 | [forensic-rs](https://docs.rs/crate/forensic-rs/latest) | MIT; uma estrutura para ferramentas de análise, com outro modelo | Não adotar: duplica `parser-api` |
-| [ocrs](https://github.com/robertknight/ocrs) | MIT/Apache-2.0; o projeto diz que está em pré-lançamento. O alfabeto por omissão do modelo, [segundo outra crate que o usa](https://docs.rs/crate/rlx-ocr/0.2.4/source/src/config.rs), não tem letras acentuadas | Motor a testar; o modelo por omissão não serve para português |
-| [PP-OCRv5 latin](https://paddlepaddle.github.io/PaddleOCR/main/en/version3.x/algorithm/PP-OCRv5/PP-OCRv5_multi_languages.html) | Inclui português; 84,7% de exatidão nos testes do autor; o PaddleOCR é Apache-2.0 | Modelo a testar com o motor em Rust do `ocrs` |
+| [ocrs](https://github.com/robertknight/ocrs) | MIT/Apache-2.0; o projeto diz que está em pré-lançamento. O alfabeto por omissão do modelo, [segundo outra crate que o usa](https://docs.rs/crate/rlx-ocr/0.2.4/source/src/config.rs), não tem letras acentuadas | **Reprovado no spike 003:** confirmou-se, e nenhuma letra acentuada se leu |
+| [PP-OCRv5 latin](https://paddlepaddle.github.io/PaddleOCR/main/en/version3.x/algorithm/PP-OCRv5/PP-OCRv5_multi_languages.html) | Inclui português; 84,7% de exatidão nos testes do autor; o PaddleOCR é Apache-2.0 | **Reprovado no spike 003**, com o motor `rten`: lê bem o português, mas demora demais e os dados de treino não estão declarados |
 | Tantivy | Motor de pesquisa com ficheiros próprios no disco | Não adotar: esses ficheiros teriam de ser cifrados (`07`, secção 7) |
 | [FTS5 trigram](https://sqlite.org/fts5.html) | Encontra pedaços de palavras, com um mínimo de 3 caracteres; fica dentro da `case.db` cifrada | Primeiro candidato, se a medição o exigir |
 
@@ -208,5 +208,5 @@ Tomadas pelo Xavier em 2026-12-28:
 3. O SHA-256 mantém-se como único hash. Listas em MD5 ou SHA-1 são recusadas, com a razão.
 
 Por tomar:
-- Congelar os critérios do spike 003, se o OCR interessar ao cliente.
+- Confirmar os critérios do spike 003, congelados por delegação, e decidir o ADR-028 (`spikes/003-ocr/RESULTADOS.md`): deixar o OCR de fora, ou aceitar mais tempo por imagem e um modelo com dados de treino por declarar.
 - Saber se o cliente tem listas de hashes em SHA-256. Sem elas, a DF-018.3 não tem uso.
