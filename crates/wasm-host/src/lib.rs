@@ -743,7 +743,7 @@ mod tests {
             let name = path.file_name().unwrap().display();
             println!(
                 "{name}: {instructions} instruções, {took:?}, saem {written} bytes, {:?} MiB",
-                memory(&path)
+                memory(path)
             );
         }
     }
