@@ -8,33 +8,26 @@ use std::collections::BTreeMap;
 use domain_processing::files::{self as rules, Category, NameMatch};
 use parser_sqlite::wire::{Layout, Owned};
 use protocol::Parser;
-use storage_sqlite::{CaseDb, FileData, FileTotals};
+use storage_sqlite::{CaseDb, FileData, FileFilter, FileIdentity, FileRecord, FileTotals};
 
 use super::{
     Core, Work,
     analyses::{Asked, Follow, Next},
     artifacts::{content, each_batch},
+    bookmarks,
     cases::change_error,
     imports::{Job, Running},
     lock, report,
+    search::{has_all, words},
+    verifications::incident_view,
 };
-use crate::command::{ActivityKind, CommandError, FileCategoryView, FileTotalsView, ImportInput};
+use crate::command::{
+    ActivityKind, CommandError, EvidenceView, FileCategoryView, FileIdentityView, FileTotalsView,
+    FileView, FilesInput, FilesView, ImportInput, ImportItemView, Incomparable,
+};
 
 /// Bytes que cabem num pedido ao broker, com folga para o resto da mensagem.
 const REQUEST: usize = 800_000;
-
-/// O que um parser pode dizer que prova a cifra.
-const PROOFS: [&str; 9] = [
-    "ZIP_ENTRY",
-    "ZIP_DIRECTORY",
-    "OFFICE_PACKAGE",
-    "PDF_TRAILER",
-    "RAR_FILE",
-    "RAR_HEADERS",
-    "SEVENZIP_FILE",
-    "SEVENZIP_HEADERS",
-    "ODF_MANIFEST",
-];
 
 /// As paragens do parser: outro lote, mais pequeno, pode correr bem.
 const PARSER_STOPS: [&str; 8] = [
@@ -47,6 +40,10 @@ const PARSER_STOPS: [&str; 8] = [
     "MALFORMED",
     "NO_END",
 ];
+
+/// Ficheiros de cada vez no ecrã, e os que se dão no máximo (menos nos testes), para voltar a ler uma lista já comprida.
+const PAGE: u32 = 50;
+const MOST: u32 = if cfg!(test) { 55 } else { 1_000 };
 
 /// Ficheiros seguidos que fazem falhar o parser sozinhos, até se desistir: o problema já não é deles.
 const GIVE_UP: u8 = 8;
@@ -323,6 +320,81 @@ pub(super) fn batch_ended(work: &mut Work, running: &Running, stop: Option<&str>
     }
 }
 
+impl Core {
+    /// Uma página dos ficheiros selados do caso, com o que se sabe deles e as suas cópias.
+    pub(super) fn files(
+        &self,
+        work: &mut Work,
+        input: &FilesInput,
+    ) -> Result<FilesView, CommandError> {
+        let db = self.db(&mut work.db)?;
+        let case = self.open_case(db, &input.case_id)?;
+        let formats = input.category.as_deref().map(rules::formats);
+        let words = words(&input.name);
+        let named = |name: &str| has_all(&words, std::iter::once(name));
+        let filter = FileFilter {
+            session_id: input.session_id.as_deref(),
+            formats: formats.as_deref(),
+            mismatched: input.mismatched,
+            encryption: input.encryption.as_deref(),
+            copied: input.copied,
+            same_as: input.copies_of.as_deref(),
+            name: (!words.is_empty()).then_some(&named),
+        };
+        let limit = input.limit.clamp(PAGE, MOST);
+        let page = case.file.files(&filter, input.after, limit as usize);
+        let page = page.map_err(change_error)?;
+        Ok(FilesView {
+            total: page.total,
+            unidentified: page.unidentified,
+            incomparable: page.incomparable,
+            files: page.files.into_iter().map(file_view).collect(),
+        })
+    }
+}
+
+fn file_view(file: FileRecord) -> FileView {
+    FileView {
+        entry: file.entry,
+        session_id: file.session_id,
+        item: ImportItemView {
+            path: file.path,
+            original: file.original,
+            size_bytes: file.size_bytes,
+            outcome: "ACQUIRED".to_owned(),
+            reason_code: None,
+            evidence: Some(EvidenceView {
+                object_id: file.object_id,
+                quarantined: false,
+                sha256: Some(file.sha256),
+                acquired_at: file.acquired_at,
+                incident: file.incident.map(incident_view),
+                identity: file.identity.map(identity),
+                bookmark: file.mark.map(bookmarks::view),
+            }),
+        },
+        copies: file.copies,
+        incomparable: file.incomparable.map(|why| match why {
+            storage_sqlite::Incomparable::EncryptedBackup => Incomparable::EncryptedBackup,
+            storage_sqlite::Incomparable::UnopenedBackup => Incomparable::UnopenedBackup,
+        }),
+    }
+}
+
+pub(super) fn identity(found: FileIdentity) -> FileIdentityView {
+    let category = rules::category(&found.format).unwrap_or(Category::Unknown);
+    let mime = rules::mime(&found.format).unwrap_or("application/octet-stream");
+    FileIdentityView {
+        category: category.as_str().to_owned(),
+        format: found.format,
+        mime: mime.to_owned(),
+        partial: found.partial,
+        encryption: found.encryption,
+        proof: found.proof,
+        name_match: found.name_match,
+    }
+}
+
 /// Guarda o que o parser disse de cada ficheiro, com o nome comparado. O que ele não viu fica por identificar.
 pub(super) fn derive(file: &mut CaseDb, id: &str, layouts: &[Layout]) -> Result<(), CommandError> {
     let Some(table) = layouts.iter().position(|layout| layout.name == "files") else {
@@ -373,7 +445,7 @@ fn read(values: &[Owned], names: &[String]) -> Option<(u32, FileData)> {
     };
     let proof = match proof {
         Owned::Null => None,
-        proof => Some(known(proof, &PROOFS)?),
+        proof => Some(known(proof, &rules::PROOFS)?),
     };
     let entropy = match entropy {
         Owned::Null => None,

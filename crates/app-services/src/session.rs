@@ -451,6 +451,9 @@ impl Core {
             Command::Bookmark(input) => {
                 return Ok(Reply::Bookmark(self.bookmark(&mut work, &input)?));
             }
+            Command::BookmarkFile(input) => {
+                return Ok(Reply::Bookmark(self.bookmark_file(&mut work, &input)?));
+            }
             Command::CancelJob(input) => self.cancel_job(&mut work, &input.case_id)?,
             Command::ListJobs(input) => {
                 return Ok(Reply::Jobs(self.jobs(&mut work, &input.case_id)?));
@@ -557,6 +560,9 @@ impl Core {
             }
             Command::ListImportItems(input) => {
                 return Ok(Reply::ImportItems(self.import_items(&mut work, &input)?));
+            }
+            Command::ListFiles(input) => {
+                return Ok(Reply::Files(self.files(&mut work, &input)?));
             }
             Command::ListEvidence(input) => {
                 return Ok(Reply::Evidence(self.evidence(&mut work, &input.case_id)?));

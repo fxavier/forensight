@@ -11,6 +11,7 @@ import type {
   BackupFilesView,
   ArtifactView,
   AnchorCheckpointInput,
+  BookmarkFileInput,
   BookmarkInput,
   BookmarkView,
   BootstrapInput,
@@ -31,6 +32,8 @@ import type {
   ImagesInput,
   ImageView,
   ImportItemView,
+  FilesInput,
+  FilesView,
   ImportInput,
   ImportItemsInput,
   ImportPlanView,
@@ -114,6 +117,7 @@ export interface Commands {
   cancel_import: [CaseInput, null];
   list_evidence: [CaseInput, ImportView[]];
   list_import_items: [ImportItemsInput, ImportItemView[]];
+  list_files: [FilesInput, FilesView];
   verify_evidence: [VerifyEvidenceInput, null];
   cancel_verification: [CaseInput, null];
   start_processing: [StartProcessingInput, null];
@@ -130,6 +134,7 @@ export interface Commands {
   search_artifacts: [SearchInput, SearchView];
   list_links: [LinksInput, LinksView];
   bookmark: [BookmarkInput, BookmarkView | null];
+  bookmark_file: [BookmarkFileInput, BookmarkView | null];
   get_conversation: [ConversationInput, ArtifactView[]];
   compare_artifacts: [CompareInput, ComparisonView];
   list_images: [ImagesInput, ImageView[]];

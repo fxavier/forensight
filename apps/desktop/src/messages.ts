@@ -23,6 +23,7 @@ import type {
   ImportView,
   ProblemView,
   MediaView,
+  Incomparable,
   IncidentView,
   JobView,
   KnownName,
@@ -953,9 +954,9 @@ export const messages = {
     withFiles: "Incluir os ficheiros: exportar um pacote de evidência",
     intro: {
       REPORT:
-        "O relatório leva os dados do caso, o resultado e o hash de cada ficheiro das importações que escolher, os registos que marcou nelas, com as notas, e a custódia. Não leva os ficheiros. Saem dois: um «.json», que é a referência, e um PDF feito dele, para ler e imprimir.",
+        "O relatório leva os dados do caso, o resultado e o hash de cada ficheiro das importações que escolher, os registos e os ficheiros que marcou nelas, com as notas, e a custódia. Não leva o conteúdo dos ficheiros. Saem dois: um «.json», que é a referência, e um PDF feito dele, para ler e imprimir.",
       EVIDENCE_PACKAGE:
-        "O pacote leva os ficheiros selados das importações que escolher, o relatório com os registos que marcou nelas (sem o PDF, que sai ao exportar o relatório), a custódia e a sua assinatura. Quem o recebe verifica-o com o forensight-verify, sem precisar deste programa. Um ficheiro em quarentena não sai, e o relatório di-lo.",
+        "O pacote leva os ficheiros selados das importações que escolher, o relatório com os registos e os ficheiros que marcou nelas (sem o PDF, que sai ao exportar o relatório), a custódia e a sua assinatura. Quem o recebe verifica-o com o forensight-verify, sem precisar deste programa. Um ficheiro em quarentena não sai, e o relatório di-lo.",
     } satisfies Record<ExportKind, string>,
     preview: "Ver o que sai",
     previewTitle: "O que sai",
@@ -969,6 +970,8 @@ export const messages = {
         item.marked === 0
           ? ", sem registos marcados"
           : `, ${number.format(item.marked)} ${item.marked === 1 ? "registo marcado" : "registos marcados"}${lost}`;
+      const markedFiles =
+        item.markedFiles === 0 ? "" : `, ${files(item.markedFiles, "marcado", "marcados")}`;
       const why =
         item.exclusion === null
           ? ""
@@ -977,7 +980,7 @@ export const messages = {
               RUNNING: ". Ainda está a decorrer",
               VOIDED: ". Foi anulada",
             }[item.exclusion];
-      return `${messages.evidence.title(item.sourceDescription, item.createdAt)}: ${files(item.acquired, "selado", "selados")} de ${number.format(item.total)}${marked}${why}.`;
+      return `${messages.evidence.title(item.sourceDescription, item.createdAt)}: ${files(item.acquired, "selado", "selados")} de ${number.format(item.total)}${marked}${markedFiles}${why}.`;
     },
     declares: (seq: number, unanchored: number) =>
       `A custódia vai até ao evento ${number.format(seq)}. O relatório também diz quantos eventos estão por ancorar: ${number.format(unanchored)}. Leva os nomes de quem trabalhou no caso.`,
@@ -1366,7 +1369,7 @@ export const messages = {
     readImages: (count: number) =>
       `Ler data, local e câmara de ${number.format(count)} ${count === 1 ? "imagem" : "imagens"}`,
     readImagesHint:
-      "Lê o EXIF das imagens desta importação que ainda não se leram. Se forem muitas, leem-se por partes, e volta a aparecer este botão.",
+      "Lê o EXIF das imagens desta importação que ainda não se leram. Se forem muitas, leem-se por partes. As que o conteúdo já disse que são imagens vêm primeiro; as que só o nome diz que são ficam para um segundo pedido. Enquanto faltar alguma, volta a aparecer este botão.",
     identify: {
       title: "Tipos de ficheiro, pelo conteúdo",
       none: "Ainda não se identificou nenhum ficheiro desta importação.",
@@ -1581,6 +1584,44 @@ export const messages = {
           .filter(Boolean)
           .join("; "),
       more: "Mostrar mais",
+    },
+    catalogue: {
+      title: "Filtrar os ficheiros",
+      everywhere: "Todas as importações",
+      everywhereHint: "Os ficheiros selados de todo o caso, sem os das importações anuladas.",
+      choose: "Escolha um ficheiro para ver o que se sabe dele.",
+      name: "Nome",
+      nameHint:
+        "Palavras que o nome ou o caminho têm, por qualquer ordem, sem contar com maiúsculas nem acentos. Num backup de iPhone já aberto, conta o nome que o ficheiro tinha no telefone.",
+      category: "Tipo",
+      contentHint: "Só encontram o que já se identificou pelo conteúdo.",
+      copied: "Cópias idênticas",
+      copiedHint:
+        "Ficheiros com outro igual neste caso: o mesmo SHA-256 e o mesmo tamanho. Cada um continua na lista, com a sua origem.",
+      kind: "Tipo",
+      partial: "Leitura",
+      import: "Importação",
+      unknown: "Por identificar",
+      format: (code: string) =>
+        code === "UNKNOWN" ? "Não reconhecido" : code === "EMPTY" ? "Vazio" : code,
+      encrypted: "Cifrado",
+      copies: (count: number) => `${number.format(count)} ${count === 1 ? "cópia" : "cópias"}`,
+      found: (count: number) =>
+        `${number.format(count)} ${count === 1 ? "ficheiro encontrado" : "ficheiros encontrados"}`,
+      none: "Nenhum ficheiro serve.",
+      unidentified: (count: number) =>
+        `${count === 1 ? "Falta" : "Faltam"} identificar ${files(count)}. O tipo, a extensão e a cifra ${count === 1 ? "dele" : "deles"} ainda não se sabem, e esses filtros não ${count === 1 ? "o encontram" : "os encontram"}.`,
+      uncompared: (count: number) =>
+        `Não se ${count === 1 ? "pode" : "podem"} comparar ${files(count)}: ${count === 1 ? "é" : "são"} de um backup de iPhone cifrado, ou ainda por abrir. Pode haver mais cópias, sem se saber.`,
+      same: (count: number) =>
+        `${count === 1 ? "Há outro ficheiro igual" : `Há outros ${number.format(count)} ficheiros iguais`} a este no caso: o mesmo SHA-256 e o mesmo tamanho.`,
+      noCopies: "Não há outro ficheiro igual a este no caso.",
+      incomparable: {
+        ENCRYPTED_BACKUP:
+          "Não se podem comparar as cópias deste ficheiro. É de um backup cifrado de iPhone, em que cada ficheiro tem a sua chave: dois iguais ficam com bytes diferentes. Pode haver outros iguais, sem se saber.",
+        UNOPENED_BACKUP:
+          "É de um backup de iPhone por abrir, e não se sabe se está cifrado. Se estiver, pode haver outros iguais, sem se saber.",
+      } satisfies Record<Incomparable, string>,
     },
     status: "Estado",
     counts: (item: ImportView) =>

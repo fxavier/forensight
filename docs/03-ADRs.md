@@ -409,3 +409,29 @@ Não reabrem a decisão: preferência pessoal, comparações genéricas de desem
 - Uma lista que só tenha MD5 ou SHA-1 não serve: quem a tem precisa de a pedir em SHA-256.
 - Carving de espaço livre, reconhecimento facial e nomes de entidades ficam fora (`12-NATIVE-ANALYSIS.md`, secção 6).
 - Não substitui nenhum ADR. Mantém o ADR-011, o ADR-013, o ADR-014, o ADR-018, o ADR-022 e o ADR-025.
+
+## ADR-028 — Texto em imagens (OCR)
+
+**Status:** Proposed (2026-12-29). Espera pela decisão do Xavier, que também tem de confirmar os critérios do spike 003.
+
+**Contexto.** A DF-017.7 pede o texto das imagens, para se poder procurar nele. O motor tem de correr no Wasmtime, sem WASI (ADR-011), sem rede, e só em Rust (ADR-027). O spike 003 mediu dois candidatos com o motor `rten`, em imagens sintéticas: o modelo por omissão do `ocrs`, e o PP-OCRv5 mobile para escrita latina. Os critérios foram congelados antes do código, por delegação do Xavier e por confirmar por ele: `spikes/003-ocr/CRITERIOS.md`, SHA-256 `f482ca45ed29013a3edc9e77072b2be5c3be85b0b37a91e98269d21086fb751c`.
+
+**O que se mediu** (`spikes/003-ocr/RESULTADOS.md`).
+- O modelo por omissão do `ocrs` não tem letras acentuadas no alfabeto. Está **reprovado**.
+- O PP-OCRv5 latin lê bem o português: erra 0,6% dos caracteres em capturas, 0,1% em documentos e 0,4% em recibos, e acerta em todos os acentos dos dois primeiros grupos. Falha dois critérios, e por isso está também **reprovado**: demora demais (16 s de processador por captura e 34 s por documento, em mediana, quando o limite era 5 s), e o autor não diz de onde vieram os dados com que o treinou, nem com que licença.
+
+**Decisão proposta.**
+- **A DF-017.7 não começa.** Nenhum candidato passou, e os limites não se ajustam aos resultados.
+- Se o Xavier a quiser, o ponto de partida é o `rten` com o PP-OCRv5 mobile, sem o `ocrs`. Antes, decide três coisas: que tempo aceita para um trabalho em segundo plano sobre imagens escolhidas (com critérios novos, escritos antes de medir); se um advogado aceita um modelo com dados de treino por declarar; e que imagens verdadeiras, com consentimento, se usam para confirmar.
+- Fosse qual fosse o motor: a pedido, sobre imagens escolhidas, sem descarregar nada; o modelo dentro do executável, com o hash em cada resultado; o texto sempre como «leitura automática», com a confiança, e à parte do texto de documentos.
+
+**Alternativas.**
+- Tesseract: maduro, mas em C++ e fora do WebAssembly. Não estava instalado e não se mediu.
+- Treinar um modelo com dados conhecidos, a partir do `ocrs-models`: resolve a licença e os acentos, mas é outro spike, e não resolve o tempo.
+- Serviços de OCR na rede: proibidos pelo ADR-001.
+- Não ter OCR: quem investiga continua a ver as imagens, uma a uma.
+
+**Consequências.**
+- O texto dentro das imagens continua sem se poder procurar, e o ecrã não o promete.
+- O spike fica no repositório, com as imagens a poderem fazer-se outra vez, para medir outro modelo sem começar do princípio.
+- Não se provou nada com imagens de telefones verdadeiros.

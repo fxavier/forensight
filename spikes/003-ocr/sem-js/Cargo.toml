@@ -1,0 +1,8 @@
+[package]
+name = "wasm-bindgen"
+version = "0.2.131"
+edition = "2024"
+publish = false
+
+[dependencies]
+sem-js-macro = { path = "../sem-js-macro" }

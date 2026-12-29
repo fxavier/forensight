@@ -101,6 +101,10 @@ form.filters {
   width: 100%;
 }
 
+.filters input[type="checkbox"] {
+  width: auto;
+}
+
 .filters .do {
   display: flex;
   gap: var(--s1);

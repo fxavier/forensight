@@ -1,6 +1,9 @@
-//! O que é cada ficheiro, pelos bytes, com o broker e os workers verdadeiros (FILE-001, FILE-002).
+//! O que é cada ficheiro, pelos bytes, com o broker e os workers verdadeiros (FILE-001 a FILE-004 e BOOK-003).
 
-use app_services::{FileTotalsView, ImportInput, JobStatus, JobView, StartProcessingInput};
+use app_services::{
+    BookmarkFileInput, ExportKind, FileTotalsView, FilesInput, FilesView, ImportInput,
+    Incomparable, JobStatus, JobView, StartProcessingInput, VoidImportInput,
+};
 
 use super::{
     backup::{Backup, PASSWORD},
@@ -40,6 +43,19 @@ impl Lab {
         self.identify(&session_id).unwrap();
         self.settled("signature", before);
         self.totals()
+    }
+
+    /// Uma página do catálogo, com o que `change` pedir.
+    fn catalogue(&self, change: impl FnOnce(&mut FilesInput)) -> FilesView {
+        let mut input = FilesInput {
+            case_id: self.case_id.clone(),
+            ..FilesInput::default()
+        };
+        change(&mut input);
+        match self.app.dispatch(Command::ListFiles(input)) {
+            Ok(Reply::Files(view)) => view,
+            other => panic!("unexpected {other:?}"),
+        }
     }
 
     /// Entre dois lotes há um instante em que nada corre: só acabou se nada começa durante mais tempo.
@@ -283,6 +299,202 @@ fn every_file_says_what_it_is_and_a_lost_one_hides_no_other() {
     assert_eq!(nothing, Err(CommandErrorCode::NothingToAnalyse));
 }
 
+/// O nome de cada ficheiro.
+fn names(view: &FilesView) -> Vec<&str> {
+    let paths = view.files.iter().map(|file| Path::new(&file.item.path));
+    let mut names: Vec<_> = paths
+        .map(|path| path.file_name().unwrap().to_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+/// FILE-003: as cópias de duas importações veem-se com a origem de cada uma, e saem com a importação que se anula. O mesmo
+/// ficheiro noutro caso não aparece, nem diz que existe.
+#[test]
+fn copies_are_seen_with_their_origin_and_only_in_their_case() {
+    let mut lab = Lab::new();
+    lab.source("foto.jpg", images::JPEG);
+    lab.source("igual.jpg", images::JPEG);
+    lab.source("outra.jpg", images::WEBP);
+    lab.import_all();
+    lab.source("outra.jpg", b"mudou, com o mesmo nome");
+    lab.import_all();
+    let whole = lab.catalogue(|_| {});
+    assert_eq!((whole.total, whole.unidentified), (6, 6));
+    let [second, first] = [0, 1].map(|at| lab.evidence()[at].session_id.clone());
+    let photo = lab.sealed("foto.jpg");
+    let same = lab.catalogue(|input| input.copies_of = Some(photo.clone()));
+    let mut origins: Vec<_> = same.files.iter().map(|file| &file.session_id).collect();
+    origins.sort_unstable();
+    let mut both = vec![&first, &first, &second, &second];
+    both.sort_unstable();
+    assert_eq!(origins, both);
+    assert_eq!(
+        names(&same),
+        ["foto.jpg", "foto.jpg", "igual.jpg", "igual.jpg"]
+    );
+    assert!(
+        same.files
+            .iter()
+            .all(|file| file.copies == 3 && file.incomparable.is_none())
+    );
+    assert_eq!(lab.catalogue(|input| input.copied = true).total, 4);
+
+    lab.run(Command::VoidImport(VoidImportInput {
+        case_id: lab.case_id.clone(),
+        session_id: second.clone(),
+        reason: "Engano".to_owned(),
+    }))
+    .unwrap();
+    let left = lab.catalogue(|input| input.copied = true);
+    assert_eq!(names(&left), ["foto.jpg", "igual.jpg"]);
+    assert!(
+        left.files
+            .iter()
+            .all(|file| file.session_id == first && file.copies == 1)
+    );
+    assert_eq!(
+        lab.catalogue(|input| input.session_id = Some(second)).total,
+        0
+    );
+
+    let Reply::Users(users) = lab.app.dispatch(Command::ListUsers).unwrap() else {
+        panic!("no users");
+    };
+    let eva = users.into_iter().find(|user| user.username == "eva");
+    let create = Command::CreateCase(CreateCaseInput {
+        reference: "Outro".to_owned(),
+        title: "Outro".to_owned(),
+        classification: "Interno".to_owned(),
+        process_number: String::new(),
+        second_member_id: eva.unwrap().id,
+    });
+    let Reply::CaseCreated(created) = lab.app.dispatch(create).unwrap() else {
+        panic!("no case");
+    };
+    fs::remove_file(lab.folder.join("origem/igual.jpg")).unwrap();
+    lab.case_id = created.id;
+    lab.import_all();
+    let other = lab.catalogue(|input| input.name = "FOTO".to_owned());
+    assert_eq!(
+        (names(&other), other.files[0].copies),
+        (vec!["foto.jpg"], 0)
+    );
+    let foreign = lab.catalogue(|input| input.copies_of = Some(photo));
+    assert_eq!(foreign.total, 0);
+}
+
+/// FILE-004: uma base com nome de fotografia abre-se como base, e uma fotografia sem extensão lê-se com as outras. O que já se
+/// tinha analisado não muda.
+#[test]
+fn the_content_opens_what_the_name_hides() {
+    let lab = Lab::new();
+    let base = lab.folder.join("base.db");
+    let db = rusqlite::Connection::open(&base).unwrap();
+    db.execute_batch(
+        "CREATE TABLE sms (_id INTEGER PRIMARY KEY, body TEXT); INSERT INTO sms VALUES (1, 'olá');",
+    )
+    .unwrap();
+    drop(db);
+    lab.source("foto.jpg", &fs::read(&base).unwrap());
+    lab.source("semnome", images::JPEG);
+    lab.source("outra.jpg", images::JPEG);
+    lab.import_all();
+    let analyse = |name: &str| {
+        lab.run(Command::StartProcessing(StartProcessingInput {
+            case_id: lab.case_id.clone(),
+            object_id: lab.sealed(name),
+            password: None,
+            key_object_id: None,
+        }))
+    };
+    let import = || lab.evidence().remove(0);
+    assert_eq!(import().images, 2);
+    // Antes de se identificar, decide o nome.
+    analyse("foto.jpg").unwrap();
+    lab.wait();
+    let before = lab.jobs().remove(0);
+    assert_eq!(before.parser, "exif");
+
+    lab.identified();
+    assert_eq!((import().images, import().unread_images), (2, 2));
+    let read = lab.images_read();
+    let mut seen: Vec<_> = lab
+        .images(&read.job)
+        .into_iter()
+        .map(|image| image.path)
+        .collect();
+    seen.sort_unstable();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[0].ends_with("outra.jpg") && seen[1].ends_with("semnome"));
+    assert!(read.images.unwrap().dated == 2);
+
+    analyse("foto.jpg").unwrap();
+    lab.wait();
+    let job = lab.jobs().remove(0);
+    assert_eq!((&*job.parser, job.status), ("sqlite", JobStatus::Completed));
+    let rows = lab.rows(&job, Some(0), false);
+    assert_eq!(rows[0].values[1].text, "olá");
+    assert_eq!(lab.job(&before.id).job, before, "it did not change");
+
+    // Quem só consulta vê o catálogo, e não analisa.
+    lab.enter("eva", &phrase("eva"));
+    let found = lab.catalogue(|input| input.category = Some("DATABASE".to_owned()));
+    assert_eq!((names(&found), found.unidentified), (vec!["foto.jpg"], 0));
+    assert_eq!(analyse("foto.jpg"), Err(CommandErrorCode::Forbidden));
+    lab.enter("ana", &phrase("ana"));
+    let input = FilesInput {
+        case_id: lab.case_id.clone(),
+        ..FilesInput::default()
+    };
+    let refused = lab.app.dispatch(Command::ListFiles(input)).unwrap_err();
+    assert_eq!(refused.code, CommandErrorCode::Forbidden);
+}
+
+/// Num backup cifrado, dois ficheiros iguais ficam com bytes diferentes: diz-se que não se podem comparar.
+#[test]
+fn an_encrypted_backup_says_that_copies_cannot_be_found() {
+    let lab = Lab::new();
+    for (folder, encrypted) in [("aberto", false), ("cifrado", true)] {
+        let mut backup = Backup::new(lab.folder.join("origem").join(folder), encrypted);
+        backup.add("CameraRollDomain", "Media/IMG_1.JPG", 1, Some(images::JPEG));
+        backup.add("CameraRollDomain", "Media/IMG_2.JPG", 1, Some(images::JPEG));
+        backup.finish();
+    }
+    lab.import_all();
+    let photos = || lab.catalogue(|input| input.name = "media img".to_owned());
+    assert_eq!(photos().total, 0, "their names are not known yet");
+    let whole = lab.catalogue(|_| {});
+    let unopened = Some(Incomparable::UnopenedBackup);
+    let waiting = whole
+        .files
+        .iter()
+        .filter(|file| file.incomparable == unopened);
+    let waiting = waiting.count() as u64;
+    assert!(waiting >= 4);
+    assert_eq!(whole.incomparable, None);
+    let copied = || lab.catalogue(|input| input.copied = true);
+    assert_eq!(copied().incomparable, Some(waiting));
+    lab.opened("aberto", None);
+    lab.opened("cifrado", Some(PASSWORD));
+    let found = photos();
+    let mut told: Vec<_> = found
+        .files
+        .iter()
+        .map(|file| (file.copies, file.incomparable))
+        .collect();
+    told.sort_unstable_by_key(|(copies, _)| *copies);
+    let encrypted = (0, Some(Incomparable::EncryptedBackup));
+    assert_eq!(told, [encrypted, encrypted, (1, None), (1, None)]);
+    // O filtro das cópias não os encontra, e diz quantos ficaram de fora: as duas fotos e a lista do backup.
+    let photos = lab.catalogue(|input| {
+        input.copied = true;
+        input.name = "media img".to_owned();
+    });
+    assert_eq!((photos.total, photos.incomparable), (2, Some(3)));
+}
+
 /// A aplicação conhece todos os formatos e provas que o parser diz: uma palavra que não conhecesse deixava
 /// o ficheiro por identificar, sem aviso.
 #[test]
@@ -460,8 +672,11 @@ fn the_files_of_an_encrypted_backup_are_read_after_opening_it() {
     assert_eq!((totals.mismatched, totals.partial), (1, 0));
     assert_eq!(totals.no_key, 2);
 
-    // Ao ler as imagens, a cortada é uma que não se percebe, e não se volta a pedir. Só a alterada volta.
-    lab.images_read();
+    // Primeiro as que o conteúdo diz que são imagens; depois, noutro trabalho, as que só o nome diz.
+    assert_eq!(lab.images_read().job.images, 2);
+    assert_eq!(lab.evidence()[0].unread_images, 2);
+    // A cortada é uma que não se percebe, e não se volta a pedir. Só a alterada volta.
+    assert_eq!(lab.images_read().job.images, 2);
     assert_eq!(lab.evidence()[0].unread_images, 1);
 }
 
@@ -640,4 +855,126 @@ fn measure_many_files() {
             started.elapsed() - listed
         );
     }
+}
+
+/// BOOK-003: do ecrã ao `forensight-verify`, com os processos verdadeiros. O que se diz de cada ficheiro vem dos bytes.
+#[test]
+fn a_marked_file_goes_all_the_way_to_the_verifier() {
+    let lab = Lab::new();
+    lab.source("nota.txt", images::JPEG);
+    lab.source("conta.zip", &zip(&[("a.txt", b"segredo dentro", true)]));
+    lab.import_all();
+    lab.identified();
+    let chosen = lab.evidence()[0].session_id.clone();
+    let mark = |object_id: String, note: &str| {
+        let input = BookmarkFileInput {
+            case_id: lab.case_id.clone(),
+            object_id,
+            marked: true,
+            note: note.to_owned(),
+        };
+        match lab.app.dispatch(Command::BookmarkFile(input)) {
+            Ok(Reply::Bookmark(Some(_))) => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let photo = lab.sealed("nota.txt");
+    mark(photo.clone(), "a casa da praia");
+    mark(lab.sealed("conta.zip"), "");
+    // Outra importação, com um ficheiro por identificar.
+    for name in ["nota.txt", "conta.zip"] {
+        fs::remove_file(lab.folder.join("origem").join(name)).unwrap();
+    }
+    lab.source("fora.jpg", b"de fora");
+    lab.import_all();
+    let outside = lab.sealed("fora.jpg");
+    mark(outside.clone(), "nota de fora");
+
+    let export = |sessions: Vec<String>| {
+        let input = PreviewExportInput {
+            case_id: lab.case_id.clone(),
+            kind: ExportKind::Report,
+            session_ids: sessions.clone(),
+        };
+        let Ok(Reply::ExportPreview(seen)) = lab.app.dispatch(Command::PreviewExport(input)) else {
+            panic!("no preview");
+        };
+        let input = ExportPackageInput {
+            case_id: lab.case_id.clone(),
+            kind: ExportKind::Report,
+            session_ids: sessions,
+            custody_seq: seen.custody_seq,
+            marks: seen.marks,
+            clear: false,
+        };
+        let command = Command::ExportPackage(input, lab.folder.clone());
+        match lab.app.dispatch(command) {
+            Ok(Reply::Exported(done)) => (seen, lab.folder.join(done.file)),
+            other => panic!("unexpected {other:?}"),
+        }
+    };
+    let (seen, path) = export(vec![chosen]);
+    assert_eq!(
+        (seen.included[0].marked_files, seen.included[0].marked),
+        (2, 0)
+    );
+    let text = fs::read_to_string(path).unwrap();
+    for hidden in ["fora.jpg", "nota de fora", &*outside, &*sha256(b"de fora")] {
+        assert!(!text.contains(hidden), "{hidden}");
+    }
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let files = report["markedFiles"].as_array().unwrap();
+    assert_eq!(files.len(), 2);
+    let of = |name: &str| {
+        let mut files = files.iter();
+        let own = |one: &&serde_json::Value| one["path"].as_str().unwrap().ends_with(name);
+        files.find(own).unwrap()
+    };
+    let said = |one: &serde_json::Value| {
+        [
+            "identification",
+            "format",
+            "nameMatch",
+            "encryption",
+            "proof",
+        ]
+        .map(|name| one[name].clone())
+    };
+    let none = serde_json::Value::Null;
+    let one = of("nota.txt");
+    assert_eq!(
+        said(one),
+        [
+            "READ".into(),
+            "JPEG".into(),
+            "MISMATCH".into(),
+            "NOT_SEEN".into(),
+            none
+        ]
+    );
+    assert_eq!(one["sha256"], sha256(images::JPEG));
+    assert_eq!(one["sizeBytes"], images::JPEG.len());
+    assert_eq!(one["objectId"], photo);
+    assert_eq!(one["mark"]["note"], "a casa da praia");
+    let archive = ["READ", "ZIP", "MATCH", "ENCRYPTED", "ZIP_ENTRY"].map(serde_json::Value::from);
+    assert_eq!(said(of("conta.zip")), archive);
+
+    // O pacote leva o mesmo relatório, com tudo, e o verificador aceita-o.
+    let (_, path) = lab.export(true);
+    lab.wait();
+    let extracted = lab.folder.join("extraido");
+    fs::create_dir(&extracted).unwrap();
+    let options = forensight_verify::Options {
+        code: None,
+        checkpoint: None,
+        extract_to: Some(&extracted),
+    };
+    forensight_verify::verify(&*fs::read(&path).unwrap(), &options).unwrap();
+    let text = fs::read_to_string(extracted.join("report.json")).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["reportVersion"], "1.2");
+    let files = report["markedFiles"].as_array().unwrap();
+    assert_eq!(files.len(), 3);
+    assert_eq!(files[2]["format"], serde_json::Value::Null);
+    assert_eq!(files[2]["identification"], "PENDING");
 }

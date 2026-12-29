@@ -1,0 +1,25 @@
+{
+ "versoes": {
+  "python": "3.12.11",
+  "numpy": "2.3.5",
+  "pillow": "12.0.0",
+  "freetype": "2.14.1",
+  "jpeg": "6.2"
+ },
+ "fontes": {
+  "/System/Library/Fonts/Supplemental/Arial.ttf": "525979822591a3447cfc49d943d6f7683508e25543407871c0ed8fed05fd2bd9",
+  "/System/Library/Fonts/Helvetica.ttc": "25eceb458d4baf628ee0b6a135a9f8ac5ec7b2826646720834bd2bf00dfc825a",
+  "/System/Library/Fonts/Supplemental/Verdana.ttf": "0da8c12f3e15d95585434d2cf294b3113a3e3fc84bf9ba9d64f2ef834ef4bd98",
+  "/System/Library/Fonts/Supplemental/Tahoma.ttf": "359413e76969fc8a03e0acf91b355a98bb13c42472614e54bff5c8e4f4817fbb",
+  "/System/Library/Fonts/Supplemental/Trebuchet MS.ttf": "ff1d49fde63aabd7f4fc7cd0a80ac7cdb1b9540058988fcbb64d7c23639a7386",
+  "/System/Library/Fonts/SFNS.ttf": "1c81ead87ca36eee7d51dbe816c3202ba8052fc88228a46de930339c4ec1df22",
+  "/System/Library/Fonts/Supplemental/Times New Roman.ttf": "f3b4ffff71c2a0c7227d37497683b2498fb2d0a4e8beae26f022e3ccfcaabfa3",
+  "/System/Library/Fonts/Supplemental/Georgia.ttf": "4f54eb299fccea7f103edeb0d92437359bfd4441811d53222b82b335369f6218",
+  "/System/Library/Fonts/Supplemental/Courier New Bold.ttf": "500df4e46b554ae7d646e8727952fd8c7e60e94423481f6b82325cfddba2ee6a",
+  "/System/Library/Fonts/Menlo.ttc": "dc256e0b39c2a6fec947129d421fef41b8b429f58f9b6e5d1b148c87f775c1f6",
+  "/System/Library/Fonts/Supplemental/Andale Mono.ttf": "ca436a8f07f6699107542ebe19dcc9478f12aa666927699e9fa10115e7d2ee95",
+  "/System/Library/Fonts/Supplemental/Arial Bold.ttf": "d72db21f9242aedd6b917d8549ad5921766b24d5f8d0becfda2ff4c620b3c2e0",
+  "/System/Library/Fonts/Supplemental/Verdana Bold.ttf": "480f66b66430bdfa6e9a2199e4bf8f79d915221e60d58e7a32b4ff50645de2e0",
+  "/System/Library/Fonts/Supplemental/Times New Roman Bold.ttf": "50f5b1f27b7d34621090e437e8b1dd4510a22d2823fc876b3286bed327b64bbb"
+ }
+}

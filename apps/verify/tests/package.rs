@@ -10,10 +10,11 @@ use std::{
 use domain_custody::{Chain, Checkpoint, GENESIS};
 use forensight_verify::{Options, Refusal, Verified, verify};
 use package_format::{
-    CHECKPOINT, CUSTODY, Counts, ExcludedImport, Exclusion, ImportMethod, Limitation, MANIFEST,
-    Manifest, ManifestVersion, PackageWriter, PackagedFile, README, README_TEXT, REPORT, Report,
-    ReportAnchoring, ReportCase, ReportCustody, ReportEvent, ReportImport, ReportItem,
-    ReportObject, ReportVersion, Software, object_name,
+    CHECKPOINT, CUSTODY, Counts, ExcludedImport, Exclusion, Identification, ImportMethod,
+    Limitation, MANIFEST, Manifest, ManifestVersion, PackageWriter, PackagedFile, README,
+    README_TEXT, REPORT, Report, ReportAnchoring, ReportCase, ReportCustody, ReportEvent,
+    ReportImport, ReportItem, ReportMark, ReportMarkedFile, ReportObject, ReportVersion, Software,
+    object_name,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -135,8 +136,27 @@ fn report(events: Vec<ReportEvent>) -> Report {
             code: text("a"),
             text: text("b"),
         }],
+        marked_files: Some(vec![ReportMarkedFile {
+            encryption: None,
+            format: None,
+            identification: Identification::Pending,
+            mark: ReportMark {
+                at: text("2026-12-29T10:00:00Z"),
+                by: text("Rui (rui)"),
+                note: Some(text("ver")),
+            },
+            name_match: None,
+            object_id: text(OBJECTS[0].0),
+            original_path: None,
+            partial: None,
+            path: text("/x"),
+            proof: None,
+            session_id: text("s1"),
+            sha256: sha256(OBJECTS[0].1),
+            size_bytes: OBJECTS[0].1.len() as u64,
+        }]),
         records: vec![],
-        report_version: ReportVersion::V1_1,
+        report_version: ReportVersion::V1_2,
         software: Software {
             product: text("ForenSight"),
             version: text("0.1.0"),
@@ -186,6 +206,14 @@ fn package(change: impl FnOnce(&mut Report, &mut Files)) -> Files {
     let detail = json!({"manifestSha256": sha256(manifest.as_bytes())});
     add(&mut events, "PACKAGE_EXPORT_STARTED", detail, false);
     signed(&SEED, events, manifest, listed)
+}
+
+/// O mesmo pacote, como o produto o fazia antes de haver ficheiros marcados.
+fn earlier() -> Files {
+    package(|report, _| {
+        report.report_version = ReportVersion::V1_1;
+        report.marked_files = None;
+    })
 }
 
 fn signed(seed: &[u8; 32], events: Vec<ReportEvent>, manifest: String, listed: Files) -> Files {
@@ -277,41 +305,143 @@ fn a_valid_package_is_accepted_and_described() {
 /// Todos os bytes contam: não há nenhum que se possa mudar.
 #[test]
 fn no_byte_of_a_package_can_change() {
-    let good = clear(&package(|_, _| {}));
-    for at in 0..good.len() {
-        let mut changed = good.clone();
-        changed[at] ^= 1 << (at % 8);
-        assert!(check(&changed).is_err(), "byte {at}");
-        assert!(check(&good[..at]).is_err(), "cut at {at}");
+    for good in [package(|_, _| {}), earlier()] {
+        let good = clear(&good);
+        for at in 0..good.len() {
+            let mut changed = good.clone();
+            changed[at] ^= 1 << (at % 8);
+            assert!(check(&changed).is_err(), "byte {at}");
+            assert!(check(&good[..at]).is_err(), "cut at {at}");
+        }
+        assert!(check(&[&*good, b"\0"].concat()).is_err());
+        assert!(check(&[b"\0", &*good].concat()).is_err());
     }
-    assert!(check(&[&*good, b"\0"].concat()).is_err());
-    assert!(check(&[b"\0", &*good].concat()).is_err());
 }
 
 /// O mesmo, por quem saiba voltar a fazer o ZIP.
 #[test]
 fn no_byte_of_a_file_can_change_even_with_the_container_rebuilt() {
-    let good = package(|_, _| {});
-    for file in 0..good.len() {
-        for at in 0..good[file].1.len() {
+    for good in [package(|_, _| {}), earlier()] {
+        for file in 0..good.len() {
+            for at in 0..good[file].1.len() {
+                let mut files = good.clone();
+                files[file].1[at] ^= 1;
+                assert!(check(&clear(&files)).is_err(), "{} {at}", good[file].0);
+            }
+            // Espaços que não mudam o JSON, e ficheiros a menos, a mais ou trocados.
             let mut files = good.clone();
-            files[file].1[at] ^= 1;
-            assert!(check(&clear(&files)).is_err(), "{} {at}", good[file].0);
+            files[file].1.push(b' ');
+            assert!(check(&clear(&files)).is_err(), "{}", good[file].0);
+            let mut files = good.clone();
+            files.remove(file);
+            assert!(check(&clear(&files)).is_err(), "{}", good[file].0);
+            let mut files = good.clone();
+            files.insert(file, good[file].clone());
+            assert!(check(&clear(&files)).is_err(), "{}", good[file].0);
+            let mut files = good.clone();
+            files.swap(file, (file + 1) % good.len());
+            assert!(check(&clear(&files)).is_err(), "{}", good[file].0);
         }
-        // Espaços que não mudam o JSON, e ficheiros a menos, a mais ou trocados.
-        let mut files = good.clone();
-        files[file].1.push(b' ');
-        assert!(check(&clear(&files)).is_err(), "{}", good[file].0);
-        let mut files = good.clone();
-        files.remove(file);
-        assert!(check(&clear(&files)).is_err(), "{}", good[file].0);
-        let mut files = good.clone();
-        files.insert(file, good[file].clone());
-        assert!(check(&clear(&files)).is_err(), "{}", good[file].0);
-        let mut files = good.clone();
-        files.swap(file, (file + 1) % good.len());
-        assert!(check(&clear(&files)).is_err(), "{}", good[file].0);
     }
+}
+
+/// BOOK-003: aceita-se a versão anterior do relatório e a nova, e cada uma só com o que é seu, mesmo assinada.
+#[test]
+fn a_report_only_says_what_its_version_and_its_imports_allow() {
+    check(&clear(&package(|_, _| {}))).unwrap();
+    check(&clear(&earlier())).unwrap();
+    type Change = fn(&mut Report);
+    let changes: [(&str, Change); 9] = [
+        ("um campo novo num relatório antigo", |report| {
+            report.report_version = ReportVersion::V1_1;
+        }),
+        ("o mesmo, sem nada dentro", |report| {
+            report.report_version = ReportVersion::V1_1;
+            report.marked_files = Some(vec![]);
+        }),
+        ("falta o campo", |report| report.marked_files = None),
+        ("outro hash", |report| {
+            marked(report).sha256 = sha256(b"outro");
+        }),
+        ("outro tamanho", |report| marked(report).size_bytes += 1),
+        ("outro nome", |report| marked(report).path.push('x')),
+        ("um ficheiro que não está no relatório", |report| {
+            marked(report).object_id = text("0194f2c0-7a8a-4b00-a000-0000000000ff");
+        }),
+        ("de uma importação que ficou de fora", |report| {
+            marked(report).session_id = text("s2");
+        }),
+        ("duas vezes o mesmo", |report| {
+            let files = report.marked_files.as_mut().unwrap();
+            files.push(files[0].clone());
+        }),
+    ];
+    for (what, change) in changes {
+        let refused = refusal(&package(|report, _| change(report)));
+        assert!(matches!(refused, Refusal::Malformed(REPORT)), "{what}");
+    }
+    // Também sem o que marcou.
+    let none = package(|report, _| report.marked_files = Some(vec![]));
+    check(&clear(&none)).unwrap();
+}
+
+/// O que se diz do conteúdo de um ficheiro marcado, em cada campo e entre eles.
+#[test]
+fn a_marked_file_says_only_what_the_format_allows() {
+    // Leitura, formato, nome, cifra, prova e parte em falta. Vazio é `null`.
+    type Said<'a> = (Identification, [&'a str; 4], Option<bool>);
+    let one = |(identification, [format, name, encryption, proof], partial): Said<'_>| {
+        let field = |value: &str| (!value.is_empty()).then(|| text(value));
+        package(|report, _| {
+            let file = marked(report);
+            file.identification = identification;
+            file.format = field(format);
+            file.name_match = field(name);
+            file.encryption = field(encryption);
+            file.proof = field(proof);
+            file.partial = partial;
+        })
+    };
+    let (read, whole) = (Identification::Read, Some(false));
+    let none = ["", "", "", ""];
+    for good in [
+        (Identification::Pending, none, None),
+        (Identification::Unreadable, none, None),
+        (read, ["JPEG", "MISMATCH", "NOT_SEEN", ""], whole),
+        (read, ["ZIP", "MATCH", "ENCRYPTED", "ZIP_ENTRY"], Some(true)),
+        (read, ["UNKNOWN", "UNKNOWN", "POSSIBLE", ""], whole),
+        (read, ["EMPTY", "NO_EXTENSION", "NOT_SEEN", ""], whole),
+    ] {
+        check(&clear(&one(good))).unwrap_or_else(|error| panic!("{good:?}: {error}"));
+    }
+    let known = ["JPEG", "MATCH", "NOT_SEEN", ""];
+    for bad in [
+        (read, ["FOTO", "MATCH", "NOT_SEEN", ""], whole),
+        (read, ["JPEG", "TALVEZ", "NOT_SEEN", ""], whole),
+        (read, ["JPEG", "MATCH", "TALVEZ", ""], whole),
+        (read, ["ZIP", "MATCH", "ENCRYPTED", ""], whole),
+        (read, ["ZIP", "MATCH", "ENCRYPTED", "PALPITE"], whole),
+        (read, ["ZIP", "MATCH", "NOT_SEEN", "ZIP_ENTRY"], whole),
+        (read, ["UNKNOWN", "UNKNOWN", "POSSIBLE", "ZIP_ENTRY"], whole),
+        (read, ["ZIP", "MATCH", "POSSIBLE", ""], whole),
+        (read, ["ZIP", "MATCH", "", "ZIP_ENTRY"], whole),
+        (read, ["", "MATCH", "NOT_SEEN", ""], whole),
+        (read, ["JPEG", "", "NOT_SEEN", ""], whole),
+        (read, known, None),
+        (read, none, None),
+        (Identification::Pending, known, whole),
+        (Identification::Unreadable, known, whole),
+        (Identification::Pending, ["", "MATCH", "", ""], None),
+        (Identification::Unreadable, ["", "", "", "ZIP_ENTRY"], None),
+        (Identification::Unreadable, none, whole),
+    ] {
+        let refused = refusal(&one(bad));
+        assert!(matches!(refused, Refusal::Malformed(REPORT)), "{bad:?}");
+    }
+}
+
+fn marked(report: &mut Report) -> &mut ReportMarkedFile {
+    &mut report.marked_files.as_mut().unwrap()[0]
 }
 
 /// Quem mude tudo o que depende do que mudou, mas não possa assinar, é apanhado onde acaba.
@@ -355,6 +485,7 @@ fn each_link_from_the_signature_to_the_content_is_checked() {
     assert!(matches!(refusal(&files), Refusal::Object(name) if name == "../fora"));
     let files = package(|report, _| {
         report.imports.clear();
+        report.marked_files = Some(Vec::new());
     });
     assert!(matches!(refusal(&files), Refusal::Object(_)));
     // O relatório diz que um objeto foi selado, e ele não vem.

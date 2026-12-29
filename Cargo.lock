@@ -1585,6 +1585,7 @@ name = "forensight-verify"
 version = "0.1.0"
 dependencies = [
  "domain-custody",
+ "domain-processing",
  "package-format",
  "serde",
  "serde_json",

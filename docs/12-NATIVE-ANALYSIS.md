@@ -1,7 +1,7 @@
 # Análise de ficheiros com o IPED como referência
 
 **Data:** 2026-12-28
-**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). A DF-017.1 está implementada, e a DF-017.4 também, menos o PDF; o resto da DF-017 está por implementar
+**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). A DF-017.1, a DF-017.2 e a DF-017.3 estão implementadas, e a DF-017.4 também, menos o PDF; o resto da DF-017 está por implementar
 **Origem:** documento «Descrição detalhada», de 2026-12-28, que propõe um «Forensight Native Analysis Engine»
 
 Este documento corrige essa proposta à luz do código e dos ADRs que já existem. Os critérios de aceitação estão em `backlog/README.md` (DF-017 e DF-018) e os prompts em `backlog/PROMPTS-DF-017.md`.
@@ -34,20 +34,20 @@ O que falta é outra coisa: **o produto lê bases de dados e imagens, mas não c
 | Funcionalidade | Hoje | Falta | História |
 |---|---|---|---|
 | Hash | SHA-256 de cada objeto ao selar, e verificação | Nada | — |
-| Tipo real do ficheiro | Todos os ficheiros, pelos bytes, a pedido (`identify_files`) | Escolher o leitor pelo tipo real (DF-017.2) | DF-017.1 |
+| Tipo real do ficheiro | Todos os ficheiros, pelos bytes, a pedido (`identify_files`) | Nada: também escolhe o leitor | DF-017.1, DF-017.2 |
 | Deteção de cifra | Backups de iPhone, cópias do WhatsApp, ZIP, 7z, RAR, PDF, Office e ODF, com prova; «possível» nos desconhecidos | 7z com cabeçalhos comprimidos | DF-017.1 |
-| Duplicados | Índice por hash, sem ecrã | Mostrar as cópias, sem juntar nada | DF-017.2 |
+| Duplicados | As cópias idênticas de cada ficheiro, com a origem (`list_files`) | Nada | DF-017.2 |
 | Metadados | EXIF, com GPS e câmara; DOCX, XLSX e PPTX | PDF | DF-017.4 |
 | Arquivos ZIP | Lista do conteúdo, a pedido (`read_documents`) | Nada | DF-017.4 |
 | Texto de documentos | JSON, XML e plist; DOCX, XLSX, PPTX e texto simples, a pedido (`read_documents`) | PDF | DF-017.4 |
 | Pesquisa | Mensagens, chamadas e contactos, com filtros | Ficheiros e documentos | DF-017.5 |
 | Timeline | Mensagens e chamadas (a pesquisa sem texto) | Imagens e ficheiros | DF-017.5 |
 | Miniaturas | Cópia segura de cada imagem (ADR-025) | HEIC, já conhecido | — |
-| OCR | Nada | Depende do spike 003 | DF-017.7 |
+| OCR | Nada | O spike 003 reprovou os dois candidatos (ADR-028, `Proposed`) | DF-017.7 |
 | Grafo de comunicação | Ligações e frequência, com `list_links` (#100) | Nada | DF-018.1, feita |
 | Imagens semelhantes | Nada | Hash percetual | DF-018.2 |
 | Hashes conhecidos | Nada. **A proposta não o refere** | Comparar com uma lista | DF-018.3 |
-| Marcar ficheiros e levá-los ao relatório | Só registos (`BOOKMARK.artifact_id`). **A proposta não o refere** | Sem isto, um documento encontrado não chega ao relatório | DF-017.3 |
+| Marcar ficheiros e levá-los ao relatório | Registos e ficheiros, com nota, no `.json` e no PDF (`bookmark`, `bookmark_file`). **A proposta não o refere** | Nada | DF-017.3 |
 
 ## 4. Desenho
 
@@ -68,7 +68,7 @@ O caminho é o de `read_images`, que já lê milhares de ficheiros num só traba
 5. O início e o fim de cada trabalho ficam na custódia. Ver não fica.
 6. Uma importação anulada desaparece de todos os ecrãs novos.
 
-**Crates novas:** `crates/parsers/signature` (DF-017.1) e `crates/parsers/documents` (DF-017.4). A do OCR só depois do spike 003.
+**Crates novas:** `crates/parsers/signature` (DF-017.1) e `crates/parsers/documents` (DF-017.4). A do OCR não se faz: o spike 003 reprovou os dois candidatos.
 
 ### Limites que o ecrã tem de dizer
 
@@ -95,6 +95,37 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
 - **Um telefone verdadeiro tem ficheiros maiores.** Um ficheiro acima de 1 MiB custa cerca de 5,5 ms, e um pequeno 0,9 ms (medido à parte, com 2 000). Com 40% de ficheiros grandes, 100 000 devem levar uns 4 a 5 minutos. É uma estimativa.
 - **Medido em 2026-12-29 com um telefone verdadeiro** (Galaxy A51, 26 987 ficheiros identificados), em `tauri dev`: cerca de 1 h 30. Não era o disco nem o parser: a decifração do cofre compilava-se no broker, que em desenvolvimento não é otimizado. Passou para funções concretas da crate `vault`, e 1 500 ficheiros sintéticos (974 MiB, 20% acima de 1 MiB) desceram de 130 s para 7 s, também em desenvolvimento. Falta repetir com os ficheiros do telefone, e medir a versão final com eles.
 - **Falta medir** num disco mecânico, em Windows, num computador básico como os do cliente, e com um backup de iPhone cifrado grande. Num disco mecânico, cada ficheiro obriga a cabeça do disco a mover-se, e pode levar muito mais.
+
+**Medido em 2026-12-29 (DF-017.2)**, a lista de ficheiros (`list_files`) com 500 000 ficheiros sintéticos numa `case.db` cifrada, em release, no mesmo Mac, com outros trabalhos a correr. Cada valor é o de abrir a base e ler a primeira página, com o total e quantos falta identificar. Em «pastas» há três importações com caminhos do telefone; em «backup», um backup cifrado de iPhone já aberto, com o nome de cada ficheiro noutra tabela.
+
+| Filtro | Pastas | Backup | Índice |
+|---|---|---|---|
+| Nenhum | 0,52 s | 0,33 s | `evidence_object_sealed` |
+| Importação | 0,32 s | 0,32 s | `evidence_object_sealed` |
+| Tipo (57% dos ficheiros) | 1,20 s | 1,01 s | `file_identity_job` |
+| Extensão diferente | 0,69 s | 0,60 s | `file_identity_job` |
+| Cifra | 0,58 s | 0,60 s | `file_identity_job` |
+| Cópias idênticas | 0,83 s | 0,94 s | `evidence_object_hash` |
+| Nome | 0,82 a 0,90 s | 2,87 a 2,96 s | `evidence_object_sealed`; num backup, lê também os nomes todos |
+| Tipo, cópias e nome juntos | 1,86 s | 3,80 s | os três |
+
+- A primeira página da lista fica abaixo de 1 s. Com filtros, **passam de 1 s o do tipo, quando apanha mais de metade dos ficheiros, e o do nome num backup de iPhone.** Com 200 000 ficheiros, uma versão quase igual ficou toda abaixo de 1,04 s.
+- Nenhum filtro lê a tabela dos objetos inteira: um teste compara o `EXPLAIN QUERY PLAN` de cada um. Os índices novos ocupam uns 100 MiB com 500 000 ficheiros de caminhos compridos.
+- **Com o filtro das cópias contam-se também os ficheiros que não se podem comparar,** o que a tabela ainda não tinha. Sem backups de iPhone não custa nada. Num backup cifrado com 500 000 ficheiros junta uns 0,6 s de processador aos 0,7 s de procurar as cópias, e o pedido todo leva 1,7 a 2,2 s de processador: **aí passa do alvo de 1 s** (3,2 a 8,1 s de relógio, com o Mac carregado e pouca memória livre; nessa passagem o do nome num backup também foi pior do que na tabela, uns 10 s). Cresce com o número de ficheiros do backup. **Falta repetir a tabela toda com a máquina livre.**
+- **O disco conta muito.** Noutra passagem, com mais trabalhos a usá-lo, a primeira leitura depois de criar a base levou 2,6 s (pastas) e 3,8 s (backup), e a página seguinte 0,63 s e 0,45 s. O alvo de 1 s cumpriu-se só com a máquina mais livre.
+- A memória do SQLite não se aumentou: essa outra passagem tinha 8 MiB em vez dos 2 MiB de origem, e não se viu ganho.
+- **Falta medir** num computador como os do cliente, com disco mecânico.
+- **Contar as imagens de uma importação**, que `list_evidence` faz sempre, medido na mesma base cifrada com 100 000 ficheiros e o Mac muito carregado. «Antes» é a consulta de antes da DF-017.2 (`73b7370`), só pelo nome. O tempo de processador é o que melhor se compara.
+
+  | Importação | Antes | Agora |
+  |---|---|---|
+  | Pasta, identificada | 0,42 a 0,57 s (0,41 a 0,48 s de processador) | 0,37 a 0,99 s (0,34 a 0,50 s) |
+  | Pasta, por identificar | 0,46 a 0,47 s (0,43 s) | 0,62 a 0,63 s (0,57 s) |
+  | Backup cifrado, identificado | 8,7 a 15,5 s (7,7 a 8,6 s) | 2,2 a 5,4 s (1,4 a 1,8 s) |
+  | Backup cifrado, por identificar | 10,4 a 18,5 s (8,2 a 9,1 s) | 11,1 a 12,9 s (8,4 a 8,5 s) |
+
+  O que se identificou conta-se pelo conteúdo, e só se percorrem os ficheiros da importação se faltar identificar algum. **Um backup cifrado grande por identificar continua lento, como já era:** o nome de cada ficheiro procura-se noutra tabela.
+- O índice novo dos selados está pela ordem do caminho, que num backup é um hash. Quem lê as linhas todas de uma importação vai pela ordem em que entraram: por ele, os totais de um backup por abrir com 100 000 ficheiros levavam 12 s, e assim levam 0,6 s.
 
 **Medido em 2026-12-29 (DF-017.4)**, com 1 000 documentos sintéticos (400 DOCX, 200 XLSX, 100 PPTX, 200 de texto e 100 ZIP; 36 MiB, com 26 MiB de texto), em release, no mesmo Mac, com muito mais trabalho a correr nele:
 
@@ -134,8 +165,8 @@ Consultado em 2026-12-28. Confirmar versão e licença ao adicionar; o `cargo de
 | [lopdf](https://github.com/J-F-Liu/lopdf) | MIT, só Rust; abre sozinho os PDF cifrados com palavra-passe vazia | Candidato para o PDF, dentro do WebAssembly |
 | `miniz_oxide` | Já está no `Cargo.lock` | Para o ZIP |
 | [forensic-rs](https://docs.rs/crate/forensic-rs/latest) | MIT; uma estrutura para ferramentas de análise, com outro modelo | Não adotar: duplica `parser-api` |
-| [ocrs](https://github.com/robertknight/ocrs) | MIT/Apache-2.0; o projeto diz que está em pré-lançamento. O alfabeto por omissão do modelo, [segundo outra crate que o usa](https://docs.rs/crate/rlx-ocr/0.2.4/source/src/config.rs), não tem letras acentuadas | Motor a testar; o modelo por omissão não serve para português |
-| [PP-OCRv5 latin](https://paddlepaddle.github.io/PaddleOCR/main/en/version3.x/algorithm/PP-OCRv5/PP-OCRv5_multi_languages.html) | Inclui português; 84,7% de exatidão nos testes do autor; o PaddleOCR é Apache-2.0 | Modelo a testar com o motor em Rust do `ocrs` |
+| [ocrs](https://github.com/robertknight/ocrs) | MIT/Apache-2.0; o projeto diz que está em pré-lançamento. O alfabeto por omissão do modelo, [segundo outra crate que o usa](https://docs.rs/crate/rlx-ocr/0.2.4/source/src/config.rs), não tem letras acentuadas | **Reprovado no spike 003:** confirmou-se, e nenhuma letra acentuada se leu |
+| [PP-OCRv5 latin](https://paddlepaddle.github.io/PaddleOCR/main/en/version3.x/algorithm/PP-OCRv5/PP-OCRv5_multi_languages.html) | Inclui português; 84,7% de exatidão nos testes do autor; o PaddleOCR é Apache-2.0 | **Reprovado no spike 003**, com o motor `rten`: lê bem o português, mas demora demais e os dados de treino não estão declarados |
 | Tantivy | Motor de pesquisa com ficheiros próprios no disco | Não adotar: esses ficheiros teriam de ser cifrados (`07`, secção 7) |
 | [FTS5 trigram](https://sqlite.org/fts5.html) | Encontra pedaços de palavras, com um mínimo de 3 caracteres; fica dentro da `case.db` cifrada | Primeiro candidato, se a medição o exigir |
 
@@ -197,5 +228,5 @@ Tomadas pelo Xavier em 2026-12-28:
 3. O SHA-256 mantém-se como único hash. Listas em MD5 ou SHA-1 são recusadas, com a razão.
 
 Por tomar:
-- Congelar os critérios do spike 003, se o OCR interessar ao cliente.
+- Confirmar os critérios do spike 003, congelados por delegação, e decidir o ADR-028 (`spikes/003-ocr/RESULTADOS.md`): deixar o OCR de fora, ou aceitar mais tempo por imagem e um modelo com dados de treino por declarar.
 - Saber se o cliente tem listas de hashes em SHA-256. Sem elas, a DF-018.3 não tem uso.

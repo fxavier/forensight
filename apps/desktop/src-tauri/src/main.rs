@@ -14,14 +14,14 @@ use std::{
 };
 
 use app_services::{
-    AnchorCheckpointInput, ArtifactsInput, BackupFilesInput, BookmarkInput, BootstrapInput, Broker,
-    CaseInput, CheckpointInput, Command, CommandError, CommandErrorCode, CompareInput,
-    ConversationInput, ConversationsInput, CreateCaseInput, CreateUserInput, CustodyInput,
-    Dispatcher, DocumentInput, ExportPackageInput, ImagesInput, ImportInput, ImportItemsInput,
-    JobInput, LinksInput, LoginInput, MediaInput, PrepareImportInput, PreviewExportInput,
-    ReadImagesInput, ReauthenticateInput, RecoverCaseInput, ReopenCaseInput, Reply,
-    RestoreCaseMemberInput, RowsInput, SearchInput, SelectSourceInput, SetCaseMemberInput,
-    SetPasswordInput, SetUserRoleInput, StartImportInput, StartProcessingInput,
+    AnchorCheckpointInput, ArtifactsInput, BackupFilesInput, BookmarkFileInput, BookmarkInput,
+    BootstrapInput, Broker, CaseInput, CheckpointInput, Command, CommandError, CommandErrorCode,
+    CompareInput, ConversationInput, ConversationsInput, CreateCaseInput, CreateUserInput,
+    CustodyInput, Dispatcher, DocumentInput, ExportPackageInput, FilesInput, ImagesInput,
+    ImportInput, ImportItemsInput, JobInput, LinksInput, LoginInput, MediaInput,
+    PrepareImportInput, PreviewExportInput, ReadImagesInput, ReauthenticateInput, RecoverCaseInput,
+    ReopenCaseInput, Reply, RestoreCaseMemberInput, RowsInput, SearchInput, SelectSourceInput,
+    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput, StartProcessingInput,
     TestRecoveryKeyInput, Timeouts, UserInput, VerifyEvidenceInput, VerifyUserKeyInput,
     VoidImportInput,
 };
@@ -237,6 +237,11 @@ fn list_import_items(dispatcher: State<'_, Dispatcher>, input: ImportItemsInput)
 }
 
 #[tauri::command(async)]
+fn list_files(dispatcher: State<'_, Dispatcher>, input: FilesInput) -> Answer {
+    dispatcher.dispatch(Command::ListFiles(input))
+}
+
+#[tauri::command(async)]
 fn list_recoverable_cases(dispatcher: State<'_, Dispatcher>) -> Answer {
     dispatcher.dispatch(Command::ListRecoverableCases)
 }
@@ -335,6 +340,11 @@ fn list_conversations(dispatcher: State<'_, Dispatcher>, input: ConversationsInp
 #[tauri::command(async)]
 fn bookmark(dispatcher: State<'_, Dispatcher>, input: BookmarkInput) -> Answer {
     dispatcher.dispatch(Command::Bookmark(input))
+}
+
+#[tauri::command(async)]
+fn bookmark_file(dispatcher: State<'_, Dispatcher>, input: BookmarkFileInput) -> Answer {
+    dispatcher.dispatch(Command::BookmarkFile(input))
 }
 
 #[tauri::command(async)]
@@ -530,6 +540,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cancel_import,
             list_evidence,
             list_import_items,
+            list_files,
             verify_evidence,
             cancel_verification,
             start_processing,
@@ -547,6 +558,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             search_artifacts,
             list_links,
             bookmark,
+            bookmark_file,
             compare_artifacts,
             list_images,
             get_document,
@@ -654,6 +666,7 @@ mod tests {
                 "allow-cancel-import",
                 "allow-list-evidence",
                 "allow-list-import-items",
+                "allow-list-files",
                 "allow-verify-evidence",
                 "allow-cancel-verification",
                 "allow-start-processing",
@@ -670,6 +683,7 @@ mod tests {
                 "allow-search-artifacts",
                 "allow-list-links",
                 "allow-bookmark",
+                "allow-bookmark-file",
                 "allow-get-conversation",
                 "allow-compare-artifacts",
                 "allow-list-images",

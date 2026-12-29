@@ -1,14 +1,16 @@
-//! Marcar registos e escrever notas neles. São de quem examina, e nunca mudam a evidência nem as análises.
+//! Marcar registos e ficheiros, e escrever notas neles. São de quem examina, e nunca mudam a evidência nem as análises.
 //!
 //! Não ficam na custódia, que é da evidência: a tabela só cresce, e guarda quem mudou o quê e quando.
 
-use storage_sqlite::Bookmark;
+use storage_sqlite::{Bookmark, CaseDb, StorageError};
 
 use super::{
     Core, Work,
     cases::{change_error, person},
 };
-use crate::command::{BookmarkInput, BookmarkView, CommandError, CommandErrorCode};
+use crate::command::{
+    BookmarkFileInput, BookmarkInput, BookmarkView, CommandError, CommandErrorCode,
+};
 
 impl Core {
     /// Devolve a marca como ficou.
@@ -17,13 +19,40 @@ impl Core {
         work: &mut Work,
         input: &BookmarkInput,
     ) -> Result<Option<BookmarkView>, CommandError> {
-        let note = match input.note.trim() {
+        let (id, marked) = (input.artifact_id, input.marked);
+        self.mark(work, &input.case_id, marked, &input.note, |file, new| {
+            file.bookmark(id, marked, new)
+        })
+    }
+
+    /// O mesmo, num ficheiro selado.
+    pub(super) fn bookmark_file(
+        &self,
+        work: &mut Work,
+        input: &BookmarkFileInput,
+    ) -> Result<Option<BookmarkView>, CommandError> {
+        let (id, marked) = (&input.object_id, input.marked);
+        self.mark(work, &input.case_id, marked, &input.note, |file, new| {
+            file.bookmark_file(id, marked, new)
+        })
+    }
+
+    /// Escreve a mudança em nome de quem tem a sessão.
+    fn mark(
+        &self,
+        work: &mut Work,
+        case_id: &str,
+        marked: bool,
+        note: &str,
+        write: impl FnOnce(&mut CaseDb, &Bookmark) -> Result<(), StorageError>,
+    ) -> Result<Option<BookmarkView>, CommandError> {
+        let note = match note.trim() {
             "" => None,
             note => Some(domain_cases::note(note).ok_or(CommandErrorCode::InvalidNote)?),
         };
         let user_id = self.session()?.user_id;
         let db = self.db(&mut work.db)?;
-        let mut case = self.open_case(db, &input.case_id)?;
+        let mut case = self.open_case(db, case_id)?;
         let users = db.users()?;
         let user = users.iter().find(|user| user.id == user_id);
         let user = user.ok_or(CommandErrorCode::AccountChanged)?;
@@ -37,9 +66,8 @@ impl Core {
                 .text()
                 .ok_or(CommandErrorCode::InternalError)?,
         };
-        let changed = case.file.bookmark(input.artifact_id, input.marked, &new);
-        changed.map_err(change_error)?;
-        Ok(input.marked.then(|| view(new)))
+        write(&mut case.file, &new).map_err(change_error)?;
+        Ok(marked.then(|| view(new)))
     }
 }
 

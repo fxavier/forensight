@@ -2,7 +2,12 @@
 
 use rusqlite::{OptionalExtension as _, Transaction, params};
 
-use super::{CaseDb, CustodyEvent, DocumentTotals, FileTotals, IncidentRecord, backups::ORIGINAL};
+use super::{
+    CaseDb, CustodyEvent, DocumentTotals, FileIdentity, FileTotals, IncidentRecord,
+    backups::ORIGINAL,
+    bookmarks::{Bookmark, MARK, MARKS, file_mark},
+    catalog::{IDENTITY, file_identity, latest_identity},
+};
 use crate::connection::StorageError;
 
 /// Uma importação que o operador acabou de confirmar.
@@ -217,6 +222,9 @@ pub struct EvidenceRecord {
     pub acquired_at: String,
     /// O último.
     pub incident: Option<IncidentRecord>,
+    /// `None` se ainda não se identificou.
+    pub identity: Option<FileIdentity>,
+    pub mark: Option<Bookmark>,
 }
 
 fn apply(
@@ -526,13 +534,16 @@ impl CaseDb {
                     -- Recusado ao planear, e parou-se antes de o dizer.
                     COALESCE(plan_item.reason_code, json_extract(descriptor_json, '$.rejected')),
                     e.id, e.state, e.hash_value, e.acquired_at,
-                    i.reason_code, detected_by_name, detected_at, {ORIGINAL}
+                    i.reason_code, detected_by_name, detected_at, {ORIGINAL}, {IDENTITY}, {MARK}
              FROM page JOIN plan_item ON plan_item.id = item_id
              LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id
              LEFT JOIN integrity_incident AS i ON i.id =
                (SELECT id FROM integrity_incident WHERE object_id = e.id
                 ORDER BY detected_at DESC, id DESC LIMIT 1)
-             ORDER BY rank, page.position"
+             LEFT JOIN file_identity AS f ON f.id = ({})
+             {MARKS}
+             ORDER BY rank, page.position",
+            latest_identity("e.id"),
         ))?;
         let items = items.query_map(params![session_id, offset, limit], |row| {
             let evidence = match row.get::<_, Option<String>>(4)? {
@@ -549,6 +560,8 @@ impl CaseDb {
                         }),
                         None => None,
                     },
+                    identity: file_identity(row, 12)?,
+                    mark: file_mark(row, 17)?,
                 }),
                 None => None,
             };

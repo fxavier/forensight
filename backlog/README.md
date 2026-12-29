@@ -57,6 +57,8 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 ### DF-000.3 Texto em imagens (spike 003)
 Só se o cliente quiser OCR. Antes do código, o Xavier congela os critérios em `spikes/003-ocr/CRITERIOS.md`.
 
+- Estado: **medido em 2026-12-29; nenhum candidato passou.** Os critérios foram congelados por delegação do Xavier, e falta ele confirmá-los. Resultados em `spikes/003-ocr/RESULTADOS.md`; decisão proposta no ADR-028, à espera dele.
+
 **Aceitação**
 - Critérios escritos e com hash registado antes do código: erro por carácter em português, com acentos, em capturas de ecrã, recibos fotografados e documentos; tempo e memória por imagem.
 - Motor em Rust dentro do Wasmtime, sem WASI, com pelo menos um modelo que conheça os acentos do português. O Tesseract mede-se só como comparação.
@@ -346,7 +348,7 @@ Decidida em 2026-12-28 (ADR-027), para a 0.4 e antes do pentest. Desenho, limite
 - Enquanto o índice não está completo, lê-se tudo: nunca faltam resultados sem se dizer.
 
 ### DF-017.7 Texto em imagens
-Só começa com o spike 003 aprovado e um ADR próprio.
+Só começa com o spike 003 aprovado e um ADR próprio. **O spike não aprovou nenhum candidato:** não começa sem uma decisão do Xavier sobre o ADR-028. O que se faria está em `spikes/003-ocr/PLANO-DF-017.7.md`.
 
 **Aceitação**
 - Corre a pedido, sobre as imagens escolhidas, sem rede e sem descarregar modelos.
