@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 
 use parser_api::ReadAt;
 
-use crate::out::{Out, Place, Stop};
+use crate::out::{Out, Place, Stop, TRAILING};
 use file::Pdf;
 use object::{Dict, Object};
 use page::{Fonts, Writer};
@@ -22,6 +22,9 @@ use page::{Fonts, Writer};
 const MAX_PAGES: usize = 20_000;
 /// O princípio e o fim em que se procura o que diz que é um PDF, como na identificação.
 const NEAR: usize = 1024;
+
+/// O que custa um valor, além dos bytes dele: pode não ter quase nenhuns.
+const VALUE: usize = 4;
 
 /// O nome no dicionário de informação (14.3.3), e o que se lhe dá.
 const INFORMATION: [(&str, &str); 8] = [
@@ -63,6 +66,9 @@ pub fn read(file: &dyn ReadAt, start: u64, out: &mut Out<'_>) -> Result<(), Stop
     let mut pdf = Pdf::open(file, start, out)?;
     if pdf.encrypted() {
         return Err(Stop::Encrypted);
+    }
+    if pdf.after > 0 {
+        out.metadata(TRAILING, pdf.after.to_string().as_bytes())?;
     }
     let information = pdf.ending("Info");
     if let Object::Dict(information) = pdf.follow(&information, out)? {
@@ -156,7 +162,8 @@ fn draw(
     writer.page(dict.get("Contents"), &resources, out)?;
     // O que se escreveu num campo está no desenho dele (12.5.5).
     for note in annotations(writer.pdf, &dict, out)? {
-        if note.get("Subtype").name() == Some(b"Widget")
+        if let Object::Dict(note) = writer.pdf.follow(&note, out)?
+            && note.get("Subtype").name() == Some(b"Widget")
             && let Object::Dict(looks) = writer.pdf.get(&note, "AP", out)?
         {
             writer.form(looks.get("N"), None, out)?;
@@ -165,19 +172,12 @@ fn draw(
     Ok(())
 }
 
-fn annotations(pdf: &mut Pdf<'_>, page: &Dict, out: &mut Out<'_>) -> Result<Vec<Dict>, Stop> {
+/// Só os sítios delas: todas ao mesmo tempo podiam não caber na memória.
+fn annotations(pdf: &mut Pdf<'_>, page: &Dict, out: &mut Out<'_>) -> Result<Vec<Object>, Stop> {
     let all = pdf.get(page, "Annots", out)?;
-    let mut found = Vec::new();
-    for one in all.array() {
-        if let Object::Dict(note) = pdf.follow(one, out)? {
-            found.push(note);
-        }
-        if found.len() >= MAX_PAGES {
-            out.cut = true;
-            break;
-        }
-    }
-    Ok(found)
+    let all = all.array();
+    out.cut |= all.len() > MAX_PAGES;
+    Ok(all.iter().take(MAX_PAGES).cloned().collect())
 }
 
 /// As notas que alguém pôs na página, com o nome que está nelas (12.5.6).
@@ -186,6 +186,9 @@ fn notes(pdf: &mut Pdf<'_>, page: u32, number: u32, out: &mut Out<'_>) -> Result
         return Ok(());
     };
     for note in annotations(pdf, &page, out)? {
+        let Object::Dict(note) = pdf.follow(&note, out)? else {
+            continue;
+        };
         // Num campo, é a ajuda que o programa mostra; numa ligação, o que ela é.
         if matches!(note.get("Subtype").name(), Some(b"Widget" | b"Link")) {
             continue;
@@ -229,13 +232,15 @@ fn words(text: &[u8]) -> String {
 
 /// O PDFDocEncoding (D.3), que é o Latin-1 menos estes.
 fn simple(byte: u8) -> char {
-    const LOW: &str = "˘ˇˆ˙˝˛˚˜";
-    const HIGH: &str = "•†‡…—–ƒ⁄‹›−‰„“”‘’‚™ﬁﬂŁŒŠŸŽıłœšž\u{fffd}€";
-    let from = |letters: &str, at: u8| letters.chars().nth(at.into());
+    const LOW: [char; 8] = ['˘', 'ˇ', 'ˆ', '˙', '˝', '˛', '˚', '˜'];
+    const HIGH: [char; 33] = [
+        '•', '†', '‡', '…', '—', '–', 'ƒ', '⁄', '‹', '›', '−', '‰', '„', '“', '”', '‘', '’', '‚',
+        '™', 'ﬁ', 'ﬂ', 'Ł', 'Œ', 'Š', 'Ÿ', 'Ž', 'ı', 'ł', 'œ', 'š', 'ž', '\u{fffd}', '€',
+    ];
     let found = match byte {
-        0x18..0x20 => from(LOW, byte - 0x18),
-        0x80..0xa1 => from(HIGH, byte - 0x80),
-        _ => Some(byte.into()),
+        0x18..0x20 => LOW.get(usize::from(byte - 0x18)),
+        0x80..0xa1 => HIGH.get(usize::from(byte - 0x80)),
+        _ => return byte.into(),
     };
-    found.unwrap_or(char::REPLACEMENT_CHARACTER)
+    found.copied().unwrap_or(char::REPLACEMENT_CHARACTER)
 }

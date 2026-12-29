@@ -241,6 +241,12 @@ fn deleted_text_comes_apart() {
     assert!(doc.whole());
     assert_eq!(doc.of("PAGE"), "fica entrou\nfim\n");
     assert_eq!(doc.of("DELETED"), "saiu\nera aqui\n");
+    // Nem o que não é uma letra: um símbolo, um hífen, uma tabulação ou uma quebra de página.
+    let body = r#"<w:p><w:r><w:t>fica</w:t></w:r><w:del><w:r><w:delText>a</w:delText><w:sym/><w:softHyphen/><w:noBreakHyphen/><w:tab/><w:br w:type="page"/><w:t>b</w:t></w:r></w:del><w:r><w:sym/></w:r></w:p>"#;
+    let doc = one(&zip(&word(body)));
+    assert_eq!(doc.of("PAGE"), "fica\u{fffd}\n");
+    assert_eq!(doc.of("DELETED"), "a\u{fffd}\u{ad}-\t\nb\n");
+    assert_eq!(doc.parts, None);
 }
 
 /// Uma caixa de texto vem escrita duas vezes, e uma tabulação só é texto dentro de um `r`.
@@ -545,7 +551,8 @@ fn a_comment_without_an_author_is_nobodys() {
     assert_eq!(doc.text, expected);
 }
 
-/// Do mesmo escrito de várias maneiras lê-se a primeira que tenha texto, e só essa.
+/// O mesmo escrito de várias maneiras lê-se uma vez. Se uma delas diz outra coisa, também se lê: não se sabe qual o
+/// programa mostrou.
 #[test]
 fn text_only_in_the_fallback_is_read() {
     let choices = |all: &[&str]| {
@@ -565,16 +572,29 @@ fn text_only_in_the_fallback_is_read() {
     let (one, two) = (paragraph("um"), paragraph("dois"));
     let shape = "<w:drawing/><w:p><w:r><w:t> </w:t></w:r></w:p>";
     assert_eq!(choices(&[shape, &one]), "a\n \num\nz\n");
-    assert_eq!(choices(&[&one, &two]), "a\num\nz\n");
-    assert_eq!(choices(&[shape, &one, &two]), "a\n \num\nz\n");
-    assert_eq!(choices(&[&one, &two, &two]), "a\num\nz\n");
+    assert_eq!(choices(&[&one, &two]), "a\num\ndois\nz\n");
+    // Um espaço a mais não é outra coisa.
+    assert_eq!(choices(&[&one, &paragraph(" um ")]), "a\num\nz\n");
+    assert_eq!(choices(&[shape, &one, &two]), "a\n \num\ndois\nz\n");
+    assert_eq!(choices(&[&one, &two, &two]), "a\num\ndois\nz\n");
     // Uma dentro da outra.
     let inner = format!(
         "<mc:AlternateContent><mc:Choice/><mc:Fallback>{two}</mc:Fallback></mc:AlternateContent>"
     );
-    assert_eq!(choices(&[&inner, &one]), "a\ndois\nz\n");
+    assert_eq!(choices(&[&inner, &two]), "a\ndois\nz\n");
     let empty = "<mc:AlternateContent><mc:Choice/></mc:AlternateContent>";
-    assert_eq!(choices(&[&format!("{one}{empty}"), &two]), "a\num\nz\n");
+    assert_eq!(choices(&[&format!("{one}{empty}"), &one]), "a\num\nz\n");
+    // Também depois de muito texto, a meio do qual se podia ter cortado; e com texto apagado.
+    let long = paragraph(&"a".repeat(16_383));
+    let both = |body: &str| {
+        format!(
+            "<mc:AlternateContent><mc:Choice>{body}</mc:Choice><mc:Fallback>{body}</mc:Fallback></mc:AlternateContent>"
+        )
+    };
+    let gone = "<w:p><w:del><w:r><w:delText>foi</w:delText></w:r></w:del></w:p>";
+    let doc = crate::one(&zip(&word(&[&long, &*both(&one), &both(gone)].concat())));
+    assert!(doc.of("PAGE").ends_with("aa\num\n"));
+    assert_eq!(doc.of("DELETED"), "foi\n");
 }
 
 /// O nome das partes é o que as relações dizem, e não o que os programas costumam dar-lhes.
@@ -603,15 +623,31 @@ fn the_parts_are_the_ones_the_relations_name() {
         &[],
     )));
     assert!(other.whole() && other.format == "ZIP" && other.entries.len() == 4);
+    // Mas se o que diz ser o documento não se lê, não passa por um arquivo sem nada de estranho.
+    let hidden = "<!DOCTYPE d []><w:document/>";
+    let other = one(&zip(&package("word/outro.xml", hidden, &[], &[])));
+    assert_eq!((&*other.format, other.damaged), ("ZIP", true));
 }
 
-/// Bytes a mais depois do fim não estragam um ZIP inteiro.
+/// Dois documentos no mesmo ficheiro: lê-se o que as relações dizem, e diz-se que há outro.
 #[test]
-fn bytes_after_the_end_are_tolerated() {
+fn another_document_in_the_same_file_is_told() {
+    let mut parts = word(&paragraph("corpo"));
+    parts.push(entry("xl/workbook.xml", "<workbook/>"));
+    let doc = one(&zip(&parts));
+    assert_eq!((&*doc.format, &*doc.of("PAGE")), ("DOCX", "corpo\n"));
+    assert_eq!(doc.metadata, ["OTHER_DOCUMENT=xl/workbook.xml"]);
+}
+
+/// Bytes a mais depois do fim não estragam um ZIP inteiro, e podem esconder alguma coisa: diz-se quantos são.
+#[test]
+fn bytes_after_the_end_are_tolerated_and_told() {
     let bytes = zip(&word(&paragraph("corpo")));
     let doc = one(&[&*bytes, b"\r\n\0\0"].concat());
     assert!(doc.whole());
     assert_eq!(doc.of("PAGE"), "corpo\n");
+    assert_eq!(doc.metadata, ["TRAILING_BYTES=4"]);
+    assert!(one(&bytes).metadata.is_empty());
     // O fim de um ZIP guardado dentro de outro, a que falta o fim, não é o fim deste.
     let inner = zip(&[entry("dentro.txt", "x")]);
     let outer = zip(&[entry("a.zip", inner.clone()).stored()]);

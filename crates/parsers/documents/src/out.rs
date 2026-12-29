@@ -80,6 +80,9 @@ const ENTRIES: u32 = 3;
 /// Um valor de metadados maior do que isto não é um título nem um nome.
 const VALUE: usize = 4096;
 
+/// Quantos bytes há depois do fim do ficheiro. Nenhum programa os mostra.
+pub(crate) const TRAILING: &str = "TRAILING_BYTES";
+
 /// O nome de uma folha ou de um autor sai em cada pedaço de texto. O Office não aceita um tão grande.
 const NAME: usize = 1024;
 

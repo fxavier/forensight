@@ -322,6 +322,18 @@ pub fn worst() -> Vec<(&'static str, Vec<u8>)> {
                 .collect::<Vec<_>>()),
         ),
     ];
+    // Cada diapositivo aponta para a mesma parte, que falta e tem um nome enorme.
+    let ids = r#"<p:sldId r:id="a"/>"#.repeat(19_000);
+    let far = "n".repeat(250_000);
+    all.push((
+        "alvo.pptx",
+        zip(&package(
+            "ppt/presentation.xml",
+            &format!("<p:presentation><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>"),
+            &[("a", "slide", &far)],
+            &[],
+        )),
+    ));
     all.extend(worst_pdf());
     all
 }
@@ -398,7 +410,23 @@ fn worst_pdf() -> Vec<(&'static str, Vec<u8>)> {
     };
     let form = |content: &str| deflated("/Subtype/Form", content.as_bytes());
     let map = |body: &str| deflated("", body.as_bytes());
+    let page_with = |content: &str, more: &[Vec<u8>]| {
+        pdf(&sheet_of_paper(
+            deflated("", content.as_bytes()),
+            PLAIN,
+            more,
+        ))
+    };
+    // A fonte está no dicionário da página, e não num objeto que se leia uma só vez.
+    let inline = |font: &str, content: &str, more: &[Vec<u8>]| {
+        let mut all = sheet_of_paper(deflated("", content.as_bytes()), PLAIN, more);
+        all[1] =
+            format!("<</Type/Pages/Kids[3 0 R]/Resources<</Font<</F {font}>>>>>>").into_bytes();
+        pdf(&all)
+    };
     let wide = "<</Type/Font/Subtype/Type0/Encoding/Identity-H/ToUnicode 6 0 R/DescendantFonts[<</W[0 65535 500]>>]>>";
+    // Sem ser a `Identity`, o tamanho dos códigos vem do mapa.
+    let other = wide.replace("Identity-H", "Outra");
     let letters: String = (0..20_000)
         .map(|code| format!("<{code:04x}><{code:04x}><0041>\n"))
         .collect();
@@ -453,6 +481,89 @@ fn worst_pdf() -> Vec<(&'static str, Vec<u8>)> {
             ),
         ),
         ("mapas.pdf", page(&"BT/F 9 Tf<41>Tj ".repeat(much / 16))),
+        // Fontes escritas nos recursos, que se leem de cada vez: com muitas larguras, e com muitas letras.
+        (
+            "larguras.pdf",
+            inline(
+                &format!(
+                    "<</Subtype/Type0/DescendantFonts[<</W[{}]>>]>>",
+                    "0 9 9 ".repeat(30_000)
+                ),
+                &"/F 9 Tf ".repeat(much / 8),
+                &[],
+            ),
+        ),
+        (
+            "letras-compostas.pdf",
+            inline(
+                &format!(
+                    "<</Subtype/Type1/Encoding<</Differences[0 {}]>>>>",
+                    format!("/{} ", ["zcaron"; 18].join("_")).repeat(256)
+                ),
+                &"/F 9 Tf ".repeat(much / 8),
+                &[],
+            ),
+        ),
+        // Cada código compara-se com muitos intervalos, e quer dizer um texto enorme que não se pode ler.
+        (
+            "intervalos.pdf",
+            pages(
+                &format!("BT/F 9 Tf<{}>Tj", "42".repeat(much / 2)),
+                &other,
+                &[map(&format!(
+                    "{}endcodespacerange<00><ff><{}e000>endbfrange",
+                    "<ffffff00><ffffffff>".repeat(256),
+                    "0041".repeat(30_000)
+                ))],
+            ),
+        ),
+        (
+            "letras-longas.pdf",
+            pages(
+                &format!("BT/F 9 Tf<{}>Tj", "42".repeat(much / 2)),
+                &other,
+                &[map(&format!(
+                    "<00><ff>endcodespacerange<00><ff><{}e000>endbfrange",
+                    "0041".repeat(31)
+                ))],
+            ),
+        ),
+        (
+            "valores-do-mapa.pdf",
+            inline(
+                "<</Subtype/Type0/ToUnicode 6 0 R>>",
+                &"/F 9 Tf ".repeat(much / 8),
+                &[map(&"()".repeat(much / 2))],
+            ),
+        ),
+        // Um desenho dentro de outro, todos abertos ao mesmo tempo, com um filtro que ocupa quatro vezes o que lê.
+        ("abertos.pdf", {
+            let forms: Vec<Vec<u8>> = (6..18)
+                .map(|number| {
+                    let own = format!("/X Do {}", " ".repeat(7 << 20));
+                    let below = format!(
+                        "/Subtype/Form/Resources<</XObject<</X {} 0 R>>>>",
+                        number + 1
+                    );
+                    deflated(&below, own.as_bytes())
+                })
+                .collect();
+            page_with("/X Do", &forms)
+        }),
+        ("zeros.pdf", {
+            let much = compress_to_vec(&vec![b'z'; 8 << 20], 6);
+            page_with("/X Do", &[stream("/Subtype/Form/Filter[/Fl/A85]", &much)])
+        }),
+        (
+            "linha-larga.pdf",
+            page_with(
+                "/X Do",
+                &[deflated(
+                    "/Subtype/Form/DecodeParms<</Predictor 15/Colors 32/BitsPerComponent 16/Columns 1048576>>",
+                    b"\x02a",
+                )],
+            ),
+        ),
         // Um desenho que se desenha a si próprio, por dois caminhos.
         (
             "desenhos.pdf",
@@ -469,9 +580,26 @@ fn worst_pdf() -> Vec<(&'static str, Vec<u8>)> {
             [&b"%PDF-1.7\n"[..], &b"1 0 obj ".repeat(much), b"startxref"].concat(),
         ),
         (
+            "fins.pdf",
+            [&b"%PDF-1.7\n"[..], &b"trailer(".repeat(much / 8)].concat(),
+        ),
+        (
             "procurar-nada.pdf",
             [&b"%PDF-1.7\n"[..], &b"obj".repeat(much)].concat(),
         ),
+        ("notas-iguais.pdf", {
+            let mut all = sheet_of_paper(stream("", b""), PLAIN, &[]);
+            all[2] = b"<</Type/Page/Annots 6 0 R>>".to_vec();
+            all.push(format!("[{}]", "7 0 R ".repeat(20_000)).into_bytes());
+            let name = [
+                &b"<</Subtype/Text/Contents(a)/T("[..],
+                &[0x9f; 1 << 20],
+                b")>>",
+            ]
+            .concat();
+            all.push(name);
+            pdf(&all)
+        }),
         ("notas.pdf", {
             let mut all = sheet_of_paper(stream("", b""), PLAIN, &[]);
             all[2] = b"<</Type/Page/Annots 6 0 R>>".to_vec();

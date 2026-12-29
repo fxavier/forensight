@@ -95,10 +95,10 @@ export function DocumentText({ caseId, objectId, run }: { caseId: string; object
   const { state, format, more } = view;
   const archive = format === "ZIP";
   const parts = text.parts.get(format ?? "");
-  const facts: [string, ReactNode][] = view.metadata.map(({ name, value }) => [
-    text.metadata.get(name) ?? name,
-    value,
-  ]);
+  // O que o programa reparou no ficheiro, e não o que ele diz de si.
+  const noticed = view.metadata.filter(({ name }) => text.noticed.has(name));
+  const own = view.metadata.filter(({ name }) => !text.noticed.has(name));
+  const facts: [string, ReactNode][] = own.map(({ name, value }) => [text.metadata.get(name) ?? name, value]);
   if (parts && view.parts !== null) facts.unshift([parts, totals.count(view.parts)]);
   if (archive && state === "READ") facts.unshift([text.entries, totals.count(view.entries)]);
   const said = text.states[state];
@@ -110,13 +110,16 @@ export function DocumentText({ caseId, objectId, run }: { caseId: string; object
       {view.cut && <p role="alert" className="caution">{text.cut}</p>}
       {view.damaged && <p role="alert" className="caution">{text.damaged}</p>}
       {view.overlaps && <p role="alert" className="caution">{text.overlaps}</p>}
+      {noticed.map(({ name, value }) => (
+        <p key={name + value} role="alert" className="caution">{text.noticed.get(name)?.(value)}</p>
+      ))}
       {view.empty && <p>{format === "PDF" ? text.scanned : text.empty}</p>}
       {view.text.some((piece) => piece.text.includes("\uFFFD")) && (
         <p role="alert" className="caution">{text.unknownLetters}</p>
       )}
       {archive && state === "READ" && view.entries === 0 && <p>{text.emptyArchive}</p>}
       {facts.length > 0 && <Facts facts={facts} />}
-      {view.metadata.length > 0 && <p>{text.metadataHint}</p>}
+      {own.length > 0 && <p>{text.metadataHint}</p>}
       {state === "READ" && format === "DOCX" && view.parts === null && !view.empty && <p>{text.noPages}</p>}
       {state === "READ" && limits && (
         <p>

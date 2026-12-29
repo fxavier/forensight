@@ -6,7 +6,7 @@ use crate::out::Stop;
 
 /// Uma lista dentro de outra, e quantos valores se leem de uma só vez: mais não cabia na memória.
 const MAX_DEPTH: usize = 64;
-const MAX_VALUES: usize = 200_000;
+const MAX_VALUES: usize = 100_000;
 
 /// Copiar um objeto não copia o que ele tem.
 #[derive(Debug, Clone, PartialEq)]
@@ -82,7 +82,8 @@ pub struct Lexer<'a> {
     pub ended: bool,
     /// Num conteúdo de página não há referências (7.8.2).
     references: bool,
-    values: usize,
+    /// Quantos tinha o último valor, com os que estão dentro dele.
+    pub values: usize,
 }
 
 const fn is_space(byte: u8) -> bool {

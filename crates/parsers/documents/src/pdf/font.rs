@@ -2,8 +2,9 @@
 //!
 //! Uma letra que o ficheiro não diz qual é fica por dizer. Nunca se adivinha.
 
-use std::rc::Rc;
+use std::{collections::BTreeMap, rc::Rc};
 
+use super::VALUE;
 use super::{
     file::Pdf,
     object::{Dict, Lexer, Object},
@@ -11,7 +12,15 @@ use super::{
 use crate::out::{Out, Stop};
 
 /// O que um mapa pode ter. Uma fonte tem no máximo 65 536 letras.
-const MAX_ENTRIES: usize = 200_000;
+const MAX_ENTRIES: usize = 70_000;
+/// O texto de uma só letra, em UTF-16. Outro maior não é o de uma ligadura.
+const MAX_LETTER: usize = 64;
+/// Ler uma fonte custa, por pouco que ela diga: faz-se uma tabela com as letras.
+const READING: usize = 16 << 10;
+/// Um nome maior do que isto não é o de uma fonte.
+const MAX_NAME: usize = 128;
+/// Pôr uma letra no seu lugar custa mais do que ler o byte dela.
+const GLYPH: usize = 4;
 /// Os códigos têm um só byte.
 const CODES: usize = 256;
 
@@ -64,6 +73,10 @@ fn code(bytes: &[u8]) -> u32 {
         .fold(0, |code, byte| code << 8 | u32::from(*byte))
 }
 
+fn short(name: &[u8]) -> &[u8] {
+    name.get(..MAX_NAME).unwrap_or(name)
+}
+
 fn utf16(bytes: &[u8]) -> String {
     let units = bytes
         .as_chunks::<2>()
@@ -89,6 +102,7 @@ impl Map {
             out.damaged = true;
             None
         }) {
+            out.work(VALUE)?;
             let Object::Word(word) = &value else {
                 if values.len() < MAX_ENTRIES {
                     values.push(value);
@@ -109,7 +123,7 @@ impl Map {
                 b"endbfchar" => {
                     for two in values.as_chunks::<2>().0 {
                         if let [Object::Text(from), Object::Text(to)] = two {
-                            map.letters.add(code(from), code(from), utf16(to).into())?;
+                            map.letter_at(code(from), code(from), to)?;
                         }
                     }
                 }
@@ -120,11 +134,11 @@ impl Map {
                         };
                         let (low, high) = (code(low), code(high));
                         if let Some(to) = text(to) {
-                            map.letters.add(low, high, utf16(&to).into())?;
+                            map.letter_at(low, high, &to)?;
                         }
                         for (at, to) in (low..=high).zip(to.array()) {
                             if let Some(to) = text(to) {
-                                map.letters.add(at, at, utf16(&to).into())?;
+                                map.letter_at(at, at, &to)?;
                             }
                         }
                     }
@@ -155,6 +169,14 @@ impl Map {
         map.letters.sort();
         map.glyphs.sort();
         Ok(map)
+    }
+
+    fn letter_at(&mut self, low: u32, high: u32, to: &[u8]) -> Result<(), Stop> {
+        // Sem ela, fica por saber.
+        if to.len() > MAX_LETTER {
+            return Ok(());
+        }
+        self.letters.add(low, high, utf16(to).into())
     }
 
     /// A letra, ou as letras, deste código. Num intervalo, a última avança com ele.
@@ -238,7 +260,16 @@ impl Font {
         1024 + 64 * (letters + self.widths.0.len())
     }
 
+    /// O que custa procurar uma letra: um código compara-se com cada intervalo de tamanhos.
+    pub fn cost(&self) -> usize {
+        match &self.codes {
+            Codes::Simple(_) => GLYPH,
+            Codes::Wide { spaces, .. } => GLYPH + spaces.len(),
+        }
+    }
+
     pub fn read(pdf: &mut Pdf<'_>, dict: &Dict, out: &mut Out<'_>) -> Result<Self, Stop> {
+        out.work(READING)?;
         let map = pdf.content(dict.get("ToUnicode"), out)?;
         let letters = match map {
             Some((_, data)) => Map::read(&data, out)?,
@@ -265,6 +296,7 @@ impl Font {
             vertical = own.get("WMode") == &Object::Int(1);
             (spaces, glyphs) = (map.spaces, Some(map.glyphs));
         } else if let Some(name) = pdf.follow(encoding, out)?.name() {
+            let name = short(name);
             let wide = name
                 .windows(5)
                 .any(|part| part == b"UTF16" || part == b"UCS2-");
@@ -289,6 +321,7 @@ impl Font {
         let mut widths = Ranges::default();
         let all = pdf.get(&below, "W", out)?;
         // 9.7.4.3: `c [w w w]`, ou `do até w`.
+        out.work(all.array().len())?;
         let mut all = all.array().iter();
         while let (Some(low), Some(second)) = (all.next(), all.next()) {
             let Some(low) = low.whole::<u32>() else { break };
@@ -329,12 +362,10 @@ impl Font {
         drawn: bool,
         out: &mut Out<'_>,
     ) -> Result<Self, Stop> {
-        // Fazer a tabela de uma fonte custa o mesmo, por pouco que ela diga.
-        out.work(16 << 10)?;
         let descriptor = pdf.get(dict, "FontDescriptor", out)?;
         let descriptor = descriptor.dict().cloned();
         let name = pdf.get(dict, "BaseFont", out)?;
-        let name = name.name().unwrap_or_default();
+        let name = short(name.name().unwrap_or_default());
         let has = |word: &[u8]| name.windows(word.len()).any(|part| part == word);
         // 9.6.6.1 e 9.8.2: numa fonte de símbolos, o byte não diz que letra é.
         let flags = descriptor
@@ -362,6 +393,7 @@ impl Font {
         };
         let mut names: Vec<Option<&[u8]>> = vec![None; CODES];
         let mut at = 0_usize;
+        out.work(changes.array().len())?;
         for change in changes.array() {
             match change {
                 Object::Name(name) => {
@@ -373,9 +405,19 @@ impl Font {
                 other => at = other.whole().unwrap_or(usize::MAX),
             }
         }
+        // Um nome pode ser de muitas letras, e cada uma tem de se procurar.
+        out.work(
+            names
+                .iter()
+                .flatten()
+                .map(|name| 8 * short(name).len())
+                .sum(),
+        )?;
+        let known = names.iter().any(Option::is_some).then(known_names);
+        let known = known.unwrap_or_default();
         let letters = (0..=u8::MAX).zip(&names).map(|(code, name)| {
             let own = || match name {
-                Some(name) => glyph(name),
+                Some(name) => glyph(name, &known),
                 None => base.and_then(|base| base(code)).map(String::from),
             };
             let found = map.letter(code.into());
@@ -516,8 +558,8 @@ fn symbol(byte: u8) -> Option<char> {
 }
 
 /// O nome de uma letra (Adobe Glyph List Specification, 2): `eacute`, `uni00E9`, `u1F600`, `f_i` ou `a.sc`.
-fn glyph(name: &[u8]) -> Option<String> {
-    let name = std::str::from_utf8(name).ok()?;
+fn glyph(name: &[u8], known: &BTreeMap<&str, u32>) -> Option<String> {
+    let name = std::str::from_utf8(name.get(..=MAX_NAME).map_or(name, |_| b"")).ok()?;
     let name = name.split('.').next()?;
     let letter = |name: &str| {
         let mut letters = name.chars();
@@ -531,12 +573,8 @@ fn glyph(name: &[u8]) -> Option<String> {
             let code = upper.then(|| u32::from_str_radix(digits, 16).ok())??;
             char::from_u32(code)
         };
-        let mut known = NAMES.split_ascii_whitespace();
-        while let Some((own, code)) = known.next().zip(known.next()) {
-            if own == name {
-                let code = u32::from_str_radix(code, 16).ok()?;
-                return char::from_u32(code).map(String::from);
-            }
+        if let Some(code) = known.get(name) {
+            return char::from_u32(*code).map(String::from);
         }
         if let Some(digits) = name.strip_prefix("uni")
             && digits.len() >= 4
@@ -554,7 +592,16 @@ fn glyph(name: &[u8]) -> Option<String> {
             .map(String::from)
     };
     // Cada pedaço é uma letra. Se não se sabe uma, não se diz nenhuma.
-    (name.len() <= 128).then(|| name.split('_').map(letter).collect::<Option<String>>())?
+    name.split('_').map(letter).collect()
+}
+
+fn known_names() -> BTreeMap<&'static str, u32> {
+    let mut words = NAMES.split_ascii_whitespace();
+    let mut all = BTreeMap::new();
+    while let Some((name, code)) = words.next().zip(words.next()) {
+        all.insert(name, u32::from_str_radix(code, 16).unwrap_or_default());
+    }
+    all
 }
 
 /// Os nomes das letras latinas e gregas e dos sinais (ISO 32000-1, anexo D, e Adobe Glyph List), por ordem.

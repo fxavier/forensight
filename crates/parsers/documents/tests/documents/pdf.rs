@@ -557,6 +557,18 @@ fn nothing_in_a_pdf_goes_round_forever() {
     assert!(doc.damaged && doc.of("PAGE") == "ola");
     let doc = between(&round("/X Do/Y Do", "/X Do/Y Do"), SMALL);
     assert!((doc.damaged || doc.cut) && doc.of("PAGE") == "ola");
+    // O tamanho de um fluxo de objetos está dentro dele.
+    let bytes = tight(&[(6, "<<>>")], "/Length 6 0 R");
+    assert!(between(&bytes, Limits::default()).damaged);
+    // Bytes a mais depois do fim: diz-se quantos são. Uma linha em branco não conta.
+    let good = tight(&[(6, "<<>>")], "");
+    assert!(one(&[&*good, b"\r\n"].concat()).metadata.is_empty());
+    let doc = one(&[&*good, b"\nescondido"].concat());
+    assert_eq!(
+        (doc.whole(), doc.metadata),
+        (true, vec!["TRAILING_BYTES=9".to_owned()])
+    );
+    assert!(between(&good, Limits::default()).whole());
     // Uma bomba: o texto antes dela não se perde.
     let content = format!("BT/F 9 Tf(antes)Tj ET{}", " ".repeat(20 << 20));
     let bomb = pdf(&sheet_of_paper(
@@ -589,4 +601,156 @@ fn a_pdf_cut_anywhere_is_never_whole() {
         let doc = one(&bytes[..end]);
         assert!(doc.damaged && doc.format == "PDF", "{end}: {doc:?}");
     }
+}
+
+/// Um PDF com uma página e com estes objetos num fluxo deles, e com a tabela noutro (7.5.7 e 7.5.8). `extra` vai para o
+/// dicionário do fluxo.
+fn tight(inside: &[(u8, &str)], extra: &str) -> Vec<u8> {
+    let (mut index, mut body) = (String::new(), String::new());
+    for (number, object) in inside {
+        write!(index, "{number} {} ", body.len()).unwrap();
+        write!(body, "{object} ").unwrap();
+    }
+    let packed = format!(
+        "/Type/ObjStm/N {}/First {}{extra}",
+        inside.len(),
+        index.len()
+    );
+    let mut objects = sheet_of_paper(stream("", b"BT/F 9 Tf(ola)Tj ET"), PLAIN, &[]);
+    objects[1] =
+        b"<</Type/Pages/Kids[3 0 R]/Resources<</Font<</F 5 0 R>>/X 6 0 R>>/X 6 0 R>>".to_vec();
+    objects[2] = b"<</Type/Page/Parent 2 0 R/Contents 4 0 R/Annots 6 0 R>>".to_vec();
+    let (mut file, mut rows) = (b"%PDF-1.7\n".to_vec(), Vec::new());
+    let mut stored = |number: usize, object: &[u8], rows: &mut Vec<u8>| {
+        rows.push(1);
+        rows.extend((file.len() as u16).to_be_bytes());
+        file.extend(format!("{number} 0 obj\n").as_bytes());
+        file.extend(object);
+        file.extend(b"\nendobj\n");
+    };
+    for (number, object) in (1..).zip(&objects) {
+        stored(number, object, &mut rows);
+    }
+    rows.extend([2, 0, 7]);
+    // Se `extra` já traz um tamanho, é esse que vale.
+    let data = [index, body].concat();
+    let own = if extra.contains("/Length") {
+        [
+            format!("<<{packed}>>stream\n").as_bytes(),
+            data.as_bytes(),
+            b"\nendstream",
+        ]
+        .concat()
+    } else {
+        stream(&packed, data.as_bytes())
+    };
+    stored(7, &own, &mut rows);
+    let start = file.len();
+    rows.push(1);
+    rows.extend((start as u16).to_be_bytes());
+    let table = stream("/Type/XRef/W[1 2 0]/Size 9/Index[1 8]/Root 1 0 R", &rows);
+    file.extend(b"8 0 obj\n");
+    file.extend(table);
+    file.extend(format!("\nendobj\nstartxref\n{start}\n%%EOF").as_bytes());
+    file
+}
+
+/// O mesmo que nos outros formatos: o que não dá texto, ou se repete, conta de cada vez que se usa.
+#[test]
+fn work_that_gives_nothing_in_a_pdf_is_counted() {
+    let inline = |font: String, content: String, more: &[Vec<u8>]| {
+        let mut all = sheet_of_paper(stream("", content.as_bytes()), PLAIN, more);
+        all[1] = format!(
+            "<</Type/Pages/Kids[3 0 R]/Resources<</Font<</F {font}>>/XObject<</X 6 0 R>>>>>>"
+        )
+        .into_bytes();
+        pdf(&all)
+    };
+    let set = |count| "/F 9 Tf ".repeat(count);
+    let names = format!("/{} ", ["a"; 60].join("_")).repeat(256);
+    let named = format!("<</Subtype/Type1/Encoding<</Differences[0 {names}]>>>>");
+    let widths = format!(
+        "<</Subtype/Type0/DescendantFonts[<</W[{}]>>]>>",
+        "0 9 9 ".repeat(30_000)
+    );
+    let sizes = [
+        "<ffffff00><ffffffff>".repeat(250),
+        "endcodespacerange<41><0041>endbfchar".into(),
+    ];
+    let mapped = "<</Subtype/Type0/Encoding/Outra/ToUnicode 6 0 R/DescendantFonts[<<>>]>>";
+    let sized = |count: usize| {
+        let content = format!("BT/F 9 Tf<{}>Tj", "41".repeat(count));
+        inline(
+            mapped.into(),
+            content,
+            &[stream("", sizes.concat().as_bytes())],
+        )
+    };
+    let empty = |dict: &str, count| {
+        let form = deflated(&format!("/Subtype/Form{dict}"), b"");
+        inline(PLAIN.into(), "/X Do ".repeat(count), &[form])
+    };
+    let values = |count| inline(PLAIN.into(), "()".repeat(count), &[]);
+    let map = |count| {
+        let map = stream("", "()".repeat(count).as_bytes());
+        inline(mapped.into(), set(1), &[map])
+    };
+    let ends = |count| [&b"%PDF-1.7\n"[..], &b"trailer ".repeat(count)].concat();
+    let files: [(&str, [Vec<u8>; 2]); 8] = [
+        (
+            "fontes",
+            [2, 70].map(|count| inline(PLAIN.into(), set(count), &[])),
+        ),
+        (
+            "larguras",
+            [2, 9].map(|count| inline(widths.clone(), set(count), &[])),
+        ),
+        (
+            "nomes",
+            [1, 8].map(|count| inline(named.clone(), set(count), &[])),
+        ),
+        ("intervalos", [10, 5_000].map(sized)),
+        ("desenhos", [10, 900].map(|count| empty("", count))),
+        ("valores", [10, 200_000].map(values)),
+        ("valores do mapa", [10, 200_000].map(map)),
+        ("fins", [10, 9_000].map(ends)),
+    ];
+    for (name, [few, many]) in files {
+        assert!(!between(&few, SMALL).cut, "{name}");
+        assert!(between(&many, SMALL).cut, "{name}");
+    }
+    // O nome de quem pôs uma nota sai em cada linha.
+    let mut all = sheet_of_paper(stream("", b""), PLAIN, &[]);
+    all[2] = b"<</Type/Page/Annots 6 0 R>>".to_vec();
+    all.push(format!("[{}]", "7 0 R ".repeat(100)).into_bytes());
+    let name = "n".repeat(2_000);
+    all.push(format!("<</Subtype/Text/Contents(a)/T({name})>>").into_bytes());
+    let doc = between(&pdf(&all), SMALL);
+    assert!(doc.cut);
+    assert_eq!(doc.text.len(), SMALL.text / (ROW + 1024 + 1));
+    // Um texto enorme que não é uma letra não se repete por cada uma.
+    let long = format!("<41><{}>endbfchar", "0061".repeat(5_000));
+    let map = stream("", format!("<00><ff>endcodespacerange{long}").as_bytes());
+    let doc = between(
+        &inline(mapped.into(), "BT/F 9 Tf<41>Tj".into(), &[map]),
+        SMALL,
+    );
+    assert_eq!((doc.damaged, &*doc.of("PAGE")), (true, "\u{fffd}"));
+}
+
+/// Desenhos dentro de desenhos, e um filtro que dá quatro vezes o que recebe: guarda-se só até um limite.
+#[test]
+fn what_is_open_at_the_same_time_has_a_limit() {
+    let own = format!("/X Do {}", " ".repeat(7 << 20));
+    let below = "/Subtype/Form/Resources<</XObject<</X 7 0 R>>>>";
+    let forms = [
+        deflated(below, own.as_bytes()),
+        deflated("/Subtype/Form", own.as_bytes()),
+    ];
+    let doc = one(&pdf(&sheet_of_paper(stream("", b"/X Do"), PLAIN, &forms)));
+    assert!(doc.cut && !doc.damaged);
+    let text = miniz_oxide::deflate::compress_to_vec(&vec![b'z'; 7 << 20], 6);
+    let zeros = stream("/Subtype/Form/Filter[/Fl/A85]", &text);
+    let doc = one(&pdf(&sheet_of_paper(stream("", b"/X Do"), PLAIN, &[zeros])));
+    assert!(doc.cut);
 }

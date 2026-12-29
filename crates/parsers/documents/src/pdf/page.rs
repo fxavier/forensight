@@ -3,6 +3,7 @@
 
 use std::{collections::BTreeMap, rc::Rc};
 
+use super::VALUE;
 use super::{
     file::Pdf,
     font::Font,
@@ -13,13 +14,13 @@ use crate::out::{Out, Place, Stop};
 /// Um pedaço de texto acaba na primeira linha depois disto.
 const PIECE: usize = 16 << 10;
 /// Um desenho dentro de outro, os estados por repor, e os valores antes de um operador (8.4.2 e C.2).
-const MAX_DEPTH: usize = 12;
+const MAX_DEPTH: usize = 8;
 const MAX_STATES: usize = 64;
 const MAX_VALUES: usize = 64;
 /// O que as fontes que já se leram podem ocupar.
 const MAX_FONTS: usize = 6 << 20;
-/// Pôr uma letra no seu lugar custa mais do que ler o byte dela.
-const GLYPH: usize = 4;
+/// O conteúdo da página e dos desenhos que estão abertos ao mesmo tempo.
+const MAX_OPEN: usize = 12 << 20;
 /// Afastadas mais do que isto, em partes do tamanho da letra, há um espaço entre duas; e a linha é outra.
 const GAP: f64 = 0.18;
 const LINE: f64 = 0.5;
@@ -84,6 +85,7 @@ pub struct Writer<'p, 'f> {
     last: Option<(f64, f64)>,
     /// A última letra não se sabe qual é.
     unknown: bool,
+    open: usize,
 }
 
 impl<'p, 'f> Writer<'p, 'f> {
@@ -99,6 +101,7 @@ impl<'p, 'f> Writer<'p, 'f> {
             text: String::new(),
             last: None,
             unknown: false,
+            open: 0,
         }
     }
 
@@ -196,9 +199,28 @@ impl<'p, 'f> Writer<'p, 'f> {
         depth: usize,
         out: &mut Out<'_>,
     ) -> Result<(), Stop> {
+        if self.open + data.len() > MAX_OPEN {
+            out.cut = true;
+            return Ok(());
+        }
+        self.open += data.len();
+        let result = self.operators(data, run, depth, out);
+        self.open -= data.len();
+        result
+    }
+
+    fn operators(
+        &mut self,
+        data: &[u8],
+        run: &mut Run,
+        depth: usize,
+        out: &mut Out<'_>,
+    ) -> Result<(), Stop> {
         let mut lexer = Lexer::new(data, 0, false);
         loop {
-            let value = match lexer.next() {
+            let value = lexer.next();
+            out.work(lexer.values * VALUE)?;
+            let value = match value {
                 Ok(Some(value)) => value,
                 Ok(None) => return Ok(()),
                 Err(_) => {
@@ -346,8 +368,8 @@ impl<'p, 'f> Writer<'p, 'f> {
         let Some(Object::Text(text)) = text else {
             return Ok(());
         };
-        out.work(text.len() * GLYPH)?;
         let font = Rc::clone(&run.state.font);
+        out.work(text.len() * font.cost())?;
         let (mut rest, mut letters) = (&**text, String::new());
         loop {
             letters.clear();

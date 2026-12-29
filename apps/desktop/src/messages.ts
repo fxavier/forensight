@@ -1554,6 +1554,18 @@ export const messages = {
         ["PAGES", "Páginas, segundo o programa"],
         ["EDITING_MINUTES", "Minutos de edição"],
       ]),
+      /** O que se reparou no ficheiro. */
+      noticed: new Map<string, (value: string) => string>([
+        [
+          "TRAILING_BYTES",
+          (value) =>
+            `Há ${value} bytes a mais depois do fim do documento. Não se leem, os programas normais não os mostram, e podem esconder alguma coisa.`,
+        ],
+        [
+          "OTHER_DOCUMENT",
+          (value) => `Este ficheiro tem outro documento dentro (${value}), que não se lê aqui e que os programas normais não mostram.`,
+        ],
+      ]),
       metadataHint: "Escreveu-o o programa que fez o documento, e qualquer pessoa o pode mudar.",
       /** De onde vem um pedaço de texto. */
       place: ({ kind, part, name }: TextPieceView): string => {

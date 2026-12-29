@@ -170,6 +170,8 @@ pub(crate) struct Directory {
     begin: u64,
     size: u64,
     moved: u64,
+    /// Quantos bytes há a mais, a seguir ao fim do ZIP.
+    pub after: usize,
 }
 
 impl Directory {
@@ -214,7 +216,13 @@ impl Directory {
         if exact.is_none() && moved != 0 {
             return Err(Stop::Broken);
         }
-        Ok(Self { begin, size, moved })
+        let after = after(at).unwrap_or(0);
+        Ok(Self {
+            begin,
+            size,
+            moved,
+            after,
+        })
     }
 
     /// Dá cada entrada (4.3.12) a `each`, pela ordem delas.

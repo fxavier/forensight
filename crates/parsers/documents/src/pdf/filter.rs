@@ -6,8 +6,12 @@ use crate::{
     out::{Out, Stop},
 };
 
-/// O que se descomprime de um só fluxo. O conteúdo de uma página tem uns KiB.
-pub const MAX_STREAM: usize = 8 << 20;
+/// O que se descomprime de um só fluxo. O conteúdo de uma página tem uns KiB. É um pouco menos de 8 MiB para que o
+/// que ainda sai do último bocado caiba, em vez de se pedir o dobro da memória.
+pub const MAX_STREAM: usize = (8 << 20) - (64 << 10);
+
+/// Começar a descomprimir também é trabalho, mesmo que não haja nada.
+const OPENING: usize = 1 << 10;
 
 /// Aplica um filtro. O que saiu antes de se deixar de perceber serve na mesma, e fica dito.
 pub fn decode(
@@ -56,6 +60,7 @@ fn flate(data: &[u8], to: &mut Vec<u8>, out: &mut Out<'_>) -> Result<(), Stop> {
     let header = matches!(data, [first, second, ..]
         if first & 15 == 8 && (u16::from(*first) << 8 | u16::from(*second)) % 31 == 0);
     let mut rest = data.get(if header { 2 } else { 0 }..).unwrap_or_default();
+    out.work(OPENING)?;
     let mut inflate = Inflate::default();
     while to.len() <= MAX_STREAM {
         let (used, done) = inflate.step(rest, false, to, out)?;
@@ -141,7 +146,13 @@ fn ascii85(data: &[u8]) -> Vec<u8> {
         );
         group.clear();
     };
+    let mut size = 0;
     for byte in data {
+        // Um `z` são quatro bytes. O que passa do que se guarda nem se faz.
+        if size > MAX_STREAM {
+            break;
+        }
+        size += if *byte == b'z' { 4 } else { 1 };
         match byte {
             b'~' => break,
             b'z' if group.is_empty() => write(&mut vec![0; 5]),
@@ -201,7 +212,9 @@ fn predict(data: Vec<u8>, options: &Dict, out: &mut Out<'_>) -> Result<Vec<u8>, 
     }
     out.work(data.len())?;
     let step = (colors * bits).div_ceil(8);
+    // Uma linha maior do que o que há é o que há.
     let width = (colors * bits * columns).div_ceil(8);
+    let width = width.min(data.len()).max(1);
     if predictor == 2 {
         // TIFF: só com um byte por cor, que é o que se usa fora das imagens.
         if bits != 8 {

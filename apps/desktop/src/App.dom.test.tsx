@@ -4089,6 +4089,26 @@ it("shows the text of a document as text, with where it comes from, and never as
   expect(document.body.textContent).not.toContain("Mostrar mais");
 });
 
+it("warns about what the programs do not show in a document", async () => {
+  imports = [sealed()];
+  const metadata = [
+    { name: "TITLE", value: "Contas" },
+    { name: "TRAILING_BYTES", value: "9" },
+    { name: "OTHER_DOCUMENT", value: "xl/workbook.xml" },
+  ];
+  documents = [{ ...unread, state: "READ", format: "DOCX", metadata }];
+  await openCase("REVIEWER");
+  await press("Evidência");
+  await openFile();
+  const alerts = [...document.querySelectorAll("[role=alert]")].map((alert) => alert.textContent);
+  expect(alerts).toEqual([
+    expect.stringContaining("9 bytes a mais"),
+    expect.stringContaining("outro documento dentro (xl/workbook.xml)"),
+  ]);
+  expect(document.body.textContent).not.toContain("TRAILING_BYTES");
+  expect(document.body.textContent).toContain("Contas");
+});
+
 it("says when a PDF is probably scanned, and which letters nobody knows", async () => {
   imports = [sealed()];
   const show = async (changes: Partial<DocumentView>) => {
