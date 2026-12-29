@@ -1076,6 +1076,73 @@ fn asking_for_the_answers_again_replaces_the_earlier_request() {
     assert_eq!(app.analysing(), 7);
 }
 
+/// Quem pediu as respostas volta depois de outra pessoa extrair outro telefone: só lê as que havia quando pediu.
+#[test]
+fn a_request_for_the_answers_leaves_out_what_someone_else_extracts_later() {
+    let (app, id) = answered();
+    let eva = app.id_of("eva");
+    assert_eq!(app.code(set_member(&id, &eva, true)), None);
+    for _ in 1..=3 {
+        app.analysing();
+        app.finish(app.parsing(), Some(ParseStop::Time));
+    }
+    assert_eq!(app.analysing(), 3);
+    assert_eq!(app.code(Command::AnalyseAnswers(case(&id))), None);
+    app.core.dispatch(Command::Lock).unwrap();
+    app.finish(app.parsing(), Some(ParseStop::Time));
+
+    app.enter("eva", PASSWORD);
+    let plan = answering(&app, &id);
+    for item in 0..3 {
+        app.sealed(&imports::item_ready(&plan, item));
+    }
+    app.event(protocol::INGEST_FINISHED, &imports::finished(&plan));
+
+    app.enter("rui", PASSWORD);
+    for count in 5..=6 {
+        assert_eq!(app.analysing(), count);
+        app.finish(app.parsing(), Some(ParseStop::Time));
+    }
+    assert_eq!(app.analysing(), 6, "the other extraction");
+    app.enter("eva", PASSWORD);
+    for count in 7..=9 {
+        assert_eq!(app.analysing(), count);
+        app.finish(app.parsing(), Some(ParseStop::Time));
+    }
+    assert_eq!(app.analysing(), 9);
+
+    let mut work = lock(&app.core.work);
+    let case = app.core.open_case(app.core.db(&mut work.db).unwrap(), &id);
+    let (events, _) = case.unwrap().file.custody().unwrap();
+    let started = events.iter().filter_map(|event| {
+        let automatic = event.payload["detail"]["automatic"].as_bool()?;
+        Some((automatic, event.payload["actorId"] == *eva))
+    });
+    let expected = [[(true, false); 3], [(false, false); 3], [(true, true); 3]];
+    assert_eq!(started.collect::<Vec<_>>(), expected.concat());
+}
+
+/// O que ainda esperava só dá lugar a um pedido que começou.
+#[test]
+fn a_request_that_does_not_start_loses_nothing_that_waited() {
+    let (app, id) = answered();
+    for _ in 1..=3 {
+        app.analysing();
+        app.finish(app.parsing(), Some(ParseStop::Time));
+    }
+    assert_eq!(app.analysing(), 3);
+    assert_eq!(app.code(Command::AnalyseAnswers(case(&id))), None);
+    app.finish(app.parsing(), Some(ParseStop::Time));
+    lock(&app.broker).failure = Some((PARSE_START, RequestError::Unavailable));
+    assert!(app.code(Command::AnalyseAnswers(case(&id))).is_some());
+    lock(&app.broker).failure = None;
+    for count in 5..=6 {
+        assert_eq!(app.analysing(), count);
+        app.finish(app.parsing(), Some(ParseStop::Time));
+    }
+    assert_eq!(app.analysing(), 6);
+}
+
 #[test]
 fn cancelling_one_answer_or_losing_the_broker_stops_the_rest() {
     let (app, id) = answered();
