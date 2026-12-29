@@ -39,14 +39,15 @@ import type {
   ImageCountsView,
   ImageView,
   PlaceView,
-  FoundView,
+  FoundRecordView,
   TimePrecision,
   SearchInput,
   ArchiveEntryView,
   DocumentState,
-  TextPieceView,
+  TextPlaceView,
 } from "./generated";
 import type { Place } from "./menu";
+import type { FoundFile } from "./records";
 import type { Tone } from "./ui";
 
 const retry = (seconds: number | null) => {
@@ -1548,7 +1549,7 @@ export const messages = {
       ]),
       metadataHint: "Escreveu-o o programa que fez o documento, e qualquer pessoa o pode mudar.",
       /** De onde vem um pedaço de texto. */
-      place: ({ kind, part, name }: TextPieceView): string => {
+      place: ({ kind, part, name }: TextPlaceView): string => {
         const at = part === null ? "" : ` ${number.format(part)}`;
         switch (kind) {
           case "PAGE":
@@ -1567,6 +1568,8 @@ export const messages = {
             return "Notas de rodapé e finais";
           case "COMMENT":
             return `Comentário${name === null ? "" : `, ${name}`}${part === null ? "" : ` (${number.format(part)})`}`;
+          case "ENTRY":
+            return "Dentro do arquivo";
           case "DELETED":
             return `Apagado ou movido, com o registo de alterações ligado${part === null ? "" : `, página${at}`}`;
           default:
@@ -1602,6 +1605,8 @@ export const messages = {
       partial: "Leitura",
       import: "Importação",
       unknown: "Por identificar",
+      unreadable: "Não se conseguiu ler",
+      unreadableHint: "O cofre não o deu quando se tentou identificar. Verifique a integridade.",
       format: (code: string) =>
         code === "UNKNOWN" ? "Não reconhecido" : code === "EMPTY" ? "Vazio" : code,
       encrypted: "Cifrado",
@@ -2237,7 +2242,7 @@ export const messages = {
     cut: (size: number) => `… (cortado: tem ${bytes(size)})`,
     rawTime: (raw: string, precision: TimePrecision | null | undefined) =>
       `Na base: ${raw} (${precision === "MILLISECOND" ? "a base conta frações do segundo" : "a base conta segundos"})`,
-    fromBase: (found: FoundView | undefined) => {
+    fromBase: (found: FoundRecordView | undefined) => {
       if (found === undefined) return "";
       const application = messages.search.applications[found.application ?? ""];
       return application === undefined ? found.path : `${application}: ${found.path}`;
@@ -2287,6 +2292,54 @@ export const messages = {
     lost: "Recuperado (apagado ou antigo)",
     byPeople: "De quem examina",
     marked: "Marcados",
+    /** O que não é uma mensagem, uma chamada nem um contacto. */
+    files: {
+      title: "Ficheiros do caso",
+      join: "Juntar",
+      images: "Imagens",
+      files: "Ficheiros",
+      lists: {
+        FILES: "Nomes e documentos",
+        IMAGES: "Imagens, quando foram tiradas",
+        IMAGES_WITHOUT_ZONE: "Imagens com hora sem fuso",
+      },
+      hint: "Os ficheiros selados, pela data de modificação, e as imagens já lidas, pela hora em que foram tiradas. Uma fotografia pode aparecer duas vezes, em duas datas: a da imagem e a do ficheiro. Cada linha diz de que é a data.",
+      found: (count: number) => `Imagens e ficheiros: ${number.format(count)}`,
+      way: "Sentido, ou de que é a data",
+      kinds: { IMAGE: "Imagem", FILE: "Ficheiro", DOCUMENT: "Documento" } satisfies Record<
+        FoundFile["type"],
+        string
+      >,
+      modified: "Modificado",
+      taken: { ORIGINAL: "Tirada", DIGITIZED: "Digitalizada", MODIFIED: "Alterada, diz a imagem" } as Record<
+        string,
+        string
+      >,
+      satellites: "Hora dos satélites",
+      camera: "Hora da câmara",
+      noZone: (raw: string) => `${raw}, sem fuso`,
+      otherTime: (name: string, ms: number) => `${name}: ${exactTime.format(new Date(ms))}`,
+      twoTimes: "A hora da câmara e a dos satélites não são iguais. As duas estão aqui, e não se escolhe uma.",
+      ownDate:
+        "A data de modificação que o ficheiro tinha na origem. Uma cópia pode ter-lha mudado, e o relógio podia estar errado.",
+      phoneDate: "A data de modificação que o backup de iPhone diz. A da cópia não se usa.",
+      where: "Onde está o que procurou",
+      whole: "Ler o texto do ficheiro",
+      notHere:
+        "Não se procurou nos nomes dos ficheiros, nas imagens nem no texto dos documentos.",
+      notTheirs:
+        "Não se procurou em imagens nem em ficheiros: não se sabe de que pessoa são, nem de que aplicação. Procure sem pessoa e sem aplicação.",
+      noZones: (count: number) =>
+        `${number.format(count)} ${count === 1 ? "imagem tem" : "imagens têm"} uma hora sem fuso. Não se sabe onde ${count === 1 ? "fica" : "ficam"} na ordem, e não ${count === 1 ? "está" : "estão"} nela.`,
+      seeNoZones: "Ver essas imagens",
+      noDates: (count: number) =>
+        `${number.format(count)} ${count === 1 ? "imagem lida não diz" : "imagens lidas não dizem"} quando ${count === 1 ? "foi tirada" : "foram tiradas"}.`,
+      unread: (count: number) =>
+        `${number.format(count)} ${count === 1 ? "imagem está por ler" : "imagens estão por ler"}: não se sabe quando ${count === 1 ? "foi tirada" : "foram tiradas"}. Leia-as em «Evidência».`,
+      missing: "Não se procurou em todo o texto. Em alguns ficheiros só se procurou no nome:",
+      why: "Ver o que faltou",
+      unidentified: "Por identificar",
+    },
     aboutCounts: "O que contam estes números",
     counts:
       "O que as análises encontraram em cada ficheiro, sem filtros. A pesquisa pode dar menos, se houver várias análises da mesma base. O total certo do que procurou é o que está por cima dos resultados.",
@@ -2298,18 +2351,18 @@ export const messages = {
     aboutClock: "O que estas datas valem",
     basesOf: (count: number) => (count === 1 ? "1 base" : `${number.format(count)} bases`),
     marksHint:
-      "Os marcados aparecem de todos os tipos. Uma marca fica na análise em que foi posta: se analisar a base outra vez, ela continua aqui, mas não passa para a análise nova. Se marcar a mesma mensagem nas duas, aparece duas vezes.",
+      "Os marcados aparecem de todos os tipos, com os ficheiros. Uma marca fica na análise em que foi posta: se analisar a base outra vez, ela continua aqui, mas não passa para a análise nova. Se marcar a mesma mensagem nas duas, aparece duas vezes.",
     marksChanged: "As marcas mudaram entretanto: a lista voltou ao princípio.",
     title: "Procurar em todo o caso",
     nothingYet: "Ainda não há mensagens, chamadas nem contactos para procurar. Analise-os primeiro, em «Evidência».",
     submit: "Procurar",
-    hint: "Deixe tudo vazio para ver a cronologia: as mensagens e chamadas de todas as análises, da mais recente para a mais antiga. Só se procura no que já foi analisado e reconhecido como mensagem, chamada, contacto ou membro de um grupo. O que está só nas outras tabelas, nas imagens ou em ficheiros por analisar não aparece aqui.",
+    hint: "Deixe tudo vazio para ver a cronologia: as mensagens e chamadas de todas as análises, da mais recente para a mais antiga. Só se procura no que já foi analisado e reconhecido como mensagem, chamada, contacto ou membro de um grupo. O que está só nas outras tabelas, nas imagens ou em ficheiros por analisar não aparece aqui. As imagens e os ficheiros só aparecem se os juntar.",
     text: "Palavras",
     textHint:
-      "Aparece o que tiver todas, mesmo dentro de outras palavras, com ou sem acentos: no texto, no assunto, nos ficheiros, nos números e nos nomes que a base das mensagens guarda. Os nomes dados pelos contactos procuram-se em «Pessoa».",
+      "Aparece o que tiver todas, mesmo dentro de outras palavras, com ou sem acentos: no texto, no assunto, nos ficheiros, nos números e nos nomes que a base das mensagens guarda. Os nomes dados pelos contactos procuram-se em «Pessoa». Nos ficheiros, procura-se no nome e no caminho, no texto dos documentos já lidos e nos nomes do que há dentro dos ZIP. As palavras podem estar umas no nome e outras no texto. O autor e o título dos documentos não se procuram.",
     person: "Pessoa",
     personHint:
-      "Um número, uma parte dele, ou um nome. O mesmo número pode estar escrito de outra maneira, por exemplo sem o código do país: se não encontrar, procure só os últimos algarismos. O nome procura-se nas mensagens, nos grupos e nos contactos já analisados da mesma importação. De uma mensagem enviada para um grupo só se sabe o grupo, e não quem a recebeu.",
+      "Um número, uma parte dele, ou um nome. O mesmo número pode estar escrito de outra maneira, por exemplo sem o código do país: se não encontrar, procure só os últimos algarismos. O nome procura-se nas mensagens, nos grupos e nos contactos já analisados da mesma importação. De uma mensagem enviada para um grupo só se sabe o grupo, e não quem a recebeu. Não se aplica a imagens nem a ficheiros.",
     from: "Desde o dia",
     to: "Até ao dia",
     periodHint: "Dias inteiros, no fuso deste computador. O que não tem data fica de fora, e é contado.",
@@ -2317,7 +2370,7 @@ export const messages = {
     badPeriod: "O primeiro dia é depois do último.",
     all: "Todas",
     application: "Aplicação",
-    applicationHint: "A de que é a base, e não a de cada mensagem.",
+    applicationHint: "A de que é a base, e não a de cada mensagem. Não se aplica a imagens nem a ficheiros.",
     applications: {
       ANDROID: "Telefone Android",
       IPHONE: "iPhone",
@@ -2351,7 +2404,14 @@ export const messages = {
       const own = messages.search;
       const parts = [
         asked.marked && own.onlyMarks,
-        asked.kind !== null ? messages.analysis.kinds[asked.kind] : !asked.marked && own.talks,
+        asked.kind !== null
+          ? messages.analysis.kinds[asked.kind]
+          : !asked.marked && (asked.include?.includes("RECORDS") ?? true) && own.talks,
+        !asked.marked &&
+          asked.include
+            ?.map((one) => (one === "RECORDS" ? null : own.files.lists[one]))
+            .filter((name) => name !== null)
+            .join(", "),
         asked.text.trim() !== "" && `com «${asked.text.trim()}»`,
         asked.person.trim() !== "" && `de ou com «${asked.person.trim()}»`,
         asked.fromMs !== null && `desde ${day(asked.fromMs)}`,
