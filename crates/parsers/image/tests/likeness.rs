@@ -79,12 +79,12 @@ fn scene(random: &mut Random) -> RgbImage {
         (64, 15.0),
         (160, 10.0),
     ] {
-        let small = image::Rgb32FImage::from_fn(side, side, |_, _| {
-            Rgb([random.within(-strength, strength); 3])
-        });
+        // O `resize` corta os números com vírgula a 0..1: a escala só se muda depois.
+        let small = image::Rgb32FImage::from_fn(side, side, |_, _| Rgb([random.next(); 3]));
         let large = imageops::resize(&small, WIDTH, HEIGHT, FilterType::Triangle);
         for (to, from) in image.pixels_mut().zip(large.pixels()) {
             for (to, from) in to.0.iter_mut().zip(from.0) {
+                let from = (from * 2.0 - 1.0) * strength;
                 *to = (f32::from(*to) + from).clamp(0.0, 255.0) as u8;
             }
         }

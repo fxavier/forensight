@@ -146,18 +146,18 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
 - Texto simples fora de UTF-8 e de UTF-16 com marca. Em Windows-1252 fica «não reconhecido», contado à parte, porque adivinhar a codificação trocaria letras.
 - As caixas de texto e os cabeçalhos e rodapés de impressão de um XLSX.
 - Um símbolo de uma fonte como a Wingdings (`w:sym`): fica «�» no lugar dele, porque o ficheiro não diz que letra é.
-**Medido em 2026-12-29 (DF-018.2)**, as imagens parecidas, com o resumo `DHASH64-2`. **Tudo com imagens geradas no computador, nenhuma verdadeira:** 1 000 de cada um de sete tipos, cada uma com 15 mudanças. São «cenas» (manchas, como uma fotografia desfocada), «conversas» (balões de mensagens), «folhas» (linhas de texto), «autocolantes» (3 a 7 formas sobre transparente), «objetos» (um pequeno sobre branco), «paredes» (luz de um lado só) e «lisas». O resumo é um dHash de 64 bits, e a distância são os bits diferentes. Com o limite escolhido, 10:
+**Medido em 2026-12-29 (DF-018.2)**, as imagens parecidas, com o resumo `DHASH64-2`. **Tudo com imagens geradas no computador, nenhuma verdadeira:** 1 000 de cada um de sete tipos, cada uma com 15 mudanças. São «cenas» (formas e manchas de todos os tamanhos, com textura, como uma fotografia), «conversas» (balões de mensagens), «folhas» (linhas de texto), «autocolantes» (3 a 7 formas sobre transparente), «objetos» (um pequeno sobre branco), «paredes» (luz de um lado só) e «lisas». O resumo é um dHash de 64 bits, e a distância são os bits diferentes. Com o limite escolhido, 10:
 
 | Mudança | Cenas | Conversas | Folhas | Autocolantes |
 |---|---|---|---|---|
-| JPEG 85 / 50 / 20 | 100 / 99,8 / 99,0% | 100 / 100 / 100% | 100 / 100 / 100% | 100 / 99,9 / 99,4% |
-| Reduzida a 50% / 25% | 99,8 / 99,5% | 100 / 96,1% | 99,6 / 18,5% | 99,2 / 97,9% |
-| Mais clara / mais contraste | 99,4 / 97,3% | 99,7 / 99,5% | 100 / 100% | 95,8 / 96,9% |
-| Cortada 2% / 5% / 10% / 20% | 99,5 / 96,4 / 63,7 / 7,4% | 95,2 / 56,7 / 3,6 / 0% | 22,8 / 0 / 0 / 0% | 98,9 / 98,6 / 94,3 / 44,8% |
-| Rodada 2 / 5 / 90 graus | 94,2 / 56,7 / 0,1% | 7,6 / 0,1 / 0% | 0 / 0 / 1,6% | 89,5 / 36,5 / 1,4% |
-| Ao espelho | 0,3% | 0% | 24,5% | 9,5% |
-| **Pares de imagens diferentes que passam por parecidas** | **0,004%** | **0,002%** | **51,4%** | **2,9%** |
-| Ficam sem resumo (`FLAT`) | 3,2% | 0% | 0% | 28,5% |
+| JPEG 85 / 50 / 20 | 100 / 100 / 100% | 100 / 100 / 100% | 100 / 100 / 100% | 100 / 99,9 / 99,4% |
+| Reduzida a 50% / 25% | 100 / 100% | 100 / 96,1% | 99,6 / 18,5% | 99,2 / 97,9% |
+| Mais clara / mais contraste | 100 / 100% | 99,7 / 99,5% | 100 / 100% | 95,8 / 96,9% |
+| Cortada 2% / 5% / 10% / 20% | 100 / 98,4 / 46,9 / 0,3% | 95,2 / 56,7 / 3,6 / 0% | 22,8 / 0 / 0 / 0% | 98,9 / 98,6 / 94,3 / 44,8% |
+| Rodada 2 / 5 / 90 graus | 99,8 / 71,9 / 0% | 7,6 / 0,1 / 0% | 0 / 0 / 1,6% | 89,5 / 36,5 / 1,4% |
+| Ao espelho | 0% | 0% | 24,5% | 9,5% |
+| **Pares de imagens diferentes que passam por parecidas** | **0,000%** | **0,002%** | **51,4%** | **2,9%** |
+| Ficam sem resumo (`FLAT`) | 0% | 0% | 0% | 28,5% |
 
 As percentagens são das imagens que têm resumo; uma cópia que o perde conta como não encontrada. As 1 000 lisas, as 1 000 paredes e os 1 000 objetos ficaram todos sem resumo, de propósito.
 
@@ -165,11 +165,12 @@ O limite saiu daqui:
 
 | Até | 4 | 6 | 8 | **10** | 12 | 14 | 16 |
 |---|---|---|---|---|---|---|---|
-| Cenas diferentes que passam | 0% | 0% | 0,001% | **0,004%** | 0,020% | 0,078% | 0,257% |
+| Cenas diferentes que passam | 0% | 0% | 0% | **0%** | 0% | 0,003% | 0,022% |
 | Conversas diferentes que passam | 0% | 0% | 0% | **0,002%** | 0,011% | 0,073% | 0,389% |
 | Autocolantes diferentes que passam | 0,022% | 0,155% | 0,815% | **2,912%** | 8,005% | 17,830% | 32,772% |
-| Cenas cortadas 5% que se encontram | 48,3% | 77,3% | 91,6% | **96,4%** | 98,2% | 98,9% | 99,0% |
-| Cenas rodadas 2 graus que se encontram | 34,5% | 63,0% | 83,6% | **94,2%** | 97,3% | 99,2% | 99,4% |
+| Cenas cortadas 5% que se encontram | 36,3% | 71,6% | 92,5% | **98,4%** | 99,9% | 100% | 100% |
+| Cenas cortadas 10% que se encontram | 0,9% | 6,5% | 21,8% | **46,9%** | 70,4% | 88,0% | 97,1% |
+| Cenas rodadas 2 graus que se encontram | 68,9% | 93,5% | 99,5% | **99,8%** | 100% | 100% | 100% |
 
 **O que é liso.** Células vizinhas iguais dão bits a zero, e as imagens com muitas pareciam-se todas. Só há resumo se, das 64 vizinhas, pelo menos 20 diferirem 2 níveis de cinzento ou mais, e pelo menos 4 clarearem e 4 escurecerem. Antes (`DHASH64-1`) só se via a diferença entre a célula mais clara e a mais escura. Pares diferentes que passavam até 10, com 300 imagens de cada tipo:
 
@@ -178,13 +179,15 @@ O limite saiu daqui:
 | Objeto sobre branco | 77,6% | nenhum tem resumo |
 | Parede com luz de um lado | 49,8% | nenhuma tem resumo |
 | Autocolantes | 5,2% | 2,7% (ficam 204 dos 300) |
-| Cenas | 0,011% | 0,005% (ficam 294 das 300) |
+| Cenas | 0% | 0% (ficam as 300) |
 
 Pedir mais de 20 vizinhas tirava o resumo a mais autocolantes e pouco baixava os enganos deles; com 16 ainda ficavam objetos sobre branco. Contar a partir de 3 níveis em vez de 2 quase não muda nada.
 
-- Acima de 10, os enganos entre cenas crescem três a cinco vezes a cada dois bits, e só se ganham poucas cópias. Com 100 000 fotografias, 0,004% são umas 4 erradas por pesquisa; vêm depois das mais próximas.
+- **O limite continua em 10.** Só pelas cenas podia ser 12, que não deixa passar nenhuma e encontra 70% das cortadas 10%, em vez de 47%. Mas de 10 para 12 os enganos entre conversas passam de 0,002% para 0,011% (de 2 para 11 por pesquisa, em 100 000), e os dos autocolantes de 2,9% para 8,0%. Sem fotografias verdadeiras medidas, não se alarga.
+- Nenhum dos 499 500 pares de cenas passou, mas são imagens inventadas: não quer dizer que com fotografias não haja enganos. Com as mesmas cenas sem textura (gradientes com formas lisas), 0,004% dos pares passavam e 3,2% ficavam sem resumo.
 - **Páginas de texto parecem-se todas.** Metade dos pares de folhas diferentes passa, com qualquer limite que ainda encontre as cópias. **Os autocolantes também se confundem.** O ecrã avisa das duas coisas.
-- **Uma imagem lisa não se encontra por aqui**, e isso inclui um objeto pequeno sobre branco e umas 3 cenas em cada 100. Conta-se e diz-se; a cópia exata encontra-se na Evidência, com «Cópias idênticas».
+- **Uma imagem lisa não se encontra por aqui**, e isso inclui um objeto pequeno sobre branco. Conta-se e diz-se; a cópia exata encontra-se na Evidência, com «Cópias idênticas».
+- **Outros casos**, medidos pela revisão independente com geradores dela: conversas com 1 a 4 mensagens são quase todas lisas (97 a 100%); com 6 mensagens são-no 26% em fundo escuro e 72% em claro; com 12, nenhuma. Fotografias quase pretas (brilho até 0,07) são lisas. Retratos com o mesmo enquadramento contra uma parede lisa podem confundir-se: 44% dos pares, num gerador simples.
 - Um corte grande, uma rotação de 90 graus e o espelho quase não se encontram. O ecrã di-lo.
 - **Um JPEG cortado** a meio não tem resumo: conta como estragado. O leitor pinta de cinzento o que falta, e dois diferentes cortados cedo pareciam-se. Vê-se se o ficheiro chega à marca do fim. Um JPEG estragado no meio, mas com a marca do fim, não se deteta. A cópia para o ecrã continua a mostrar o que houver.
 - **GIF e BMP como origem ficam de fora.** Resumem-se e aparecem entre as parecidas de outra, mas não se pode partir deles: as parecidas pedem-se no pormenor de uma imagem do ecrã «Imagens», que só tem as que se leem para o EXIF.
