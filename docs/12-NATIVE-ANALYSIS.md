@@ -22,7 +22,7 @@ O que falta é outra coisa: **o produto lê bases de dados e imagens, mas não c
 | ADR no estado *Accepted* | Só o Xavier aceita um ADR (`docs/agents/domain.md`) | Proposto, e aceite por ele em 2026-12-28 |
 | Oito crates em `analysis/` e três em `analysis-support/` | Duplica `parsers`, `domain/processing` e `app-services` | Um parser novo por família de formatos; as regras ficam em `domain/processing` |
 | Resultados derivados no cofre | O contrato diz o contrário (`06`, secção 9): duplicava o disco, e podem refazer-se | Ficam na `case.db` cifrada |
-| Indexação de texto como P1, com motor a escolher | O FTS5 já foi medido e posto de lado (`04`, *Indexes*) | Medir primeiro com 5 milhões de registos (DF-017.6) |
+| Indexação de texto como P1, com motor a escolher | O FTS5 já foi medido e posto de lado (`04`, *Indexes*) | Medido com 5 milhões de registos (DF-017.6): é preciso, e faz-se depois da DF-017.5 |
 | Tesseract | É código nativo; os parsers correm em WebAssembly sem WASI (ADR-011) | Spike 003 antes de escolher |
 | Reaproveitar o Exhume | Licença GPL (secção 5) | Rejeitado |
 | Carving em P2 | Nenhum método do produto traz espaço livre do telefone; a recuperação dentro do SQLite já existe | Fora, com condição de reabertura (secção 6) |
@@ -153,7 +153,7 @@ Depois:
 | 3 | DF-017.3 Marcar ficheiros e levá-los ao relatório | M | 017.2 |
 | 4 | DF-017.4 Texto de documentos e lista de arquivos | L | 017.1 |
 | 5 | DF-017.5 Ficheiros na pesquisa e na timeline | L | 017.3, 017.4 |
-| 6 | DF-017.6 Pesquisa com 5 milhões de registos | S a M | Nenhuma: a medição pode ser feita já |
+| 6 | DF-017.6 Pesquisa com 5 milhões de registos | S a M | A medição está feita; o índice, 017.5 |
 | 7 | DF-000.3 Spike 003 e DF-017.7 OCR | M + M | Critérios congelados pelo Xavier |
 | 8 | DF-018.2 Semelhantes; DF-018.3 Hashes | M cada | 017.2 |
 
