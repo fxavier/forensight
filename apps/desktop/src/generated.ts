@@ -72,7 +72,7 @@ activity: Activity | null,
  */
 licence: LicenceStatus | null, };
 
-export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "INVALID_NOTE" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "DEVICE_NOT_FOUND" | "APPLE_SERVICE_MISSING" | "SEVERAL_DEVICES" | "DEVICE_NOT_AUTHORISED" | "DEVICE_BUSY" | "DEVICE_NO_ACCESS" | "DEVICE_LOST" | "IPHONE_NOT_FOUND" | "PASSWORD_NOT_REMOVED" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "NOTHING_TO_VERIFY" | "NOTHING_TO_ANALYSE" | "NOT_A_BACKUP" | "CUSTODY_REGRESSED" | "CUSTODY_BROKEN" | "CHECKPOINTS_DAMAGED" | "INVALID_LOCATION" | "INVALID_CHECKPOINT" | "CHECKPOINT_OF_ANOTHER_CASE" | "FILE_NOT_SAVED" | "EXPORT_LEFT_BEHIND" | "TOO_MANY_OBJECTS" | "NOTHING_TO_EXPORT" | "EXPORT_CANCELLED" | "LICENCE_REQUIRED" | "INVALID_LICENCE" | "LICENCE_OF_ANOTHER_INSTALLATION" | "LICENCE_EXPIRED" | "LICENCE_SHORTER" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
+export type CommandErrorCode = "NOT_AUTHENTICATED" | "SESSION_LOCKED" | "SESSION_ACTIVE" | "REAUTHENTICATION_REQUIRED" | "PASSWORD_REQUIRED" | "FORBIDDEN" | "INVALID_CREDENTIALS" | "THROTTLED" | "ALREADY_INITIALISED" | "INVALID_USERNAME" | "INVALID_DISPLAY_NAME" | "INVALID_PASSWORD" | "PASSWORD_REUSED" | "USERNAME_TAKEN" | "OWN_ACCOUNT" | "VERIFIED_ADMINISTRATOR" | "ACCOUNT_CHANGED" | "VERIFIER_NOT_ALLOWED" | "KEY_ALREADY_VERIFIED" | "KEY_NOT_VERIFIED" | "RECOVERY_KEY_CHANGED" | "RECOVERY_CODE_WRONG" | "RECOVERY_KEY_MISSING" | "INVALID_CASE_DETAILS" | "MEMBER_NOT_ELIGIBLE" | "MEMBER_NOT_VERIFIED" | "MANAGER_REQUIRED" | "TWO_MEMBERS_REQUIRED" | "CASE_CHANGED" | "INVALID_REASON" | "INVALID_NOTE" | "LAST_MANAGER" | "MEMBER_OF_CASES" | "CASE_NOT_FOUND" | "CASE_UNREADABLE" | "SOURCE_NOT_USABLE" | "TOO_MANY_FILES" | "DEVICE_NOT_FOUND" | "APPLE_SERVICE_MISSING" | "SEVERAL_DEVICES" | "DEVICE_NOT_AUTHORISED" | "DEVICE_BUSY" | "DEVICE_NO_ACCESS" | "DEVICE_LOST" | "IPHONE_NOT_FOUND" | "PASSWORD_NOT_REMOVED" | "INVALID_IMPORT_DETAILS" | "PLAN_CHANGED" | "IMPORT_RUNNING" | "NOTHING_TO_VERIFY" | "NOTHING_TO_ANALYSE" | "NOT_A_BACKUP" | "CUSTODY_REGRESSED" | "CUSTODY_BROKEN" | "CHECKPOINTS_DAMAGED" | "INVALID_LOCATION" | "INVALID_CHECKPOINT" | "CHECKPOINT_OF_ANOTHER_CASE" | "FILE_NOT_SAVED" | "EXPORT_LEFT_BEHIND" | "TOO_MANY_OBJECTS" | "NOTHING_TO_EXPORT" | "EXPORT_CANCELLED" | "LICENCE_REQUIRED" | "INVALID_LICENCE" | "LICENCE_OF_ANOTHER_INSTALLATION" | "LICENCE_EXPIRED" | "LICENCE_SHORTER" | "INVALID_HASH_LIST_DETAILS" | "HASH_LIST_NAME_TAKEN" | "INVALID_HASH_LIST" | "HASH_LIST_OF_ANOTHER_KIND" | "HASH_LIST_TOO_LARGE" | "BROKER_UNAVAILABLE" | "KEY_UNAVAILABLE" | "APP_IN_USE" | "STORAGE_UNAVAILABLE" | "STORAGE_FULL" | "DATABASE_UNREADABLE" | "DATABASE_NEWER" | "INTERNAL_ERROR";
 
 export type CommandError = { code: CommandErrorCode, 
 /**
@@ -916,6 +916,10 @@ copied: boolean,
  */
 copiesOf: string | null, 
 /**
+ * Só os que estão numa destas listas de hashes, pelo `id` delas. As que já não se usam não contam.
+ */
+hashLists: Array<string> | null, 
+/**
  * O `entry` do último que já se tem, ou zero.
  */
 after: number, 
@@ -925,6 +929,8 @@ after: number,
 limit: number, };
 
 export type Incomparable = "ENCRYPTED_BACKUP" | "UNOPENED_BACKUP";
+
+export type ListedInView = { id: string, name: string, version: string | null, };
 
 export type FileView = { entry: number, 
 /**
@@ -936,9 +942,13 @@ sessionId: string, item: ImportItemView,
  */
 copies: number, 
 /**
- * Porque podem faltar cópias, se podem.
+ * Porque o hash dele não serve para o comparar, se não serve.
  */
-incomparable: Incomparable | null, };
+incomparable: Incomparable | null, 
+/**
+ * As listas de hashes em uso onde está. Não diz o que o ficheiro é, e vazio não diz nada dele.
+ */
+hashLists: Array<ListedInView>, };
 
 export type FilesView = { 
 /**
@@ -950,14 +960,48 @@ total: number,
  */
 unidentified: number, 
 /**
- * Ficheiros da importação, ou do caso, que não se podem comparar com os outros: `copied` não encontra as cópias
- * deles. Só vem com esse filtro.
+ * Ficheiros da importação, ou do caso, que não se podem comparar com os outros nem com uma lista: `copied` e
+ * `hashLists` não os encontram. Só vem com um desses filtros.
  */
 incomparable: number | null, 
 /**
  * Pela ordem em que entraram no caso.
  */
 files: Array<FileView>, };
+
+export type AddHashListInput = { caseId: string, name: string, 
+/**
+ * Vazia se não tiver nenhuma.
+ */
+version: string, 
+/**
+ * De quem veio. Texto livre.
+ */
+origin: string, };
+
+export type UseHashListInput = { caseId: string, listId: string, used: boolean, };
+
+export type HashListView = { id: string, name: string, version: string | null, origin: string, 
+/**
+ * O do ficheiro da lista.
+ */
+sha256: string, 
+/**
+ * Hashes diferentes.
+ */
+hashes: number, 
+/**
+ * Linhas com um hash que já lá estava.
+ */
+repeated: number, 
+/**
+ * Linhas que não são um SHA-256, e que não se guardaram.
+ */
+invalid: number, addedBy: string, addedAt: string, 
+/**
+ * Falso se já não se usa.
+ */
+used: boolean, };
 
 export type VerifyEvidenceInput = { caseId: string, 
 /**

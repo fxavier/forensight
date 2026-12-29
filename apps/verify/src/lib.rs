@@ -30,7 +30,7 @@ use package_format::{
     object_name,
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 /// Um ponto de controlo tem poucas centenas de bytes.
@@ -242,7 +242,7 @@ fn check(
         return Err(Refusal::Malformed(CUSTODY));
     }
     let known = objects_in(&report, &events)?;
-    if !marks_agree(&report) {
+    if !marks_agree(&report) || !lists_agree(&report, &events) {
         return Err(Refusal::Malformed(REPORT));
     }
     let matched = match options.checkpoint {
@@ -407,6 +407,67 @@ fn marks_agree(report: &Report) -> bool {
         }
         let content = (&*file.sha256, file.size_bytes);
         sealed.remove(&*file.object_id) == Some((&file.session_id, &file.path, content))
+    })
+}
+
+/// Se as listas de hashes do relatório são as que a custódia diz que estavam em uso, com o mesmo nome, origem, hash e
+/// contagens, e se cada ficheiro marcado só diz estar em listas dessas, uma vez em cada. Os hashes delas não vêm no
+/// pacote: que o ficheiro está na lista, só quem a tiver o pode confirmar.
+fn lists_agree(report: &Report, events: &[ReportEvent]) -> bool {
+    // Só a versão 1.3 as tem, e cada versão só com o que é seu já se confirmou.
+    let Some(lists) = report.hash_lists.as_deref() else {
+        return true;
+    };
+    let mut known: Vec<(Value, bool)> = Vec::new();
+    // Um pacote hostil pode ter muitas listas e muitos eventos: cada uma procura-se pelo identificador.
+    let mut places: HashMap<&str, usize> = HashMap::new();
+    for event in events.iter().filter(|event| !event.withheld) {
+        let text = |name: &str| event.payload.get(name).and_then(Value::as_str);
+        let detail = event.payload.get("detail").unwrap_or(&Value::Null);
+        let id = detail.get("listId").and_then(Value::as_str);
+        let used = match text("action") {
+            Some("HASH_LIST_ADDED") => {
+                let (Some(mut list), Some(id)) = (detail.as_object().cloned(), id) else {
+                    return false;
+                };
+                // Nenhuma entra duas vezes.
+                if places.insert(id, known.len()).is_some() {
+                    return false;
+                }
+                list.insert("addedAt".to_owned(), text("occurredAt").into());
+                list.insert("addedBy".to_owned(), text("actorName").into());
+                known.push((Value::Object(list), true));
+                continue;
+            }
+            Some("HASH_LIST_RETIRED") => false,
+            Some("HASH_LIST_RESTORED") => true,
+            _ => continue,
+        };
+        let place = id.and_then(|id| places.get(id));
+        if let Some((_, was)) = place.and_then(|place| known.get_mut(*place)) {
+            *was = used;
+        }
+    }
+    let said = lists.iter().map(|list| {
+        json!({
+            "addedAt": list.added_at, "addedBy": list.added_by, "hashes": list.hashes,
+            "invalidLines": list.invalid_lines, "listId": list.id, "listName": list.name,
+            "listVersion": list.version, "origin": list.origin, "repeated": list.repeated,
+            "sha256": list.sha256, "sizeBytes": list.size_bytes,
+        })
+    });
+    let used = known.iter().filter(|(_, used)| *used);
+    if !said.eq(used.map(|(list, _)| list.clone())) {
+        return false;
+    }
+    let ids = lists.iter().map(|list| &*list.id);
+    let order: HashMap<&str, usize> = ids.zip(0..).collect();
+    let mut files = report.marked_files.iter().flatten();
+    files.all(|file| {
+        let own = file.hash_comparison.iter().flat_map(|one| &one.lists);
+        let own: Option<Vec<_>> = own.map(|id| order.get(&**id)).collect();
+        // Pela mesma ordem, e por isso sem repetir nenhuma.
+        own.is_some_and(|own| own.is_sorted_by(|one, next| one < next))
     })
 }
 

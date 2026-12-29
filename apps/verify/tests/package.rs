@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::time::Instant;
+
 use std::{
     io::{Cursor, Write as _},
     process::{Command, Stdio},
@@ -10,11 +12,11 @@ use std::{
 use domain_custody::{Chain, Checkpoint, GENESIS};
 use forensight_verify::{Options, Refusal, Verified, verify};
 use package_format::{
-    CHECKPOINT, CUSTODY, Counts, ExcludedImport, Exclusion, Identification, ImportMethod,
-    Limitation, MANIFEST, Manifest, ManifestVersion, PackageWriter, PackagedFile, README,
-    README_TEXT, REPORT, Report, ReportAnchoring, ReportCase, ReportCustody, ReportEvent,
-    ReportImport, ReportItem, ReportMark, ReportMarkedFile, ReportObject, ReportVersion, Software,
-    object_name,
+    CHECKPOINT, CUSTODY, Counts, ExcludedImport, Exclusion, HashComparison, Identification,
+    ImportMethod, Limitation, MANIFEST, Manifest, ManifestVersion, PackageWriter, PackagedFile,
+    README, README_TEXT, REPORT, Report, ReportAnchoring, ReportCase, ReportCustody, ReportEvent,
+    ReportHashList, ReportImport, ReportItem, ReportMark, ReportMarkedFile, ReportObject,
+    ReportVersion, Software, object_name,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -108,6 +110,7 @@ fn report(events: Vec<ReportEvent>) -> Report {
             total: 1,
             voided: None,
         }],
+        hash_lists: Some(vec![]),
         imports: vec![ReportImport {
             authorization_reference: None,
             bare_folders: vec![text("/vazia/")],
@@ -139,6 +142,10 @@ fn report(events: Vec<ReportEvent>) -> Report {
         marked_files: Some(vec![ReportMarkedFile {
             encryption: None,
             format: None,
+            hash_comparison: Some(HashComparison {
+                incomparable: None,
+                lists: vec![],
+            }),
             identification: Identification::Pending,
             mark: ReportMark {
                 at: text("2026-12-29T10:00:00Z"),
@@ -156,7 +163,7 @@ fn report(events: Vec<ReportEvent>) -> Report {
             size_bytes: OBJECTS[0].1.len() as u64,
         }]),
         records: vec![],
-        report_version: ReportVersion::V1_2,
+        report_version: ReportVersion::V1_3,
         software: Software {
             product: text("ForenSight"),
             version: text("0.1.0"),
@@ -212,8 +219,15 @@ fn package(change: impl FnOnce(&mut Report, &mut Files)) -> Files {
 fn earlier() -> Files {
     package(|report, _| {
         report.report_version = ReportVersion::V1_1;
-        report.marked_files = None;
+        (report.marked_files, report.hash_lists) = (None, None);
     })
+}
+
+/// E antes de haver listas de hashes.
+fn without_lists(report: &mut Report) {
+    report.report_version = ReportVersion::V1_2;
+    report.hash_lists = None;
+    marked(report).hash_comparison = None;
 }
 
 fn signed(seed: &[u8; 32], events: Vec<ReportEvent>, manifest: String, listed: Files) -> Files {
@@ -305,7 +319,11 @@ fn a_valid_package_is_accepted_and_described() {
 /// Todos os bytes contam: não há nenhum que se possa mudar.
 #[test]
 fn no_byte_of_a_package_can_change() {
-    for good in [package(|_, _| {}), earlier()] {
+    for good in [
+        package(|_, _| {}),
+        package(|report, _| without_lists(report)),
+        earlier(),
+    ] {
         let good = clear(&good);
         for at in 0..good.len() {
             let mut changed = good.clone();
@@ -321,7 +339,11 @@ fn no_byte_of_a_package_can_change() {
 /// O mesmo, por quem saiba voltar a fazer o ZIP.
 #[test]
 fn no_byte_of_a_file_can_change_even_with_the_container_rebuilt() {
-    for good in [package(|_, _| {}), earlier()] {
+    for good in [
+        package(|_, _| {}),
+        package(|report, _| without_lists(report)),
+        earlier(),
+    ] {
         for file in 0..good.len() {
             for at in 0..good[file].1.len() {
                 let mut files = good.clone();
@@ -350,8 +372,24 @@ fn no_byte_of_a_file_can_change_even_with_the_container_rebuilt() {
 fn a_report_only_says_what_its_version_and_its_imports_allow() {
     check(&clear(&package(|_, _| {}))).unwrap();
     check(&clear(&earlier())).unwrap();
+    check(&clear(&package(|report, _| without_lists(report)))).unwrap();
     type Change = fn(&mut Report);
-    let changes: [(&str, Change); 9] = [
+    let changes: [(&str, Change); 14] = [
+        ("listas num relatório que não as tinha", |report| {
+            report.report_version = ReportVersion::V1_2;
+        }),
+        ("o mesmo, só em cima", |report| {
+            without_lists(report);
+            report.hash_lists = Some(vec![]);
+        }),
+        ("o mesmo, só num ficheiro", |report| {
+            report.report_version = ReportVersion::V1_2;
+            report.hash_lists = None;
+        }),
+        ("faltam as listas", |report| report.hash_lists = None),
+        ("falta a comparação", |report| {
+            marked(report).hash_comparison = None;
+        }),
         ("um campo novo num relatório antigo", |report| {
             report.report_version = ReportVersion::V1_1;
         }),
@@ -383,6 +421,137 @@ fn a_report_only_says_what_its_version_and_its_imports_allow() {
     // Também sem o que marcou.
     let none = package(|report, _| report.marked_files = Some(vec![]));
     check(&clear(&none)).unwrap();
+}
+
+/// HASH-001: as listas do relatório são as que a custódia diz que estavam em uso, e um ficheiro só está nessas.
+#[test]
+fn the_hash_lists_of_a_report_are_those_of_the_custody() {
+    let list = |id: &str| {
+        json!({"hashes": 2, "invalidLines": 1, "listId": id, "listName": "Casos antigos", "listVersion": null,
+            "origin": "Laboratório", "repeated": 0, "sha256": sha256(b"lista"), "sizeBytes": 130})
+    };
+    let shown = |id: &str| ReportHashList {
+        added_at: text("2026-12-29T08:00:00Z"),
+        added_by: text("Rui (rui)"),
+        hashes: 2,
+        id: text(id),
+        invalid_lines: 1,
+        name: text("Casos antigos"),
+        origin: text("Laboratório"),
+        repeated: 0,
+        sha256: sha256(b"lista"),
+        size_bytes: 130,
+        version: None,
+    };
+    // Três listas, e a do meio deixou de se usar; a última também, e voltou.
+    let made = |change: &dyn Fn(&mut Report)| {
+        package(|report, _| {
+            let events = &mut report.custody.events;
+            for id in ["a", "b", "c"] {
+                add_by(events, "HASH_LIST_ADDED", list(id));
+            }
+            for (action, id) in [("RETIRED", "b"), ("RETIRED", "c"), ("RESTORED", "c")] {
+                add_by(
+                    events,
+                    &format!("HASH_LIST_{action}"),
+                    json!({"listId": id}),
+                );
+            }
+            report.hash_lists = Some(vec![shown("a"), shown("c")]);
+            in_lists(report, &["a", "c"]);
+            change(report);
+        })
+    };
+    check(&clear(&made(&|_| {}))).unwrap();
+    check(&clear(&made(&|report| in_lists(report, &[])))).unwrap();
+    check(&clear(&made(&|report| in_lists(report, &["c"])))).unwrap();
+    let lists = |report: &mut Report, ids: &[&str]| {
+        report.hash_lists = Some(ids.iter().map(|id| shown(id)).collect());
+        in_lists(report, &[]);
+    };
+    let first = |report: &mut Report, change: fn(&mut ReportHashList)| {
+        change(&mut report.hash_lists.as_mut().unwrap()[0]);
+    };
+    type Change<'a> = &'a dyn Fn(&mut Report);
+    let changes: [(&str, Change<'_>); 16] = [
+        ("numa que já não se usa", &|report| {
+            in_lists(report, &["b"])
+        }),
+        ("numa que não há", &|report| in_lists(report, &["d"])),
+        ("duas vezes", &|report| in_lists(report, &["a", "a"])),
+        ("por outra ordem", &|report| in_lists(report, &["c", "a"])),
+        ("falta uma", &|report| lists(report, &["a"])),
+        ("falta outra", &|report| lists(report, &["c"])),
+        ("falta tudo", &|report| lists(report, &[])),
+        ("uma a mais", &|report| lists(report, &["a", "b", "c"])),
+        ("uma inventada", &|report| lists(report, &["a", "c", "d"])),
+        ("trocadas", &|report| lists(report, &["c", "a"])),
+        ("outro nome", &|report| {
+            first(report, |list| list.name.push('x'))
+        }),
+        ("outra origem", &|report| {
+            first(report, |list| list.origin.push('x'))
+        }),
+        ("outra versão", &|report| {
+            first(report, |list| list.version = Some(text("2")));
+        }),
+        ("outro hash", &|report| {
+            first(report, |list| list.sha256 = sha256(b"x"))
+        }),
+        ("menos linhas recusadas", &|report| {
+            first(report, |list| list.invalid_lines = 0);
+        }),
+        ("outra pessoa", &|report| {
+            first(report, |list| list.added_by.push('x'))
+        }),
+    ];
+    for (what, change) in changes {
+        let refused = refusal(&made(change));
+        assert!(matches!(refused, Refusal::Malformed(REPORT)), "{what}");
+    }
+    // Um evento sem a forma de um não faz cair o verificador.
+    let odd = package(|report, _| {
+        add_by(&mut report.custody.events, "HASH_LIST_ADDED", json!("nada"));
+    });
+    assert!(matches!(refusal(&odd), Refusal::Malformed(REPORT)));
+}
+
+/// Um evento com a hora e a pessoa.
+/// Um pacote hostil com muitas listas, todas largadas, não prende quem o verifica: custa como outros tantos eventos.
+#[test]
+fn many_hash_lists_do_not_hold_the_verifier() {
+    const MANY: usize = 10_000;
+    let timed = |[added, retired]: [&str; 2]| {
+        let package = clear(&package(|report, _| {
+            let events = &mut report.custody.events;
+            for id in 0..MANY {
+                add_by(events, added, json!({"listId": id.to_string()}));
+            }
+            for id in 0..MANY {
+                add_by(events, retired, json!({"listId": id.to_string()}));
+            }
+        }));
+        let start = Instant::now();
+        check(&package).unwrap();
+        start.elapsed()
+    };
+    let other = timed(["OTHER_THING_ADDED", "OTHER_THING_RETIRED"]);
+    let lists = timed(["HASH_LIST_ADDED", "HASH_LIST_RETIRED"]);
+    assert!(lists < other * 4, "{lists:?}, e os outros {other:?}");
+}
+
+fn add_by(events: &mut Vec<ReportEvent>, action: &str, detail: Value) {
+    add(events, action, detail, false);
+    let event = events.last_mut().unwrap();
+    event.payload["occurredAt"] = json!("2026-12-29T08:00:00Z");
+    event.payload["actorName"] = json!("Rui (rui)");
+    let hash = Chain::custody(CASE).hash(event.seq, &event.payload, &event.prev_hash);
+    event.event_hash = hash.unwrap();
+}
+
+fn in_lists(report: &mut Report, lists: &[&str]) {
+    let own = marked(report).hash_comparison.as_mut().unwrap();
+    own.lists = lists.iter().map(|id| text(id)).collect();
 }
 
 /// O que se diz do conteúdo de um ficheiro marcado, em cada campo e entre eles.

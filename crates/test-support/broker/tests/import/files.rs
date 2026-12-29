@@ -1,8 +1,8 @@
-//! O que é cada ficheiro, pelos bytes, com o broker e os workers verdadeiros (FILE-001 a FILE-004 e BOOK-003).
+//! O que é cada ficheiro, pelos bytes, com o broker e os workers verdadeiros (FILE-001 a FILE-004, BOOK-003 e HASH-001).
 
 use app_services::{
-    BookmarkFileInput, ExportKind, FileTotalsView, FilesInput, FilesView, ImportInput,
-    Incomparable, JobStatus, JobView, StartProcessingInput, VoidImportInput,
+    AddHashListInput, BookmarkFileInput, ExportKind, FileTotalsView, FilesInput, FilesView,
+    ImportInput, Incomparable, JobStatus, JobView, StartProcessingInput, VoidImportInput,
 };
 
 use super::{
@@ -972,9 +972,118 @@ fn a_marked_file_goes_all_the_way_to_the_verifier() {
     forensight_verify::verify(&*fs::read(&path).unwrap(), &options).unwrap();
     let text = fs::read_to_string(extracted.join("report.json")).unwrap();
     let report: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(report["reportVersion"], "1.2");
+    assert_eq!(report["reportVersion"], "1.3");
     let files = report["markedFiles"].as_array().unwrap();
     assert_eq!(files.len(), 3);
     assert_eq!(files[2]["format"], serde_json::Value::Null);
     assert_eq!(files[2]["identification"], "PENDING");
+}
+
+/// HASH-001: os ficheiros que estão na lista são a interseção, feita aqui à parte; os de um backup cifrado de iPhone
+/// diz-se que não se podem comparar; e o que se disse chega ao relatório, que o verificador aceita.
+#[test]
+fn a_hash_list_finds_the_intersection_and_says_what_it_cannot_compare() {
+    let lab = Lab::new();
+    for (folder, encrypted) in [("aberto", false), ("cifrado", true)] {
+        let mut backup = Backup::new(lab.folder.join("origem").join(folder), encrypted);
+        backup.add("CameraRollDomain", "Media/IMG_1.JPG", 1, Some(images::JPEG));
+        backup.finish();
+    }
+    for number in 0..40 {
+        // Há iguais: o número repete-se de dez em dez.
+        lab.source(
+            &format!("{number}.txt"),
+            format!("nota {}", number % 10).as_bytes(),
+        );
+    }
+    lab.import_all();
+    lab.opened("aberto", None);
+    lab.opened("cifrado", Some(PASSWORD));
+
+    // Alguns dos que lá estão, a fotografia que está nos dois backups, e outros que não estão em lado nenhum.
+    let mut list: Vec<String> = (3..30)
+        .map(|number| sha256(format!("nota {number}").as_bytes()))
+        .collect();
+    list.push(sha256(images::JPEG));
+    let path = lab.folder.join("lista.txt");
+    fs::write(
+        &path,
+        format!("# lista\r\n{}\r\n", list.join("\r\n").to_uppercase()),
+    )
+    .unwrap();
+    let input = |name: &str| AddHashListInput {
+        case_id: lab.case_id.clone(),
+        name: name.to_owned(),
+        version: String::new(),
+        origin: "Laboratório".to_owned(),
+    };
+    let added = lab
+        .app
+        .dispatch(Command::AddHashList(input("Casos antigos"), path.clone()));
+    let Ok(Reply::HashList(added)) = added else {
+        panic!("unexpected {added:?}");
+    };
+    assert_eq!((added.hashes, added.repeated, added.invalid), (28, 0, 1));
+    assert_eq!(added.sha256, sha256(&fs::read(&path).unwrap()));
+
+    let whole = lab.catalogue(|input| input.limit = 1_000);
+    let entries =
+        |view: &FilesView| -> Vec<i64> { view.files.iter().map(|file| file.entry).collect() };
+    let expected: Vec<_> = whole
+        .files
+        .iter()
+        .filter(|file| {
+            let hash = file.item.evidence.as_ref().unwrap().sha256.as_ref();
+            list.contains(hash.unwrap())
+        })
+        .map(|file| file.entry)
+        .collect();
+    // Sete notas, quatro vezes cada uma, e a fotografia do backup que não está cifrado.
+    assert_eq!(expected.len(), 7 * 4 + 1);
+    let found = lab.catalogue(|input| {
+        input.hash_lists = Some(vec![added.id.clone()]);
+        input.limit = 1_000;
+    });
+    assert_eq!(entries(&found), expected);
+    // A fotografia e a lista do backup cifrado.
+    assert_eq!(found.incomparable, Some(2));
+    for file in &whole.files {
+        let own = file.hash_lists.iter().any(|list| list.id == added.id);
+        assert_eq!(own, expected.contains(&file.entry), "{file:?}");
+    }
+
+    let photos = lab.catalogue(|input| input.name = "media img".to_owned());
+    for file in &photos.files {
+        let evidence = file.item.evidence.as_ref().unwrap();
+        let input = BookmarkFileInput {
+            case_id: lab.case_id.clone(),
+            object_id: evidence.object_id.clone(),
+            marked: true,
+            note: String::new(),
+        };
+        lab.app.dispatch(Command::BookmarkFile(input)).unwrap();
+    }
+    let (_, path) = lab.export(true);
+    lab.wait();
+    let extracted = lab.folder.join("extraido");
+    fs::create_dir(&extracted).unwrap();
+    let options = forensight_verify::Options {
+        code: None,
+        checkpoint: None,
+        extract_to: Some(&extracted),
+    };
+    forensight_verify::verify(&*fs::read(&path).unwrap(), &options).unwrap();
+    let text = fs::read_to_string(extracted.join("report.json")).unwrap();
+    let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["hashLists"][0]["name"], "Casos antigos");
+    let mut said: Vec<_> = report["markedFiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["hashComparison"].to_string())
+        .collect();
+    said.sort_unstable();
+    let open = format!("{{\"incomparable\":null,\"lists\":[\"{}\"]}}", added.id);
+    let encrypted = "{\"incomparable\":\"ENCRYPTED_BACKUP\",\"lists\":[]}";
+    assert_eq!(said, [encrypted, &*open]);
 }

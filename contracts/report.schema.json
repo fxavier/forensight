@@ -1,5 +1,5 @@
 {
-  "$id": "forensight/report/1.2",
+  "$id": "forensight/report/1.3",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Report",
   "description": "Um relatório inteiro.",
@@ -26,6 +26,13 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/ExcludedImport"
+      }
+    },
+    "hashLists": {
+      "description": "As listas de hashes em uso no caso, com que se compararam os ficheiros marcados, pela ordem em que entraram. Só\na versão 1.3 tem este campo, e tem-no sempre.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ReportHashList"
       }
     },
     "imports": {
@@ -69,18 +76,70 @@
     }
   },
   "additionalProperties": false,
-  "else": {
-    "required": [
-      "markedFiles"
-    ]
-  },
-  "if": {
-    "properties": {
-      "reportVersion": {
-        "const": "1.1"
+  "allOf": [
+    {
+      "else": {
+        "required": [
+          "markedFiles"
+        ]
+      },
+      "if": {
+        "properties": {
+          "reportVersion": {
+            "const": "1.1"
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "markedFiles"
+          ]
+        }
+      }
+    },
+    {
+      "else": {
+        "properties": {
+          "markedFiles": {
+            "items": {
+              "not": {
+                "required": [
+                  "hashComparison"
+                ]
+              }
+            }
+          }
+        },
+        "not": {
+          "required": [
+            "hashLists"
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "reportVersion": {
+            "const": "1.3"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "markedFiles": {
+            "items": {
+              "required": [
+                "hashComparison"
+              ]
+            }
+          }
+        },
+        "required": [
+          "hashLists"
+        ]
       }
     }
-  },
+  ],
   "required": [
     "analyses",
     "anchoring",
@@ -94,13 +153,6 @@
     "software",
     "verifications"
   ],
-  "then": {
-    "not": {
-      "required": [
-        "markedFiles"
-      ]
-    }
-  },
   "$defs": {
     "BrokenAt": {
       "type": "object",
@@ -203,6 +255,49 @@
           "description": "Foi anulada por um responsável: nunca entra.",
           "type": "string",
           "const": "VOIDED"
+        }
+      ]
+    },
+    "HashComparison": {
+      "description": "Um ficheiro marcado, comparado com as listas de `hashLists`. Estar numa lista não diz o que o ficheiro é, e não\nestar em nenhuma não diz nada dele.",
+      "type": "object",
+      "properties": {
+        "incomparable": {
+          "description": "`null` se o hash se pode comparar.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HashObstacle"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "lists": {
+          "description": "O `id` de cada lista onde está, pela ordem de `hashLists`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "lists"
+      ]
+    },
+    "HashObstacle": {
+      "description": "Porque o hash de um ficheiro não serve para o comparar com uma lista.",
+      "oneOf": [
+        {
+          "description": "É de um backup cifrado de iPhone: o hash é o do ficheiro cifrado.",
+          "type": "string",
+          "const": "ENCRYPTED_BACKUP"
+        },
+        {
+          "description": "É de um backup de iPhone por abrir: não se sabe se está cifrado.",
+          "type": "string",
+          "const": "UNOPENED_BACKUP"
         }
       ]
     },
@@ -625,6 +720,74 @@
         "state"
       ]
     },
+    "ReportHashList": {
+      "description": "Uma lista de hashes trazida de fora para o caso. Não é evidência. Os hashes dela não estão aqui.",
+      "type": "object",
+      "properties": {
+        "addedAt": {
+          "type": "string"
+        },
+        "addedBy": {
+          "type": "string"
+        },
+        "hashes": {
+          "description": "Quantos SHA-256 diferentes tem.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "id": {
+          "type": "string"
+        },
+        "invalidLines": {
+          "description": "Linhas do ficheiro que não eram um SHA-256, e que não contam.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "name": {
+          "type": "string"
+        },
+        "origin": {
+          "description": "De onde veio, segundo quem a trouxe.",
+          "type": "string"
+        },
+        "repeated": {
+          "description": "Linhas com um hash que já lá estava.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "sha256": {
+          "description": "O do ficheiro da lista, tal como se leu.",
+          "type": "string"
+        },
+        "sizeBytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "addedAt",
+        "addedBy",
+        "hashes",
+        "id",
+        "invalidLines",
+        "name",
+        "origin",
+        "repeated",
+        "sha256",
+        "sizeBytes"
+      ]
+    },
     "ReportImport": {
       "type": "object",
       "properties": {
@@ -804,6 +967,10 @@
             "string",
             "null"
           ]
+        },
+        "hashComparison": {
+          "description": "Só na versão 1.3, e então sempre.",
+          "$ref": "#/$defs/HashComparison"
         },
         "identification": {
           "$ref": "#/$defs/Identification"
@@ -1293,6 +1460,11 @@
           "description": "Com `markedFiles`.",
           "type": "string",
           "const": "1.2"
+        },
+        {
+          "description": "Com `hashLists` e, em cada ficheiro marcado, `hashComparison`.",
+          "type": "string",
+          "const": "1.3"
         }
       ]
     },
