@@ -1,7 +1,7 @@
 //! A pesquisa em todas as mensagens, chamadas e contactos do caso. Sem nada para procurar, é a timeline.
 //!
-//! ponytail: lê tudo de cada vez, sem um índice, e com os comandos à espera; só a timeline vazia se lê de um índice. As
-//! medições, e o índice que se propõe para casos com milhões de mensagens, estão em docs/04-ERD.md, «Indexes».
+//! ponytail: uma palavra que está em muitos registos, ou com menos de três letras, lê-os todos de cada vez, com os
+//! comandos à espera; das outras, o índice (`index.rs`) diz quais ler. As medições estão em docs/04-ERD.md, «Indexes».
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,7 +11,10 @@ use domain_processing::{
 };
 use storage_sqlite::{AnalysisRecord, ArtifactCount, ArtifactNote, CaseDb, ScannedArtifact};
 
-use super::{Core, Work, analyses, artifacts, backups::fold, cases::change_error, found::Search};
+use super::{
+    Core, Work, analyses, artifacts, backups::fold, cases::change_error, found::Search,
+    index::Wanted,
+};
 use crate::command::{
     ArtifactKind, ArtifactView, CommandError, CommandErrorCode, FoundRecordView, FoundView,
     Included, SearchInput, SearchView, TimePrecision,
@@ -44,7 +47,7 @@ pub(super) struct Place {
 }
 
 /// De quem são as mensagens que se querem.
-struct Person {
+pub(super) struct Person {
     /// O número, como em `conversation`.
     key: String,
     /// Uma parte de um número, só com algarismos.
@@ -78,7 +81,7 @@ impl Person {
         names.any(|name| has_all(&self.words, [name].into_iter()))
     }
 
-    fn matches(&self, found: &ScannedArtifact<'_>) -> bool {
+    pub fn matches(&self, found: &ScannedArtifact<'_>) -> bool {
         self.is_named([found.name, found.chat_name])
             || addresses(found).any(|address| {
                 let key = number_key(address);
@@ -103,7 +106,7 @@ fn addresses<'a>(found: &ScannedArtifact<'a>) -> impl Iterator<Item = &'a str> {
 }
 
 /// Se não se sabe ao certo de quem é: pode ser da pessoa que se procura, por nome ou por número.
-fn is_anonymous(found: &ScannedArtifact<'_>, by_name: bool) -> bool {
+pub(super) fn is_anonymous(found: &ScannedArtifact<'_>, by_name: bool) -> bool {
     // Pode ter um nome, que não é o que os contactos dão ao número que não se conhece.
     if addresses(found).any(|address| address.ends_with("@lid")) {
         return true;
@@ -342,6 +345,16 @@ fn search_records(
                 }
             }
         };
+        let wanted = Wanted {
+            input,
+            kinds,
+            words: text,
+            person: person.as_ref(),
+            by_name,
+        };
+        if !everything && wanted.visit(file, &record.id, visit)? {
+            continue;
+        }
         let scan = file.scan_artifacts(&record.id, kinds, !everything, text.is_some(), visit);
         scan.map_err(change_error)?;
     }

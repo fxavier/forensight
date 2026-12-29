@@ -5,7 +5,9 @@
 
 use std::collections::{HashMap, HashSet};
 
-use storage_sqlite::{CaseDb, DatedFile, ReadDocument};
+use parser_sqlite::wire::Owned;
+use serde_json::{Value, json};
+use storage_sqlite::{CaseDb, DatedFile, DocumentData, ReadDocument};
 
 use super::{
     artifacts::content,
@@ -13,6 +15,7 @@ use super::{
     documents::{self, ENTRIES, TEXT, visible},
     files::file_view,
     images,
+    index::IndexedDocuments,
     search::{Found, plain},
 };
 use crate::command::{
@@ -82,8 +85,12 @@ impl Search<'_> {
         // O texto primeiro: um ficheiro que se encontra por ele não volta a aparecer só pelo nome.
         let mut read = HashSet::new();
         if let Some(words) = self.words.filter(|_| files) {
+            let index = IndexedDocuments::new(file, words)?;
             for document in file.read_documents(session, None).map_err(change_error)? {
-                if marked(&document.entry) && passage(file, &document, words)?.is_some() {
+                if marked(&document.entry)
+                    && index.may_have(&document)
+                    && passage(file, &document, words)?.is_some()
+                {
                     read.insert(document.entry);
                 }
             }
@@ -237,16 +244,87 @@ struct Passage {
 }
 
 /// O fim do último pedaço de um lugar, no caso de o seguinte ser a continuação.
-struct Tail {
+pub(super) struct Tail {
     place: TextPlaceView,
     text: String,
 }
 
+/// Os pedaços do texto de um documento, ou os nomes do que um ZIP tem dentro, cada um a seguir ao fim do anterior do
+/// mesmo lugar: um texto muito comprido vem em pedaços, que podem partir uma palavra.
+pub(super) struct Pieces {
+    zip: bool,
+    /// Os bytes que se guardam do fim de cada um, depois de `plain`.
+    keep: usize,
+    pub left: Vec<Tail>,
+}
+
+impl Pieces {
+    pub fn new(document: &DocumentData, keep: usize, left: Vec<Tail>) -> Self {
+        Self {
+            zip: document.format.as_deref() == Some("ZIP"),
+            keep,
+            left,
+        }
+    }
+
+    /// A tabela do parser em que estão.
+    pub const fn table(&self) -> usize {
+        if self.zip { ENTRIES } else { TEXT }
+    }
+
+    /// Onde está o pedaço desta linha, e o texto dele com o fim do anterior. `None` se não é um.
+    pub fn join(&mut self, row: &(i64, Vec<Owned>)) -> Option<(TextPlaceView, String)> {
+        if self.zip {
+            return documents::entry(row).map(|entry| (TextPlaceView::entry(), entry.name));
+        }
+        let piece = documents::piece(row)?;
+        let place = TextPlaceView {
+            kind: piece.kind,
+            part: piece.part,
+            name: piece.name,
+        };
+        let at = self
+            .left
+            .iter()
+            .position(|tail| tail.place.kind == place.kind);
+        let before = at.map(|at| self.left.swap_remove(at));
+        let text = match before.filter(|tail| tail.place == place) {
+            Some(tail) => tail.text + &piece.text,
+            None => piece.text,
+        };
+        let start = tail_of(&text, self.keep);
+        self.left.push(Tail {
+            place: place.clone(),
+            text: text.get(start..).unwrap_or_default().to_owned(),
+        });
+        Some((place, text))
+    }
+
+    /// `left`, para continuar noutra altura. `None` se não há nada.
+    pub fn kept(left: &[Tail]) -> Option<String> {
+        let all = left
+            .iter()
+            .map(|Tail { place, text }| json!([place.kind, place.part, place.name, text]));
+        (!left.is_empty()).then(|| Value::Array(all.collect()).to_string())
+    }
+
+    /// O contrário de [`Self::kept`].
+    pub fn tails(kept: Option<&str>) -> Option<Vec<Tail>> {
+        type Kept = Vec<(String, Option<u64>, Option<String>, String)>;
+        let Some(kept) = kept else {
+            return Some(Vec::new());
+        };
+        let all: Kept = serde_json::from_str(kept).ok()?;
+        let tail = |(kind, part, name, text)| Tail {
+            place: TextPlaceView { kind, part, name },
+            text,
+        };
+        Some(all.into_iter().map(tail).collect())
+    }
+}
+
 /// Procura as palavras no texto de um documento, ou nos nomes do que um ZIP tem dentro. Têm de lá estar todas, contando
 /// com as do nome dele. `None` se falta alguma, ou se só estão no nome.
-///
-/// Um texto muito comprido vem em pedaços, que podem partir uma palavra: procura-se também na junção de dois seguidos do
-/// mesmo lugar.
 fn passage(
     file: &CaseDb,
     document: &ReadDocument,
@@ -255,11 +333,11 @@ fn passage(
     let Some(longest) = words.iter().map(String::len).max() else {
         return Ok(None);
     };
-    let zip = document.data.format.as_deref() == Some("ZIP");
-    let table = if zip { ENTRIES } else { TEXT };
+    // Com o que se mostra antes de uma palavra que comece no fim de um pedaço.
+    let mut pieces = Pieces::new(&document.data, longest + 4 * BEFORE, Vec::new());
+    let table = pieces.table();
     let mut left: Vec<&String> = words.iter().collect();
     let mut first = None;
-    let mut tails: Vec<Tail> = Vec::new();
     let mut after = 0;
     'reading: while !left.is_empty() {
         let rows = file.document_rows(&document.job_id, document.data.rows, table, after, ROWS);
@@ -268,25 +346,8 @@ fn passage(
         after = last.id;
         for row in rows {
             let values = (row.id, content(&row)?);
-            let Some((place, text)) = (if zip {
-                documents::entry(&values).map(|entry| (TextPlaceView::entry(), entry.name))
-            } else {
-                documents::piece(&values).map(|piece| {
-                    let place = TextPlaceView {
-                        kind: piece.kind,
-                        part: piece.part,
-                        name: piece.name,
-                    };
-                    (place, piece.text)
-                })
-            }) else {
+            let Some((place, text)) = pieces.join(&values) else {
                 continue;
-            };
-            let at = tails.iter().position(|tail| tail.place.kind == place.kind);
-            let before = at.map(|at| tails.swap_remove(at));
-            let text = match before.filter(|tail| !zip && tail.place == place) {
-                Some(tail) => tail.text + &text,
-                None => text,
             };
             let all = plain(&text);
             left.retain(|word| {
@@ -304,12 +365,6 @@ fn passage(
             if left.is_empty() {
                 break 'reading;
             }
-            // Com o que se mostra antes de uma palavra que comece aqui.
-            let start = tail_of(&text, longest + 4 * BEFORE);
-            tails.push(Tail {
-                place,
-                text: text.get(start..).unwrap_or_default().to_owned(),
-            });
         }
     }
     let name = plain(&document.name);

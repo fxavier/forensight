@@ -135,10 +135,24 @@ impl Case {
             include: input.include.clone(),
             ..*input
         };
-        match self.app.core.dispatch(Command::SearchArtifacts(input)) {
+        let search = || match self
+            .app
+            .core
+            .dispatch(Command::SearchArtifacts(input.clone()))
+        {
             Ok(Reply::Search(found)) => found,
             other => panic!("{other:?}"),
+        };
+        let found = search();
+        // SEARCH-003: o mesmo com o índice a meio, e com ele inteiro.
+        for batches in [2, usize::MAX] {
+            self.app.index(&self.id, batches);
+            assert_eq!(search(), found);
         }
+        // A seguir volta a ler-se tudo.
+        self.app
+            .tamper(&self.id, "UPDATE search_index SET rule = 0");
+        found
     }
 
     /// O que se encontra em ficheiros com estas palavras: o que é, o nome, onde está e o que se mostra.

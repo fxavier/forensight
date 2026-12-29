@@ -43,6 +43,7 @@ mod files;
 mod found;
 mod hash_lists;
 mod imports;
+mod index;
 mod licence;
 mod packages;
 mod recovery;
