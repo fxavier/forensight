@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+use std::time::Instant;
+
 use std::{
     io::{Cursor, Write as _},
     process::{Command, Stdio},
@@ -515,6 +517,29 @@ fn the_hash_lists_of_a_report_are_those_of_the_custody() {
 }
 
 /// Um evento com a hora e a pessoa.
+/// Um pacote hostil com muitas listas, todas largadas, não prende quem o verifica: custa como outros tantos eventos.
+#[test]
+fn many_hash_lists_do_not_hold_the_verifier() {
+    const MANY: usize = 10_000;
+    let timed = |[added, retired]: [&str; 2]| {
+        let package = clear(&package(|report, _| {
+            let events = &mut report.custody.events;
+            for id in 0..MANY {
+                add_by(events, added, json!({"listId": id.to_string()}));
+            }
+            for id in 0..MANY {
+                add_by(events, retired, json!({"listId": id.to_string()}));
+            }
+        }));
+        let start = Instant::now();
+        check(&package).unwrap();
+        start.elapsed()
+    };
+    let other = timed(["OTHER_THING_ADDED", "OTHER_THING_RETIRED"]);
+    let lists = timed(["HASH_LIST_ADDED", "HASH_LIST_RETIRED"]);
+    assert!(lists < other * 4, "{lists:?}, e os outros {other:?}");
+}
+
 fn add_by(events: &mut Vec<ReportEvent>, action: &str, detail: Value) {
     add(events, action, detail, false);
     let event = events.last_mut().unwrap();

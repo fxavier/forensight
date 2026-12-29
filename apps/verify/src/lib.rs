@@ -419,14 +419,21 @@ fn lists_agree(report: &Report, events: &[ReportEvent]) -> bool {
         return true;
     };
     let mut known: Vec<(Value, bool)> = Vec::new();
+    // Um pacote hostil pode ter muitas listas e muitos eventos: cada uma procura-se pelo identificador.
+    let mut places: HashMap<&str, usize> = HashMap::new();
     for event in events.iter().filter(|event| !event.withheld) {
         let text = |name: &str| event.payload.get(name).and_then(Value::as_str);
         let detail = event.payload.get("detail").unwrap_or(&Value::Null);
+        let id = detail.get("listId").and_then(Value::as_str);
         let used = match text("action") {
             Some("HASH_LIST_ADDED") => {
-                let Some(mut list) = detail.as_object().cloned() else {
+                let (Some(mut list), Some(id)) = (detail.as_object().cloned(), id) else {
                     return false;
                 };
+                // Nenhuma entra duas vezes.
+                if places.insert(id, known.len()).is_some() {
+                    return false;
+                }
                 list.insert("addedAt".to_owned(), text("occurredAt").into());
                 list.insert("addedBy".to_owned(), text("actorName").into());
                 known.push((Value::Object(list), true));
@@ -436,11 +443,9 @@ fn lists_agree(report: &Report, events: &[ReportEvent]) -> bool {
             Some("HASH_LIST_RESTORED") => true,
             _ => continue,
         };
-        let id = detail.get("listId");
-        for (list, was) in &mut known {
-            if list.get("listId") == id {
-                *was = used;
-            }
+        let place = id.and_then(|id| places.get(id));
+        if let Some((_, was)) = place.and_then(|place| known.get_mut(*place)) {
+            *was = used;
         }
     }
     let said = lists.iter().map(|list| {
@@ -455,12 +460,14 @@ fn lists_agree(report: &Report, events: &[ReportEvent]) -> bool {
     if !said.eq(used.map(|(list, _)| list.clone())) {
         return false;
     }
+    let ids = lists.iter().map(|list| &*list.id);
+    let order: HashMap<&str, usize> = ids.zip(0..).collect();
     let mut files = report.marked_files.iter().flatten();
     files.all(|file| {
+        let own = file.hash_comparison.iter().flat_map(|one| &one.lists);
+        let own: Option<Vec<_>> = own.map(|id| order.get(&**id)).collect();
         // Pela mesma ordem, e por isso sem repetir nenhuma.
-        let mut order = lists.iter();
-        let mut own = file.hash_comparison.iter().flat_map(|one| &one.lists);
-        own.all(|id| order.any(|list| list.id == *id))
+        own.is_some_and(|own| own.is_sorted_by(|one, next| one < next))
     })
 }
 
