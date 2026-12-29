@@ -1,6 +1,6 @@
 //! O que se leu de cada documento e de cada ZIP, e os que falta ler.
 
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::{OptionalExtension as _, Row, params};
 
 use super::{
     CaseDb, FileTotals, RawRow, analyses::AnalysisSource, backups::best_entry, files::jobs,
@@ -62,6 +62,27 @@ pub struct DocumentTotals {
     pub archives: u64,
     /// Os que não se reconheceram: podem ser texto numa codificação que não se lê.
     pub unrecognised: u64,
+}
+
+/// As colunas de [`reading`], com `d` como o documento e `j` como a análise que o leu.
+pub(super) const READING: &str =
+    "j.id, d.state, d.format, d.cut, d.damaged, d.overlaps, d.letters, d.parts, d.entries,
+     d.rows_after, d.rows_until";
+
+/// O trabalho que leu um documento, e o que ele disse.
+pub(super) fn reading(row: &Row<'_>) -> Result<(String, DocumentData), rusqlite::Error> {
+    let read = DocumentData {
+        state: row.get(1)?,
+        format: row.get(2)?,
+        cut: row.get(3)?,
+        damaged: row.get(4)?,
+        overlaps: row.get(5)?,
+        letters: row.get(6)?,
+        parts: row.get(7)?,
+        entries: row.get(8)?,
+        rows: (row.get(9)?, row.get(10)?),
+    };
+    Ok((row.get(0)?, read))
 }
 
 /// Os documentos identificados que ainda não se leram: primeiro só os identificadores, até `most`, para não juntar
@@ -242,24 +263,12 @@ impl CaseDb {
         };
         // O que se leu conta antes do que falhou.
         let read = self.connection.query_row(
-            "SELECT j.id, d.state, format, cut, damaged, overlaps, letters, parts, entries, rows_after, rows_until
-             FROM document AS d JOIN processing_job AS j ON j.number = d.job_number
-             WHERE d.object_id = ?1 ORDER BY d.state = 'UNREADABLE', d.id DESC LIMIT 1",
+            &format!(
+                "SELECT {READING} FROM document AS d JOIN processing_job AS j ON j.number = d.job_number
+                 WHERE d.object_id = ?1 ORDER BY d.state = 'UNREADABLE', d.id DESC LIMIT 1"
+            ),
             [object_id],
-            |row| {
-                let read = DocumentData {
-                    state: row.get(1)?,
-                    format: row.get(2)?,
-                    cut: row.get(3)?,
-                    damaged: row.get(4)?,
-                    overlaps: row.get(5)?,
-                    letters: row.get(6)?,
-                    parts: row.get(7)?,
-                    entries: row.get(8)?,
-                    rows: (row.get(9)?, row.get(10)?),
-                };
-                Ok((row.get(0)?, read))
-            },
+            reading,
         );
         record.read = read.optional()?;
         Ok(Some(record))
@@ -416,6 +425,41 @@ mod tests {
         assert!(next(&db, None, 9).is_empty());
         assert_eq!(db.document("a"), Ok(None));
         assert_eq!(totals(&db), DocumentTotals::default());
+    }
+
+    /// Para a pesquisa, só os que se leram, na última vez, e que ainda contam.
+    #[test]
+    fn documents_to_search_are_read_sealed_and_not_voided() {
+        let (_folder, mut db) = reading(&["TEXT", "ZIP", "DOCX"]);
+        let whole = |rows| document("READ", Some("TEXT"), rows);
+        let failed = document("UNREADABLE", None, (0, 1));
+        let read = [(0, whole((0, 1))), (1, whole((1, 2))), (2, failed)];
+        db.add_documents("j2", &read).unwrap();
+        stop(&mut db, "j2");
+        let found = |db: &CaseDb, session: Option<&str>| -> Vec<_> {
+            let found = db.read_documents(session, None).unwrap();
+            let found = found.into_iter().map(|one| (one.name, one.job_id));
+            let mut found: Vec<_> = found.collect();
+            found.sort();
+            found
+        };
+        let one = |name: &str| (name.to_owned(), "j2".to_owned());
+        assert_eq!(found(&db, None), [one("a"), one("b")]);
+        assert!(found(&db, Some("s1")).is_empty());
+        db.connection
+            .execute_batch(
+                "DROP TRIGGER evidence_object_no_update;
+                 UPDATE evidence_object SET state = 'QUARANTINED', hash_value = NULL, size_bytes = NULL
+                 WHERE id = 'b'",
+            )
+            .unwrap();
+        assert_eq!(found(&db, Some("s0")), [one("a")]);
+        let voided = ImportChange::Voided {
+            session_id: "s0",
+            reason: "engano",
+        };
+        db.change_import(&voided, &event("v")).unwrap();
+        assert!(found(&db, None).is_empty());
     }
 
     /// Cada documento só dá as suas linhas.

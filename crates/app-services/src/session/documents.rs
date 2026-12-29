@@ -14,9 +14,9 @@ use crate::command::{
 };
 
 /// As tabelas do parser, pelas posições em que ele as declara.
-const TEXT: usize = 1;
+pub(super) const TEXT: usize = 1;
 const METADATA: usize = 2;
-const ENTRIES: usize = 3;
+pub(super) const ENTRIES: usize = 3;
 
 /// O que se mostra de cada vez. Um pedaço tem uns 16 KiB, e nunca mais de quatro vezes isso.
 const PIECES: u32 = 10;
@@ -225,15 +225,19 @@ fn text(value: &Owned) -> Option<String> {
 
 /// Um nome, com o que não se vê ou troca a ordem das letras à vista: `foto[U+202E]gpj.exe`.
 fn shown(value: &Owned) -> Option<String> {
+    Some(visible(&text(value)?))
+}
+
+pub(super) fn visible(text: &str) -> String {
     let mut shown = String::new();
-    for char in text(value)?.chars() {
+    for char in text.chars() {
         if report_pdf::is_hidden(char) {
             shown.push_str(&format!("[U+{:04X}]", u32::from(char)));
         } else {
             shown.push(char);
         }
     }
-    Some(shown)
+    shown
 }
 
 fn number(value: &Owned) -> Option<u64> {
@@ -243,7 +247,7 @@ fn number(value: &Owned) -> Option<u64> {
     }
 }
 
-fn piece((id, values): &(i64, Vec<Owned>)) -> Option<TextPieceView> {
+pub(super) fn piece((id, values): &(i64, Vec<Owned>)) -> Option<TextPieceView> {
     let [_, kind, part, name, body] = &**values else {
         return None;
     };
@@ -267,7 +271,7 @@ fn detail((_, values): &(i64, Vec<Owned>)) -> Option<DocumentMetadataView> {
     })
 }
 
-fn entry((id, values): &(i64, Vec<Owned>)) -> Option<ArchiveEntryView> {
+pub(super) fn entry((id, values): &(i64, Vec<Owned>)) -> Option<ArchiveEntryView> {
     let [_, name, guessed, size, packed, modified, encrypted] = &**values else {
         return None;
     };

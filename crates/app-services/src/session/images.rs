@@ -141,7 +141,7 @@ impl Core {
     }
 }
 
-fn view(record: ImageRecord) -> ImageView {
+pub(super) fn view(record: ImageRecord) -> ImageView {
     let ImageRecord {
         object_id,
         path,

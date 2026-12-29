@@ -1,6 +1,6 @@
 //! O que as imagens dizem de si próprias, e as que falta ler.
 
-use rusqlite::{OptionalExtension as _, params};
+use rusqlite::{OptionalExtension as _, Row, params};
 
 use super::{
     CaseDb,
@@ -74,6 +74,40 @@ pub struct ImageCounts {
     pub bare: u64,
     /// Não se leram, ou só em parte.
     pub damaged: u64,
+}
+
+/// As colunas de [`image`], com `i` como a imagem e `e` como o objeto.
+pub(super) fn image_columns() -> String {
+    format!(
+        "e.id, e.source_path, {ORIGINAL} AS original, i.state, i.format, i.tags, i.taken_raw, i.taken_kind,
+         i.taken_offset, i.taken_ms, i.gps_ms, i.latitude, i.longitude, i.altitude, i.make, i.model, i.software,
+         i.position"
+    )
+}
+
+pub(super) fn image(row: &Row<'_>) -> Result<ImageRecord, rusqlite::Error> {
+    let latitude: Option<f64> = row.get(11)?;
+    Ok(ImageRecord {
+        object_id: row.get(0)?,
+        path: row.get(1)?,
+        original: row.get(2)?,
+        position: row.get(17)?,
+        data: ImageData {
+            state: row.get(3)?,
+            format: row.get(4)?,
+            tags: row.get(5)?,
+            taken_raw: row.get(6)?,
+            taken_kind: row.get(7)?,
+            taken_offset: row.get(8)?,
+            taken_ms: row.get(9)?,
+            gps_ms: row.get(10)?,
+            place: latitude.zip(row.get(12)?),
+            altitude: row.get(13)?,
+            make: row.get(14)?,
+            model: row.get(15)?,
+            software: row.get(16)?,
+        },
+    })
 }
 
 /// Se ainda ninguém a leu.
@@ -298,39 +332,15 @@ impl CaseDb {
         limit: u32,
     ) -> Result<Vec<ImageRecord>, StorageError> {
         let mut found = self.connection.prepare(&format!(
-            "SELECT e.id, e.source_path, {ORIGINAL} AS original, i.state, format, tags, taken_raw, taken_kind,
-                    taken_offset, taken_ms, gps_ms, latitude, longitude, altitude, make, model, software,
-                    i.position
+            "SELECT {}
              FROM image AS i JOIN evidence_object AS e ON e.id = i.object_id
              WHERE i.job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1)
              ORDER BY latitude IS NULL, taken_raw IS NULL, tags = 0,
                       COALESCE(original, e.source_path), i.id
-             LIMIT ?3 OFFSET ?2"
+             LIMIT ?3 OFFSET ?2",
+            image_columns()
         ))?;
-        let found = found.query_map(params![id, skip, limit], |row| {
-            let latitude: Option<f64> = row.get(11)?;
-            Ok(ImageRecord {
-                object_id: row.get(0)?,
-                path: row.get(1)?,
-                original: row.get(2)?,
-                position: row.get(17)?,
-                data: ImageData {
-                    state: row.get(3)?,
-                    format: row.get(4)?,
-                    tags: row.get(5)?,
-                    taken_raw: row.get(6)?,
-                    taken_kind: row.get(7)?,
-                    taken_offset: row.get(8)?,
-                    taken_ms: row.get(9)?,
-                    gps_ms: row.get(10)?,
-                    place: latitude.zip(row.get(12)?),
-                    altitude: row.get(13)?,
-                    make: row.get(14)?,
-                    model: row.get(15)?,
-                    software: row.get(16)?,
-                },
-            })
-        })?;
+        let found = found.query_map(params![id, skip, limit], image)?;
         Ok(found.collect::<Result<_, _>>()?)
     }
 }

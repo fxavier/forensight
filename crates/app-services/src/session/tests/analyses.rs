@@ -11,7 +11,7 @@ use crate::command::{
     ImagesInput, JobStatus, JobView, ParsedView, ReadImagesInput, RowView, VersionView,
 };
 
-fn analyse(case_id: &str, object_id: Id) -> Command {
+pub(super) fn analyse(case_id: &str, object_id: Id) -> Command {
     Command::StartProcessing(StartProcessingInput {
         case_id: case_id.to_owned(),
         object_id: String::from(object_id),
@@ -559,7 +559,7 @@ fn an_analysis_that_did_not_start_leaves_nothing_behind() {
 }
 
 /// Uma base de SMS lida, e se tem também uma tabela de chamadas que não se conhece.
-fn sms(rows: &[(Origin, Option<i64>, i64, &str)], calls: bool) -> Vec<u8> {
+pub(super) fn sms(rows: &[(Origin, Option<i64>, i64, &str)], calls: bool) -> Vec<u8> {
     let mut data = Vec::new();
     let mut out = Encoder::new(|bytes: &[u8]| data.extend_from_slice(bytes));
     let mut columns = ["_id", "address", "date", "type", "body"].iter().copied();

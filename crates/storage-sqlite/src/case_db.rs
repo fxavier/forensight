@@ -24,6 +24,7 @@ mod catalog;
 mod checkpoints;
 mod documents;
 mod files;
+mod found;
 mod images;
 mod imports;
 mod verifications;
@@ -42,6 +43,7 @@ pub use catalog::{FileFilter, FileIdentity, FilePage, FileRecord, Incomparable};
 pub use checkpoints::{AnchorRecord, CheckpointRecord, NewCheckpoint};
 pub use documents::{DocumentData, DocumentRecord, DocumentTotals, READABLE};
 pub use files::{FileData, FileGroup, FileTotals};
+pub use found::{DatedFile, DatedImage, ReadDocument};
 pub use images::{ImageCounts, ImageData, ImageRecord, is_image, is_image_format};
 pub use imports::{
     EvidenceRecord, FullItemRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord,

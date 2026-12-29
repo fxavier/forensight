@@ -594,9 +594,13 @@ acquiredAt: string,
  */
 incident: IncidentView | null, 
 /**
- * O que é, pelo conteúdo. `null` se ainda não se identificou.
+ * O que é, pelo conteúdo. `null` se ainda não se identificou, ou se não se conseguiu ler.
  */
 identity: FileIdentityView | null, 
+/**
+ * Tentou-se identificar, e nunca se conseguiu ler.
+ */
+unreadable: boolean, 
 /**
  * De quem examina, e não da evidência. `null` se não está marcado.
  */
@@ -1183,6 +1187,8 @@ export type ConversationsView = {
  */
 total: number, conversations: Array<ConversationView>, };
 
+export type Included = "RECORDS" | "IMAGES" | "IMAGES_WITHOUT_ZONE" | "FILES";
+
 export type SearchInput = { caseId: string, 
 /**
  * Palavras, ou partes delas, que têm de aparecer todas.
@@ -1217,9 +1223,13 @@ kind: ArtifactKind | null,
  */
 lost: boolean, 
 /**
- * Só os registos marcados, de qualquer tipo se `kind` for `null`.
+ * Só o que está marcado: os registos de qualquer tipo, se `kind` for `null`.
  */
 marked: boolean, 
+/**
+ * O que se procura. Sem nada, só os registos.
+ */
+include?: Array<Included>, 
 /**
  * Quantas já se têm.
  */
@@ -1253,7 +1263,7 @@ at: string, };
 
 export type TimePrecision = "SECOND" | "MILLISECOND";
 
-export type FoundView = { 
+export type FoundRecordView = { 
 /**
  * A base, com o nome que tinha no telefone se se souber.
  */
@@ -1266,6 +1276,40 @@ application: string | null,
  * `null` se não há uma data.
  */
 timePrecision: TimePrecision | null, artifact: ArtifactView, };
+
+export type TextPlaceView = { kind: string, part: number | null, name: string | null, };
+
+export type FoundView = { "type": "RECORD" } & FoundRecordView | { "type": "IMAGE", file: FileView, timeMs: number | null, image: ImageView, } | { "type": "FILE", file: FileView, timeMs: number | null, } | { "type": "DOCUMENT", file: FileView, timeMs: number | null, place: TextPlaceView, 
+/**
+ * À volta da primeira palavra que se encontrou. O que não se vê está à vista, como `[U+202E]`.
+ */
+excerpt: string, };
+
+export type SearchedFilesView = { 
+/**
+ * Quantos se encontraram, sem os registos.
+ */
+total: number, 
+/**
+ * As imagens que servem e têm uma hora sem fuso. As três seguintes são zero se não se pediram imagens.
+ */
+withoutZone: number, 
+/**
+ * As que servem, e não dizem quando foram tiradas.
+ */
+withoutDate: number, 
+/**
+ * As que ainda não se leram.
+ */
+imagesUnread: number, 
+/**
+ * Os ficheiros por identificar: podem ser documentos. Só se conta quando se procura no texto deles.
+ */
+unidentified: number, 
+/**
+ * O que se leu e o que não se leu dos documentos. `null` se não se procurou no texto deles.
+ */
+documents: DocumentTotalsView | null, };
 
 export type SearchView = { 
 /**
@@ -1295,7 +1339,11 @@ gaps: Array<string>,
 /**
  * Análises de uma base de que se usou outra, mais completa ou mais recente.
  */
-repeated: number, found: Array<FoundView>, };
+repeated: number, 
+/**
+ * `null` se não se pediram, ou se se pediu uma pessoa ou uma aplicação, que os ficheiros não têm.
+ */
+files: SearchedFilesView | null, found: Array<FoundView>, };
 
 export type LinkRef = { sessionId: string, 
 /**
@@ -1391,7 +1439,7 @@ hours: Array<CountsView>, links: Array<LinkView>,
 /**
  * Uma página dos registos da ligação que se escolheu, do mais recente para o mais antigo.
  */
-found: Array<FoundView>, 
+found: Array<FoundRecordView>, 
 /**
  * Como em `SearchView`, e o mesmo para o que se segue.
  */

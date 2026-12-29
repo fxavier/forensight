@@ -68,8 +68,10 @@ pub struct FileRecord {
     pub acquired_at: String,
     /// O último.
     pub incident: Option<IncidentRecord>,
-    /// `None` se ainda não se identificou.
+    /// `None` se ainda não se identificou, ou se não se conseguiu ler.
     pub identity: Option<FileIdentity>,
+    /// Tentou-se identificar, e nunca se conseguiu ler.
+    pub unreadable: bool,
     pub mark: Option<Bookmark>,
     /// Quantos outros são iguais, no caso todo.
     pub copies: u64,
@@ -102,6 +104,10 @@ pub(super) fn latest_identity(object_id: &str) -> String {
 /// As colunas de [`file_identity`], com `f` como a linha que vale.
 pub(super) const IDENTITY: &str =
     "f.format, f.state = 'PARTIAL', f.encryption, f.proof, f.name_match";
+
+/// Tentou-se identificar o ficheiro `e`, e nunca se conseguiu ler. Com `f` como em [`IDENTITY`].
+pub(super) const UNREADABLE: &str =
+    "f.id IS NULL AND EXISTS (SELECT 1 FROM file_identity WHERE object_id = e.id)";
 
 /// O que se sabe de um ficheiro, a partir da coluna `at`.
 pub(super) fn file_identity(
@@ -213,7 +219,7 @@ fn page_query() -> String {
         "SELECT e.rowid, e.session_id, e.id, e.source_path, {ORIGINAL}, e.size_bytes, e.hash_value, e.acquired_at,
                 x.reason_code, x.detected_by_name, x.detected_at,
                 {IDENTITY},
-                ({}), {MARK}
+                ({}), {MARK}, {UNREADABLE}
          FROM json_each(?1) AS p CROSS JOIN evidence_object AS e ON e.rowid = p.value
          LEFT JOIN integrity_incident AS x ON x.id =
            (SELECT id FROM integrity_incident WHERE object_id = e.id ORDER BY detected_at DESC, id DESC LIMIT 1)
@@ -279,14 +285,9 @@ impl CaseDb {
     /// Quantos ficheiros são de um backup cifrado, ou por abrir. Pelo caminho: a pasta diz de que backup são. Só se
     /// percorrem as importações com backups, que são poucas.
     fn incomparable(&self, session: Option<&str>) -> Result<u64, StorageError> {
-        let mut sessions = self.connection.prepare(&format!(
-            "SELECT id FROM ingest_session WHERE id IN {SESSIONS}"
-        ))?;
-        let sessions = sessions.query_map([session], |row| row.get(0))?;
         let mut paths = self.connection.prepare(PATHS)?;
         let mut count = 0;
-        for session in sessions {
-            let session: String = session?;
+        for session in self.sessions(session)? {
             let folders = self.backup_folders(&session)?;
             if folders.is_empty() {
                 continue;
@@ -422,7 +423,7 @@ impl CaseDb {
     }
 
     /// O que se sabe dos ficheiros destes lugares.
-    fn file_page(&self, entries: Vec<i64>) -> Result<Vec<FileRecord>, StorageError> {
+    pub(super) fn file_page(&self, entries: Vec<i64>) -> Result<Vec<FileRecord>, StorageError> {
         let mut rows = self.connection.prepare(&page_query())?;
         let rows = rows.query_map([json!(entries).to_string()], |row| {
             let incident = match row.get(8)? {
@@ -444,6 +445,7 @@ impl CaseDb {
                 acquired_at: row.get(7)?,
                 incident,
                 identity: file_identity(row, 11)?,
+                unreadable: row.get(21)?,
                 mark: file_mark(row, 17)?,
                 copies: 0,
                 incomparable: None,
