@@ -5,7 +5,7 @@
 
 /// O nome do algoritmo, com a sua versão. Muda se a mesma imagem passar a dar outro resumo: só se comparam os que têm
 /// o mesmo.
-pub const ALGORITHM: &str = "DHASH64-1";
+pub const ALGORITHM: &str = "DHASH64-2";
 
 /// Bits diferentes, no máximo, entre duas imagens que se dizem parecidas.
 pub const LIMIT: u32 = 10;

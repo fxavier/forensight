@@ -172,6 +172,46 @@ fn plain(random: &mut Random) -> RgbImage {
     image
 }
 
+/// Uma parede com a luz de um lado: clareia sempre para o mesmo.
+fn wall(random: &mut Random) -> RgbImage {
+    let base = random.within(20.0, 200.0);
+    let (across, down) = (random.within(-150.0, 150.0), random.within(-60.0, 60.0));
+    RgbImage::from_fn(WIDTH, HEIGHT, |x, y| {
+        let light = across * (x as f32 / 640.0 - 0.5) + down * (y as f32 / 480.0 - 0.5);
+        let light = base + light + random.within(-4.0, 4.0);
+        Rgb([light.clamp(0.0, 255.0) as u8; 3])
+    })
+}
+
+/// Um objeto sozinho sobre branco, como num anúncio ou num logótipo.
+fn object(random: &mut Random) -> RgbImage {
+    let mut image = RgbImage::from_pixel(WIDTH, HEIGHT, Rgb([255; 3]));
+    let (rx, ry) = (random.within(20.0, 90.0), random.within(20.0, 90.0));
+    let (cx, cy) = (random.within(rx, 640.0 - rx), random.within(ry, 480.0 - ry));
+    let color = random.color();
+    if random.next() < 0.5 {
+        let round = |x: f32, y: f32| ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) < 1.0;
+        paint(&mut image, round, color);
+    } else {
+        let square = |x: f32, y: f32| (x - cx).abs() < rx && (y - cy).abs() < ry;
+        paint(&mut image, square, color);
+    }
+    image
+}
+
+/// Um autocolante: 3 a 7 formas sobre transparente, que se vê branco.
+fn sticker(random: &mut Random) -> RgbImage {
+    let mut image = RgbImage::from_pixel(512, 512, Rgb([255; 3]));
+    for _ in 0..random.within(3.0, 8.0) as u32 {
+        let (cx, cy) = (random.within(100.0, 412.0), random.within(100.0, 412.0));
+        let (rx, ry) = (random.within(15.0, 70.0), random.within(15.0, 70.0));
+        let color = random.color();
+        let round = |x: f32, y: f32| ((x - cx) / rx).powi(2) + ((y - cy) / ry).powi(2) < 1.0;
+        paint(&mut image, round, color);
+    }
+    image
+}
+
 fn jpeg(image: &RgbImage, quality: u8) -> Vec<u8> {
     let mut bytes = Cursor::new(Vec::new());
     let encoder = JpegEncoder::new_with_quality(&mut bytes, quality);
@@ -284,11 +324,14 @@ fn a_changed_copy_is_near_and_another_scene_is_far() {
     }
 }
 
-/// SIM-001: uma imagem lisa não tem resumo, com qualquer ruído; e o que não se converte diz porquê.
+/// SIM-001: uma imagem lisa, com qualquer ruído, uma parede com a luz de um lado e um objeto sozinho sobre branco não têm
+/// resumo: pareciam-se com todas as outras assim; e o que não se converte diz porquê.
 #[test]
 fn a_plain_image_and_one_that_is_not_read_have_no_hash() {
     for seed in 0..12 {
-        assert_eq!(likeness(&&*jpeg(&plain(&mut Random(seed)), 80)), [FLAT]);
+        for make in [plain, wall, object] {
+            assert_eq!(likeness(&&*jpeg(&make(&mut Random(seed)), 80)), [FLAT]);
+        }
     }
     for (name, bytes, refusal) in [
         ("vazia", &b""[..], Refusal::Unknown),
@@ -297,6 +340,38 @@ fn a_plain_image_and_one_that_is_not_read_have_no_hash() {
     ] {
         assert_eq!(likeness(&bytes), [refusal as u8], "{name}");
     }
+}
+
+/// SIM-001: de um ficheiro cortado não se faz resumo, em nenhum formato: o que falta pintava-se de cinzento, e dois
+/// cortados pareciam-se. Um JPEG com outras coisas depois do fim está inteiro.
+#[test]
+fn a_file_that_was_cut_has_no_hash() {
+    use image::ImageFormat::{Bmp, Gif, Png, WebP};
+    let photo = scene(&mut Random(1));
+    let mut files = vec![("jpeg", jpeg(&photo, 85))];
+    for (name, format) in [("png", Png), ("gif", Gif), ("bmp", Bmp), ("webp", WebP)] {
+        let mut bytes = Cursor::new(Vec::new());
+        image::DynamicImage::from(photo.clone())
+            .write_to(&mut bytes, format)
+            .unwrap();
+        files.push((name, bytes.into_inner()));
+    }
+    for (name, bytes) in &files {
+        assert!(hash(bytes).is_some(), "{name}");
+        for part in [5, 50, 90, 99] {
+            let cut = &bytes[..bytes.len() * part / 100];
+            assert_eq!(likeness(&cut), [Refusal::Damaged as u8], "{name} {part}%");
+        }
+    }
+    let whole = &files[0].1;
+    // Uma miniatura, com o seu fim, num segmento do princípio; e um vídeo depois do fim.
+    let mut long = whole[..2].to_vec();
+    long.extend_from_slice(&[0xff, 0xe1, 0, 6, 0xff, 0xd9, 0xff, 0xd9]);
+    long.extend_from_slice(&whole[2..]);
+    let cut = &long[..long.len() / 2];
+    assert_eq!(likeness(&cut), [Refusal::Damaged as u8]);
+    long.extend_from_slice(b"ftypmp42");
+    assert_eq!(hash(&long), hash(whole));
 }
 
 /// O valor de uma imagem conhecida. Se mudar, tem de mudar o nome do algoritmo em `domain_processing::likeness`, senão
@@ -317,9 +392,13 @@ fn the_hash_of_a_known_image_does_not_change() {
     }
     // Com menos pontos do que células também há resumo.
     let mut tiny = Cursor::new(Vec::new());
-    let halves = RgbImage::from_fn(2, 1, |x, _| Rgb([if x == 0 { 255 } else { 0 }; 3]));
-    halves.write_to(&mut tiny, image::ImageFormat::Png).unwrap();
-    assert_eq!(hash(tiny.get_ref()), Some(0x0808_0808_0808_0808));
+    let squares = RgbImage::from_fn(5, 4, |x, y| {
+        Rgb([if (x + y).is_multiple_of(2) { 255 } else { 0 }; 3])
+    });
+    squares
+        .write_to(&mut tiny, image::ImageFormat::Png)
+        .unwrap();
+    assert_eq!(hash(tiny.get_ref()), Some(0x4444_1111_4444_1111));
 }
 
 /// `cargo test --release -p parser-image --test likeness -- --ignored --nocapture`. `FORENSIGHT_IMAGES` diz quantas de
@@ -328,11 +407,14 @@ fn the_hash_of_a_known_image_does_not_change() {
 #[ignore = "mede"]
 fn measure_likeness() {
     type Make = fn(&mut Random) -> RgbImage;
-    let kinds: [(&str, Make); 4] = [
+    let kinds: [(&str, Make); 7] = [
         ("cenas", scene),
         ("conversas", chat),
         ("folhas", page),
         ("lisas", plain),
+        ("paredes", wall),
+        ("objetos", object),
+        ("autocolantes", sticker),
     ];
     let many = std::env::var("FORENSIGHT_IMAGES").map_or(300, |many| many.parse().unwrap());
     let limits = [4, 6, 8, 10, 12, 14, 16];
