@@ -182,12 +182,9 @@ fn index_documents(file: &mut CaseDb, id: &str, state: &IndexState) -> Result<()
         .map_err(change_error)
 }
 
-/// Se o índice sabe dizer onde está esta palavra. Com menos de três letras não sabe; e troca por outro sinal os que o
-/// Unicode reserva.
+/// Se o índice sabe dizer onde está esta palavra: precisa de três letras, e só lê até um zero.
 fn is_indexable(word: &str) -> bool {
-    word.chars().nth(2).is_some()
-        && word.len() <= LONGEST
-        && !word.contains(|c| matches!(c, '\0' | '\u{fffd}'..='\u{ffff}'))
+    word.chars().nth(2).is_some() && word.len() <= LONGEST && !word.contains('\0')
 }
 
 /// O que se quer dos registos de uma análise.

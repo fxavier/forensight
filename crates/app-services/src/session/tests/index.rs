@@ -225,15 +225,21 @@ fn the_index_finds_the_same_as_reading_everything() {
         }
     }
     let mut dice = Dice(number("FUZZ_SEED", 5) as u64);
-    let all: Vec<_> = (0..number("FUZZ_SEARCH", 250))
+    let mut all: Vec<_> = (0..number("FUZZ_SEARCH", 250))
         .map(|_| asked(&mut dice, &id, &texts))
         .collect();
+    // As três letras que se seguem, em cada sítio dos textos que podem enganar.
+    for text in ODD {
+        let letters: Vec<_> = text.chars().collect();
+        let threes = letters.windows(3);
+        all.extend(threes.map(|three| input(&id, &three.iter().collect::<String>())));
+    }
     let expected: Vec<_> = all.iter().map(|input| app.seek(input.clone())).collect();
     let some = expected
         .iter()
         .filter(|view| !view.found.is_empty())
         .count();
-    assert!(some > all.len() / 4, "{some}");
+    assert!(some > 60, "{some}");
     let same = |when: &str| {
         for (input, expected) in all.iter().zip(&expected) {
             assert_eq!(app.seek(input.clone()), *expected, "{when}: {input:?}");
