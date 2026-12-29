@@ -372,6 +372,15 @@ impl CaseDb {
             AnalysisChange::Started(analysis) => start(transaction, analysis, event),
             AnalysisChange::Ended { id, rest, end } => {
                 add(transaction, id, rest)?;
+                // Na mesma transação em que a análise deixa de mudar.
+                transaction.execute(
+                    "INSERT INTO artifact_total (job_number, kind, lost, count)
+                     SELECT job_number, kind, lost, COUNT(*) FROM artifact
+                     WHERE job_number = (SELECT number FROM processing_job
+                                         WHERE id = ?1 AND status = 'RUNNING')
+                     GROUP BY job_number, kind, lost",
+                    [id],
+                )?;
                 let (status, reason, rows, warnings, hash) = match *end {
                     AnalysisEnd::Completed {
                         rows,

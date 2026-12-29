@@ -436,35 +436,6 @@ fn measure_a_trigram_index() {
     };
     let mib = |bytes: i64| bytes >> 20;
 
-    // Para saber as que têm o texto cortado sem ler `parsed_row`.
-    let (before, started) = (size(&db), Instant::now());
-    db.execute_batch("CREATE INDEX parsed_row_truncated ON parsed_row (id) WHERE truncated = 1")
-        .unwrap();
-    println!(
-        "índice das cortadas: {:?}, {} KiB",
-        started.elapsed(),
-        (size(&db) - before) >> 10
-    );
-    for (how, cut) in [
-        (
-            "na tabela",
-            "(SELECT truncated FROM parsed_row AS r WHERE r.id = row_id)",
-        ),
-        (
-            "no índice",
-            "EXISTS (SELECT 1 FROM parsed_row AS r INDEXED BY parsed_row_truncated
-                     WHERE r.id = row_id AND truncated = 1)",
-        ),
-    ] {
-        let started = Instant::now();
-        let query = format!("SELECT SUM({cut} AND length(text) >= 0)||'' FROM artifact");
-        println!(
-            "cortadas {how}: {} em {:?}",
-            told(&db, &query),
-            started.elapsed()
-        );
-    }
-
     // Um número para cada registo, pela ordem do ecrã: a página mais recente sai do fim do índice, sem se ordenar.
     let (before, started) = (size(&db), Instant::now());
     db.execute_batch(
