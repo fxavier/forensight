@@ -385,6 +385,61 @@ fn a_report_only_says_what_its_version_and_its_imports_allow() {
     check(&clear(&none)).unwrap();
 }
 
+/// O que se diz do conteúdo de um ficheiro marcado, em cada campo e entre eles.
+#[test]
+fn a_marked_file_says_only_what_the_format_allows() {
+    // Leitura, formato, nome, cifra, prova e parte em falta. Vazio é `null`.
+    type Said<'a> = (Identification, [&'a str; 4], Option<bool>);
+    let one = |(identification, [format, name, encryption, proof], partial): Said<'_>| {
+        let field = |value: &str| (!value.is_empty()).then(|| text(value));
+        package(|report, _| {
+            let file = marked(report);
+            file.identification = identification;
+            file.format = field(format);
+            file.name_match = field(name);
+            file.encryption = field(encryption);
+            file.proof = field(proof);
+            file.partial = partial;
+        })
+    };
+    let (read, whole) = (Identification::Read, Some(false));
+    let none = ["", "", "", ""];
+    for good in [
+        (Identification::Pending, none, None),
+        (Identification::Unreadable, none, None),
+        (read, ["JPEG", "MISMATCH", "NOT_SEEN", ""], whole),
+        (read, ["ZIP", "MATCH", "ENCRYPTED", "ZIP_ENTRY"], Some(true)),
+        (read, ["UNKNOWN", "UNKNOWN", "POSSIBLE", ""], whole),
+        (read, ["EMPTY", "NO_EXTENSION", "NOT_SEEN", ""], whole),
+    ] {
+        check(&clear(&one(good))).unwrap_or_else(|error| panic!("{good:?}: {error}"));
+    }
+    let known = ["JPEG", "MATCH", "NOT_SEEN", ""];
+    for bad in [
+        (read, ["FOTO", "MATCH", "NOT_SEEN", ""], whole),
+        (read, ["JPEG", "TALVEZ", "NOT_SEEN", ""], whole),
+        (read, ["JPEG", "MATCH", "TALVEZ", ""], whole),
+        (read, ["ZIP", "MATCH", "ENCRYPTED", ""], whole),
+        (read, ["ZIP", "MATCH", "ENCRYPTED", "PALPITE"], whole),
+        (read, ["ZIP", "MATCH", "NOT_SEEN", "ZIP_ENTRY"], whole),
+        (read, ["UNKNOWN", "UNKNOWN", "POSSIBLE", "ZIP_ENTRY"], whole),
+        (read, ["ZIP", "MATCH", "POSSIBLE", ""], whole),
+        (read, ["ZIP", "MATCH", "", "ZIP_ENTRY"], whole),
+        (read, ["", "MATCH", "NOT_SEEN", ""], whole),
+        (read, ["JPEG", "", "NOT_SEEN", ""], whole),
+        (read, known, None),
+        (read, none, None),
+        (Identification::Pending, known, whole),
+        (Identification::Unreadable, known, whole),
+        (Identification::Pending, ["", "MATCH", "", ""], None),
+        (Identification::Unreadable, ["", "", "", "ZIP_ENTRY"], None),
+        (Identification::Unreadable, none, whole),
+    ] {
+        let refused = refusal(&one(bad));
+        assert!(matches!(refused, Refusal::Malformed(REPORT)), "{bad:?}");
+    }
+}
+
 fn marked(report: &mut Report) -> &mut ReportMarkedFile {
     &mut report.marked_files.as_mut().unwrap()[0]
 }

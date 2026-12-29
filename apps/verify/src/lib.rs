@@ -23,9 +23,11 @@ use std::{
 };
 
 use domain_custody::{Chain, Checkpoint, GENESIS};
+use domain_processing::files;
 use package_format::{
-    CHECKPOINT, CUSTODY, MANIFEST, MAX_TEXT, Manifest, Opener, PackagedFile, README, REPORT,
-    ReadError, Report, ReportEvent, ZipReader, is_sealed, object_name,
+    CHECKPOINT, CUSTODY, Identification, MANIFEST, MAX_TEXT, Manifest, Opener, PackagedFile,
+    README, REPORT, ReadError, Report, ReportEvent, ReportMarkedFile, ZipReader, is_sealed,
+    object_name,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -400,9 +402,35 @@ fn marks_agree(report: &Report) -> bool {
         })
         .collect();
     marked.iter().all(|file| {
+        if !identity_agrees(file) {
+            return false;
+        }
         let content = (&*file.sha256, file.size_bytes);
         sealed.remove(&*file.object_id) == Some((&file.session_id, &file.path, content))
     })
+}
+
+/// Se o que se diz do conteúdo de um ficheiro marcado é o que o formato permite: tudo ou nada, conforme se leu, só
+/// com palavras conhecidas, e nenhuma cifra afirmada sem prova.
+fn identity_agrees(file: &ReportMarkedFile) -> bool {
+    let known = (&file.format, &file.name_match, &file.encryption);
+    let proof = file.proof.as_deref();
+    if file.identification != Identification::Read {
+        return known == (&None, &None, &None) && file.partial.is_none() && proof.is_none();
+    }
+    let (Some(format), Some(name), Some(encryption)) = known else {
+        return false;
+    };
+    let encryption = match &**encryption {
+        "ENCRYPTED" => proof.is_some_and(|proof| files::PROOFS.contains(&proof)),
+        "POSSIBLE" => proof.is_none() && format == files::UNKNOWN,
+        "NOT_SEEN" => proof.is_none(),
+        _ => false,
+    };
+    encryption
+        && files::known(format).is_some()
+        && matches!(&**name, "MATCH" | "MISMATCH" | "NO_EXTENSION" | "UNKNOWN")
+        && file.partial.is_some()
 }
 
 /// Se a custódia contém o ponto de controlo dado, e se foi assinado com a mesma chave.
