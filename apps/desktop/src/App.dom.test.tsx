@@ -44,6 +44,7 @@ import type {
   FilesInput,
   FilesView,
   FileView,
+  SimilarView,
 } from "./generated";
 
 const { invoke } = vi.hoisted(() => ({
@@ -86,6 +87,7 @@ let jobs: JobView[] = [];
 let parsed: ParsedView | null = null;
 let backupFiles: BackupFilesView = { total: 0, files: [] };
 let images: ImageView[] = [];
+let similar: SimilarView | null = null;
 let rows: RowView[] = [];
 let artifacts: ArtifactView[] = [];
 const nothing: SearchView = {
@@ -408,6 +410,7 @@ beforeEach(async () => {
       return Promise.resolve(marked ? mark : null);
     }
     if (command === "list_images") return Promise.resolve(images);
+    if (command === "list_similar_images") return Promise.resolve(similar);
     if (command === "open_media") {
       const known = JSON.stringify(args).includes("v1");
       return Promise.resolve({ format: known ? "mp4" : null, failure: known ? null : "UNKNOWN_FORMAT" });
@@ -5158,4 +5161,109 @@ it("reads again in one request all that was in sight, and says that it is workin
   listFiles = page;
   await press("Mostrar mais (faltam 30)");
   expect(document.querySelectorAll(".files tbody tr")).toHaveLength(130);
+});
+
+/** Um caso com uma imagem já lida, e ela escolhida. */
+const openImage = async (role: Role) => {
+  imports = [sealed()];
+  jobs = [analysis({ parser: "exif", images: 2 })];
+  parsed = {
+    job: jobs[0] ?? analysis(),
+    tables: [],
+    warnings: [],
+    artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0, contacts: 0, lostContacts: 0 },
+    backup: null,
+    artifactNotes: [],
+    images: { total: 1, dated: 0, placed: 0, withCamera: 0, bare: 1, damaged: 0 },
+  };
+  images = [
+    {
+      objectId: "o1", path: "/origem/a.jpg", original: null, number: 1, state: "READ", format: "JPEG", tags: 0,
+      takenRaw: null, takenKind: null, takenOffset: null, takenMs: null, gpsMs: null, place: null,
+      altitude: null, make: null, model: null, software: null,
+    },
+  ];
+  await openCase(role);
+  await press("Imagens");
+};
+
+const alike = (changes: Partial<SimilarView> = {}): SimilarView => ({
+  state: "READ",
+  compared: 4,
+  flat: 0,
+  unsupported: 0,
+  failed: 0,
+  pending: 0,
+  unreadable: 0,
+  unidentified: 0,
+  limit: 10,
+  total: 0,
+  images: [],
+  ...changes,
+});
+
+const similarCard = () => document.querySelector<HTMLElement>("[role=group][aria-label='Pormenor da imagem']")?.textContent ?? "";
+
+// SIM-001
+it("shows similar images as similar, with their distance and origin, and says what was not compared", async () => {
+  await openImage("REVIEWER");
+  expect(calls("list_similar_images")).toBe(0);
+  const one = { sessionId: "i1", source: "Telemóvel", importedAt: "2026-12-23T10:00:00Z" };
+  similar = alike({
+    total: 3,
+    images: [
+      { ...one, objectId: "o2", path: "/origem/igual.jpg", original: null, distance: 0, identical: true },
+      { ...one, objectId: "o3", path: "/origem/pequena.jpg", original: "CameraRollDomain/b.jpg", distance: 0, identical: false },
+    ],
+    pending: 3,
+    unreadable: 1,
+    unsupported: 5,
+    failed: 1,
+    flat: 2,
+    unidentified: 7,
+  });
+  await press("Procurar parecidas no caso");
+  expect(invoke).toHaveBeenCalledWith("list_similar_images", { input: { caseId: "c1", objectId: "o1", skip: 0 } });
+  const found = [...document.querySelectorAll(".similar > li")].map((item) => item.textContent);
+  expect(found[0]).toContain("Cópia idêntica (mesmo SHA-256)");
+  // A distância zero não faz delas a mesma.
+  expect(found[1]).toContain("Parecida");
+  expect(found[1]).not.toContain("idêntica");
+  expect(found[1]).toContain("Distância: 0 em 64");
+  expect(found[1]).toContain("Importação «Telemóvel»");
+  expect(found[1]).toContain("CameraRollDomain/b.jpg");
+  expect(similarCard()).toContain("Parecida não quer dizer a mesma");
+  for (const missing of [
+    "2 imagens por comparar",
+    "1 imagem que não se conseguiu ler do cofre",
+    "5 imagens de um formato que não se sabe abrir, como o HEIC",
+    "1 imagem estragada",
+    "2 imagens quase todas da mesma cor",
+    "7 ficheiros por identificar",
+  ])
+    expect(similarCard()).toContain(missing);
+  // Quem só lê não manda comparar.
+  expect(similarCard()).not.toContain("Comparar 3 imagens do caso");
+  await press("Mostrar mais (faltam 1)");
+  expect(invoke).toHaveBeenCalledWith("list_similar_images", { input: { caseId: "c1", objectId: "o1", skip: 2 } });
+});
+
+it("compares the images of the case, can stop, and refreshes when it ends", async () => {
+  await openImage("EXAMINER");
+  similar = alike({ state: null, compared: 0, pending: 9 });
+  await press("Procurar parecidas no caso");
+  expect(similarCard()).toContain("Esta imagem ainda não se comparou.");
+  expect(similarCard()).not.toContain("Nenhuma das imagens");
+  activity = { kind: "COMPARISON", percent: 12, caseId: "c1" };
+  await press("Comparar 9 imagens do caso");
+  expect(invoke).toHaveBeenCalledWith("compare_images", { input: { caseId: "c1" } });
+  expect(similarCard()).toContain("Há uma comparação de imagens a correr: 12%");
+  await press("Parar a comparação");
+  expect(invoke).toHaveBeenCalledWith("cancel_job", { input: { caseId: "c1" } });
+  similar = alike({ state: "FLAT", compared: 8, flat: 1 });
+  activity = null;
+  await wait(2000);
+  expect(calls("list_similar_images")).toBe(2);
+  expect(similarCard()).toContain("Esta imagem não se compara: é quase toda da mesma cor");
+  expect(similarCard()).not.toContain("Parar a comparação");
 });

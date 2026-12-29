@@ -6,6 +6,7 @@ import { Picture, PicturesSwitch, Thumbnail } from "./media";
 import { messages } from "./messages";
 import { moveFocus } from "./records";
 import type { Run } from "./run";
+import { type Comparing, Similar } from "./similar";
 import { Badge, Card, Empty, Facts, Icon, Workbench } from "./ui";
 import { most, useChosenJob, useFirstVisit, useJob } from "./visit";
 
@@ -17,7 +18,8 @@ const nameOf = (image: ImageView) => image.original ?? image.path;
 const fileOf = (image: ImageView) => nameOf(image).split("/").at(-1) ?? nameOf(image);
 
 /** O que uma imagem diz de si própria. */
-function Detail({ image }: { image: ImageView | null }) {
+function Detail(props: { caseId: string; image: ImageView | null; comparing: Comparing; run: Run }) {
+  const { image } = props;
   if (image === null)
     return (
       <Empty icon="image">
@@ -64,6 +66,12 @@ function Detail({ image }: { image: ImageView | null }) {
       <Card title={text.file} icon="file">
         <Facts facts={file} />
       </Card>
+      <Similar
+        caseId={props.caseId}
+        objectId={image.objectId}
+        comparing={props.comparing}
+        run={props.run}
+      />
     </div>
   );
 }
@@ -72,6 +80,7 @@ function Detail({ image }: { image: ImageView | null }) {
 function JobImages(props: {
   caseId: string;
   job: JobView;
+  comparing: Comparing;
   run: Run;
   size: number;
 }) {
@@ -113,7 +122,7 @@ function JobImages(props: {
           ))}
         </ul>
       )}
-      <Workbench right={{ label: text.imageDetail, children: <Detail image={chosen} /> }}>
+      <Workbench right={{ label: text.imageDetail, children: <Detail caseId={caseId} image={chosen} comparing={props.comparing} run={run} /> }}>
         <div className="pad">
           {unread === null && <p>{counts ? text.imageCounts(counts) : messages.working}</p>}
           <details>
@@ -173,6 +182,7 @@ export function Gallery(props: {
   jobs: JobView[];
   jobId: string | null;
   onJob: (jobId: string) => void;
+  comparing: Comparing;
   run: Run;
 }) {
   const [size, setSize] = useState(144);
@@ -206,7 +216,14 @@ export function Gallery(props: {
         </div>
         <PicturesSwitch />
       </div>
-      <JobImages key={job.id} caseId={props.caseId} job={job} run={props.run} size={size} />
+      <JobImages
+        key={job.id}
+        caseId={props.caseId}
+        job={job}
+        comparing={props.comparing}
+        run={props.run}
+        size={size}
+      />
     </>
   );
 }

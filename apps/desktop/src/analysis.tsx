@@ -8,7 +8,7 @@ import { hasImages } from "./gallery";
 import type { Activity, ArtifactKind, ArtifactView, JobView, ParsedView } from "./generated";
 import { Inspector } from "./inspector";
 import { JobAlerts, Missing, Unread } from "./job";
-import { hasRecords, messages } from "./messages";
+import { hasRecords, inBatches, messages } from "./messages";
 import { KIND_ICON, KINDS, Records } from "./records";
 import { Progress } from "./progress";
 import type { Run } from "./run";
@@ -352,8 +352,9 @@ export function AnalysisPanel(props: {
   const [tab, setTab] = useState<Tab | null>(null);
   // Por análise: a resposta que chega depois de se mudar para outra não fica ao lado dela.
   const [picks, setPicks] = useState<Record<string, Picked>>({});
-  // A lista vem da mais recente para a mais antiga. Uma identificação tem muitas partes, e o que diz está na Evidência.
-  const proposed = jobs.find(({ parser }) => parser !== "signature") ?? jobs[0];
+  // A lista vem da mais recente para a mais antiga. Uma identificação e uma comparação têm muitas
+  // partes, e o que dizem está na Evidência e nas Imagens.
+  const proposed = jobs.find(({ parser }) => !inBatches(parser)) ?? jobs[0];
   const job = useChosenJob("analyses", jobs, jobId, setJobId, proposed);
   const seen = job?.id ?? "";
   const picked = picks[seen] ?? {};
@@ -366,7 +367,10 @@ export function AnalysisPanel(props: {
   );
 
   const running =
-    (activity?.kind === "ANALYSIS" || activity?.kind === "IDENTIFICATION") && activity.caseId === caseId;
+    (activity?.kind === "ANALYSIS" ||
+      activity?.kind === "IDENTIFICATION" ||
+      activity?.kind === "COMPARISON") &&
+    activity.caseId === caseId;
   // Sem outro escolhido, é o primeiro separador que se vê.
   const first: Tab = view && !view.backup && hasRecords(view.job.parser) ? "artifacts" : "summary";
   const chosen = picked[tab ?? first];

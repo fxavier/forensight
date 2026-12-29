@@ -69,6 +69,8 @@ import type {
   SetCaseMemberInput,
   SetPasswordInput,
   SetUserRoleInput,
+  SimilarInput,
+  SimilarView,
   TestRecoveryKeyInput,
   PasswordIssued,
   UserDisabled,
@@ -121,6 +123,7 @@ export interface Commands {
   analyse_answers: [CaseInput, null];
   read_images: [ReadImagesInput, null];
   identify_files: [ImportInput, null];
+  compare_images: [CaseInput, null];
   cancel_job: [CaseInput, null];
   list_jobs: [CaseInput, JobView[]];
   get_job: [JobInput, ParsedView];
@@ -133,6 +136,7 @@ export interface Commands {
   get_conversation: [ConversationInput, ArtifactView[]];
   compare_artifacts: [CompareInput, ComparisonView];
   list_images: [ImagesInput, ImageView[]];
+  list_similar_images: [SimilarInput, SimilarView];
   preview_media: [MediaInput, PreviewView];
   open_media: [MediaInput, OpenedMedia];
   list_backup_files: [BackupFilesInput, BackupFilesView];
