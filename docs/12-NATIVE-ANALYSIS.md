@@ -135,7 +135,7 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
 | Memória máxima | broker 10 a 74 MiB, worker 28 MiB |
 | `case.db` | mais 30 MiB: cerca de 1,2 vezes o texto, e 31 KiB por documento |
 | Um documento normal, no Wasmtime | uns milhões de instruções, 1 a 2 ms, 2 MiB |
-| O pior que se fez para isto | 14 mil milhões de instruções, 8,5 s; com um PDF, até 41 MiB; o limite é de 50 mil milhões e 30 s por ficheiro, e 64 MiB |
+| O pior que se fez para isto | 14 mil milhões de instruções, 8,5 s; com um PDF, até 42 MiB; o limite é de 50 mil milhões e 30 s por ficheiro, e 64 MiB |
 | Módulo | 370 kB, com o PDF |
 
 - **O texto guarda-se uma só vez,** nas linhas do parser, e nunca mais de 4 MiB por ficheiro. Contam o texto, os nomes e cada linha, para que milhões de linhas quase vazias também acabem no limite.
@@ -217,7 +217,7 @@ Medido em 2026-12-29, com o `lopdf` 0.48.0 sem as funcionalidades opcionais, os 
 | Módulo | 1 658 kB, só para o PDF | 370 kB, com o Office, o texto e o ZIP (155 kB antes do PDF) |
 | Dependências | 58 crates, e uma origem de números aleatórios escrita à mão para compilar | Nenhuma nova; o `Cargo.lock` não muda |
 | Licença e avisos | MIT. RUSTSEC-2026-0187 (pilha esgotada por listas dentro de listas), corrigido na 0.42 | — |
-| Memória | O ficheiro inteiro, mais o que se descomprime | Só o que se pede: 2 MiB num normal, 41 MiB no pior |
+| Memória | O ficheiro inteiro, mais o que se descomprime | Só o que se pede: 2 MiB num normal, 42 MiB no pior |
 | Um PDF normal | 1 a 9 milhões de instruções | 1 a 9 milhões de instruções |
 | Bomba de 200 MiB num fluxo | Esgota a memória | Corta aos 8 MiB, e di-lo |
 | 300 000 objetos vazios (13 MB) | Esgota a memória | 13 MiB |

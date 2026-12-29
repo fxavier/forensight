@@ -617,9 +617,10 @@ fn worst_pdf() -> Vec<(&'static str, Vec<u8>)> {
                 sheet_of_paper(stream("", numbered("q/FAT 9 Tf ").as_bytes()), PLAIN, &[]);
             all[1] = b"<</Type/Pages/Kids[3 0 R]/Resources 6 0 R>>".to_vec();
             all.push(format!("<</Font<<{}>>>>", numbered("/FAT NEXT 0 R")).into_bytes());
-            let widths = "0 ".repeat(69_000);
-            let font = format!("<</Subtype/Type0/DescendantFonts[<</W[0[{widths}]]>>]>>");
-            all.extend(vec![font.into_bytes(); 64]);
+            let font = b"<</Subtype/Type0/ToUnicode 71 0 R/DescendantFonts[<<>>]>>";
+            all.extend(vec![font.to_vec(); 64]);
+            let letters = format!("{}endbfchar ", "<0><0>".repeat(23_000)).repeat(3);
+            all.push(deflated("", letters.as_bytes()));
             pdf(&all)
         }),
         ("objetos.pdf", pdf(&vec![b"<<>>".to_vec(); 300_000])),
