@@ -585,7 +585,7 @@ fn text_only_in_the_fallback_is_read() {
     let empty = "<mc:AlternateContent><mc:Choice/></mc:AlternateContent>";
     assert_eq!(choices(&[&format!("{one}{empty}"), &one]), "a\num\nz\n");
     // Também depois de muito texto, a meio do qual se podia ter cortado; e com texto apagado.
-    let long = paragraph(&"a".repeat(16_383));
+    let long = paragraph(&"a".repeat(16_381));
     let both = |body: &str| {
         format!(
             "<mc:AlternateContent><mc:Choice>{body}</mc:Choice><mc:Fallback>{body}</mc:Fallback></mc:AlternateContent>"

@@ -59,10 +59,11 @@ fn spaces_and_lines_come_from_the_places() {
         ),
         // Muito afastadas de propósito, letra a letra.
         ("BT/F 10 Tf 5 Tc(ola)Tj ET", "ola"),
+        ("BT/F 10 Tf 10 Tw(a b)Tj 24 0 Td(c)Tj ET", "a bc"),
         ("BT/F 10 Tf 200 Tz(ola)Tj 27 0 Td(s)Tj ET", "olas"),
         // Uma imagem no meio do conteúdo não é texto.
         (
-            "BT/F 10 Tf(a)Tj ET BI/W 1/H 1 ID (x)Tj\u{1} EI BT/F 10 Tf 0 -12 Td(b)Tj ET",
+            "BT/F 10 Tf(a)Tj ET BI/W 1/H 1 ID (x)Tj \u{1} EI BT/F 10 Tf 0 -12 Td(b)Tj ET",
             "a\nb",
         ),
     ] {
@@ -415,6 +416,13 @@ fn a_broken_table_is_rebuilt_and_told() {
             "sítio de um objeto",
             replaced(&good, "%PDF-1.7\n", "%PDF-1.7\n%desviado\n"),
         ),
+        ("sítios trocados", {
+            // As linhas da tabela do conteúdo e da fonte, de 20 bytes, depois de `xref`, de `0 6` e das quatro primeiras.
+            let (mut bytes, at) = (good.clone(), table + 6 + 4 + 80);
+            let (first, second) = bytes[at..at + 40].split_at_mut(20);
+            first.swap_with_slice(second);
+            bytes
+        }),
         ("sem tabela", good[..table].to_vec()),
         (
             "tamanho de um fluxo",

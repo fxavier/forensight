@@ -1,7 +1,7 @@
 # Análise de ficheiros com o IPED como referência
 
 **Data:** 2026-12-28
-**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). A DF-017.1, a DF-017.2 e a DF-017.3 estão implementadas, e a DF-017.4 também, menos o PDF; o resto da DF-017 está por implementar
+**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). A DF-017.1, a DF-017.2, a DF-017.3 e a DF-017.4 estão implementadas; o resto da DF-017 está por implementar
 **Origem:** documento «Descrição detalhada», de 2026-12-28, que propõe um «Forensight Native Analysis Engine»
 
 Este documento corrige essa proposta à luz do código e dos ADRs que já existem. Os critérios de aceitação estão em `backlog/README.md` (DF-017 e DF-018) e os prompts em `backlog/PROMPTS-DF-017.md`.
@@ -37,9 +37,9 @@ O que falta é outra coisa: **o produto lê bases de dados e imagens, mas não c
 | Tipo real do ficheiro | Todos os ficheiros, pelos bytes, a pedido (`identify_files`) | Nada: também escolhe o leitor | DF-017.1, DF-017.2 |
 | Deteção de cifra | Backups de iPhone, cópias do WhatsApp, ZIP, 7z, RAR, PDF, Office e ODF, com prova; «possível» nos desconhecidos | 7z com cabeçalhos comprimidos | DF-017.1 |
 | Duplicados | As cópias idênticas de cada ficheiro, com a origem (`list_files`) | Nada | DF-017.2 |
-| Metadados | EXIF, com GPS e câmara; DOCX, XLSX e PPTX | PDF | DF-017.4 |
+| Metadados | EXIF, com GPS e câmara; PDF, DOCX, XLSX e PPTX | XMP | DF-017.4 |
 | Arquivos ZIP | Lista do conteúdo, a pedido (`read_documents`) | Nada | DF-017.4 |
-| Texto de documentos | JSON, XML e plist; DOCX, XLSX, PPTX e texto simples, a pedido (`read_documents`) | PDF | DF-017.4 |
+| Texto de documentos | JSON, XML e plist; PDF, DOCX, XLSX, PPTX e texto simples, a pedido (`read_documents`) | O que está em imagens, porque não se faz OCR | DF-017.4 |
 | Pesquisa | Mensagens, chamadas e contactos, com filtros | Ficheiros e documentos | DF-017.5 |
 | Timeline | Mensagens e chamadas (a pesquisa sem texto) | Imagens e ficheiros | DF-017.5 |
 | Miniaturas | Cópia segura de cada imagem (ADR-025) | HEIC, já conhecido | — |
@@ -135,8 +135,8 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
 | Memória máxima | broker 10 a 74 MiB, worker 28 MiB |
 | `case.db` | mais 30 MiB: cerca de 1,2 vezes o texto, e 31 KiB por documento |
 | Um documento normal, no Wasmtime | uns milhões de instruções, 1 a 2 ms, 2 MiB |
-| O pior que se fez | 14 mil milhões de instruções, 8,5 s, 18 MiB; o limite é de 50 mil milhões e 30 s por ficheiro, e 64 MiB |
-| Módulo | 155 kB |
+| O pior que se fez para isto | 14 mil milhões de instruções, 8,5 s; com um PDF, até 34 MiB; o limite é de 50 mil milhões e 30 s por ficheiro, e 64 MiB |
+| Módulo | 340 kB, com o PDF |
 
 - **O texto guarda-se uma só vez,** nas linhas do parser, e nunca mais de 4 MiB por ficheiro. Contam o texto, os nomes e cada linha, para que milhões de linhas quase vazias também acabem no limite.
 - **O que se descomprime conta ao sair e ao entrar,** e cada bloco do DEFLATE também: fazer as tabelas de um bloco vazio, de 10 bits, leva umas 80 mil instruções.
@@ -146,6 +146,14 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
 - Texto simples fora de UTF-8 e de UTF-16 com marca. Em Windows-1252 fica «não reconhecido», contado à parte, porque adivinhar a codificação trocaria letras.
 - As caixas de texto e os cabeçalhos e rodapés de impressão de um XLSX.
 - Um símbolo de uma fonte como a Wingdings (`w:sym`): fica «�» no lugar dele, porque o ficheiro não diz que letra é.
+- Um documento do Office com partes escritas de várias maneiras (`Choice` e `Fallback`): se dizem o mesmo, lê-se uma vez; se não, leem-se todas, porque não se sabe qual o programa mostrou.
+- Um pacote com dois documentos (de Word e de Excel, por exemplo): lê-se o que as relações dizem, e diz-se que há outro.
+- Num PDF:
+  - O texto que está em imagens. Não se faz OCR, e de um lido por inteiro e sem texto diz-se que provavelmente é digitalizado.
+  - Letras que o ficheiro não diz quais são: fontes com uma codificação que só existe dentro delas (as do TeX sem mapa, por exemplo), ou com um mapa de caracteres asiáticos que não vem no ficheiro. Fica «�», o ficheiro diz-se estragado, e nunca se adivinha.
+  - A ordem de leitura. O texto sai pela ordem em que se desenha: colunas podem vir misturadas, e o árabe pode vir ao contrário.
+  - Ficheiros anexos, metadados XMP e o que uma versão mais nova do mesmo ficheiro substituiu.
+  - O que está escondido lê-se como o resto, sem se dizer que está escondido.
 
 **Recomendação:** correr sozinha depois de uma extração, a seguir à análise de contactos, SMS e chamadas, e podendo parar-se. O tempo é pequeno ao lado do da extração. **Antes de a ligar, medir num computador como os do cliente,** porque enquanto corre não se pode importar nem analisar outra coisa. A decisão é do Xavier; por agora só corre a pedido.
 
@@ -162,13 +170,36 @@ Consultado em 2026-12-28. Confirmar versão e licença ao adicionar; o `cargo de
 | [IPED](https://github.com/sepinf-inc/IPED) | GPL-3.0, em Java | Só referência, e comparador externo em testes |
 | [Exhume](https://docs.rs/exhume_filesystem/latest/exhume_filesystem/) | `exhume_filesystem` 0.7.0 é GPL-3.0-only; a 0.5.0 já era GPL | **Rejeitado.** O `deny.toml` também o recusa |
 | [Omniparse](https://docs.rs/omniparse) | Só Rust, MIT ou Apache-2.0 na 0.2; cobre PDF, Office, ODF e ZIP, e traz muitos formatos que não se usam | Não adotar. Serve de comparador em testes |
-| [lopdf](https://github.com/J-F-Liu/lopdf) | MIT, só Rust; abre sozinho os PDF cifrados com palavra-passe vazia | Candidato para o PDF, dentro do WebAssembly |
-| `miniz_oxide` | Já está no `Cargo.lock` | Para o ZIP |
+| [lopdf](https://github.com/J-F-Liu/lopdf) | MIT, só Rust; abre sozinho os PDF cifrados com palavra-passe vazia | **Não adotado.** O PDF lê-se com código próprio (abaixo) |
+| `miniz_oxide` | Já está no `Cargo.lock` | Para o ZIP e o PDF |
 | [forensic-rs](https://docs.rs/crate/forensic-rs/latest) | MIT; uma estrutura para ferramentas de análise, com outro modelo | Não adotar: duplica `parser-api` |
 | [ocrs](https://github.com/robertknight/ocrs) | MIT/Apache-2.0; o projeto diz que está em pré-lançamento. O alfabeto por omissão do modelo, [segundo outra crate que o usa](https://docs.rs/crate/rlx-ocr/0.2.4/source/src/config.rs), não tem letras acentuadas | **Reprovado no spike 003:** confirmou-se, e nenhuma letra acentuada se leu |
 | [PP-OCRv5 latin](https://paddlepaddle.github.io/PaddleOCR/main/en/version3.x/algorithm/PP-OCRv5/PP-OCRv5_multi_languages.html) | Inclui português; 84,7% de exatidão nos testes do autor; o PaddleOCR é Apache-2.0 | **Reprovado no spike 003**, com o motor `rten`: lê bem o português, mas demora demais e os dados de treino não estão declarados |
 | Tantivy | Motor de pesquisa com ficheiros próprios no disco | Não adotar: esses ficheiros teriam de ser cifrados (`07`, secção 7) |
 | [FTS5 trigram](https://sqlite.org/fts5.html) | Encontra pedaços de palavras, com um mínimo de 3 caracteres; fica dentro da `case.db` cifrada | Primeiro candidato, se a medição o exigir |
+
+### PDF: `lopdf` ou código próprio
+
+Medido em 2026-12-29, com o `lopdf` 0.48.0 sem as funcionalidades opcionais, os dois compilados para `wasm32` e a correr no Wasmtime com os limites do produto (64 MiB). O corpus são 14 PDF sintéticos de sete programas (ReportLab, fpdf2, matplotlib, Quartz, Chrome, qpdf e pypdf), comparados com o que o PDFium lê.
+
+| | `lopdf` | Próprio |
+|---|---|---|
+| Módulo | 1 658 kB, só para o PDF | 340 kB, com o Office, o texto e o ZIP (155 kB antes do PDF) |
+| Dependências | 58 crates, e uma origem de números aleatórios escrita à mão para compilar | Nenhuma nova; o `Cargo.lock` não muda |
+| Licença e avisos | MIT. RUSTSEC-2026-0187 (pilha esgotada por listas dentro de listas), corrigido na 0.42 | — |
+| Memória | O ficheiro inteiro, mais o que se descomprime | Só o que se pede: 2 MiB num normal, 34 MiB no pior |
+| Um PDF normal | 1 a 9 milhões de instruções | 1 a 9 milhões de instruções |
+| Bomba de 200 MiB num fluxo | Esgota a memória | Corta aos 8 MiB, e di-lo |
+| 300 000 objetos vazios (13 MB) | Esgota a memória | 13 MiB |
+| Ficheiro de 75 MB sem tabela | Não cabe na memória | Procura até ao limite de trabalho, em 2 MiB |
+| Os piores PDF feitos para isto | Três esgotam a memória, e nos outros desiste cedo sem texto | 12 mil milhões de instruções; o limite é de 50 mil milhões |
+| Cifrado com palavra-passe vazia | Abre sem dizer nada | Diz que está cifrado, e não o abre |
+| Fonte sem mapa para Unicode | Inventa letras | «�», e diz-se |
+| Texto do corpus | Perde o «€» em MacRoman, parte linhas nas ligaduras e erra espaços | Igual ao PDFium em todos |
+
+**Escolha:** código próprio. O `lopdf` falha em três critérios que não se negoceiam (cifrados, letras inventadas e memória), e corrigi-los era escrever à mesma a parte difícil, que são as fontes e os espaços. A escolha é fácil de desfazer: o parser é um módulo com o mesmo formato de saída, e nada fora de `crates/parsers/documents/src/pdf` a conhece. Por isso não tem ADR.
+
+Fora do repositório, compararam-se também 400 PDF públicos de teste do pdf.js, quase todos feitos para falhar. Nos em que o PDFium vê texto e o nosso não vê nenhum, o nosso diz sempre que ficou alguma coisa por perceber. As outras diferenças que se viram são notas e campos que só o nosso lê, a ordem, e letras desconhecidas.
 
 ### Uso do IPED sem copiar
 

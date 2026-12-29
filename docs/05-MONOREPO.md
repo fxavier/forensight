@@ -40,7 +40,7 @@ forensight/
 │   │   ├── exif/
 │   │   ├── image/
 │   │   ├── signature/            # what a file is, from its bytes
-│   │   └── documents/            # text of DOCX, XLSX, PPTX and plain text; list of a ZIP
+│   │   └── documents/            # text of PDF, DOCX, XLSX, PPTX and plain text; list of a ZIP
 │   ├── wasm-host/                # Wasmtime embedding and limits
 │   ├── test-support/             # never shipped
 │   │   ├── broker/               # the real broker over a fake key store
