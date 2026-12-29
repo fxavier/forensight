@@ -4,13 +4,18 @@
 //! escrever de uma vez, sem uma segunda cópia em memória, **os campos de cada tipo estão por ordem
 //! alfabética do seu nome em JSON**; um teste compara o resultado com a forma canónica.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, de::Error as _};
 use serde_json::Value;
 
 /// Um relatório inteiro.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
-#[cfg_attr(test, schemars(title = "Report", extend("$id" = "forensight/report/1.1")))]
+#[cfg_attr(test, schemars(title = "Report", extend(
+    "$id" = "forensight/report/1.2",
+    "if" = {"properties": {"reportVersion": {"const": "1.1"}}},
+    "then" = {"not": {"required": ["markedFiles"]}},
+    "else" = {"required": ["markedFiles"]}
+)))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Report {
     /// As análises de onde vêm os registos de `records`, e só essas.
@@ -22,6 +27,15 @@ pub struct Report {
     pub excluded: Vec<ExcludedImport>,
     pub imports: Vec<ReportImport>,
     pub limitations: Vec<Limitation>,
+    /// Os ficheiros que alguém marcou, pela ordem em que entraram no caso. A versão 1.1 não tem este campo, e as
+    /// outras têm-no sempre.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(test, schemars(with = "Vec<ReportMarkedFile>"))]
+    pub marked_files: Option<Vec<ReportMarkedFile>>,
     /// Só o que alguém marcou. Primeiro o que está nas bases, e depois o que se recuperou; em cada parte, por data.
     pub records: Vec<ReportRecord>,
     pub report_version: ReportVersion,
@@ -38,6 +52,25 @@ impl Report {
     pub fn to_json(&self) -> Result<String, serde_json::Error> {
         serde_json::to_string(self)
     }
+
+    /// Lê um relatório de qualquer versão, e só com os campos que ela tem.
+    ///
+    /// # Errors
+    /// Se não for um relatório, ou se tiver um campo a mais ou a menos para a versão que diz ser.
+    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
+        let report: Self = serde_json::from_str(text)?;
+        if (report.report_version == ReportVersion::V1_1) == report.marked_files.is_some() {
+            return Err(serde_json::Error::custom(
+                "markedFiles does not agree with reportVersion",
+            ));
+        }
+        Ok(report)
+    }
+}
+
+/// Se o campo existe, tem de ter uma lista: um `null` também era um campo a mais num relatório 1.1.
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(from: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(from).map(Some)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -45,6 +78,9 @@ impl Report {
 pub enum ReportVersion {
     #[serde(rename = "1.1")]
     V1_1,
+    /// Com `markedFiles`.
+    #[serde(rename = "1.2")]
+    V1_2,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -368,7 +404,49 @@ pub struct ReportRecord {
     pub video: Option<bool>,
 }
 
-/// Quem marcou um registo, e o que escreveu. Não faz parte da evidência.
+/// Se se leram os bytes de um ficheiro para saber o que é. Vale a última vez em que se conseguiu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Identification {
+    /// Leram-se. O formato pode ser `UNKNOWN`.
+    Read,
+    /// Tentou-se, e nunca se conseguiu ler o ficheiro.
+    Unreadable,
+    /// Não há registo de se ter tentado.
+    Pending,
+}
+
+/// Um ficheiro que alguém marcou. O conteúdo não está aqui. `encryption`, `format`, `nameMatch` e `partial` existem
+/// todos se `identification` é `READ`, e senão são todos `null`, e `proof` também.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReportMarkedFile {
+    /// `ENCRYPTED`, só com a prova em `proof`; `POSSIBLE`, só num formato `UNKNOWN`; ou `NOT_SEEN`, que não quer dizer que não esteja cifrado.
+    pub encryption: Option<String>,
+    /// O que se reconheceu nos bytes, sem contar com o nome. `UNKNOWN` se não se reconheceu, `EMPTY` se está vazio.
+    pub format: Option<String>,
+    pub identification: Identification,
+    pub mark: ReportMark,
+    /// A extensão comparada com `format`: `MATCH`, `MISMATCH`, `NO_EXTENSION` ou `UNKNOWN`.
+    pub name_match: Option<String>,
+    /// O mesmo de `imports`, com o hash e o tamanho com que foi selado.
+    pub object_id: String,
+    /// O domínio e o caminho no telefone, se vem de um backup de iPhone já aberto.
+    pub original_path: Option<String>,
+    /// Reconheceu-se o formato, mas falta uma parte, ou não se leu tudo o que podia dizer mais.
+    pub partial: Option<bool>,
+    /// Onde estava quando se importou.
+    pub path: String,
+    /// O que na estrutura do ficheiro prova a cifra. Só com `ENCRYPTED`, e então sempre.
+    pub proof: Option<String>,
+    pub session_id: String,
+    pub sha256: String,
+    pub size_bytes: u64,
+}
+
+/// Quem marcou um registo ou um ficheiro, e o que escreveu. Não faz parte da evidência.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -582,6 +660,25 @@ mod tests {
                 code: text("a"),
                 text: text("b"),
             }],
+            marked_files: Some(vec![ReportMarkedFile {
+                encryption: Some(text("ENCRYPTED")),
+                format: Some(text("ZIP")),
+                identification: Identification::Read,
+                mark: ReportMark {
+                    at: text("a"),
+                    by: text("b"),
+                    note: Some(text("c")),
+                },
+                name_match: Some(text("MATCH")),
+                object_id: text("a"),
+                original_path: Some(text("b")),
+                partial: Some(false),
+                path: text("c"),
+                proof: Some(text("ZIP_ENTRY")),
+                session_id: text("d"),
+                sha256: text("e"),
+                size_bytes: 1,
+            }]),
             records: vec![ReportRecord {
                 analysis_id: text("a"),
                 application: None,
@@ -646,7 +743,7 @@ mod tests {
                 truncated: false,
                 video: None,
             }],
-            report_version: ReportVersion::V1_1,
+            report_version: ReportVersion::V1_2,
             software: Software {
                 product: text("a"),
                 version: text("b"),
@@ -671,6 +768,43 @@ mod tests {
         let json = report.to_json().unwrap();
         let value: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(canonical(&value).unwrap(), json);
-        assert_eq!(serde_json::from_str::<Report>(&json).unwrap(), report);
+        assert_eq!(Report::from_json(&json).unwrap(), report);
+    }
+
+    /// Cada versão só com os seus campos: o que foi acrescentado depois não passa por um relatório antigo.
+    #[test]
+    fn a_version_only_has_its_own_fields() {
+        let new = report();
+        let old = Report {
+            marked_files: None,
+            report_version: ReportVersion::V1_1,
+            ..new.clone()
+        };
+        let written = old.to_json().unwrap();
+        assert!(!written.contains("markedFiles"));
+        assert_eq!(Report::from_json(&written).unwrap(), old);
+        let value: Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(canonical(&value).unwrap(), written);
+
+        let files = serde_json::to_value(&new.marked_files).unwrap();
+        for (version, files, accepted) in [
+            ("1.1", None, true),
+            ("1.1", Some(files.clone()), false),
+            ("1.1", Some(json!([])), false),
+            ("1.1", Some(Value::Null), false),
+            ("1.2", Some(files), true),
+            ("1.2", Some(json!([])), true),
+            ("1.2", None, false),
+            ("1.2", Some(Value::Null), false),
+            ("1.3", Some(json!([])), false),
+        ] {
+            let mut changed = value.clone();
+            changed["reportVersion"] = version.into();
+            if let Some(files) = &files {
+                changed["markedFiles"] = files.clone();
+            }
+            let read = Report::from_json(&changed.to_string());
+            assert_eq!(read.is_ok(), accepted, "{version} {files:?}");
+        }
     }
 }

@@ -17,12 +17,13 @@ pub use case_db::{
     ArtifactMedia, ArtifactNote, ArtifactRecord, BackupFileRecord, BackupRecord, Batch,
     BesideRecord, Bookmark, CaseDb, CaseFileChange, CaseInfo, CheckpointRecord, ContactName,
     ConversationRecord, CustodyEvent, DocumentData, DocumentRecord, DocumentTotals, EvidenceRecord,
-    FileData, FileGroup, FileTotals, FullItemRecord, ImageCounts, ImageData, ImageRecord,
-    ImportChange, ImportCounts, ImportItemRecord, ImportRecord, IncidentRecord, InputRole,
-    MarkedArtifact, MediaFile, MissingArtifacts, NAMES, NewAnalysis, NewArtifact, NewBackupFile,
+    FileData, FileFilter, FileGroup, FileIdentity, FilePage, FileRecord, FileTotals,
+    FullItemRecord, ImageCounts, ImageData, ImageRecord, ImportChange, ImportCounts,
+    ImportItemRecord, ImportRecord, IncidentRecord, Incomparable, InputRole, MarkedArtifact,
+    MarkedFile, MediaFile, MissingArtifacts, NAMES, NewAnalysis, NewArtifact, NewBackupFile,
     NewCaseFile, NewCheckpoint, NewEvidence, NewImport, NewRow, NewTable, NewVerification,
     NewWarning, ObjectCipher, ObjectDetails, ObjectRecord, READABLE, RawRow, RowRecord,
     ScannedArtifact, SealedRecord, SourceObject, TableRecord, UnsettledImport, VerificationChange,
-    VerificationRecord, WarningRecord, is_image, recovery_files,
+    VerificationRecord, WarningRecord, is_image, is_image_format, recovery_files,
 };
 pub use connection::StorageError;

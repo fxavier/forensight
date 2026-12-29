@@ -48,6 +48,7 @@ pub enum Command {
     CancelImport(CaseInput),
     ListEvidence(CaseInput),
     ListImportItems(ImportItemsInput),
+    ListFiles(FilesInput),
     VerifyEvidence(VerifyEvidenceInput),
     CancelVerification(CaseInput),
     StartProcessing(StartProcessingInput),
@@ -69,6 +70,7 @@ pub enum Command {
     SearchArtifacts(SearchInput),
     ListLinks(LinksInput),
     Bookmark(BookmarkInput),
+    BookmarkFile(BookmarkFileInput),
     GetConversation(ConversationInput),
     ListBackupFiles(BackupFilesInput),
     ListImages(ImagesInput),
@@ -476,12 +478,14 @@ impl Command {
             | Self::IdentifyFiles(_)
             | Self::ReadDocuments(_)
             | Self::Bookmark(_)
+            | Self::BookmarkFile(_)
             | Self::CancelJob(_) => only(&[Role::Examiner, Role::LabManager])?,
             // A pertença ao caso é verificada a seguir, pela cópia da chave.
             Self::GetCase(_)
             | Self::ListCustody(_)
             | Self::ListEvidence(_)
             | Self::ListImportItems(_)
+            | Self::ListFiles(_)
             | Self::VerifyEvidence(_)
             | Self::CancelVerification(_)
             | Self::ListJobs(_)
@@ -539,6 +543,7 @@ pub enum Reply {
     ImportPlan(ImportPlanView),
     Evidence(Vec<ImportView>),
     ImportItems(Vec<ImportItemView>),
+    Files(FilesView),
     Jobs(Vec<JobView>),
     Job(Box<ParsedView>),
     JobRows(Vec<RowView>),
@@ -972,7 +977,7 @@ pub struct ExportPreview {
     /// Último evento da custódia que se incluiu.
     #[cfg_attr(test, ts(type = "number"))]
     pub custody_seq: i64,
-    /// Última mudança de uma marca.
+    /// Mudanças de marcas, de registos e de ficheiros, até agora: cresce com cada uma.
     #[cfg_attr(test, ts(type = "number"))]
     pub marks: i64,
     pub included: Vec<ExportImport>,
@@ -994,6 +999,8 @@ pub struct ExportImport {
     /// Registos marcados nas bases desta importação, e quantos deles foram recuperados.
     pub marked: u32,
     pub marked_lost: u32,
+    /// Ficheiros marcados desta importação.
+    pub marked_files: u32,
     /// Porque fica de fora. `null` se é incluída.
     pub exclusion: Option<ExclusionReason>,
 }
@@ -1590,6 +1597,100 @@ pub struct EvidenceView {
     pub acquired_at: String,
     /// A última vez que não passou numa verificação.
     pub incident: Option<IncidentView>,
+    /// O que é, pelo conteúdo. `null` se ainda não se identificou.
+    pub identity: Option<FileIdentityView>,
+    /// De quem examina, e não da evidência. `null` se não está marcado.
+    pub bookmark: Option<BookmarkView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FileIdentityView {
+    /// Como em [`FileCategoryView`].
+    pub category: String,
+    /// `UNKNOWN` se não se reconheceu, e `EMPTY` se não tem nada.
+    pub format: String,
+    pub mime: String,
+    /// Falta-lhe uma parte.
+    pub partial: bool,
+    /// `ENCRYPTED`, provado pela estrutura; `POSSIBLE`, se só parece; ou `NOT_SEEN`.
+    pub encryption: String,
+    /// O que prova que está cifrado.
+    pub proof: Option<String>,
+    /// `MATCH`, `MISMATCH`, `NO_EXTENSION` ou `UNKNOWN`: a extensão comparada com o conteúdo.
+    pub name_match: String,
+}
+
+/// Os ficheiros selados do caso. O que fica por dizer não filtra, e o resto tem de servir tudo.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FilesInput {
+    pub case_id: String,
+    /// `null` procura em todas as importações que não se anularam.
+    pub session_id: Option<String>,
+    /// Como em [`FileCategoryView`].
+    pub category: Option<String>,
+    /// Palavras que o nome ou o caminho têm. É o do telefone, se se conhece.
+    pub name: String,
+    /// Só os que têm uma extensão que não condiz com o conteúdo.
+    pub mismatched: bool,
+    /// `ENCRYPTED` ou `POSSIBLE`.
+    pub encryption: Option<String>,
+    /// Só os que têm outro igual no caso.
+    pub copied: bool,
+    /// Só os que são iguais a este objeto, e ele.
+    pub copies_of: Option<String>,
+    /// O `entry` do último que já se tem, ou zero.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub after: i64,
+    /// Quantos se querem. Dão-se pelo menos 50 e no máximo 1000, se os houver.
+    pub limit: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FilesView {
+    /// Os que servem ao todo.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub total: u64,
+    /// Ficheiros da importação, ou do caso, por identificar: a categoria, a extensão e a cifra não os encontram.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unidentified: u64,
+    /// Ficheiros da importação, ou do caso, que não se podem comparar com os outros: `copied` não encontra as cópias
+    /// deles. Só vem com esse filtro.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub incomparable: Option<u64>,
+    /// Pela ordem em que entraram no caso.
+    pub files: Vec<FileView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FileView {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub entry: i64,
+    /// A importação de onde veio.
+    pub session_id: String,
+    pub item: ImportItemView,
+    /// Quantos outros têm o mesmo SHA-256 e o mesmo tamanho, no caso todo.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub copies: u64,
+    /// Porque podem faltar cópias, se podem.
+    pub incomparable: Option<Incomparable>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum Incomparable {
+    /// Cada ficheiro de um backup cifrado de iPhone tem a sua chave: dois iguais ficam com bytes diferentes.
+    EncryptedBackup,
+    /// O backup de iPhone ainda não se abriu, e não se sabe se está cifrado.
+    UnopenedBackup,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1710,6 +1811,19 @@ pub struct BookmarkInput {
     pub case_id: String,
     #[cfg_attr(test, ts(type = "number"))]
     pub artifact_id: i64,
+    /// Falso para lhe tirar a marca.
+    pub marked: bool,
+    /// Vazia se não tiver nenhuma.
+    pub note: String,
+}
+
+/// Como em [`BookmarkInput`].
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BookmarkFileInput {
+    pub case_id: String,
+    pub object_id: String,
     /// Falso para lhe tirar a marca.
     pub marked: bool,
     /// Vazia se não tiver nenhuma.
