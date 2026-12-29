@@ -45,7 +45,7 @@ O que falta é outra coisa: **o produto lê bases de dados e imagens, mas não c
 | Miniaturas | Cópia segura de cada imagem (ADR-025) | HEIC, já conhecido | — |
 | OCR | Nada | Depende do spike 003 | DF-017.7 |
 | Grafo de comunicação | Ligações e frequência, com `list_links` (#100) | Nada | DF-018.1, feita |
-| Imagens semelhantes | Nada | Hash percetual | DF-018.2 |
+| Imagens semelhantes | As parecidas com uma imagem em todo o caso, a pedido (`compare_images`, `list_similar_images`) | HEIC, já conhecido | DF-018.2, feita |
 | Hashes conhecidos | Nada. **A proposta não o refere** | Comparar com uma lista | DF-018.3 |
 | Marcar ficheiros e levá-los ao relatório | Só registos (`BOOKMARK.artifact_id`). **A proposta não o refere** | Sem isto, um documento encontrado não chega ao relatório | DF-017.3 |
 
@@ -126,6 +126,49 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
 
   O que se identificou conta-se pelo conteúdo, e só se percorrem os ficheiros da importação se faltar identificar algum. **Um backup cifrado grande por identificar continua lento, como já era:** o nome de cada ficheiro procura-se noutra tabela.
 - O índice novo dos selados está pela ordem do caminho, que num backup é um hash. Quem lê as linhas todas de uma importação vai pela ordem em que entraram: por ele, os totais de um backup por abrir com 100 000 ficheiros levavam 12 s, e assim levam 0,6 s.
+
+**Medido em 2026-12-29 (DF-018.2)**, as imagens parecidas. **Tudo com imagens geradas no computador, nenhuma verdadeira:** 1 000 «cenas» (manchas, como uma fotografia desfocada), 1 000 «conversas» (balões de mensagens) e 1 000 «folhas» (linhas de texto), cada uma com 15 mudanças. O resumo é um dHash de 64 bits, e a distância são os bits diferentes. Com o limite escolhido, 10:
+
+| Mudança | Cenas | Conversas | Folhas |
+|---|---|---|---|
+| JPEG 85 / 50 / 20 | 100 / 99,9 / 98,8% | 100 / 100 / 100% | 100 / 100 / 100% |
+| Reduzida a 50% / 25% | 100 / 99,7% | 100 / 96,1% | 99,6 / 18,5% |
+| Mais clara / mais contraste | 99,5 / 97,3% | 99,7 / 99,5% | 100 / 100% |
+| Cortada 2% / 5% / 10% / 20% | 100 / 97,5 / 64,7 / 8,7% | 95,2 / 56,7 / 3,6 / 0% | 22,8 / 0 / 0 / 0% |
+| Rodada 2 / 5 / 90 graus | 94,2 / 56,6 / 0,2% | 7,6 / 0,1 / 0% | 0 / 0 / 1,6% |
+| Ao espelho | 0,3% | 0% | 24,5% |
+| **Pares de imagens diferentes que passam por parecidas** | **0,009%** | **0,002%** | **51,4%** |
+
+O limite saiu daqui:
+
+| Até | 4 | 6 | 8 | **10** | 12 | 14 | 16 |
+|---|---|---|---|---|---|---|---|
+| Cenas diferentes que passam | 0% | 0,001% | 0,003% | **0,009%** | 0,033% | 0,099% | 0,295% |
+| Conversas diferentes que passam | 0% | 0% | 0% | **0,002%** | 0,011% | 0,073% | 0,389% |
+| Cenas cortadas 5% que se encontram | 48,8% | 78,0% | 92,5% | **97,5%** | 99,3% | 99,9% | 100% |
+| Cenas rodadas 2 graus que se encontram | 34,4% | 63,0% | 83,6% | **94,2%** | 97,4% | 99,4% | 99,7% |
+
+- Acima de 10, os enganos triplicam a cada dois bits, e só se ganham poucas cópias. Com 100 000 fotografias, 0,009% são umas 9 erradas por pesquisa; vêm depois das mais próximas.
+- **Páginas de texto parecem-se todas.** Metade dos pares de folhas diferentes passa, com qualquer limite que ainda encontre as cópias. O ecrã avisa.
+- As 1 000 imagens quase lisas ficaram todas sem resumo (`FLAT`), de propósito: pareciam-se umas com as outras. Contam-se à parte.
+- Um corte grande, uma rotação de 90 graus e o espelho não se encontram. O ecrã di-lo.
+
+O resumo calcula-se no módulo WebAssembly das imagens, uma imagem de cada vez com memória nova, até 200 mil milhões de instruções. Em release, no mesmo Mac, com outros trabalhos a correr:
+
+| Imagem | Tempo | Instruções | Memória máxima do processo |
+|---|---|---|---|
+| JPEG 640 de lado | 11 a 26 ms | 0,1 mil milhões | 54 MiB |
+| JPEG 1600 × 1200 | 0,10 s | 0,7 mil milhões | não medida |
+| JPEG 12 MP | 0,66 a 0,99 s | 5,5 mil milhões | 87 MiB |
+| PNG 12 MP | 0,60 a 1,34 s | 4,8 mil milhões | 107 MiB |
+| JPEG 50 MP | 4,1 s | 20,5 mil milhões | 228 MiB |
+| JPEG 108 MP | 4,9 a 10,3 s | 43,2 mil milhões | 436 MiB |
+
+A memória é a de um processo de teste que compila o módulo e lê uma só imagem. A de cada imagem não pode passar de 512 MiB no WebAssembly.
+
+- **É lento.** 10 000 fotografias de 12 MP devem levar umas 2,8 horas, e 100 000 mais de um dia (calculado). Por isso só corre a pedido, em lotes de até 1 000 que se podem parar e retomar. A mesma cena deu o mesmo resumo em todos os tamanhos e formatos medidos.
+- **Procurar as parecidas é rápido sem índice próprio.** Numa `case.db` cifrada com 100 000 resumos, comparar uma imagem com todas leva 0,2 a 0,3 s (1,1 s da primeira vez depois de escrever a base), e contar o que falta 1,1 a 1,2 s: o que custa é a contagem, não a comparação. Escolher um lote de 1 000 levou até 1,3 s.
+- **Falta medir** com fotografias verdadeiras, a memória do worker verdadeiro num trabalho longo, um backup de iPhone cifrado grande, e um computador como os do cliente.
 
 **Recomendação:** correr sozinha depois de uma extração, a seguir à análise de contactos, SMS e chamadas, e podendo parar-se. O tempo é pequeno ao lado do da extração. **Antes de a ligar, medir num computador como os do cliente,** porque enquanto corre não se pode importar nem analisar outra coisa. A decisão é do Xavier; por agora só corre a pedido.
 

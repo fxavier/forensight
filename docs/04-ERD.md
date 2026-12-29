@@ -117,6 +117,8 @@ erDiagram
   EVIDENCE_OBJECT ||--o{ IMAGE : described_by
   PROCESSING_JOB ||--o{ FILE_IDENTITY : identifies
   EVIDENCE_OBJECT ||--o{ FILE_IDENTITY : is
+  PROCESSING_JOB ||--o{ IMAGE_LIKENESS : summarises
+  EVIDENCE_OBJECT ||--o{ IMAGE_LIKENESS : looks_like
   PROCESSING_JOB ||--o{ ARTIFACT : creates
   ARTIFACT ||--o{ ARTIFACT_FILE : has_more
   PROCESSING_JOB ||--o{ ARTIFACT_NOTE : leaves
@@ -316,6 +318,15 @@ erDiagram
     string name_match
     int again
   }
+  IMAGE_LIKENESS {
+    int id PK
+    int job_number FK
+    string object_id FK
+    int position
+    string state
+    string algorithm
+    int hash
+  }
   PARSED_TABLE {
     int job_number PK,FK
     int position PK
@@ -459,6 +470,8 @@ erDiagram
 
 `FILE_IDENTITY` is what the bytes of one file show, read from the rows of a job that may have many files: each is a `JOB_INPUT` with the role `FILE` and its `position`, from zero; only `IMAGE` and `FILE` have more than one. `format` is `UNKNOWN` when it was not recognised, `EMPTY` when the file has nothing, and `NULL` only when the state is `UNREADABLE`, which is asked for again. `PARTIAL` is a known format of which a part is missing, or lies outside what is read. `proof` exists only with `ENCRYPTED`, and says what in the structure proves it; `POSSIBLE` is only for `UNKNOWN`, and `NOT_SEEN` never means that the file is not encrypted. `entropy` is in thousandths of a bit per byte. `name_match` compares with the name known when it was identified. The category and the MIME type come from `format` and are not stored. The table never changes after the job ends. A file may have more than one row; the last one that is not `UNREADABLE` counts, and `again` marks a row that repeats an earlier one, so that only those are looked for.
 
+`IMAGE_LIKENESS` is the summary of one image, to compare it with the others of the case, read from the rows of a job of many images, which are `JOB_INPUT` with the role `FILE`. `hash` is 64 bits kept as a signed integer, and exists only when the state is `READ`. `algorithm` (`DHASH64-1`) changes whenever the same image would give another hash, and only hashes of the same algorithm are compared; the version of the parser and the hash of its module are in the job. `FLAT` is an image almost all of one colour, which would look like every other one; `UNSUPPORTED` a format that is not opened, as HEIC; `FAILED` one on which the parser stopped. Each image has at most one row for each algorithm, besides those that are `UNREADABLE`, the only ones asked for again. The hashes are compared one by one: there is no index for likeness, because reading them all is fast enough (`12-NATIVE-ANALYSIS.md`, section 4).
+
 `BACKUP` is an iPhone backup opened by an analysis of its `Manifest.db`, and `BACKUP_FILE` each file of its list, read from one `PARSED_ROW`. `domain` and `path` are the application and the place it had on the phone, `object_id` is `NULL` when the file is not sealed in the same import, and `lost` follows the row. Folders and links are only in the rows. `folded` is the domain and the path in lower case and without accents, for searching. `keys` and `file_key` are encrypted: the first with a key that only the broker derives, the second with one of the first, as the iPhone wrote it. `keys` is `NULL` if the backup is not encrypted. When a backup was opened more than once, the last list that was read whole gives the names. Neither table changes after the job ends.
 
 `BOOKMARK(id, artifact_id, marked, note, by_id, by_name, at)` holds what the examiner marks and writes (FR-028), apart from the evidence: no table of evidence or analysis refers to it. Rows are only added; the last one of an artifact counts, and the others are its history.
@@ -514,6 +527,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 | `FILE_IDENTITY.encryption` | `ENCRYPTED`, `POSSIBLE`, `NOT_SEEN` |
 | `FILE_IDENTITY.proof` | `ZIP_ENTRY`, `ZIP_DIRECTORY`, `OFFICE_PACKAGE`, `PDF_TRAILER`, `RAR_FILE`, `RAR_HEADERS`, `SEVENZIP_FILE`, `SEVENZIP_HEADERS`, `ODF_MANIFEST` |
 | `FILE_IDENTITY.name_match` | `MATCH`, `MISMATCH`, `NO_EXTENSION`, `UNKNOWN` |
+| `IMAGE_LIKENESS.state` | `READ`, `FLAT`, `UNSUPPORTED`, `DAMAGED`, `TOO_LARGE`, `FAILED`, `UNREADABLE` |
 | `PARSED_ROW.version_place` | `BASE_REPLACED`, `WAL_OLD`, `WAL_UNCOMMITTED`, `JOURNAL`; NULL when the row was not in an older version of a page |
 | `PARSED_ROW.origin` | `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED`, `RECOVERED` |
 | `EXPORT.kind` | `REPORT`, `EVIDENCE_PACKAGE`, `CASE_BACKUP` |
@@ -526,7 +540,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - Vault path: `cases/<caseId>/objects/<aa>/<objectId>`. The hash lives only in the encrypted database. No deduplication across cases.
 - An `EVIDENCE_OBJECT` row is inserted once, as `SEALED`, only after the ciphertext is durable, reread, decrypted and its hash confirmed, or as `QUARANTINED` if that check failed. The insert and its custody event share one transaction. Triggers reject any later change, as they do for a cleared plan and for a used clearance. A quarantined object may have no hash or size: what was read back is not trusted.
 - `INGEST_SESSION.operator_name`, like the names in custody, is readable without `app.db`.
-- Migration 002 of `case.db` creates the import tables without `device_id`, the void columns, `parent_object_id`, `object_group_id` and `object_type`, which arrive with the stories that fill them. Migration 003 adds `object_group_id`; migration 004, `VERIFICATION` and `INTEGRITY_INCIDENT`; migration 006, the void columns, which are all `NULL` or all filled. Migration 018 rebuilds `JOB_INPUT` to accept `FILE`, and adds `FILE_IDENTITY`. Migration 019 adds `FILE_IDENTITY.again` and the indexes of the file catalogue.
+- Migration 002 of `case.db` creates the import tables without `device_id`, the void columns, `parent_object_id`, `object_group_id` and `object_type`, which arrive with the stories that fill them. Migration 003 adds `object_group_id`; migration 004, `VERIFICATION` and `INTEGRITY_INCIDENT`; migration 006, the void columns, which are all `NULL` or all filled. Migration 018 rebuilds `JOB_INPUT` to accept `FILE`, and adds `FILE_IDENTITY`. Migration 019 adds `FILE_IDENTITY.again` and the indexes of the file catalogue. Migration 020 adds `IMAGE_LIKENESS`.
 - `VERIFICATION` gets one row when a verification ends, however it ends; `object_id` is `NULL` for the whole case. While it runs it exists only in the memory of the app: if the app is killed there is no row, and the incidents already found stay. `INTEGRITY_INCIDENT` gets a row as soon as an object fails. Both are append-only and share a transaction with their custody event. An incident stays visible even if a later verification passes; the evidence keeps its state.
 - `object_group_id` ties files that are only meaningful together, such as `db`, `-wal`, `-shm` and `-journal`. It comes from the `groupId` of the plan item, so the hash of the plan covers it. Files are grouped by folder and exact name; `NULL` means no companion was in the same import.
 - `EXPORT` and `EXPORT_ITEM` do not exist yet: a report leaves only its custody event, `REPORT_EXPORTED`, with the name, hash, size and the imports included and left out.
@@ -546,7 +560,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 ## Indexes
 
 - `INGEST_SESSION(created_at)`.
-- `EVIDENCE_OBJECT(session_id, acquired_at)`, `EVIDENCE_OBJECT(hash_value, size_bytes, session_id)` non-unique and `EVIDENCE_OBJECT(session_id, source_path)`, both only of what is `SEALED`, `FILE_IDENTITY(object_id)` only where `again` is 1, `EVIDENCE_OBJECT(object_group_id)`.
+- `EVIDENCE_OBJECT(session_id, acquired_at)`, `EVIDENCE_OBJECT(hash_value, size_bytes, session_id)` non-unique and `EVIDENCE_OBJECT(session_id, source_path)`, both only of what is `SEALED`, `FILE_IDENTITY(object_id)` only where `again` is 1, `IMAGE_LIKENESS(job_number, algorithm, state, hash)`, `IMAGE_LIKENESS(object_id, algorithm)` unique where it is not `UNREADABLE`, `EVIDENCE_OBJECT(object_group_id)`.
 - `ARTIFACT(job_number, kind, lost, time_ms, id)`; `ARTIFACT(job_number, conversation, lost, time_ms, id, kind, number, number_recovered, chat, chat_name, name, recipients)` without the people of groups.
 - `BACKUP_FILE(job_number, lost, domain, path, id)`, `BACKUP_FILE(object_id)`.
 - `list_links` keeps no table: it counts again each time, in one pass over the messages and calls of the case.
