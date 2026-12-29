@@ -117,6 +117,8 @@ erDiagram
   EVIDENCE_OBJECT ||--o{ IMAGE : described_by
   PROCESSING_JOB ||--o{ FILE_IDENTITY : identifies
   EVIDENCE_OBJECT ||--o{ FILE_IDENTITY : is
+  PROCESSING_JOB ||--o{ DOCUMENT : reads
+  EVIDENCE_OBJECT ||--o{ DOCUMENT : is_read_as
   PROCESSING_JOB ||--o{ ARTIFACT : creates
   ARTIFACT ||--o{ ARTIFACT_FILE : has_more
   PROCESSING_JOB ||--o{ ARTIFACT_NOTE : leaves
@@ -315,6 +317,22 @@ erDiagram
     int entropy
     string name_match
   }
+  DOCUMENT {
+    int id PK
+    int job_number FK
+    string object_id FK
+    int position
+    string state
+    string format
+    boolean cut
+    boolean damaged
+    boolean overlaps
+    int letters
+    int parts
+    int entries
+    int rows_after
+    int rows_until
+  }
   PARSED_TABLE {
     int job_number PK,FK
     int position PK
@@ -458,6 +476,8 @@ erDiagram
 
 `FILE_IDENTITY` is what the bytes of one file show, read from the rows of a job that may have many files: each is a `JOB_INPUT` with the role `FILE` and its `position`, from zero; only `IMAGE` and `FILE` have more than one. `format` is `UNKNOWN` when it was not recognised, `EMPTY` when the file has nothing, and `NULL` only when the state is `UNREADABLE`, which is asked for again. `PARTIAL` is a known format of which a part is missing, or lies outside what is read. `proof` exists only with `ENCRYPTED`, and says what in the structure proves it; `POSSIBLE` is only for `UNKNOWN`, and `NOT_SEEN` never means that the file is not encrypted. `entropy` is in thousandths of a bit per byte. `name_match` compares with the name known when it was identified. The category and the MIME type come from `format` and are not stored. The table never changes after the job ends.
 
+`DOCUMENT` is how one document or ZIP was read, in a job that may have many: each is a `JOB_INPUT` with the role `FILE` and its `position`. The text is not copied: it stays in `PARSED_ROW`, and what came out of a file are the rows of that job with an `id` between `rows_after` and `rows_until`, both exclusive, so it can be read as a stream, in the order of the document. The parser declares four tables: `documents` (0), `text` (1), `metadata` (2) and `entries` (3); a row of `text` has the kind of its place (`PAGE`, `SHEET`, `SLIDE`, `SLIDE_NOTES`, `HEADER`, `FOOTER`, `NOTE`, `COMMENT`, `DELETED` or `LINE`), its number, a name and up to about 16 KiB of text. A number of page exists only when the document marks where its pages end. `cut` says that a limit was reached, `damaged` that some part was not understood, and `overlaps` that entries of the ZIP share the same bytes. `letters` is zero when it has no text, `parts` counts pages, sheets or slides, and `entries` what a ZIP lists. `format` is `NULL` only when the state is `UNREADABLE`, which is asked for again. The table never changes after the job ends.
+
 `BACKUP` is an iPhone backup opened by an analysis of its `Manifest.db`, and `BACKUP_FILE` each file of its list, read from one `PARSED_ROW`. `domain` and `path` are the application and the place it had on the phone, `object_id` is `NULL` when the file is not sealed in the same import, and `lost` follows the row. Folders and links are only in the rows. `folded` is the domain and the path in lower case and without accents, for searching. `keys` and `file_key` are encrypted: the first with a key that only the broker derives, the second with one of the first, as the iPhone wrote it. `keys` is `NULL` if the backup is not encrypted. When a backup was opened more than once, the last list that was read whole gives the names. Neither table changes after the job ends.
 
 `BOOKMARK(id, artifact_id, marked, note, by_id, by_name, at)` holds what the examiner marks and writes (FR-028), apart from the evidence: no table of evidence or analysis refers to it. Rows are only added; the last one of an artifact counts, and the others are its history.
@@ -513,6 +533,8 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 | `FILE_IDENTITY.encryption` | `ENCRYPTED`, `POSSIBLE`, `NOT_SEEN` |
 | `FILE_IDENTITY.proof` | `ZIP_ENTRY`, `ZIP_DIRECTORY`, `OFFICE_PACKAGE`, `PDF_TRAILER`, `RAR_FILE`, `RAR_HEADERS`, `SEVENZIP_FILE`, `SEVENZIP_HEADERS`, `ODF_MANIFEST` |
 | `FILE_IDENTITY.name_match` | `MATCH`, `MISMATCH`, `NO_EXTENSION`, `UNKNOWN` |
+| `DOCUMENT.state` | `READ`, `ENCRYPTED`, `UNREADABLE` |
+| `DOCUMENT.format` | `DOCX`, `XLSX`, `PPTX`, `ZIP`, `TEXT` |
 | `PARSED_ROW.version_place` | `BASE_REPLACED`, `WAL_OLD`, `WAL_UNCOMMITTED`, `JOURNAL`; NULL when the row was not in an older version of a page |
 | `PARSED_ROW.origin` | `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED`, `RECOVERED` |
 | `EXPORT.kind` | `REPORT`, `EVIDENCE_PACKAGE`, `CASE_BACKUP` |
@@ -525,7 +547,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - Vault path: `cases/<caseId>/objects/<aa>/<objectId>`. The hash lives only in the encrypted database. No deduplication across cases.
 - An `EVIDENCE_OBJECT` row is inserted once, as `SEALED`, only after the ciphertext is durable, reread, decrypted and its hash confirmed, or as `QUARANTINED` if that check failed. The insert and its custody event share one transaction. Triggers reject any later change, as they do for a cleared plan and for a used clearance. A quarantined object may have no hash or size: what was read back is not trusted.
 - `INGEST_SESSION.operator_name`, like the names in custody, is readable without `app.db`.
-- Migration 002 of `case.db` creates the import tables without `device_id`, the void columns, `parent_object_id`, `object_group_id` and `object_type`, which arrive with the stories that fill them. Migration 003 adds `object_group_id`; migration 004, `VERIFICATION` and `INTEGRITY_INCIDENT`; migration 006, the void columns, which are all `NULL` or all filled. Migration 018 rebuilds `JOB_INPUT` to accept `FILE`, and adds `FILE_IDENTITY`.
+- Migration 002 of `case.db` creates the import tables without `device_id`, the void columns, `parent_object_id`, `object_group_id` and `object_type`, which arrive with the stories that fill them. Migration 003 adds `object_group_id`; migration 004, `VERIFICATION` and `INTEGRITY_INCIDENT`; migration 006, the void columns, which are all `NULL` or all filled. Migration 018 rebuilds `JOB_INPUT` to accept `FILE`, and adds `FILE_IDENTITY`. Migration 019 adds `DOCUMENT`.
 - `VERIFICATION` gets one row when a verification ends, however it ends; `object_id` is `NULL` for the whole case. While it runs it exists only in the memory of the app: if the app is killed there is no row, and the incidents already found stay. `INTEGRITY_INCIDENT` gets a row as soon as an object fails. Both are append-only and share a transaction with their custody event. An incident stays visible even if a later verification passes; the evidence keeps its state.
 - `object_group_id` ties files that are only meaningful together, such as `db`, `-wal`, `-shm` and `-journal`. It comes from the `groupId` of the plan item, so the hash of the plan covers it. Files are grouped by folder and exact name; `NULL` means no companion was in the same import.
 - `EXPORT` and `EXPORT_ITEM` do not exist yet: a report leaves only its custody event, `REPORT_EXPORTED`, with the name, hash, size and the imports included and left out.

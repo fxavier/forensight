@@ -1,7 +1,7 @@
 # Análise de ficheiros com o IPED como referência
 
 **Data:** 2026-12-28
-**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). A DF-017.1 está implementada; o resto da DF-017 está por implementar
+**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). A DF-017.1 está implementada, e a DF-017.4 também, menos o PDF; o resto da DF-017 está por implementar
 **Origem:** documento «Descrição detalhada», de 2026-12-28, que propõe um «Forensight Native Analysis Engine»
 
 Este documento corrige essa proposta à luz do código e dos ADRs que já existem. Os critérios de aceitação estão em `backlog/README.md` (DF-017 e DF-018) e os prompts em `backlog/PROMPTS-DF-017.md`.
@@ -37,9 +37,9 @@ O que falta é outra coisa: **o produto lê bases de dados e imagens, mas não c
 | Tipo real do ficheiro | Todos os ficheiros, pelos bytes, a pedido (`identify_files`) | Escolher o leitor pelo tipo real (DF-017.2) | DF-017.1 |
 | Deteção de cifra | Backups de iPhone, cópias do WhatsApp, ZIP, 7z, RAR, PDF, Office e ODF, com prova; «possível» nos desconhecidos | 7z com cabeçalhos comprimidos | DF-017.1 |
 | Duplicados | Índice por hash, sem ecrã | Mostrar as cópias, sem juntar nada | DF-017.2 |
-| Metadados | EXIF, com GPS e câmara | Documentos | DF-017.4 |
-| Arquivos ZIP | Nada | Lista do conteúdo | DF-017.4 |
-| Texto de documentos | JSON, XML e plist | PDF, Office e texto simples | DF-017.4 |
+| Metadados | EXIF, com GPS e câmara; DOCX, XLSX e PPTX | PDF | DF-017.4 |
+| Arquivos ZIP | Lista do conteúdo, a pedido (`read_documents`) | Nada | DF-017.4 |
+| Texto de documentos | JSON, XML e plist; DOCX, XLSX, PPTX e texto simples, a pedido (`read_documents`) | PDF | DF-017.4 |
 | Pesquisa | Mensagens, chamadas e contactos, com filtros | Ficheiros e documentos | DF-017.5 |
 | Timeline | Mensagens e chamadas (a pesquisa sem texto) | Imagens e ficheiros | DF-017.5 |
 | Miniaturas | Cópia segura de cada imagem (ADR-025) | HEIC, já conhecido | — |
@@ -95,6 +95,20 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
 - **Um telefone verdadeiro tem ficheiros maiores.** Um ficheiro acima de 1 MiB custa cerca de 5,5 ms, e um pequeno 0,9 ms (medido à parte, com 2 000). Com 40% de ficheiros grandes, 100 000 devem levar uns 4 a 5 minutos. É uma estimativa.
 - **Medido em 2026-12-29 com um telefone verdadeiro** (Galaxy A51, 26 987 ficheiros identificados), em `tauri dev`: cerca de 1 h 30. Não era o disco nem o parser: a decifração do cofre compilava-se no broker, que em desenvolvimento não é otimizado. Passou para funções concretas da crate `vault`, e 1 500 ficheiros sintéticos (974 MiB, 20% acima de 1 MiB) desceram de 130 s para 7 s, também em desenvolvimento. Falta repetir com os ficheiros do telefone, e medir a versão final com eles.
 - **Falta medir** num disco mecânico, em Windows, num computador básico como os do cliente, e com um backup de iPhone cifrado grande. Num disco mecânico, cada ficheiro obriga a cabeça do disco a mover-se, e pode levar muito mais.
+
+**Medido em 2026-12-29 (DF-017.4)**, com 1 000 documentos sintéticos (400 DOCX, 200 XLSX, 100 PPTX, 200 de texto e 100 ZIP; 36 MiB, com 26 MiB de texto), em release, no mesmo Mac, com muito mais trabalho a correr nele:
+
+| O quê | Resultado |
+|---|---|
+| Tempo total | 16 a 22 s, em 5 lotes |
+| Memória máxima | broker 10 a 74 MiB, worker 28 MiB |
+| `case.db` | mais 30 MiB: cerca de 1,2 vezes o texto, e 31 KiB por documento |
+| Um documento normal, no Wasmtime | uns milhões de instruções, 1 a 2 ms, 2 MiB |
+| O pior que se fez | 14 mil milhões de instruções, 8,5 s, 18 MiB; o limite é de 50 mil milhões e 30 s por ficheiro, e 64 MiB |
+| Módulo | 155 kB |
+
+- **O texto guarda-se uma só vez,** nas linhas do parser, e nunca mais de 4 MiB por ficheiro.
+- **Falta medir** com documentos de um telefone verdadeiro, em Windows e num computador básico.
 
 **Recomendação:** correr sozinha depois de uma extração, a seguir à análise de contactos, SMS e chamadas, e podendo parar-se. O tempo é pequeno ao lado do da extração. **Antes de a ligar, medir num computador como os do cliente,** porque enquanto corre não se pode importar nem analisar outra coisa. A decisão é do Xavier; por agora só corre a pedido.
 
@@ -165,7 +179,7 @@ As histórias 1 a 6 cabem na 0.4, **antes do pentest externo**: cada parser novo
 |---|---|
 | Identificar 100 000 ficheiros demora demais | Medido (secção 4): minutos num SSD; falta um disco mecânico. Pode parar-se e continuar |
 | Bombas de descompressão, PDF feitos para bloquear | Limites do Wasmtime, orçamento próprio por ficheiro, fuzzing de 1 milhão de casos por release |
-| A `case.db` cresce com o texto dos documentos | Limite por ficheiro, dito no ecrã; medir na DF-017.4 |
+| A `case.db` cresce com o texto dos documentos | Limite por ficheiro, dito no ecrã; medido (secção 4): 1,2 vezes o texto |
 | Dizer «cifrado» ou «extensão falsa» sem razão | Só com prova estrutural; os casos comuns (`.jpg` que é WebP) são testes |
 | Aumento do âmbito antes do piloto | Nada daqui bloqueia a 0.3 |
 
