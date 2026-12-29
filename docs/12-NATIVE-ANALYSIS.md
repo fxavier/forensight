@@ -111,10 +111,21 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
 
 - A primeira página da lista fica abaixo de 1 s. Com filtros, **passam de 1 s o do tipo, quando apanha mais de metade dos ficheiros, e o do nome num backup de iPhone.** Com 200 000 ficheiros, uma versão quase igual ficou toda abaixo de 1,04 s.
 - Nenhum filtro lê a tabela dos objetos inteira: um teste compara o `EXPLAIN QUERY PLAN` de cada um. Os índices novos ocupam uns 100 MiB com 500 000 ficheiros de caminhos compridos.
+- **Com o filtro das cópias contam-se também os ficheiros que não se podem comparar,** o que a tabela ainda não tinha. Sem backups de iPhone não custa nada. Num backup cifrado com 500 000 ficheiros junta uns 0,6 s de processador aos 0,7 s de procurar as cópias, e o pedido todo leva 1,7 a 2,2 s de processador: **aí passa do alvo de 1 s** (3,2 a 7 s de relógio, com o Mac muito carregado). Cresce com o número de ficheiros do backup.
 - **O disco conta muito.** Noutra passagem, com mais trabalhos a usá-lo, a primeira leitura depois de criar a base levou 2,6 s (pastas) e 3,8 s (backup), e a página seguinte 0,63 s e 0,45 s. O alvo de 1 s cumpriu-se só com a máquina mais livre.
 - A memória do SQLite não se aumentou: essa outra passagem tinha 8 MiB em vez dos 2 MiB de origem, e não se viu ganho.
 - **Falta medir** num computador como os do cliente, com disco mecânico.
-- Contar as imagens de uma importação já identificada, que `list_evidence` faz sempre, leva 0,5 a 0,6 s com 100 000 ficheiros.
+- **Contar as imagens de uma importação**, que `list_evidence` faz sempre, medido na mesma base cifrada com 100 000 ficheiros e o Mac muito carregado. «Antes» é a consulta de antes da DF-017.2 (`73b7370`), só pelo nome. O tempo de processador é o que melhor se compara.
+
+  | Importação | Antes | Agora |
+  |---|---|---|
+  | Pasta, identificada | 0,42 a 0,57 s (0,41 a 0,48 s de processador) | 0,37 a 0,99 s (0,34 a 0,50 s) |
+  | Pasta, por identificar | 0,46 a 0,47 s (0,43 s) | 0,62 a 0,63 s (0,57 s) |
+  | Backup cifrado, identificado | 8,7 a 15,5 s (7,7 a 8,6 s) | 2,2 a 5,4 s (1,4 a 1,8 s) |
+  | Backup cifrado, por identificar | 10,4 a 18,5 s (8,2 a 9,1 s) | 11,1 a 12,9 s (8,4 a 8,5 s) |
+
+  O que se identificou conta-se pelo conteúdo, e só se percorrem os ficheiros da importação se faltar identificar algum. **Um backup cifrado grande por identificar continua lento, como já era:** o nome de cada ficheiro procura-se noutra tabela.
+- O índice novo dos selados está pela ordem do caminho, que num backup é um hash. Quem lê as linhas todas de uma importação vai pela ordem em que entraram: por ele, os totais de um backup por abrir com 100 000 ficheiros levavam 12 s, e assim levam 0,6 s.
 
 **Recomendação:** correr sozinha depois de uma extração, a seguir à análise de contactos, SMS e chamadas, e podendo parar-se. O tempo é pequeno ao lado do da extração. **Antes de a ligar, medir num computador como os do cliente,** porque enquanto corre não se pode importar nem analisar outra coisa. A decisão é do Xavier; por agora só corre a pedido.
 

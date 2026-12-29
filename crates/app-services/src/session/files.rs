@@ -55,8 +55,9 @@ const PARSER_STOPS: [&str; 8] = [
     "NO_END",
 ];
 
-/// Ficheiros de cada vez no ecrã.
-const PAGE: usize = 50;
+/// Ficheiros de cada vez no ecrã, e os que se dão no máximo (menos nos testes), para voltar a ler uma lista já comprida.
+const PAGE: u32 = 50;
+const MOST: u32 = if cfg!(test) { 55 } else { 1_000 };
 
 /// Ficheiros seguidos que fazem falhar o parser sozinhos, até se desistir: o problema já não é deles.
 const GIVE_UP: u8 = 8;
@@ -305,11 +306,13 @@ impl Core {
             same_as: input.copies_of.as_deref(),
             name: (!words.is_empty()).then_some(&named),
         };
-        let page = case.file.files(&filter, input.after, PAGE);
+        let limit = input.limit.clamp(PAGE, MOST);
+        let page = case.file.files(&filter, input.after, limit as usize);
         let page = page.map_err(change_error)?;
         Ok(FilesView {
             total: page.total,
             unidentified: page.unidentified,
+            incomparable: page.incomparable,
             files: page.files.into_iter().map(file_view).collect(),
         })
     }

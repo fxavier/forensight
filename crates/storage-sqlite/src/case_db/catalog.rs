@@ -82,11 +82,13 @@ pub struct FilePage {
     pub total: u64,
     /// Quantos ficheiros da importação, ou do caso, ainda não se identificaram: um filtro pelo conteúdo não os vê.
     pub unidentified: u64,
+    /// Quantos deles não se podem comparar com os outros. Só se contam quando se procuram cópias.
+    pub incomparable: Option<u64>,
     pub files: Vec<FileRecord>,
 }
 
 /// As importações que contam: a de `?1`, ou todas. O que vem de uma anulada não se vê.
-const SESSIONS: &str =
+pub(super) const SESSIONS: &str =
     "(SELECT id FROM ingest_session WHERE voided_at IS NULL AND (?1 IS NULL OR id = ?1))";
 
 /// O que vale de um ficheiro: a última vez que se conseguiu ler. Pode identificar-se mais do que uma vez.
@@ -142,14 +144,17 @@ fn all_query() -> String {
     )
 }
 
-fn count_query() -> String {
+pub(super) fn count_query() -> String {
     format!(
         "SELECT COUNT(*) FROM evidence_object WHERE state = 'SEALED' AND session_id IN {SESSIONS}"
     )
 }
 
+/// Os caminhos e os tamanhos dos ficheiros selados de uma importação.
+const PATHS: &str = "SELECT source_path, size_bytes FROM evidence_object WHERE state = 'SEALED' AND session_id = ?1";
+
 /// Cada um que se identificou outra vez conta uma vez só.
-fn identified_query() -> String {
+pub(super) fn identified_query() -> String {
     let jobs = jobs();
     format!(
         "SELECT (SELECT COUNT(*) FROM file_identity WHERE job_number IN ({jobs}) AND format IS NOT NULL)
@@ -263,8 +268,36 @@ impl CaseDb {
         Ok(FilePage {
             total: found.len() as u64,
             unidentified: sealed.saturating_sub(identified),
+            incomparable: filter
+                .copied
+                .then(|| self.incomparable(session))
+                .transpose()?,
             files: self.file_page(page)?,
         })
+    }
+
+    /// Quantos ficheiros são de um backup cifrado, ou por abrir. Pelo caminho: a pasta diz de que backup são. Só se
+    /// percorrem as importações com backups, que são poucas.
+    fn incomparable(&self, session: Option<&str>) -> Result<u64, StorageError> {
+        let mut sessions = self.connection.prepare(&format!(
+            "SELECT id FROM ingest_session WHERE id IN {SESSIONS}"
+        ))?;
+        let sessions = sessions.query_map([session], |row| row.get(0))?;
+        let mut paths = self.connection.prepare(PATHS)?;
+        let mut count = 0;
+        for session in sessions {
+            let session: String = session?;
+            let folders = self.backup_folders(&session)?;
+            if folders.is_empty() {
+                continue;
+            }
+            let mut rows = paths.query([session])?;
+            while let Some(row) = rows.next()? {
+                let path = row.get_ref(0)?.as_str().map_err(rusqlite::Error::from)?;
+                count += u64::from(held(&folders, path, row.get(1)?, None).is_some());
+            }
+        }
+        Ok(count)
     }
 
     /// Os lugares dos ficheiros que servem, por ordem. `None` se nada filtra.
@@ -577,6 +610,11 @@ mod tests {
                            wal, journal, started_by, started_by_name, started_at)
                            VALUES (900, 'b', 'RUNNING', 'sqlite', '1', 'x', 'NONE', 0, 'a', 'A', 't');
                          INSERT INTO backup VALUES (900, 'm', 'chaves');
+                         INSERT INTO evidence_object (id, session_id, plan_item_id, source_path, hash_algorithm, hash_value,
+                           hash_origin, size_bytes, key_version, state, acquired_at)
+                           SELECT column1, 's0', column1, '/b/Manifest.' || column1, 'SHA-256', column1, 'HOST_ONLY', 9, 1, 'SEALED', 't'
+                           FROM (VALUES ('db'), ('plist'));
+                         INSERT INTO job_input VALUES (900, 'DATABASE', 0, 'db');
                          INSERT INTO backup_file (job_number, row_id, lost, domain, path, folded, object_id, file_key)
                            SELECT 900, 1, 0, 'CameraRollDomain', 'Media/DCIM/100APPLE/IMG_' || n || '.HEIC', '', id,
                              randomblob(40) FROM made ORDER BY hash;",
@@ -683,12 +721,13 @@ mod tests {
                 let timed = Instant::now();
                 db.files(&filter, last, 50).unwrap();
                 println!(
-                    "{}, {name}: {first:?}, a seguinte {:?}; {} de {}, {} por identificar",
+                    "{}, {name}: {first:?}, a seguinte {:?}; {} de {}, {} por identificar, {:?} por comparar",
                     if backup { "backup" } else { "pastas" },
                     timed.elapsed(),
                     page.files.len(),
                     page.total,
-                    page.unidentified
+                    page.unidentified,
+                    page.incomparable
                 );
             }
         }
@@ -709,6 +748,7 @@ mod tests {
         for (query, wanted) in [
             (count_query(), &[sealed][..]),
             (all_query(), &[sealed]),
+            (PATHS.to_owned(), &[sealed]),
             (
                 identified_query(),
                 &[
@@ -1046,10 +1086,11 @@ mod tests {
     #[test]
     fn a_backup_gives_its_names_and_says_what_cannot_be_compared() {
         let hashed = |start: &str| format!("/b/{start}/{}", start.repeat(20));
-        let [listed, unlisted] = ["aa", "bb"].map(hashed);
+        let [listed, unlisted, empty] = ["aa", "bb", "cc"].map(hashed);
         let files: &[(&str, u64)] = &[
             (&listed, 5),
             (&unlisted, 5),
+            (&empty, 0),
             ("/b/Manifest.db", 5),
             ("/b/Manifest.plist", 5),
             ("/x.jpg", 5),
@@ -1059,7 +1100,7 @@ mod tests {
             (Some("chaves"), Some(Incomparable::EncryptedBackup)),
         ] {
             let (_folder, mut db) = database();
-            sealed(&db, &[files]);
+            sealed(&db, &[files, &[("/y.jpg", 5)]]);
             let of = |db: &CaseDb, path: &str| {
                 let page = db.files(&FileFilter::default(), 0, 50).unwrap();
                 page.files
@@ -1072,6 +1113,19 @@ mod tests {
                 Some(Incomparable::UnopenedBackup)
             );
             assert_eq!(of(&db, "/x.jpg").incomparable, None);
+            // Só com o filtro das cópias se conta: os do backup, com a lista dele, e sem o vazio.
+            let uncompared = |db: &CaseDb, session_id, copied| {
+                let filter = FileFilter {
+                    session_id,
+                    copied,
+                    ..FileFilter::default()
+                };
+                db.files(&filter, 0, 9).unwrap().incomparable
+            };
+            assert_eq!(uncompared(&db, None, false), None);
+            // Por abrir, não se sabe se até o vazio está cifrado.
+            assert_eq!(uncompared(&db, None, true), Some(4));
+            assert_eq!(uncompared(&db, Some("s1"), true), Some(0));
             // Aberto duas vezes, vale o nome da última.
             for (id, name) in [("j1", "velho"), ("j2", "Foto Férias.JPG")] {
                 let source = db.analysis_source("/b/Manifest.db").unwrap().unwrap();
@@ -1098,6 +1152,8 @@ mod tests {
                 db.add_artifacts(id, &[], &[read]).unwrap();
                 stop(&mut db, id, STOPPED);
             }
+            let encrypted = if keys.is_some() { 3 } else { 0 };
+            assert_eq!(uncompared(&db, None, true), Some(encrypted));
             let file = of(&db, &listed);
             assert_eq!(file.original.as_deref(), Some("HomeDomain/Foto Férias.JPG"));
             for (path, wanted) in [(&*listed, wanted), (&unlisted, wanted), ("/x.jpg", None)] {

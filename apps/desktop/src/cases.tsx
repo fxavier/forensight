@@ -319,7 +319,7 @@ export function CasesPanel({
     });
 
   const seeImport = (from: Opened, sessionId: string) => {
-    setPicked(pick(from.imports, sessionId));
+    setPicked((before) => pick(from.imports, sessionId, before));
     go("evidence");
   };
 

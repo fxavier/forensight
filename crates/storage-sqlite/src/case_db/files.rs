@@ -84,6 +84,10 @@ enum Scan {
     BySession,
 }
 
+/// Os objetos `e` pela ordem em que entraram, que é a do disco. Pelo índice dos selados iam pela ordem do caminho: num
+/// backup, em que é um hash, cada linha ficava noutro sítio.
+pub(super) const IN_ORDER: &str = "evidence_object AS e INDEXED BY evidence_object_session";
+
 /// Os ficheiros selados de uma importação que ainda não se identificaram.
 fn unidentified(select: &str, scan: Scan, join: &str, rest: &str) -> String {
     // O `CROSS JOIN` fixa a ordem, e o `+` não deixa partir da importação.
@@ -93,7 +97,7 @@ fn unidentified(select: &str, scan: Scan, join: &str, rest: &str) -> String {
             "own.id",
             "+e.session_id",
         ),
-        Scan::BySession => ("evidence_object AS e", "e.id", "e.session_id"),
+        Scan::BySession => (IN_ORDER, "e.id", "e.session_id"),
     };
     format!(
         "SELECT {select}

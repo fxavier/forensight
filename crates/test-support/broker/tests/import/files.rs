@@ -467,7 +467,11 @@ fn an_encrypted_backup_says_that_copies_cannot_be_found() {
         .files
         .iter()
         .filter(|file| file.incomparable == unopened);
-    assert!(waiting.count() >= 4);
+    let waiting = waiting.count() as u64;
+    assert!(waiting >= 4);
+    assert_eq!(whole.incomparable, None);
+    let copied = || lab.catalogue(|input| input.copied = true);
+    assert_eq!(copied().incomparable, Some(waiting));
     lab.opened("aberto", None);
     lab.opened("cifrado", Some(PASSWORD));
     let found = photos();
@@ -479,6 +483,12 @@ fn an_encrypted_backup_says_that_copies_cannot_be_found() {
     told.sort_unstable_by_key(|(copies, _)| *copies);
     let encrypted = (0, Some(Incomparable::EncryptedBackup));
     assert_eq!(told, [encrypted, encrypted, (1, None), (1, None)]);
+    // O filtro das cópias não os encontra, e diz quantos ficaram de fora: as duas fotos e a lista do backup.
+    let photos = lab.catalogue(|input| {
+        input.copied = true;
+        input.name = "media img".to_owned();
+    });
+    assert_eq!((photos.total, photos.incomparable), (2, Some(3)));
 }
 
 /// A aplicação conhece todos os formatos e provas que o parser diz: uma palavra que não conhecesse deixava
