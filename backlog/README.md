@@ -372,6 +372,8 @@ Feito em 2026-12-28 (#100), antes da DF-017: o comando `list_links` e os ecrãs 
 - As horas do dia dizem que são UTC, e que o desvio do relógio pode ser desconhecido (ADR-018).
 
 ### DF-018.2 Imagens parecidas
+Feito em 2026-12-29: os comandos `compare_images` e `list_similar_images`, e as parecidas no pormenor de uma imagem. Falta medir com fotografias verdadeiras e num computador como os do cliente.
+
 **Aceitação**
 - A partir de uma imagem do caso, mostra as parecidas por ordem de distância. Diz «parecida», nunca «a mesma».
 - Usa os pontos de cor do conversor isolado (ADR-025). As que ele não converte, como as HEIC, contam-se.

@@ -138,6 +138,17 @@ impl Limits {
             output: 16 << 20,
         }
     }
+
+    /// Resumir uma imagem, para a comparar com outras: o mesmo que a converter, mas ninguém espera por ela, e uma
+    /// máquina lenta não pode dar outro resultado. Só saem 8 bytes.
+    #[must_use]
+    pub const fn for_likeness() -> Self {
+        Self {
+            time: Duration::from_secs(300),
+            output: 8,
+            ..Self::for_image()
+        }
+    }
 }
 
 /// Porque um parser não chegou ao fim. O que já tinha entregue continua a servir.
@@ -625,8 +636,14 @@ mod tests {
                 true
             };
             let (started, mut left) = (Instant::now(), 0);
-            let limits = Limits::for_image();
-            let source: Sources = vec![Some(Box::new(Bytes(bytes)))];
+            // Na fonte 1, o módulo resume a imagem em vez de a mostrar.
+            let (limits, source): (_, Sources) =
+                if std::env::var_os("FORENSIGHT_LIKENESS").is_some() {
+                    let source: Sources = vec![None, Some(Box::new(Bytes(bytes)))];
+                    (Limits::for_likeness(), source)
+                } else {
+                    (Limits::for_image(), vec![Some(Box::new(Bytes(bytes)))])
+                };
             let result = counted(&module, source, limits, Box::new(output), &mut left);
             let written = written.lock().unwrap();
             println!(

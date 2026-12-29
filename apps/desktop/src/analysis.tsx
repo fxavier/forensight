@@ -354,7 +354,7 @@ export function AnalysisPanel(props: {
   // Por análise: a resposta que chega depois de se mudar para outra não fica ao lado dela.
   const [picks, setPicks] = useState<Record<string, Picked>>({});
   // A lista vem da mais recente para a mais antiga. Uma de muitos ficheiros tem muitas partes, e o que diz está na
-  // Evidência.
+  // Evidência e nas Imagens.
   const proposed = jobs.find(({ parser }) => !readsMany(parser)) ?? jobs[0];
   const job = useChosenJob("analyses", jobs, jobId, setJobId, proposed);
   const seen = job?.id ?? "";

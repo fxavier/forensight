@@ -6,6 +6,7 @@ mod apple;
 mod contacts;
 pub mod files;
 pub mod images;
+pub mod likeness;
 pub mod links;
 mod mms;
 pub mod records;

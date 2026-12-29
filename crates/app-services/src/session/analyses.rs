@@ -4,7 +4,7 @@
 //! não é de confiança. Só o princípio e o fim ficam na custódia; uma análise que não chegou ao fim é
 //! sempre dita incompleta, e o que ela já tinha lido continua a ver-se.
 
-use std::vec;
+use std::{time::Duration, vec};
 
 use parser_sqlite::{
     Severity, Summary, Warn,
@@ -31,7 +31,7 @@ use super::{
     files::{self, Files, Span, Task},
     images,
     imports::{Job, Running, Shown, new_id, parse_id},
-    report,
+    likeness, report,
 };
 use crate::{
     broker::RequestError,
@@ -52,6 +52,9 @@ const TEXT_SHOWN: usize = 500;
 const BLOB_SHOWN: usize = 16;
 /// O que se junta antes de escrever: cada escrita espera pelo disco.
 const FLUSH: usize = 4 << 20;
+/// De quanto em quanto tempo se guardam os resumos das imagens: cada um pode demorar segundos, e um lote horas. Se matarem
+/// a aplicação, só se perdem os destes segundos.
+const KEEP: Duration = Duration::from_secs(5);
 /// Mais do que um parser consegue ter na memória.
 const MAX_BLOCK: usize = 64 << 20;
 
@@ -111,13 +114,14 @@ impl Follow {
         match &self.next {
             Next::Answers { .. } => Command::AnalyseAnswers(CaseInput { case_id }),
             Next::Files(files) => {
-                let input = ImportInput {
+                let input = |case_id| ImportInput {
                     case_id,
-                    session_id: files.session_id.clone(),
+                    session_id: files.scope.clone(),
                 };
                 match files.task {
-                    Task::Identify => Command::IdentifyFiles(input),
-                    Task::Read => Command::ReadDocuments(input),
+                    Task::Identify => Command::IdentifyFiles(input(case_id)),
+                    Task::Read => Command::ReadDocuments(input(case_id)),
+                    Task::Compare => Command::CompareImages(CaseInput { case_id }),
                 }
             }
         }
@@ -155,6 +159,8 @@ pub(super) struct Analysis {
     batch: Batch,
     /// Bytes em `batch`.
     waiting: usize,
+    /// Quando se escreveu pela última vez, só em [`Task::Compare`].
+    kept: Duration,
     /// Porque vai ficar incompleta.
     stop: Option<&'static str>,
     /// O broker já disse como acabou.
@@ -177,6 +183,7 @@ impl Analysis {
             summary: None,
             batch: Batch::default(),
             waiting: 0,
+            kept: Duration::ZERO,
             stop: None,
             finished: false,
             cancelled_by: None,
@@ -386,7 +393,7 @@ impl Core {
         };
         let role = match parser {
             Parser::Exif => InputRole::Image,
-            Parser::Signature | Parser::Documents => InputRole::File,
+            Parser::Signature | Parser::Documents | Parser::Likeness => InputRole::File,
             _ => InputRole::Database,
         };
         let keyless = source.manifest.is_none() && !is_copy;
@@ -502,7 +509,7 @@ impl Core {
                 "keyFile": key_file.as_ref().map(object),
             })),
             "parser": parser.as_str(),
-            // Para identificar um ficheiro não se escolhe nada.
+            // Para identificar um ficheiro, ou resumir uma imagem, não se escolhe nada.
             "chosenBy": (role != InputRole::File).then_some(if by_content { "CONTENT" } else { "NAME" }),
             "parserVersion": parser_version,
             "moduleSha256": module_sha256,
@@ -546,9 +553,15 @@ impl Core {
         if output.job_id != running.session_id || analysis.stop.is_some() {
             return;
         }
-        let stop = if analysis.receive(output).is_err() {
+        let malformed = analysis.receive(output).is_err();
+        let compares = matches!(analysis.files, Some((Task::Compare, _)));
+        let now = self.clock.now().monotonic;
+        // A meio de um bloco ainda não há linhas novas para guardar.
+        let late = compares && !output.more && now.saturating_sub(analysis.kept) >= KEEP;
+        let stop = if malformed {
             Some("MALFORMED")
-        } else if analysis.waiting >= FLUSH {
+        } else if analysis.waiting >= FLUSH || late {
+            analysis.kept = now;
             let batch = std::mem::take(&mut analysis.batch);
             analysis.waiting = 0;
             let id = String::from(running.session_id);
@@ -600,9 +613,11 @@ impl Core {
         };
         let cancelled_by = analysis.cancelled_by.clone();
         let layouts = std::mem::take(&mut analysis.decoder.tables);
-        let read = analysis.finished && analysis.stop != Some("NOT_STORED");
         let backup = analysis.backup.take();
         let task = analysis.files.map(|(task, _)| task);
+        // Um resumo que chegou está completo, mesmo que os outros já não venham.
+        let read = (analysis.finished || task == Some(Task::Compare))
+            && analysis.stop != Some("NOT_STORED");
         let id = String::from(running.session_id);
         // As linhas ficam primeiro: é delas que se tiram as mensagens, e sem elas não há nenhuma.
         let stored = running.file.add_parsed(&id, &batch).map_err(change_error);
@@ -624,6 +639,7 @@ impl Core {
                         match task {
                             Some(Task::Identify) => files::derive(file, &id, &layouts)?,
                             Some(Task::Read) => documents::derive(file, &id, &layouts)?,
+                            Some(Task::Compare) => likeness::derive(file, &id, &layouts)?,
                             None => {}
                         }
                         artifacts::derive(file, &id, &layouts, notes)

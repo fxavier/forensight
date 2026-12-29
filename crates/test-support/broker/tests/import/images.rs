@@ -148,7 +148,7 @@ fn a_video_is_read_in_parts_while_the_session_lasts() {
 }
 
 /// Muda um byte no meio de um objeto selado.
-fn alter(path: &Path) {
+pub(super) fn alter(path: &Path) {
     let mut bytes = fs::read(path).unwrap();
     let middle = bytes.len() / 2;
     bytes[middle] ^= 1;

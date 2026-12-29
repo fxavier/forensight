@@ -13,7 +13,8 @@ impl<F: FnMut(&[u8])> Encoder<F> {
             flush,
         }
     }
-    fn finish(&mut self) {
+    /// Entrega o que já se escreveu, sem esperar que o bloco encha.
+    pub fn finish(&mut self) {
         if !self.buf.is_empty() {
             (self.flush)(&self.buf);
             self.buf.clear();

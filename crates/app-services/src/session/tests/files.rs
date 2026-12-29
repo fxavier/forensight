@@ -127,7 +127,7 @@ impl App {
             .collect()
     }
 
-    fn percent(&self) -> Option<u8> {
+    pub(super) fn percent(&self) -> Option<u8> {
         self.core.status().activity.map(|activity| activity.percent)
     }
 }
