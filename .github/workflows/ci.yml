@@ -141,6 +141,44 @@ jobs:
       - name: Vídeo e áudio na janela
         if: runner.os == 'Windows'
         run: cargo run --locked -p forensight-desktop --example player --features tauri/custom-protocol
+
+  # À parte dos testes: juntos, no Windows passavam dos 60 minutos.
+  compilar:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      # Sem isto o Windows converteria fins de linha e alteraria os ficheiros testados.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Lista oficial do Tauri 2 para Debian e Ubuntu.
+      - name: Pacotes do Tauri
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - name: Rust de rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # O OpenSSL da SQLCipher é compilado aqui; ao perl do bash do Git faltam módulos.
+      - name: Perl para o OpenSSL
+        if: runner.os == 'Windows'
+        run: |
+          perl='C:/Strawberry/perl/bin/perl.exe'
+          "$perl" -MLocale::Maketext::Simple -MIPC::Cmd -e 'print "$^V\n"'
+          echo "OPENSSL_SRC_PERL=$perl" >> "$GITHUB_ENV"
+      - run: npm ci
+      - run: npm run build
       - run: cargo build --workspace --release --locked
       - name: Aplicação sem instalador
         run: npm run tauri -- build --no-bundle
