@@ -3777,8 +3777,10 @@ it("identifies the files of an import by content, and follows it to the end", as
   expect(seen()).not.toContain(start);
   await openCase("EXAMINER");
   await press("Evidência");
-  expect(formOf(start).textContent).toContain("espera que a mesma pessoa volte");
-  expect(formOf(start).textContent).toContain("Só corre um trabalho de cada vez");
+  expect(seen()).toContain("espera que a mesma pessoa volte");
+  expect(seen()).toContain("Só corre um trabalho de cada vez");
+  // Logo a seguir ao título: no fim das explicações, ficava fora do ecrã.
+  expect(formOf(start).previousElementSibling?.textContent).toBe("Tipos de ficheiro, pelo conteúdo");
 
   activity = { kind: "IDENTIFICATION", percent: 0, caseId: "c1" };
   // Já se tinha analisado uma base: a que corre é a primeira.
@@ -3831,7 +3833,7 @@ it("stops an identification without losing what was read", async () => {
   expect(document.body.textContent).toContain("Há uma identificação de ficheiros a correr: 40%");
   expect(document.body.textContent).not.toContain("Parar a identificação");
   await openCase("EXAMINER");
-  expect(formOf("Parar a identificação").textContent).toContain("Pedir outra vez continua");
+  expect(document.body.textContent).toContain("Pedir outra vez continua");
   invoke.mockClear();
   activity = null;
   await press("Parar a identificação");

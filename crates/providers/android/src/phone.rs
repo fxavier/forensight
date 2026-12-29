@@ -69,6 +69,14 @@ impl From<Fault> for ReadStop {
     }
 }
 
+/// Se é um armazenamento inteiro, e não uma pasta dentro dele.
+fn is_volume(folder: &str) -> bool {
+    folder == SHARED
+        || folder
+            .rsplit_once('/')
+            .is_some_and(|(parent, _)| parent == VOLUMES)
+}
+
 /// Porque a lista parou.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListStop {
@@ -197,7 +205,14 @@ impl<P: Pipe> Phone<P> {
             let entries = self.adb.list(&folder, left, &mut self.serving)?;
             let mut entries = match entries {
                 Ok(entries) => entries.ok_or(ListStop::TooMany)?,
+                // Abriu-se e não tem nada: não falta nada, tal como numa pasta só com `.` e `..`.
+                Err(ReasonCode::SourceNotAFile) if !is_volume(&folder) => continue,
                 Err(reason) => {
+                    // Um armazenamento inteiro sem nada pode estar por montar: não passa por vazio.
+                    let reason = match reason {
+                        ReasonCode::SourceNotAFile => ReasonCode::SourceUnreadable,
+                        reason => reason,
+                    };
                     listing.add(refused(format!("{folder}/"), reason))?;
                     continue;
                 }

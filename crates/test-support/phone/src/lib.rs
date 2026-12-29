@@ -23,6 +23,8 @@ pub enum Node {
         modified: u32,
     },
     Folder,
+    /// Uma pasta vazia que vem sem `.` nem `..`, como as de um Galaxy A51.
+    Bare,
     /// Uma pasta que o utilizador da depuração não pode abrir.
     Closed,
     Link,
@@ -385,7 +387,7 @@ impl FakePhone {
         let (mode, size, modified): (u32, u64, u32) = match node {
             None => (0, 0, 0),
             Some(Node::File { content, modified }) => (0o100_660, content.len() as u64, *modified),
-            Some(Node::Folder | Node::Closed) => (0o040_771, 4096, 1_600_000_000),
+            Some(Node::Folder | Node::Bare | Node::Closed) => (0o040_771, 4096, 1_600_000_000),
             Some(Node::Link) => (0o120_777, 10, 1_600_000_000),
         };
         if v2 {
@@ -445,7 +447,7 @@ impl FakePhone {
                 self.queue.extend(reply);
                 return;
             }
-            Some(Node::Folder | Node::Link) => "read failed: Is a directory",
+            Some(Node::Folder | Node::Bare | Node::Link) => "read failed: Is a directory",
             Some(Node::Closed) => "open failed: Permission denied",
             None => "open failed: No such file or directory",
         };

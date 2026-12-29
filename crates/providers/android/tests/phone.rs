@@ -128,6 +128,8 @@ fn what_cannot_be_read_is_listed_with_the_reason() {
     put(b"mau\xff", Node::Link);
     put(b"pasta\xff", Node::Folder);
     put(b"vazia de todo", Node::Folder);
+    // Não falta nada: não é um problema.
+    put(b"vazia sem pontos", Node::Bare);
     let mut phone = connect(fake).unwrap();
     let found = list(&mut phone).unwrap();
     let refused: Vec<_> = found
@@ -376,6 +378,31 @@ fn storage_that_does_not_open_is_said() {
         ("/storage/emulated/0/", ReasonCode::SourceNotFound),
     ];
     assert_eq!(found, expected);
+}
+
+/// Um armazenamento inteiro sem nada não passa por vazio, ao contrário de uma pasta dentro dele.
+#[test]
+fn storage_that_comes_with_nothing_is_said() {
+    for features in ["stat_v2,ls_v2", "cmd"] {
+        let mut fake = FakePhone::default();
+        features.clone_into(&mut fake.features);
+        fake.nodes.insert(ROOT.as_bytes().to_vec(), Node::Bare);
+        for card in ["/storage/1234-ABCD", "/storage/5678-ABCD/vazia"] {
+            fake.nodes.insert(card.as_bytes().to_vec(), Node::Bare);
+        }
+        let card = b"/storage/5678-ABCD".to_vec();
+        fake.nodes.insert(card, Node::Folder);
+        let found = list(&mut connect(fake).unwrap()).unwrap();
+        let found: Vec<_> = found[7..]
+            .iter()
+            .map(|item| (&*item.path, item.rejected))
+            .collect();
+        let expected = [
+            ("/storage/emulated/0/", Some(ReasonCode::SourceUnreadable)),
+            ("/storage/1234-ABCD/", Some(ReasonCode::SourceUnreadable)),
+        ];
+        assert_eq!(found, expected, "{features}");
+    }
 }
 
 /// Bytes que nunca acabam não prendem ninguém.

@@ -120,34 +120,33 @@ export function Identify(props: {
       <h6 ref={title} tabIndex={-1}>
         {text.title}
       </h6>
-      <Totals files={files} running={running} />
-      {running && (
-        <>
-          <Progress activity={activity} />
-          {onStart && (
-            <CredentialsForm
-              untitled
-              title={text.stop}
-              submit={text.stop}
-              onValues={() => act(props.onStop)}
-            >
-              <p>{text.stopHint}</p>
-            </CredentialsForm>
-          )}
-        </>
+      {/* O botão vem antes dos números e das explicações: no fim deles, ficava fora do ecrã. */}
+      {running && <Progress activity={activity} />}
+      {running && onStart && (
+        <CredentialsForm
+          untitled
+          title={text.stop}
+          submit={text.stop}
+          onValues={() => act(props.onStop)}
+        />
       )}
-      {!free && activity.caseId !== caseId && onStart && files.pending > 0 && <p>{text.elsewhere}</p>}
       {offered && onStart && (
         <CredentialsForm
           untitled
           title={text.start(files.pending)}
           submit={text.start(files.pending)}
           onValues={() => act(() => onStart(props.sessionId))}
-        >
+        />
+      )}
+      <Totals files={files} running={running} />
+      {running && onStart && <p>{text.stopHint}</p>}
+      {!free && activity.caseId !== caseId && onStart && files.pending > 0 && <p>{text.elsewhere}</p>}
+      {offered && onStart && (
+        <>
           <p>{text.startHint}</p>
           <p>{text.startLimits}</p>
           <p>{text.startWaits}</p>
-        </CredentialsForm>
+        </>
       )}
     </>
   );
