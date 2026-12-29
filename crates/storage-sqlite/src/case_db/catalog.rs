@@ -11,6 +11,7 @@ use serde_json::json;
 use super::{
     CaseDb, IncidentRecord,
     backups::{ORIGINAL, best_entry},
+    bookmarks::{Bookmark, MARK, MARKS, file_mark},
     files::{Held, held},
 };
 use crate::connection::StorageError;
@@ -69,6 +70,7 @@ pub struct FileRecord {
     pub incident: Option<IncidentRecord>,
     /// `None` se ainda não se identificou.
     pub identity: Option<FileIdentity>,
+    pub mark: Option<Bookmark>,
     /// Quantos outros são iguais, no caso todo.
     pub copies: u64,
     pub incomparable: Option<Incomparable>,
@@ -206,11 +208,12 @@ fn page_query() -> String {
         "SELECT e.rowid, e.session_id, e.id, e.source_path, {ORIGINAL}, e.size_bytes, e.hash_value, e.acquired_at,
                 x.reason_code, x.detected_by_name, x.detected_at,
                 {IDENTITY},
-                ({})
+                ({}), {MARK}
          FROM json_each(?1) AS p CROSS JOIN evidence_object AS e ON e.rowid = p.value
          LEFT JOIN integrity_incident AS x ON x.id =
            (SELECT id FROM integrity_incident WHERE object_id = e.id ORDER BY detected_at DESC, id DESC LIMIT 1)
          LEFT JOIN file_identity AS f ON f.id = ({})
+         {MARKS}
          ORDER BY e.rowid",
         best_entry("b.keys IS NOT NULL", "e.id"),
         latest_identity("e.id"),
@@ -408,6 +411,7 @@ impl CaseDb {
                 acquired_at: row.get(7)?,
                 incident,
                 identity: file_identity(row, 11)?,
+                mark: file_mark(row, 17)?,
                 copies: 0,
                 incomparable: None,
             };

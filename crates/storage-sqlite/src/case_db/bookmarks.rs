@@ -2,12 +2,18 @@
 
 use std::collections::HashMap;
 
-use rusqlite::params;
+use rusqlite::{Row, params};
 
-use super::{CaseDb, analyses::VISIBLE, imports::one};
+use super::{
+    CaseDb,
+    analyses::VISIBLE,
+    backups::ORIGINAL,
+    catalog::{FileIdentity, IDENTITY, file_identity, latest_identity},
+    imports::one,
+};
 use crate::connection::StorageError;
 
-/// Uma marca num registo, e quem a pôs.
+/// Uma marca num registo ou num ficheiro, e quem a pôs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Bookmark {
     pub note: Option<String>,
@@ -25,6 +31,42 @@ pub struct MarkedArtifact {
     pub session_id: String,
     /// Não está na base: foi recuperado.
     pub lost: bool,
+}
+
+/// Um ficheiro marcado, com o que se sabe dele.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MarkedFile {
+    pub object_id: String,
+    pub session_id: String,
+    pub path: String,
+    /// O domínio e o caminho que tinha no telefone, se é de um backup já aberto.
+    pub original: Option<String>,
+    pub sha256: String,
+    pub size_bytes: u64,
+    /// `None` se ainda não se identificou.
+    pub identity: Option<FileIdentity>,
+    pub bookmark: Bookmark,
+}
+
+/// As colunas de [`file_mark`], com `m` como a marca que vale.
+pub(super) const MARK: &str = "m.by_id, m.note, m.by_name, m.at";
+
+/// Junta a marca do ficheiro `e`, se está marcado e se a importação não foi anulada. Vale a última mudança.
+pub(super) const MARKS: &str = "LEFT JOIN file_bookmark AS m ON m.marked = 1
+     AND m.id = (SELECT MAX(id) FROM file_bookmark WHERE object_id = e.id)
+     AND EXISTS (SELECT 1 FROM ingest_session WHERE id = e.session_id AND voided_at IS NULL)";
+
+/// A marca de um ficheiro, a partir da coluna `at`.
+pub(super) fn file_mark(row: &Row<'_>, at: usize) -> Result<Option<Bookmark>, rusqlite::Error> {
+    let Some(by_id) = row.get(at)? else {
+        return Ok(None);
+    };
+    Ok(Some(Bookmark {
+        by_id,
+        note: row.get(at + 1)?,
+        by_name: row.get(at + 2)?,
+        at: row.get(at + 3)?,
+    }))
 }
 
 impl CaseDb {
@@ -57,12 +99,85 @@ impl CaseDb {
         )?)
     }
 
-    /// Os registos marcados que se podem ver: primeiro os que estão nas bases, e por data. Devolve também a última
-    /// mudança de qualquer marca.
+    /// O mesmo que [`Self::bookmark`], num ficheiro selado.
+    ///
+    /// # Errors
+    /// [`StorageError::Conflict`] se o caso não estiver aberto, ou se o ficheiro não existir, não estiver selado ou for
+    /// de uma importação anulada; ou se a escrita falhar.
+    pub fn bookmark_file(
+        &mut self,
+        object_id: &str,
+        marked: bool,
+        new: &Bookmark,
+    ) -> Result<(), StorageError> {
+        one(self.connection.execute(
+            "INSERT INTO file_bookmark (object_id, marked, note, by_id, by_name, at)
+             SELECT e.id, ?2, ?3, ?4, ?5, ?6 FROM evidence_object AS e
+             JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL, case_info
+             WHERE e.id = ?1 AND e.state = 'SEALED' AND case_info.status = 'OPEN'",
+            params![
+                object_id,
+                marked,
+                new.note.as_ref().filter(|_| marked),
+                new.by_id,
+                new.by_name,
+                new.at
+            ],
+        )?)
+    }
+
+    /// Quantas vezes se mudou uma marca, de um registo ou de um ficheiro. Cresce com cada mudança, porque o histórico
+    /// das duas tabelas nunca perde linhas.
     ///
     /// # Errors
     /// Se a leitura falhar.
-    pub fn marked(&self) -> Result<(Vec<MarkedArtifact>, i64), StorageError> {
+    pub fn marks(&self) -> Result<i64, StorageError> {
+        let changes = "SELECT (SELECT COALESCE(MAX(id), 0) FROM bookmark)
+                            + (SELECT COALESCE(MAX(id), 0) FROM file_bookmark)";
+        Ok(self.connection.query_row(changes, [], |row| row.get(0))?)
+    }
+
+    /// Os ficheiros marcados que se podem ver, pela ordem em que entraram no caso.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn marked_files(&self) -> Result<Vec<MarkedFile>, StorageError> {
+        let mut found = self.connection.prepare(&format!(
+            "SELECT e.id, e.session_id, e.source_path, {ORIGINAL}, e.hash_value, e.size_bytes, {MARK}, {IDENTITY}
+             FROM file_bookmark AS m
+             JOIN evidence_object AS e ON e.id = m.object_id AND e.state = 'SEALED'
+             JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL
+             LEFT JOIN file_identity AS f ON f.id = ({})
+             WHERE m.marked = 1
+               AND m.id = (SELECT MAX(id) FROM file_bookmark WHERE object_id = m.object_id)
+             ORDER BY e.rowid",
+            latest_identity("e.id")
+        ))?;
+        let mut rows = found.query([])?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next()? {
+            let Some(bookmark) = file_mark(row, 6)? else {
+                continue;
+            };
+            found.push(MarkedFile {
+                object_id: row.get(0)?,
+                session_id: row.get(1)?,
+                path: row.get(2)?,
+                original: row.get(3)?,
+                sha256: row.get(4)?,
+                size_bytes: row.get(5)?,
+                identity: file_identity(row, 10)?,
+                bookmark,
+            });
+        }
+        Ok(found)
+    }
+
+    /// Os registos marcados que se podem ver: primeiro os que estão nas bases, e por data.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn marked(&self) -> Result<Vec<MarkedArtifact>, StorageError> {
         let mut found = self.connection.prepare(&format!(
             "SELECT a.id, j.id, e.session_id, a.lost {VISIBLE}
              JOIN artifact AS a ON a.job_number = j.number
@@ -79,10 +194,7 @@ impl CaseDb {
                 lost: row.get(3)?,
             })
         })?;
-        let found = found.collect::<Result<_, _>>()?;
-        let last = "SELECT COALESCE(MAX(id), 0) FROM bookmark";
-        let last = self.connection.query_row(last, [], |row| row.get(0))?;
-        Ok((found, last))
+        Ok(found.collect::<Result<_, _>>()?)
     }
 
     /// O que está marcado agora, por registo. Só se pede com os que se podem ver.
@@ -109,5 +221,127 @@ impl CaseDb {
             ))
         })?;
         Ok(found.collect::<Result<_, _>>()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        super::{
+            CaseFileChange, FileFilter, ImportChange, InputRole,
+            files::tests::{KNOWN, STOPPED, sealed, start, stop},
+            tests::{database, event},
+        },
+        *,
+    };
+
+    fn new(note: &str) -> Bookmark {
+        Bookmark {
+            note: Some(note.to_owned()),
+            by_id: "ana".to_owned(),
+            by_name: "Ana (ana)".to_owned(),
+            at: "2026-12-29T10:00:00Z".to_owned(),
+        }
+    }
+
+    fn notes(db: &CaseDb) -> Vec<(String, Option<String>)> {
+        let found = db.marked_files().unwrap().into_iter();
+        found
+            .map(|file| (file.object_id, file.bookmark.note))
+            .collect()
+    }
+
+    /// BOOK-003: as regras de uma marca num ficheiro são as de uma marca num registo.
+    #[test]
+    fn a_marked_file_keeps_its_history_and_needs_an_open_case() {
+        let (_folder, mut db) = database();
+        sealed(&db, &[&[("/a", 5), ("/b", 6)], &[("/c", 7)]]);
+        let before = db.custody().unwrap().0.len();
+        let said = |object: &str, note: &str| (object.to_owned(), Some(note.to_owned()));
+        for (object, note) in [("/c", "x"), ("/a", "antiga"), ("/a", "nova")] {
+            db.bookmark_file(object, true, &new(note)).unwrap();
+        }
+        // Pela ordem em que entraram no caso, e não por aquela em que se marcaram.
+        assert_eq!(notes(&db), [said("/a", "nova"), said("/c", "x")]);
+        assert_eq!(db.marks(), Ok(3));
+        assert_eq!(db.custody().unwrap().0.len(), before);
+
+        // As listas dizem o mesmo.
+        let page = db.files(&FileFilter::default(), 0, 9).unwrap();
+        let marks: Vec<_> = page.files.into_iter().map(|file| file.mark).collect();
+        assert_eq!(marks, [Some(new("nova")), None, Some(new("x"))]);
+        let items = db.import_items("s0", 0, 9).unwrap().into_iter();
+        let marks: Vec<_> = items.map(|item| item.evidence.unwrap().mark).collect();
+        assert_eq!(marks, [Some(new("nova")), None]);
+
+        // Tirar a marca também é uma mudança, e não guarda nota.
+        db.bookmark_file("/a", false, &new("fica no histórico?"))
+            .unwrap();
+        assert_eq!((notes(&db), db.marks()), (vec![said("/c", "x")], Ok(4)));
+        for change in [
+            "UPDATE file_bookmark SET note = 'x'",
+            "DELETE FROM file_bookmark",
+            "INSERT OR REPLACE INTO file_bookmark SELECT * FROM file_bookmark",
+        ] {
+            let refused = db.connection.execute_batch(change).unwrap_err();
+            assert!(refused.to_string().contains("does not change"), "{change}");
+        }
+
+        let conflict = Err(StorageError::Conflict);
+        assert_eq!(db.bookmark_file("não há", true, &new("x")), conflict);
+        let voided = ImportChange::Voided {
+            session_id: "s1",
+            reason: "engano",
+        };
+        db.change_import(&voided, &event("v")).unwrap();
+        assert!(notes(&db).is_empty());
+        let item = db.import_items("s1", 0, 9).unwrap().remove(0);
+        assert_eq!(item.evidence.unwrap().mark, None);
+        assert_eq!(db.bookmark_file("/c", true, &new("x")), conflict);
+        assert_eq!(db.bookmark_file("/c", false, &new("x")), conflict);
+        db.change_import(&ImportChange::Restored { session_id: "s1" }, &event("r"))
+            .unwrap();
+        assert_eq!(notes(&db), [said("/c", "x")]);
+
+        let close = CaseFileChange::Status {
+            from: "OPEN",
+            to: "CLOSED",
+        };
+        db.change(&close, &event("f")).unwrap();
+        assert_eq!(db.bookmark_file("/a", true, &new("x")), conflict);
+        assert_eq!(db.marks(), Ok(4));
+    }
+
+    /// O que não está selado não é evidência.
+    #[test]
+    fn a_file_in_quarantine_is_not_marked() {
+        let (_folder, mut db) = database();
+        sealed(&db, &[&[("/a", 5)]]);
+        db.connection
+            .execute_batch(
+                "DROP TRIGGER evidence_object_no_update; UPDATE evidence_object SET state = 'QUARANTINED'",
+            )
+            .unwrap();
+        let refused = db.bookmark_file("/a", true, &new("x"));
+        assert_eq!(refused, Err(StorageError::Conflict));
+    }
+
+    /// Só se diz o que é um ficheiro depois de se identificar.
+    #[test]
+    fn a_marked_file_says_what_is_known_of_it() {
+        let (_folder, mut db) = database();
+        sealed(&db, &[&[("/a", 5), ("/b", 6)]]);
+        for object in ["/a", "/b"] {
+            db.bookmark_file(object, true, &new("")).unwrap();
+        }
+        let source = db.file_source("s0", None, 1, 100_000).unwrap().unwrap();
+        start(&mut db, "j", &source, InputRole::File);
+        db.add_files("j", &[(0, KNOWN)]).unwrap();
+        stop(&mut db, "j", STOPPED);
+        let formats = db.marked_files().unwrap().into_iter();
+        let formats: Vec<_> = formats
+            .map(|file| file.identity.map(|identity| identity.format))
+            .collect();
+        assert_eq!(formats, [Some("JPEG".to_owned()), None]);
     }
 }
