@@ -144,6 +144,21 @@ fn page_query() -> String {
     )
 }
 
+/// Corre em cada abertura do caso. São duas condições, e não um `OR`, que faria ler a tabela inteira por cada linha;
+/// o `+` faz procurar pela imagem, e não por todas as ilegíveis da análise.
+const LEFT_QUERY: &str = "SELECT j.id FROM processing_job AS j
+     WHERE j.parser_name = 'likeness' AND j.status = 'RUNNING' AND j.parser_version = ?2
+       AND EXISTS (
+         SELECT 1 FROM parsed_row AS r
+         JOIN job_input AS i ON i.job_number = r.job_number AND i.role = 'FILE' AND i.position = r.row_number - 1
+         WHERE r.job_number = j.number AND r.table_position = 0 AND r.lost = 0
+           AND NOT EXISTS (SELECT 1 FROM image_likeness AS l
+                           WHERE l.object_id = i.object_id AND l.algorithm = ?1 AND l.state <> 'UNREADABLE')
+           AND NOT EXISTS (SELECT 1 FROM image_likeness AS l
+                           WHERE l.object_id = i.object_id AND l.algorithm = ?1 AND l.state = 'UNREADABLE'
+                             AND +l.job_number = j.number))
+     ORDER BY j.number";
+
 impl CaseDb {
     /// As próximas imagens do caso por resumir, a seguir a `after`: até `most`, até `bytes` de um pedido ao broker, e
     /// todas da mesma importação. `None` se não falta nenhuma.
@@ -244,18 +259,7 @@ impl CaseDb {
         algorithm: &str,
         parser_version: &str,
     ) -> Result<Vec<String>, StorageError> {
-        let mut found = self.connection.prepare(
-            "SELECT j.id FROM processing_job AS j
-             WHERE j.parser_name = 'likeness' AND j.status = 'RUNNING' AND j.parser_version = ?2
-               AND EXISTS (
-                 SELECT 1 FROM parsed_row AS r
-                 JOIN job_input AS i ON i.job_number = r.job_number AND i.role = 'FILE' AND i.position = r.row_number - 1
-                 WHERE r.job_number = j.number AND r.table_position = 0 AND r.lost = 0
-                   AND NOT EXISTS (SELECT 1 FROM image_likeness AS l
-                                   WHERE l.object_id = i.object_id AND l.algorithm = ?1
-                                     AND (l.state <> 'UNREADABLE' OR l.job_number = j.number)))
-             ORDER BY j.number",
-        )?;
+        let mut found = self.connection.prepare(LEFT_QUERY)?;
         let found = found.query_map([algorithm, parser_version], |row| row.get(0))?;
         Ok(found.collect::<Result<_, _>>()?)
     }
@@ -654,6 +658,26 @@ mod tests {
             let steps = steps.join("\n");
             assert!(
                 steps.contains("COVERING INDEX image_likeness_job (job_number=? AND algorithm=?"),
+                "{steps}"
+            );
+        }
+    }
+
+    /// Procurar o que ficou por recuperar, em cada abertura, não lê os resumos todos.
+    #[test]
+    fn what_is_left_comes_from_the_indexes() {
+        let (_folder, db) = database();
+        let plan = format!("EXPLAIN QUERY PLAN {LEFT_QUERY}");
+        let mut plan = db.connection.prepare(&plan).unwrap();
+        let steps = plan.query_map([NAME, "1"], |row| row.get::<_, String>(3));
+        let steps: Vec<_> = steps.unwrap().map(Result::unwrap).collect();
+        let steps = steps.join("\n");
+        for table in ["r", "i", "l"] {
+            assert!(!steps.contains(&format!("SCAN {table}")), "{steps}");
+        }
+        for index in ["image_likeness_object", "image_likeness_unreadable"] {
+            assert!(
+                steps.contains(&format!("{index} (object_id=? AND algorithm=?)")),
                 "{steps}"
             );
         }
