@@ -1639,6 +1639,36 @@ export type SimilarInput = { caseId: string, objectId: string,
  */
 skip: number, };
 
+export type NotComparedView = { 
+/**
+ * Quase todas da mesma cor, ou com pouca coisa sobre um fundo liso: pareciam-se umas com as outras.
+ */
+flat: number, 
+/**
+ * De um formato que não se sabe abrir, como o HEIC.
+ */
+unsupported: number, 
+/**
+ * Estragadas, grandes demais, ou que fizeram falhar quem as lê.
+ */
+failed: number, 
+/**
+ * As que se podem pedir agora, com as `unreadable`.
+ */
+pending: number, 
+/**
+ * Já se tentaram, e o cofre não as deu.
+ */
+unreadable: number, 
+/**
+ * De um backup cifrado de iPhone que não tem a chave delas.
+ */
+noKey: number, 
+/**
+ * Ficheiros do caso por identificar: podem ser imagens com outro nome.
+ */
+unidentified: number, };
+
 export type SimilarImageView = { objectId: string, path: string, 
 /**
  * O domínio e o caminho que tinha no telefone, se é de um backup já aberto.
@@ -1660,37 +1690,17 @@ identical: boolean, };
 export type SimilarView = { 
 /**
  * O que se percebeu da escolhida: `READ`, ou porque não se compara (`FLAT`, `UNSUPPORTED`, `DAMAGED`,
- * `TOO_LARGE`, `FAILED`, `UNREADABLE`). `null` se ainda não se tentou.
+ * `TOO_LARGE`, `FAILED`, `UNREADABLE`, `NO_KEY`, `NOT_AN_IMAGE`). `null` se ainda não se tentou.
  */
 state: string | null, 
 /**
- * Imagens do caso que se podem comparar, com a escolhida.
+ * Imagens do caso que se podem comparar, com a escolhida. Se mudar entre duas páginas, a lista já é outra.
  */
 compared: number, 
 /**
- * Quase todas da mesma cor: pareciam-se umas com as outras, e não se comparam.
+ * As que não se compararam. Só com a primeira página, porque contá-las demora: `null` nas outras.
  */
-flat: number, 
-/**
- * De um formato que não se sabe abrir, como o HEIC.
- */
-unsupported: number, 
-/**
- * Estragadas, grandes demais, ou que fizeram falhar quem as lê.
- */
-failed: number, 
-/**
- * As que se podem pedir agora, com as `unreadable`.
- */
-pending: number, 
-/**
- * Já se tentaram, e o cofre não as deu.
- */
-unreadable: number, 
-/**
- * Ficheiros do caso por identificar: podem ser imagens com outro nome.
- */
-unidentified: number, 
+missing: NotComparedView | null, 
 /**
  * Bits diferentes, no máximo, entre duas que se dizem parecidas.
  */

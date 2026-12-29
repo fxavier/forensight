@@ -2264,19 +2264,28 @@ export const messages = {
         case null:
           return "Esta imagem ainda não se comparou.";
         case "FLAT":
-          return "Esta imagem não se compara: é quase toda da mesma cor, e parecia-se com todas as que também o são.";
+          return "Esta imagem não se compara: é quase toda da mesma cor, ou tem pouca coisa sobre um fundo liso, e parecia-se com todas as que são assim.";
         case "UNSUPPORTED":
           return "Esta imagem não se compara: é de um formato que ainda não se sabe abrir, como o HEIC.";
         case "TOO_LARGE":
           return "Esta imagem não se compara: é grande de mais.";
         case "UNREADABLE":
           return "Esta imagem não se comparou: não se conseguiu ler do cofre. Verifique a integridade dela.";
+        case "NO_KEY":
+          return "Esta imagem não se compara: é de um backup cifrado de iPhone, e o caso não tem a chave dela.";
+        case "NOT_AN_IMAGE":
+          return "Este ficheiro não se compara: o conteúdo dele não é o de uma imagem que se saiba comparar.";
         default:
-          return "Esta imagem não se compara: está estragada, ou fez falhar quem a lê.";
+          return "Esta imagem não se compara: está estragada ou cortada, ou fez falhar quem a lê.";
       }
     },
+    /** O que ainda se pode fazer com uma imagem que nunca se há de comparar. */
+    insteadOf: ({ state }: SimilarView) =>
+      state === "FLAT" || state === "UNSUPPORTED"
+        ? "As cópias exatas dela podem encontrar-se em Evidência, com o filtro «Cópias idênticas»."
+        : null,
     caution:
-      "Parecida não quer dizer a mesma: veja as duas antes de concluir. Páginas de texto e capturas de ecrã parecem-se muito umas com as outras.",
+      "Parecida não quer dizer a mesma: veja as duas antes de concluir. Páginas de texto parecem-se quase todas umas com as outras, e desenhos simples, como autocolantes, também se confundem muitas vezes.",
     identical: "Cópia idêntica (mesmo SHA-256)",
     alike: "Parecida",
     distance: (bits: number) => `Distância: ${number.format(bits)} em 64`,
@@ -2284,7 +2293,8 @@ export const messages = {
       `Importação «${source}», ${dateTime.format(new Date(importedAt))}${original === null ? "" : `. Na importação: ${path}`}`,
     incomplete: "Nem todas as imagens do caso se compararam. Entre estas pode haver outras parecidas:",
     /** Uma frase por cada razão. */
-    missing: (view: SimilarView) => {
+    missing: ({ missing: view }: SimilarView) => {
+      if (view === null) return [];
       const pending = view.pending - view.unreadable;
       return [
         pending > 0 && `${pictures(pending)} por comparar`,
@@ -2292,15 +2302,16 @@ export const messages = {
           `${pictures(view.unreadable)} que não se ${view.unreadable === 1 ? "conseguiu" : "conseguiram"} ler do cofre`,
         view.unsupported > 0 && `${pictures(view.unsupported)} de um formato que não se sabe abrir, como o HEIC`,
         view.failed > 0 &&
-          `${pictures(view.failed)} ${view.failed === 1 ? "estragada, grande" : "estragadas, grandes"} de mais, ou que ${view.failed === 1 ? "fez" : "fizeram"} falhar quem as lê`,
-        view.flat > 0 && `${pictures(view.flat)} quase ${view.flat === 1 ? "toda" : "todas"} da mesma cor`,
+          `${pictures(view.failed)} ${view.failed === 1 ? "estragada, cortada, grande" : "estragadas, cortadas, grandes"} de mais, ou que ${view.failed === 1 ? "fez" : "fizeram"} falhar quem as lê`,
+        view.flat > 0 && `${pictures(view.flat)} quase ${view.flat === 1 ? "toda" : "todas"} da mesma cor, ou com pouca coisa sobre um fundo liso`,
+        view.noKey > 0 && `${pictures(view.noKey)} de um backup cifrado de iPhone, sem a chave no caso`,
         view.unidentified > 0 &&
           `${files(view.unidentified)} por identificar pelo conteúdo: só ${view.unidentified === 1 ? "conta" : "contam"} como ${view.unidentified === 1 ? "imagem" : "imagens"} pelo nome. Os de um backup de iPhone por abrir não contam`,
       ].filter((one) => one !== false);
     },
     start: (count: number) => `Comparar ${pictures(count)} do caso`,
     startHint:
-      "Pode demorar: cerca de um segundo por fotografia grande, ou mais num computador lento. Só corre um trabalho de cada vez. Pode parar quando quiser, e pedir outra vez continua. Se a sessão se bloquear, o resto espera que a mesma pessoa volte.",
+      "Pode demorar: cerca de um segundo por fotografia grande, ou mais num computador lento. Só corre um trabalho de cada vez. Pode parar quando quiser, e pedir outra vez continua. Fechar o programa só perde os últimos segundos. Se a sessão se bloquear, o resto espera que a mesma pessoa volte.",
     stop: "Parar a comparação",
     about: "Como se comparam",
     counts: (view: SimilarView): [string, string][] => [["Comparadas no caso", pictures(view.compared)]],

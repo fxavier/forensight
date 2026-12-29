@@ -24,7 +24,7 @@ pub use case_db::{
     NewArtifact, NewBackupFile, NewCaseFile, NewCheckpoint, NewEvidence, NewImport, NewRow,
     NewTable, NewVerification, NewWarning, ObjectCipher, ObjectDetails, ObjectRecord, READABLE,
     RawRow, RowRecord, ScannedArtifact, SealedRecord, SimilarImage, SimilarPage, SourceObject,
-    TableRecord, UnsettledImport, VerificationChange, VerificationRecord, WarningRecord, is_image,
-    is_image_format, recovery_files,
+    TableRecord, UnsettledImport, Untried, VerificationChange, VerificationRecord, WarningRecord,
+    is_image, is_image_format, recovery_files,
 };
 pub use connection::StorageError;

@@ -48,7 +48,7 @@ pub use imports::{
     EvidenceRecord, FullItemRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord,
     NewEvidence, NewImport, ObjectDetails, ObjectRecord, UnsettledImport,
 };
-pub use likeness::{Likeness, LikenessTotals, SimilarImage, SimilarPage};
+pub use likeness::{Likeness, LikenessTotals, SimilarImage, SimilarPage, Untried};
 pub use verifications::{
     IncidentRecord, NewVerification, SealedRecord, VerificationChange, VerificationRecord,
 };

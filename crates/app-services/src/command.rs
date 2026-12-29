@@ -1767,12 +1767,28 @@ pub struct SimilarInput {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct SimilarView {
     /// O que se percebeu da escolhida: `READ`, ou porque não se compara (`FLAT`, `UNSUPPORTED`, `DAMAGED`,
-    /// `TOO_LARGE`, `FAILED`, `UNREADABLE`). `null` se ainda não se tentou.
+    /// `TOO_LARGE`, `FAILED`, `UNREADABLE`, `NO_KEY`, `NOT_AN_IMAGE`). `null` se ainda não se tentou.
     pub state: Option<String>,
-    /// Imagens do caso que se podem comparar, com a escolhida.
+    /// Imagens do caso que se podem comparar, com a escolhida. Se mudar entre duas páginas, a lista já é outra.
     #[cfg_attr(test, ts(type = "number"))]
     pub compared: u64,
-    /// Quase todas da mesma cor: pareciam-se umas com as outras, e não se comparam.
+    /// As que não se compararam. Só com a primeira página, porque contá-las demora: `null` nas outras.
+    pub missing: Option<NotComparedView>,
+    /// Bits diferentes, no máximo, entre duas que se dizem parecidas.
+    pub limit: u32,
+    /// Quantas são parecidas ao todo.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub total: u64,
+    /// Das mais parecidas para as menos.
+    pub images: Vec<SimilarImageView>,
+}
+
+/// As imagens do caso que não se compararam, e porquê: entre elas pode haver outras parecidas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct NotComparedView {
+    /// Quase todas da mesma cor, ou com pouca coisa sobre um fundo liso: pareciam-se umas com as outras.
     #[cfg_attr(test, ts(type = "number"))]
     pub flat: u64,
     /// De um formato que não se sabe abrir, como o HEIC.
@@ -1787,16 +1803,12 @@ pub struct SimilarView {
     /// Já se tentaram, e o cofre não as deu.
     #[cfg_attr(test, ts(type = "number"))]
     pub unreadable: u64,
+    /// De um backup cifrado de iPhone que não tem a chave delas.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub no_key: u64,
     /// Ficheiros do caso por identificar: podem ser imagens com outro nome.
     #[cfg_attr(test, ts(type = "number"))]
     pub unidentified: u64,
-    /// Bits diferentes, no máximo, entre duas que se dizem parecidas.
-    pub limit: u32,
-    /// Quantas são parecidas ao todo.
-    #[cfg_attr(test, ts(type = "number"))]
-    pub total: u64,
-    /// Das mais parecidas para as menos.
-    pub images: Vec<SimilarImageView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

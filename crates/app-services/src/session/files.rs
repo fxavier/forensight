@@ -259,7 +259,7 @@ impl Core {
                         let totals = file.file_totals(&files.scope)?;
                         file.document_totals(&files.scope, &totals)?.pending
                     }
-                    Task::Compare => file.likeness_pending(ALGORITHM)?.0,
+                    Task::Compare => file.likeness_pending(ALGORITHM)?,
                 };
             }
             // Sem procurar no fim da lista o que já se sabe que não há.

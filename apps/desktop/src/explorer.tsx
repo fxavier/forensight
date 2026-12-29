@@ -64,6 +64,10 @@ export function Explorer(props: {
             activity: props.activity,
             onStart: allowed ? props.onCompare : null,
             onStop: props.onStop,
+            among: props.imports
+              .filter(({ voided }) => voided === null)
+              .map(({ sessionId }) => sessionId)
+              .join(),
           }}
           run={run}
         />

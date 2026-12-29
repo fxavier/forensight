@@ -7,7 +7,7 @@ use super::{
     analyses::{AnalysisSource, BesideRecord, SourceObject, VISIBLE},
     backups::ORIGINAL,
     catalog::{LATEST, SESSIONS, count_query, identified_query, jobs},
-    files::IN_ORDER,
+    files::{IN_ORDER, keyless},
 };
 use crate::connection::StorageError;
 
@@ -76,12 +76,13 @@ pub struct ImageCounts {
     pub damaged: u64,
 }
 
-/// Se ainda ninguém a leu.
-const UNREAD: &str = "NOT EXISTS (SELECT 1 FROM image AS i
+/// Se ainda ninguém a leu, e há com que a ler.
+const UNREAD: &str = "NOT named.keyless AND NOT EXISTS (SELECT 1 FROM image AS i
                        WHERE i.object_id = named.id AND i.state <> 'UNREADABLE')";
 
 /// As imagens seladas de uma importação: pelo conteúdo, se já se sabe o que é, e senão pelo nome que tinham no
-/// telefone. `known` é o formato, se é o conteúdo que o diz.
+/// telefone. `known` é o formato, se é o conteúdo que o diz. `keyless` diz que é de um backup cifrado que não tem a
+/// chave dela: não se pode ler, e não é o cofre que está estragado.
 pub(super) fn sealed(select: &str, endings: &[&str], formats: &[&str]) -> String {
     let endings: Vec<_> = endings
         .iter()
@@ -92,9 +93,11 @@ pub(super) fn sealed(select: &str, endings: &[&str], formats: &[&str]) -> String
     let formats = formats.join(", ");
     let by_name = |files: &str| {
         format!(
-            "SELECT id, NULL FROM (
-               SELECT e.id AS id, lower(COALESCE({ORIGINAL}, e.source_path)) AS name FROM {files})
-             WHERE {endings}"
+            "SELECT id, NULL, {} FROM (
+               SELECT e.id AS id, e.size_bytes AS size, lower(COALESCE({ORIGINAL}, e.source_path)) AS name
+               FROM {files}) AS own
+             WHERE {endings}",
+            keyless("own.id", "own.size")
         )
     };
     let unknown = by_name(
@@ -113,8 +116,8 @@ pub(super) fn sealed(select: &str, endings: &[&str], formats: &[&str]) -> String
         "WITH content AS (
            SELECT i.object_id, i.format FROM file_identity AS i
            WHERE i.job_number IN ({}) AND {LATEST}),
-         named (id, known) AS (
-           SELECT object_id, format FROM content WHERE format IN ({formats})
+         named (id, known, keyless) AS (
+           SELECT object_id, format, 0 FROM content WHERE format IN ({formats})
            UNION ALL {unknown}
            UNION ALL {unidentified})
          SELECT {select} FROM named",
@@ -169,13 +172,14 @@ impl Request {
 }
 
 impl CaseDb {
-    /// Quantas imagens tem uma importação, e quantas delas falta ler.
+    /// Quantas imagens tem uma importação, e quantas delas falta ler. As que não têm chave não contam: dizem-se nos
+    /// totais dos ficheiros.
     ///
     /// # Errors
     /// Se a leitura falhar.
     pub fn import_images(&self, session_id: &str) -> Result<(u64, u64), StorageError> {
         let query = sealed(
-            &format!("COUNT(*), COUNT(*) FILTER (WHERE {UNREAD})"),
+            &format!("COUNT(*) FILTER (WHERE NOT named.keyless), COUNT(*) FILTER (WHERE {UNREAD})"),
             &ENDINGS,
             &FORMATS,
         );
@@ -234,7 +238,7 @@ impl CaseDb {
         let found = self.connection.query_row(
             "SELECT hash_value, size_bytes, source_path FROM evidence_object WHERE id = ?1",
             [object_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get::<_, u64>(1)?, row.get(2)?)),
         );
         let Some((sha256, size_bytes, path)) = found.optional()? else {
             return Ok(None);
@@ -246,7 +250,11 @@ impl CaseDb {
                 object_id: object_id.to_owned(),
                 sha256,
                 size_bytes,
-                cipher: entry.as_ref().and_then(|entry| entry.cipher.clone()),
+                // De um ficheiro vazio não há nada para decifrar.
+                cipher: entry
+                    .as_ref()
+                    .and_then(|entry| entry.cipher.clone())
+                    .filter(|_| size_bytes > 0),
             },
             more: Vec::new(),
             wal: BesideRecord::None,

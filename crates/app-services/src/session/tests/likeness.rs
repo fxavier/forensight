@@ -1,8 +1,8 @@
 use parser_sqlite::{Meta, Origin, Sink as _, Summary, Table, Value as Cell, wire::Encoder};
 use protocol::{ParseStop, Parser};
 
-use super::*;
-use crate::command::{Activity, ActivityKind, SimilarInput, SimilarView};
+use super::{analyses::cut, *};
+use crate::command::{Activity, ActivityKind, NotComparedView, SimilarInput, SimilarView};
 
 /// O que o worker diz de cada imagem: o estado e o resumo.
 type Said = (&'static str, Option<u64>);
@@ -54,6 +54,10 @@ fn photos(count: usize) -> (App, String, Vec<Id>) {
     sealed(&names.iter().map(String::as_str).collect::<Vec<_>>())
 }
 
+fn missing(view: &SimilarView) -> &NotComparedView {
+    view.missing.as_ref().unwrap()
+}
+
 fn similar(case_id: &str, object: Id, skip: u32) -> Command {
     Command::ListSimilarImages(SimilarInput {
         case_id: case_id.to_owned(),
@@ -93,7 +97,14 @@ fn the_images_of_a_case_are_compared_batch_after_batch() {
     let (app, id, objects) = sealed(&names);
     let pictures: Vec<_> = [0, 1, 3, 4, 5].map(|at: usize| objects[at]).to_vec();
     let before = app.like(&id, objects[0]);
-    assert_eq!((before.state, before.pending, before.total), (None, 5, 0));
+    assert_eq!(
+        (
+            before.state.as_deref(),
+            missing(&before).pending,
+            before.total
+        ),
+        (None, 5, 0)
+    );
     assert_eq!(app.compare_images(&id), None);
     assert_eq!(app.images(), pictures[..4]);
     let shown = Activity {
@@ -113,9 +124,21 @@ fn the_images_of_a_case_are_compared_batch_after_batch() {
 
     let found = app.like(&id, objects[0]);
     assert_eq!(found.state.as_deref(), Some("READ"));
-    let counts = [found.compared, found.flat, found.unsupported, found.failed];
+    let counts = [
+        found.compared,
+        missing(&found).flat,
+        missing(&found).unsupported,
+        missing(&found).failed,
+    ];
     assert_eq!(counts, [3, 1, 1, 0]);
-    assert_eq!((found.pending, found.unidentified, found.total), (0, 6, 1));
+    assert_eq!(
+        (
+            missing(&found).pending,
+            missing(&found).unidentified,
+            found.total
+        ),
+        (0, 6, 1)
+    );
     let near = &found.images[0];
     assert_eq!(near.object_id, String::from(objects[3]));
     assert_eq!(near.distance, 1);
@@ -142,7 +165,14 @@ fn a_stopped_comparison_goes_on_from_where_it_was() {
     app.hashes(&[read(1), ("FAILED", None)], Some(ParseStop::Cancelled));
     assert_eq!(app.analysing(), 1, "nothing follows");
     let found = app.like(&id, objects[0]);
-    assert_eq!((found.compared, found.failed, found.pending), (1, 1, 4));
+    assert_eq!(
+        (
+            found.compared,
+            missing(&found).failed,
+            missing(&found).pending
+        ),
+        (1, 1, 4)
+    );
     let ended = app.details(&id, "ANALYSIS_INCOMPLETE");
     assert_eq!(ended[0]["reasonCode"], "CANCELLED");
     assert!(ended[0]["cancelledBy"].is_string());
@@ -152,9 +182,83 @@ fn a_stopped_comparison_goes_on_from_where_it_was() {
     let rest = [read(1), ("UNREADABLE", None), read(1), ("DAMAGED", None)];
     app.hashes(&rest, None);
     let found = app.like(&id, objects[0]);
-    assert_eq!((found.pending, found.unreadable, found.failed), (1, 1, 2));
+    assert_eq!(
+        (
+            missing(&found).pending,
+            missing(&found).unreadable,
+            missing(&found).failed
+        ),
+        (1, 1, 2)
+    );
     assert_eq!(app.compare_images(&id), None);
     assert_eq!(app.images(), [objects[3]]);
+}
+
+/// SIM-001: se o broker morre, ou se fecham a aplicação, a meio de um lote, o que já se resumiu fica.
+#[test]
+fn a_batch_that_is_interrupted_keeps_what_was_read() {
+    let (app, id, objects) = photos(4);
+    assert_eq!(app.compare_images(&id), None);
+    app.output(app.parsing(), &cut(output(&[read(1), read(1)])));
+    app.core.broker_lost("x");
+    app.core.dispatch(reauthenticate(PASSWORD)).unwrap();
+    let found = app.like(&id, objects[0]);
+    assert_eq!((found.compared, missing(&found).pending), (2, 2));
+    let ended = app.details(&id, "ANALYSIS_INCOMPLETE");
+    assert_eq!(ended[0]["reasonCode"], "INTERRUPTED");
+    assert_eq!(app.compare_images(&id), None);
+    assert_eq!(app.images(), objects[2..]);
+}
+
+/// SIM-001: e também se matam a aplicação: os resumos guardam-se de tempos a tempos, e escolhem-se quando se volta a
+/// abrir o caso.
+#[test]
+fn what_was_read_before_the_application_died_is_recovered() {
+    let (app, id, objects) = photos(4);
+    assert_eq!(app.compare_images(&id), None);
+    let whole = cut(output(&[read(1), read(1), read(1)]));
+    let (first, last) = (cut(output(&[read(1)])), cut(output(&[read(1), read(1)])));
+    app.advance(Duration::from_secs(6));
+    app.output(app.parsing(), &first);
+    // Logo a seguir não se escreve: seria uma escrita por cada imagem.
+    app.output(app.parsing(), &last[first.len()..]);
+    let app = app.restart();
+    app.enter("rui", PASSWORD);
+    let open = || app.code(Command::GetCase(case(&id)));
+    assert_eq!(open(), None);
+    let found = app.like(&id, objects[0]);
+    assert_eq!((found.compared, missing(&found).pending), (1, 3));
+
+    assert_eq!(app.compare_images(&id), None);
+    assert_eq!(app.images(), objects[1..]);
+    app.advance(Duration::from_secs(6));
+    app.output(app.parsing(), &whole[..first.len()]);
+    app.advance(Duration::from_secs(6));
+    app.output(app.parsing(), &whole[first.len()..]);
+    let app = app.restart();
+    app.enter("rui", PASSWORD);
+    // Abrir o caso mais do que uma vez não os guarda outra vez.
+    for _ in 0..2 {
+        assert_eq!(app.code(Command::GetCase(case(&id))), None);
+        let found = app.like(&id, objects[0]);
+        assert_eq!((found.compared, missing(&found).pending), (4, 0));
+    }
+}
+
+/// O que não é uma imagem diz-se, e só a primeira página conta o que falta.
+#[test]
+fn what_is_not_an_image_says_so_and_only_the_first_page_counts() {
+    let (app, id, objects) = sealed(&["a.jpg", "b.txt"]);
+    assert_eq!(app.like(&id, objects[0]).state, None);
+    let text = app.like(&id, objects[1]);
+    assert_eq!(text.state.as_deref(), Some("NOT_AN_IMAGE"));
+    assert_eq!(app.compare_images(&id), None);
+    app.hashes(&[read(1)], None);
+    let next = app.core.dispatch(similar(&id, objects[0], 50));
+    let Ok(Reply::Similar(next)) = next else {
+        panic!("{next:?}")
+    };
+    assert_eq!((next.compared, next.missing), (1, None));
 }
 
 /// Quem lê o caso vê as parecidas, e só quem analisa as manda comparar. Quem administra não vê nada.
@@ -207,5 +311,12 @@ fn what_a_worker_cannot_say_is_not_kept() {
     let said = [read(1), ("SAME", None), ("FLAT", Some(3)), read(1)];
     app.hashes(&said, None);
     let found = app.like(&id, objects[0]);
-    assert_eq!((found.compared, found.flat, found.pending), (2, 0, 2));
+    assert_eq!(
+        (
+            found.compared,
+            missing(&found).flat,
+            missing(&found).pending
+        ),
+        (2, 0, 2)
+    );
 }

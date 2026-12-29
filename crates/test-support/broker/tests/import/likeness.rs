@@ -1,6 +1,6 @@
 //! As imagens parecidas de um caso, com o broker e os workers verdadeiros (SIM-001).
 
-use app_services::{JobStatus, SimilarInput, SimilarView, VoidImportInput};
+use app_services::{JobStatus, NotComparedView, SimilarInput, SimilarView, VoidImportInput};
 use image::{RgbImage, codecs::jpeg::JpegEncoder, imageops};
 
 use super::{
@@ -54,6 +54,10 @@ impl Lab {
     }
 }
 
+fn missing(view: &SimilarView) -> &NotComparedView {
+    view.missing.as_ref().unwrap()
+}
+
 fn names(view: &SimilarView) -> Vec<&str> {
     let paths = view.images.iter().map(|image| Path::new(&image.path));
     let mut names: Vec<_> = paths
@@ -89,7 +93,10 @@ fn a_changed_copy_is_found_and_what_was_not_compared_is_told() {
     alter(&lab.object(&lab.sealed("mudada.jpg")));
     let chosen = lab.sealed("a.jpg");
     let before = lab.similar(&chosen).unwrap();
-    assert_eq!((before.state, before.pending), (None, 10));
+    assert_eq!(
+        (before.state.as_deref(), missing(&before).pending),
+        (None, 10)
+    );
 
     lab.compared();
     let found = lab.similar(&chosen).unwrap();
@@ -105,9 +112,20 @@ fn a_changed_copy_is_found_and_what_was_not_compared_is_told() {
         assert!(!image.source.is_empty() && !image.imported_at.is_empty());
     }
     assert_eq!(found.compared, 5, "{found:?}");
-    assert_eq!((found.flat, found.pending, found.unreadable), (1, 1, 1));
+    assert_eq!(
+        (
+            missing(&found).flat,
+            missing(&found).pending,
+            missing(&found).unreadable
+        ),
+        (1, 1, 1)
+    );
     // O HEIC e o que não é uma imagem; a cortada não tem os pontos.
-    assert_eq!((found.unsupported, found.failed), (2, 1), "{found:?}");
+    assert_eq!(
+        (missing(&found).unsupported, missing(&found).failed),
+        (2, 1),
+        "{found:?}"
+    );
     let state = |name: &str| lab.similar(&lab.sealed(name)).unwrap().state;
     for (name, expected) in [
         ("lisa.jpg", "FLAT"),
@@ -168,15 +186,15 @@ fn a_stopped_comparison_continues() {
         }));
         lab.wait();
         let found = lab.similar(&chosen).unwrap();
-        assert_eq!(found.compared + found.pending, 12);
+        assert_eq!(found.compared + missing(&found).pending, 12);
         let last = lab.batches("likeness").remove(0);
         assert_ne!(last.status, JobStatus::Interrupted);
     }
-    if lab.similar(&chosen).unwrap().pending > 0 {
+    if lab.similar(&chosen).unwrap().missing.unwrap().pending > 0 {
         lab.compared();
     }
     let found = lab.similar(&chosen).unwrap();
-    assert_eq!((found.compared, found.pending), (12, 0));
+    assert_eq!((found.compared, missing(&found).pending), (12, 0));
     assert_eq!(lab.compare(), Err(CommandErrorCode::NothingToAnalyse));
 }
 
@@ -198,7 +216,7 @@ fn the_images_of_an_encrypted_backup_are_compared_decrypted() {
     lab.import_all();
     assert_eq!(lab.compare(), Err(CommandErrorCode::NothingToAnalyse));
     let manifest = lab.similar(&lab.sealed("Manifest.plist")).unwrap();
-    assert!(manifest.pending == 0 && manifest.unidentified >= 3);
+    assert!(missing(&manifest).pending == 0 && missing(&manifest).unidentified >= 3);
     lab.opened("cifrado", Some(PASSWORD));
     lab.compared();
     let view = lab.images_read();

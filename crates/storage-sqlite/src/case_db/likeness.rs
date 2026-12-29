@@ -34,8 +34,24 @@ pub struct LikenessTotals {
     pub pending: u64,
     /// Já se tentaram, e não se conseguiram ler.
     pub unreadable: u64,
+    /// De um backup cifrado que não tem a chave delas: não se podem ler, e não faltam.
+    pub keyless: u64,
     /// Ficheiros por identificar: podem ser imagens com outro nome.
     pub unidentified: u64,
+    /// O que falta à escolhida, se ainda não tem estado.
+    pub chosen: Untried,
+}
+
+/// Uma imagem que ninguém tentou comparar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Untried {
+    /// Falta resumi-la.
+    Pending,
+    /// Como em [`LikenessTotals::keyless`].
+    NoKey,
+    /// Nem o conteúdo nem o nome dizem que é uma das imagens que se comparam.
+    #[default]
+    NotAnImage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,11 +76,14 @@ pub struct SimilarPage {
     pub state: Option<String>,
     /// Quantas são ao todo.
     pub total: u64,
+    /// Quantas imagens do caso têm resumo, com a escolhida: se mudar entre duas páginas, a lista já é outra. Zero se a
+    /// escolhida não o tem.
+    pub compared: u64,
     pub images: Vec<SimilarImage>,
 }
 
-/// Se falta resumir a imagem `named`. `?2` é o algoritmo.
-const PENDING: &str = "NOT EXISTS (SELECT 1 FROM image_likeness AS l
+/// Se falta resumir a imagem `named`, e há com que a ler. `?2` é o algoritmo.
+const PENDING: &str = "NOT named.keyless AND NOT EXISTS (SELECT 1 FROM image_likeness AS l
                        WHERE l.object_id = named.id AND l.algorithm = ?2 AND l.state <> 'UNREADABLE')";
 
 fn sealed(select: &str) -> String {
@@ -83,12 +102,16 @@ fn source_query() -> String {
     )
 }
 
+/// `?3` é a escolhida.
 fn pending_query() -> String {
     sealed(&format!(
         "COUNT(*) FILTER (WHERE {PENDING}),
          COUNT(*) FILTER (WHERE {PENDING} AND EXISTS (
            SELECT 1 FROM image_likeness AS l
-           WHERE l.object_id = named.id AND l.algorithm = ?2 AND l.state = 'UNREADABLE'))"
+           WHERE l.object_id = named.id AND l.algorithm = ?2 AND l.state = 'UNREADABLE')),
+         COUNT(*) FILTER (WHERE named.keyless),
+         COUNT(*) FILTER (WHERE named.id = ?3 AND {PENDING}),
+         COUNT(*) FILTER (WHERE named.id = ?3 AND named.keyless)"
     ))
 }
 
@@ -159,18 +182,40 @@ impl CaseDb {
     ///
     /// # Errors
     /// Se a leitura falhar.
-    pub fn likeness_pending(&self, algorithm: &str) -> Result<(u64, u64), StorageError> {
-        let counts =
-            self.connection
-                .query_row(&pending_query(), params![None::<&str>, algorithm], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                });
+    pub fn likeness_pending(&self, algorithm: &str) -> Result<u64, StorageError> {
+        Ok(self.waiting(algorithm, "")?.pending)
+    }
+
+    /// Os totais, menos os que não são das que faltam.
+    fn waiting(&self, algorithm: &str, object_id: &str) -> Result<LikenessTotals, StorageError> {
+        let found = params![None::<&str>, algorithm, object_id];
+        let counts = self.connection.query_row(&pending_query(), found, |row| {
+            let chosen: (bool, bool) = (row.get(3)?, row.get(4)?);
+            Ok(LikenessTotals {
+                pending: row.get(0)?,
+                unreadable: row.get(1)?,
+                keyless: row.get(2)?,
+                chosen: match chosen {
+                    (true, _) => Untried::Pending,
+                    (_, true) => Untried::NoKey,
+                    _ => Untried::NotAnImage,
+                },
+                ..LikenessTotals::default()
+            })
+        });
         Ok(counts?)
     }
 
+    /// Quantas imagens se podem comparar, porque não as outras, e o que falta a `object_id`. Percorre os nomes do caso:
+    /// demora muito mais do que comparar.
+    ///
     /// # Errors
     /// Se a leitura falhar.
-    pub fn likeness_totals(&self, algorithm: &str) -> Result<LikenessTotals, StorageError> {
+    pub fn likeness_totals(
+        &self,
+        algorithm: &str,
+        object_id: &str,
+    ) -> Result<LikenessTotals, StorageError> {
         let mut states = self.connection.prepare(&states_query())?;
         let states = states.query_map(params![None::<&str>, algorithm], |row| {
             Ok((row.get(0)?, row.get(1)?))
@@ -182,13 +227,38 @@ impl CaseDb {
                 .query_row(query, [None::<&str>], |row| row.get(0))?)
         };
         let sealed = count(&count_query())?;
-        let (pending, unreadable) = self.likeness_pending(algorithm)?;
         Ok(LikenessTotals {
             states,
-            pending,
-            unreadable,
             unidentified: sealed.saturating_sub(count(&identified_query())?),
+            ..self.waiting(algorithm, object_id)?
         })
+    }
+
+    /// As análises destas que ficaram sem fim, porque a aplicação morreu, e têm linhas por escrever em `image_likeness`.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn likeness_left(&self) -> Result<Vec<String>, StorageError> {
+        let mut found = self.connection.prepare(
+            "SELECT j.id FROM processing_job AS j WHERE j.parser_name = 'likeness' AND j.status = 'RUNNING'
+               AND (SELECT COUNT(*) FROM parsed_row AS r WHERE r.job_number = j.number AND r.table_position = 0 AND r.lost = 0)
+                 > (SELECT COUNT(*) FROM image_likeness AS l WHERE l.job_number = j.number)",
+        )?;
+        let found = found.query_map([], |row| row.get(0))?;
+        Ok(found.collect::<Result<_, _>>()?)
+    }
+
+    /// O lugar a seguir à última imagem que esta análise já escreveu.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn likeness_next(&self, id: &str) -> Result<u32, StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT COALESCE(MAX(position) + 1, 0) FROM image_likeness
+             WHERE job_number = (SELECT number FROM processing_job WHERE id = ?1)",
+            [id],
+            |row| row.get(0),
+        )?)
     }
 
     /// Escreve o que se percebeu de cada imagem, com o lugar dela na análise.
@@ -274,6 +344,7 @@ impl CaseDb {
         let mut rows = rows.query(params![None::<&str>, algorithm])?;
         while let Some(row) = rows.next()? {
             let (id, other): (i64, i64) = (row.get(0)?, row.get(1)?);
+            page.compared += 1;
             let distance = (hash ^ other).count_ones();
             if distance <= limit && Some(id) != own {
                 near.push((distance, id));
@@ -392,22 +463,29 @@ mod tests {
         assert_eq!(db.likeness_done("j1"), Ok(Some((3, "b.gif".to_owned()))));
         // Só o que não se leu volta.
         assert_eq!(next(&db, None, 9), ["b.gif"]);
-        let totals = db.likeness_totals(NAME).unwrap();
+        let totals = db.likeness_totals(NAME, "").unwrap();
         assert_eq!((totals.pending, totals.unreadable), (2, 1));
         assert_eq!(totals.unidentified, 5);
+        for (id, chosen) in [
+            ("d.bmp", Untried::Pending),
+            ("nota.txt", Untried::NotAnImage),
+            ("de outro caso", Untried::NotAnImage),
+        ] {
+            assert_eq!(db.likeness_totals(NAME, id).unwrap().chosen, chosen, "{id}");
+        }
         let mut states = totals.states;
         states.sort();
         let count = |state: &str| (state.to_owned(), 1);
         assert_eq!(states, [count("READ"), count("UNSUPPORTED")]);
         // Outro algoritmo começa do princípio, e não se compara com este.
-        assert_eq!(db.likeness_pending("TESTE-2"), Ok((4, 0)));
+        assert_eq!(db.likeness_pending("TESTE-2"), Ok(4));
         let other = db.similar_images("TESTE-2", "c.jpg", 64, 0, 9);
         assert_eq!(other, Ok(Some(SimilarPage::default())));
 
         compare(&mut db, "j2", &[without("UNREADABLE")]);
-        assert_eq!(db.likeness_pending(NAME), Ok((2, 1)));
+        assert_eq!(db.likeness_pending(NAME), Ok(2));
         compare(&mut db, "j3", &[read(1)]);
-        assert_eq!(db.likeness_pending(NAME), Ok((1, 0)));
+        assert_eq!(db.likeness_pending(NAME), Ok(1));
         let found = near(&db, "b.gif");
         assert_eq!(found, [("c.jpg".to_owned(), 0, true)]);
     }
@@ -450,6 +528,7 @@ mod tests {
             page.unwrap().unwrap()
         };
         assert_eq!((page(1, 2).total, page(1, 2).images.len()), (4, 2));
+        assert_eq!(page(1, 2).compared, 6);
         assert_eq!(page(1, 1).images[0].object_id, "g.jpg");
         assert_eq!(page(1, 1).images[0].session_id, "s1");
         assert!(page(9, 9).images.is_empty());
@@ -465,7 +544,7 @@ mod tests {
         db.change_import(&voided, &event("v")).unwrap();
         assert_eq!(near(&db, "a.jpg").len(), 3);
         assert_eq!(db.similar_images(NAME, "g.jpg", 10, 0, 9), Ok(None));
-        let states = db.likeness_totals(NAME).unwrap().states;
+        let states = db.likeness_totals(NAME, "").unwrap().states;
         assert_eq!(states.iter().map(|(_, count)| count).sum::<u64>(), 6);
     }
 
@@ -610,7 +689,7 @@ mod tests {
             }
         }
         let one = Instant::now();
-        let totals = db.likeness_totals(NAME).unwrap();
+        let totals = db.likeness_totals(NAME, "").unwrap();
         println!(
             "totais: {:?} ({} por resumir)",
             one.elapsed(),

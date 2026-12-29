@@ -21,6 +21,7 @@ use uuid::Uuid;
 use super::{
     Core, Work, action,
     imports::parse_id,
+    likeness,
     recovery::{RecoveryCopy, RecoveryVersion},
     report,
     verifications::{SHOWN, verification_view},
@@ -233,7 +234,7 @@ impl Core {
         let OpenCase {
             info,
             members,
-            file,
+            mut file,
             copy,
         } = case;
         let users = db.users()?;
@@ -245,6 +246,12 @@ impl Core {
         let verifications = file.verifications(SHOWN).map_err(case_error)?;
         let incidents = file.objects_with_incidents().map_err(case_error)?;
         // Falhar aqui não impede de ver o caso, mas diz-se.
+        if work.running.is_none()
+            && info.status == "OPEN"
+            && let Err(error) = likeness::recover(&mut file)
+        {
+            report("likeness not recovered", &error);
+        }
         let unresolved = self
             .recover_imports(work, case_id, file, &copy, opened_by)
             .inspect_err(|error| report("vault not reconciled", error))

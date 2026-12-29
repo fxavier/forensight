@@ -4,14 +4,16 @@
 
 use domain_processing::likeness::{ALGORITHM, LIMIT};
 use parser_sqlite::wire::{Layout, Owned};
-use storage_sqlite::{CaseDb, Likeness, SimilarImage};
+use storage_sqlite::{CaseDb, Likeness, SimilarImage, Untried};
 
 use super::{
     Core, Work,
     artifacts::{content, each_batch},
     cases::change_error,
 };
-use crate::command::{CommandError, CommandErrorCode, SimilarImageView, SimilarInput, SimilarView};
+use crate::command::{
+    CommandError, CommandErrorCode, NotComparedView, SimilarImageView, SimilarInput, SimilarView,
+};
 
 /// Imagens de cada vez no ecrã.
 const PAGE: usize = 50;
@@ -42,25 +44,45 @@ impl Core {
             .similar_images(ALGORITHM, &input.object_id, LIMIT, skip, PAGE)
             .map_err(change_error)?;
         let page = page.ok_or(CommandErrorCode::NothingToAnalyse)?;
-        let totals = case.file.likeness_totals(ALGORITHM).map_err(change_error)?;
-        let count = |among: &[&str]| {
-            let states = totals.states.iter();
-            let found = states.filter(|(state, _)| among.contains(&&**state));
-            found.map(|(_, count)| count).sum()
-        };
-        Ok(SimilarView {
+        let mut view = SimilarView {
             state: page.state,
-            compared: count(&["READ"]),
-            flat: count(&["FLAT"]),
-            unsupported: count(&["UNSUPPORTED"]),
-            failed: count(&["DAMAGED", "TOO_LARGE", "FAILED"]),
-            pending: totals.pending,
-            unreadable: totals.unreadable,
-            unidentified: totals.unidentified,
+            compared: page.compared,
+            missing: None,
             limit: LIMIT,
             total: page.total,
             images: page.images.into_iter().map(view).collect(),
-        })
+        };
+        // Contar demora mais do que comparar, e nas outras páginas já se sabe.
+        if skip == 0 {
+            let totals = case.file.likeness_totals(ALGORITHM, &input.object_id);
+            let totals = totals.map_err(change_error)?;
+            let count = |among: &[&str]| {
+                let states = totals.states.iter();
+                let found = states.filter(|(state, _)| among.contains(&&**state));
+                found.map(|(_, count)| count).sum()
+            };
+            // Se a escolhida tem resumo, já se contaram ao comparar, e da mesma maneira em todas as páginas.
+            if view.state.as_deref() != Some("READ") {
+                view.compared = count(&["READ"]);
+            }
+            view.missing = Some(NotComparedView {
+                flat: count(&["FLAT"]),
+                unsupported: count(&["UNSUPPORTED"]),
+                failed: count(&["DAMAGED", "TOO_LARGE", "FAILED"]),
+                pending: totals.pending,
+                unreadable: totals.unreadable,
+                no_key: totals.keyless,
+                unidentified: totals.unidentified,
+            });
+            if view.state.is_none() {
+                view.state = match totals.chosen {
+                    Untried::Pending => None,
+                    Untried::NoKey => Some("NO_KEY".to_owned()),
+                    Untried::NotAnImage => Some("NOT_AN_IMAGE".to_owned()),
+                };
+            }
+        }
+        Ok(view)
     }
 }
 
@@ -77,12 +99,27 @@ fn view(image: SimilarImage) -> SimilarImageView {
     }
 }
 
-/// Guarda o resumo de cada imagem que o worker viu. As que ele não chegou a ver ficam por resumir.
+/// Guarda os resumos que uma análise deixou nas linhas dela, e que a aplicação não chegou a tirar de lá porque a mataram.
+pub(super) fn recover(file: &mut CaseDb) -> Result<(), CommandError> {
+    for id in file.likeness_left().map_err(change_error)? {
+        let layouts = file.table_layouts(&id).map_err(change_error)?;
+        let layouts = layouts.into_iter().map(|(name, _)| Layout {
+            name,
+            previous: false,
+            columns: None,
+        });
+        derive(file, &id, &layouts.collect::<Vec<_>>())?;
+    }
+    Ok(())
+}
+
+/// Guarda o resumo de cada imagem que o worker viu, a seguir às que já estejam guardadas. As que ele não chegou a ver
+/// ficam por resumir. Cada linha está completa por si: também servem as de uma análise que não chegou ao fim.
 pub(super) fn derive(file: &mut CaseDb, id: &str, layouts: &[Layout]) -> Result<(), CommandError> {
     let Some(table) = layouts.iter().position(|layout| layout.name == "likeness") else {
         return Ok(());
     };
-    let mut next = 0;
+    let mut next = file.likeness_next(id).map_err(change_error)?;
     each_batch(file, id, table, false, |file, rows| {
         let mut found = Vec::with_capacity(rows.len());
         for row in rows {

@@ -16,6 +16,8 @@ export interface Comparing {
   /** `null` se esta pessoa não o pode fazer neste caso. */
   onStart: (() => Promise<string | null>) | null;
   onStop: () => Promise<string | null>;
+  /** As importações que contam. Se alguma se anular, o que já se procurou deixa de valer. */
+  among: string;
 }
 
 /** O que ficou por comparar: o que não se encontrou aqui pode estar lá. */
@@ -66,16 +68,40 @@ export function Similar(props: {
   const [view, setView] = useState<SimilarView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const due = useRef(false);
   const running = activity?.kind === "COMPARISON" && activity.caseId === caseId;
 
+  const taken = () => {
+    const was = due.current;
+    due.current = false;
+    return was;
+  };
   const load = async (skip: number) => {
-    if (busy) return;
+    if (busy) {
+      // O que se pediu de novo não se perde: faz-se quando acabar o que está a correr.
+      if (skip === 0) due.current = true;
+      return;
+    }
     setBusy(true);
-    setError(
-      await run("list_similar_images", { caseId, objectId, skip }, (page) => {
-        setView((last) => (skip > 0 && last ? { ...page, images: [...last.images, ...page.images] } : page));
-      }),
-    );
+    let shown = skip === 0 ? null : view;
+    do {
+      const from = shown;
+      const failed = await run(
+        "list_similar_images",
+        { caseId, objectId, skip: from?.images.length ?? 0 },
+        (page) => {
+          if (from !== null && (page.total !== from.total || page.compared !== from.compared)) {
+            // A lista já é outra: continuá-la repetia umas e saltava outras.
+            due.current = true;
+            return;
+          }
+          // Só a primeira página diz o que não se comparou.
+          setView(from === null ? page : { ...from, images: [...from.images, ...page.images] });
+        },
+      );
+      setError(failed);
+      shown = null;
+    } while (taken());
     setBusy(false);
   };
   // Acabou de se comparar: o que se vê já não é tudo.
@@ -88,6 +114,7 @@ export function Similar(props: {
     before.current = running;
   }, [running]);
 
+  const pending = view?.missing?.pending ?? 0;
   return (
     <Card title={text.title} icon="image">
       {error !== null && <p role="alert">{error}</p>}
@@ -101,19 +128,20 @@ export function Similar(props: {
       ) : (
         <>
           <p role="status">{text.found(view)}</p>
+          {text.insteadOf(view) !== null && <p>{text.insteadOf(view)}</p>}
           {view.images.length > 0 && <p>{text.caution}</p>}
           <Missing view={view} />
           {running && <Progress activity={activity} />}
           {running && onStart && (
             <CredentialsForm untitled title={text.stop} submit={text.stop} onValues={onStop} />
           )}
-          {activity === null && onStart && view.pending > 0 && (
+          {activity === null && onStart && pending > 0 && (
             <>
               <CredentialsForm
                 keep
                 untitled
-                title={text.start(view.pending)}
-                submit={text.start(view.pending)}
+                title={text.start(pending)}
+                submit={text.start(pending)}
                 onValues={onStart}
               />
               <p>{text.startHint}</p>

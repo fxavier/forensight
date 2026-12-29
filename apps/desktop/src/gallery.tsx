@@ -67,6 +67,7 @@ function Detail(props: { caseId: string; image: ImageView | null; comparing: Com
         <Facts facts={file} />
       </Card>
       <Similar
+        key={props.comparing.among}
         caseId={props.caseId}
         objectId={image.objectId}
         comparing={props.comparing}
