@@ -1256,7 +1256,8 @@ pub struct ImportView {
     pub problems: Vec<ProblemView>,
     /// Os primeiros itens: antes de todos, os que não foram adquiridos.
     pub items: Vec<ImportItemView>,
-    /// `null` se não veio nenhuma, ou se a extração é de antes de se registarem.
+    /// `null` se não veio nenhuma, se a extração é de antes de se registarem, ou se não se escolheu nenhuma parte
+    /// com ficheiros: aí só fica o número, na custódia.
     pub bare_folders: Option<BareFoldersView>,
     /// Os backups de iPhone que vieram nela. Nenhum, se foi anulada.
     pub backups: Vec<BackupSource>,

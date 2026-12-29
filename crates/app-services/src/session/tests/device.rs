@@ -470,3 +470,21 @@ fn a_scan_that_makes_no_sense_or_outlives_the_session_is_dropped() {
         assert_eq!(waiting.join().unwrap(), locked);
     });
 }
+
+/// Sem nenhuma parte com ficheiros, fica o número de pastas sem nada, mas não quais são.
+#[test]
+fn folders_with_nothing_are_named_only_when_files_are_chosen() {
+    let source = crate::session::device::source(&phone(), Some(5)).unwrap();
+    let device = source.device.unwrap();
+    for (areas, paths) in [
+        (&[DeviceArea::Records][..], &[][..]),
+        (&[DeviceArea::Records, DeviceArea::Media], &[BARE]),
+    ] {
+        let (_, plan) = crate::session::device::choose(&device, &source.items, areas);
+        assert_eq!(plan.device.bare_folders, Some(1));
+        assert_eq!(plan.bare_folder_paths, paths);
+        let seen = crate::session::device::view(&device, &source.items, areas);
+        let seen = seen.bare_folders.unwrap();
+        assert_eq!((seen.count, seen.paths.len()), (1, paths.len()));
+    }
+}

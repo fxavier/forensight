@@ -588,7 +588,8 @@ export const messages = {
     hint: (count: number) =>
       `${count === 1 ? "1 pasta do telefone veio" : `${number.format(count)} pastas do telefone vieram`} sem nada. O mais provável é ${count === 1 ? "estar vazia" : "estarem vazias"}, mas o telefone responde da mesma forma quando não consegue ler uma. Fica registado.`,
     which: "Ver quais são",
-    more: (count: number) => `E mais ${number.format(count)}, que saem no relatório do caso.`,
+    more: (count: number) => `E mais ${number.format(count)}, que saem no relatório, se ele incluir esta importação.`,
+    notKept: "Como não se escolheu nenhuma parte com ficheiros, só fica o número, e não quais são.",
   },
   ui: {
     resize: (panel: string) => `Largura do painel: ${panel}`,

@@ -732,6 +732,11 @@ fn import(page: &mut Layout, number: usize, one: &ReportImport, device: Option<&
         one.bare_folders.iter(),
         String::clone,
     );
+    let count = device.and_then(|plan| plan.pointer("/device/bareFolders")?.as_u64());
+    if one.bare_folders.is_empty() && count.unwrap_or_default() > 0 {
+        let why = "Quais são as pastas que vieram sem nada não ficou registado: não se escolheu nenhuma parte com ficheiros.";
+        page.text(Style::Small, Color::Black, why);
+    }
     page.leave();
     page.space(6.0);
 }

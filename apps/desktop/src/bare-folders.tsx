@@ -10,6 +10,7 @@ export function BareFolders({ bare }: { bare: BareFoldersView | null }) {
   return (
     <>
       <p>{text.hint(bare.count)}</p>
+      {bare.paths.length === 0 && <p>{text.notKept}</p>}
       {bare.paths.length > 0 && (
         <details>
           <summary>{text.which}</summary>

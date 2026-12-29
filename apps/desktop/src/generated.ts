@@ -670,7 +670,8 @@ problems: Array<ProblemView>,
  */
 items: Array<ImportItemView>, 
 /**
- * `null` se não veio nenhuma, ou se a extração é de antes de se registarem.
+ * `null` se não veio nenhuma, se a extração é de antes de se registarem, ou se não se escolheu nenhuma parte
+ * com ficheiros: aí só fica o número, na custódia.
  */
 bareFolders: BareFoldersView | null, 
 /**
