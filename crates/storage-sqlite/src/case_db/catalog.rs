@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{OptionalExtension as _, Params, params};
+use rusqlite::{OptionalExtension as _, Params, Row, params};
 use serde_json::json;
 
 use super::{
@@ -88,11 +88,32 @@ const SESSIONS: &str =
     "(SELECT id FROM ingest_session WHERE voided_at IS NULL AND (?1 IS NULL OR id = ?1))";
 
 /// O que vale de um ficheiro: a última vez que se conseguiu ler. Pode identificar-se mais do que uma vez.
-fn identity(select: &str, object_id: &str) -> String {
+pub(super) fn latest_identity(object_id: &str) -> String {
     format!(
-        "SELECT {select} FROM file_identity AS i
-         WHERE i.object_id = {object_id} AND i.state <> 'UNREADABLE' ORDER BY i.id DESC LIMIT 1"
+        "SELECT id FROM file_identity
+         WHERE object_id = {object_id} AND state <> 'UNREADABLE' ORDER BY id DESC LIMIT 1"
     )
+}
+
+/// As colunas de [`file_identity`], com `f` como a linha que vale.
+pub(super) const IDENTITY: &str =
+    "f.format, f.state = 'PARTIAL', f.encryption, f.proof, f.name_match";
+
+/// O que se sabe de um ficheiro, a partir da coluna `at`.
+pub(super) fn file_identity(
+    row: &Row<'_>,
+    at: usize,
+) -> Result<Option<FileIdentity>, rusqlite::Error> {
+    let Some(format) = row.get(at)? else {
+        return Ok(None);
+    };
+    Ok(Some(FileIdentity {
+        format,
+        partial: row.get(at + 1)?,
+        encryption: row.get(at + 2)?,
+        proof: row.get(at + 3)?,
+        name_match: row.get(at + 4)?,
+    }))
 }
 
 /// `i` é o que vale do seu ficheiro. Só o que se identificou outra vez se procura, e o índice desses está quase
@@ -184,15 +205,15 @@ fn page_query() -> String {
     format!(
         "SELECT e.rowid, e.session_id, e.id, e.source_path, {ORIGINAL}, e.size_bytes, e.hash_value, e.acquired_at,
                 x.reason_code, x.detected_by_name, x.detected_at,
-                i.format, i.state = 'PARTIAL', i.encryption, i.proof, i.name_match,
+                {IDENTITY},
                 ({})
          FROM json_each(?1) AS p CROSS JOIN evidence_object AS e ON e.rowid = p.value
          LEFT JOIN integrity_incident AS x ON x.id =
            (SELECT id FROM integrity_incident WHERE object_id = e.id ORDER BY detected_at DESC, id DESC LIMIT 1)
-         LEFT JOIN file_identity AS i ON i.id = ({})
+         LEFT JOIN file_identity AS f ON f.id = ({})
          ORDER BY e.rowid",
         best_entry("b.keys IS NOT NULL", "e.id"),
-        identity("i.id", "e.id"),
+        latest_identity("e.id"),
     )
 }
 
@@ -376,16 +397,6 @@ impl CaseDb {
                 }),
                 None => None,
             };
-            let identity = match row.get(11)? {
-                Some(format) => Some(FileIdentity {
-                    format,
-                    partial: row.get(12)?,
-                    encryption: row.get(13)?,
-                    proof: row.get(14)?,
-                    name_match: row.get(15)?,
-                }),
-                None => None,
-            };
             let file = FileRecord {
                 entry: row.get(0)?,
                 session_id: row.get(1)?,
@@ -396,7 +407,7 @@ impl CaseDb {
                 sha256: row.get(6)?,
                 acquired_at: row.get(7)?,
                 incident,
-                identity,
+                identity: file_identity(row, 11)?,
                 copies: 0,
                 incomparable: None,
             };
@@ -444,9 +455,13 @@ impl CaseDb {
 
     /// O formato de um ficheiro, se já se identificou.
     pub(super) fn known_format(&self, object_id: &str) -> Result<Option<String>, StorageError> {
+        let query = format!(
+            "SELECT format FROM file_identity WHERE id = ({})",
+            latest_identity("?1")
+        );
         let found = self
             .connection
-            .query_row(&identity("i.format", "?1"), [object_id], |row| row.get(0));
+            .query_row(&query, [object_id], |row| row.get(0));
         Ok(found.optional()?)
     }
 }

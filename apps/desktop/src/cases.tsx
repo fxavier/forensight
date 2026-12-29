@@ -661,6 +661,7 @@ export function CasesPanel({
                 <Screen place="evidence">
                   <EvidenceBench
                     caseId={opened.view.id}
+                    run={run}
                     acquired={opened.acquired}
                     picked={picked}
                     onPick={setPicked}

@@ -1,7 +1,7 @@
 # Análise de ficheiros com o IPED como referência
 
 **Data:** 2026-12-28
-**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). A DF-017.1 está implementada; o resto da DF-017 está por implementar
+**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). A DF-017.1 e a DF-017.2 estão implementadas; o resto da DF-017 está por implementar
 **Origem:** documento «Descrição detalhada», de 2026-12-28, que propõe um «Forensight Native Analysis Engine»
 
 Este documento corrige essa proposta à luz do código e dos ADRs que já existem. Os critérios de aceitação estão em `backlog/README.md` (DF-017 e DF-018) e os prompts em `backlog/PROMPTS-DF-017.md`.
@@ -34,9 +34,9 @@ O que falta é outra coisa: **o produto lê bases de dados e imagens, mas não c
 | Funcionalidade | Hoje | Falta | História |
 |---|---|---|---|
 | Hash | SHA-256 de cada objeto ao selar, e verificação | Nada | — |
-| Tipo real do ficheiro | Todos os ficheiros, pelos bytes, a pedido (`identify_files`) | Escolher o leitor pelo tipo real (DF-017.2) | DF-017.1 |
+| Tipo real do ficheiro | Todos os ficheiros, pelos bytes, a pedido (`identify_files`) | Nada: também escolhe o leitor | DF-017.1, DF-017.2 |
 | Deteção de cifra | Backups de iPhone, cópias do WhatsApp, ZIP, 7z, RAR, PDF, Office e ODF, com prova; «possível» nos desconhecidos | 7z com cabeçalhos comprimidos | DF-017.1 |
-| Duplicados | Índice por hash, sem ecrã | Mostrar as cópias, sem juntar nada | DF-017.2 |
+| Duplicados | As cópias idênticas de cada ficheiro, com a origem (`list_files`) | Nada | DF-017.2 |
 | Metadados | EXIF, com GPS e câmara | Documentos | DF-017.4 |
 | Arquivos ZIP | Nada | Lista do conteúdo | DF-017.4 |
 | Texto de documentos | JSON, XML e plist | PDF, Office e texto simples | DF-017.4 |

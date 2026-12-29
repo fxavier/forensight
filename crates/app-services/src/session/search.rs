@@ -124,12 +124,12 @@ fn plain(text: &str) -> String {
     text
 }
 
-fn words(text: &str) -> Vec<String> {
+pub(super) fn words(text: &str) -> Vec<String> {
     plain(text).split_whitespace().map(str::to_owned).collect()
 }
 
 /// Se estes textos, juntos, têm todas as palavras. Sem nenhuma, não têm.
-fn has_all<'a>(words: &[String], texts: impl Iterator<Item = &'a str>) -> bool {
+pub(super) fn has_all<'a>(words: &[String], texts: impl Iterator<Item = &'a str>) -> bool {
     if words.is_empty() {
         return false;
     }

@@ -2,8 +2,9 @@ import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef } from 
 import { flushSync } from "react-dom";
 
 import { BareFolders } from "./bare-folders";
+import { CatalogueFilters, Copies, everything, Kind, originOf, useCatalogue, type Wanted } from "./catalogue";
 import { ChoiceField, CredentialsForm, TextField } from "./form";
-import type { Activity, BackupSource, CaseView, ImportItemView, ImportView } from "./generated";
+import type { Activity, BackupSource, CaseView, FileIdentityView, ImportItemView, ImportView } from "./generated";
 import { type Identification, Identify, isIdentifying } from "./identify";
 import { Picture, PicturesSwitch } from "./media";
 import { messages } from "./messages";
@@ -209,6 +210,8 @@ export interface Picked {
   newest: string | undefined;
   /** Só os adquiridos, que numa lista vêm depois de todos os que falharam. */
   acquired: boolean;
+  /** O que se procura entre os selados, ou `null` se se vê a lista da importação. */
+  wanted: Wanted | null;
   /** Tal como se viu: pode não estar nas páginas que se voltaram a ler. */
   file: ImportItemView | null;
   /** O lugar na lista. Dois podem ter o mesmo caminho, se o nome não se conseguiu guardar inteiro. */
@@ -226,6 +229,7 @@ export const pick = (imports: ImportView[], sessionId: string): Picked => ({
   sessionId,
   newest: imports[0]?.sessionId,
   acquired: false,
+  wanted: null,
   file: null,
   index: -1,
 });
@@ -242,6 +246,18 @@ const same = (one: ImportItemView, seen: ImportItemView | null) =>
 /** Onde começam os adquiridos na ordem em que os ficheiros se leem. */
 export const beforeAcquired = (item: ImportView) => item.total - item.acquired;
 
+const isSealed = (
+  file: ImportItemView,
+): file is ImportItemView & { evidence: NonNullable<ImportItemView["evidence"]> } =>
+  file.evidence !== null && !file.evidence.quarantined;
+
+/** Se se oferece ver como imagem: pelo conteúdo, se já se sabe o que é, e senão pelo nome. */
+function isPicture(file: ImportItemView): boolean {
+  const identity = file.evidence?.identity;
+  if (identity && identity.format !== "UNKNOWN") return identity.category === "IMAGE";
+  return PICTURE.test(file.original ?? file.path);
+}
+
 function toneOf(status: ImportView["status"], file: ImportItemView): Tone {
   if (file.evidence?.incident) return "bad";
   if (file.evidence && !file.evidence.quarantined) return "ok";
@@ -249,33 +265,44 @@ function toneOf(status: ImportView["status"], file: ImportItemView): Tone {
   return status === "RUNNING" ? "info" : "warn";
 }
 
-/** Os ficheiros de uma importação. Escolhe-se uma linha com o rato, ou com as setas. */
-function FileTable(props: {
+/** Uma linha da lista. */
+interface Row {
+  file: ImportItemView;
+  /** A importação de onde veio. */
   item: ImportView;
-  files: ImportItemView[];
+  /** Quantos outros há iguais. Só se sabe quando se procura. */
+  copies?: number;
+}
+
+/** Os ficheiros de uma importação, ou de todas. Escolhe-se uma linha com o rato, ou com as setas. */
+function FileTable(props: {
+  label: string;
+  rows: Row[];
+  /** São de várias importações: diz de qual é cada um. */
+  origin?: boolean;
   chosen: number;
-  onPick: (file: ImportItemView, index: number) => void;
+  onPick: (row: Row, index: number) => void;
 }) {
-  const { files, chosen } = props;
+  const { rows, chosen } = props;
   const move = (event: KeyboardEvent<HTMLTableRowElement>, index: number) => {
     const to = {
       ArrowDown: index + 1,
       ArrowUp: index - 1,
       Home: 0,
-      End: files.length - 1,
+      End: rows.length - 1,
       Enter: index,
       " ": index,
     }[event.key];
     if (to === undefined) return;
     event.preventDefault();
-    const file = files[to];
-    if (!file) return;
-    props.onPick(file, to);
-    const row = event.currentTarget.parentElement?.children[to];
-    if (row instanceof HTMLElement) row.focus();
+    const row = rows[to];
+    if (!row) return;
+    props.onPick(row, to);
+    const line = event.currentTarget.parentElement?.children[to];
+    if (line instanceof HTMLElement) line.focus();
   };
   return (
-    <table role="grid" className="files" aria-label={text.list(props.item.total)}>
+    <table role="grid" className="files" aria-label={props.label}>
       <thead>
         <tr>
           <th scope="col">{text.name}</th>
@@ -283,11 +310,13 @@ function FileTable(props: {
           <th scope="col" className="number">
             {text.size}
           </th>
+          <th scope="col">{text.catalogue.kind}</th>
           <th scope="col">{text.result}</th>
         </tr>
       </thead>
       <tbody>
-        {files.map((file, index) => {
+        {rows.map((row, index) => {
+          const { file, item } = row;
           const path = file.original ?? file.path;
           return (
             <tr
@@ -296,7 +325,7 @@ function FileTable(props: {
               // Uma só paragem com Tab: dentro da lista anda-se com as setas.
               tabIndex={index === Math.max(chosen, 0) ? 0 : -1}
               onClick={() => {
-                props.onPick(file, index);
+                props.onPick(row, index);
               }}
               onKeyDown={(event) => {
                 move(event, index);
@@ -304,12 +333,16 @@ function FileTable(props: {
             >
               <th scope="row" className="free">
                 {text.nameOf(path)}
+                {props.origin && <small>{text.title(item.sourceDescription, item.createdAt)}</small>}
               </th>
               <td title={path}>{path}</td>
               <td className="number">{text.about(file.sizeBytes)}</td>
               <td>
-                <Badge tone={toneOf(props.item.status, file)}>
-                  {text.outcome(props.item.status, file)}
+                {isSealed(file) && <Kind identity={file.evidence.identity} copies={row.copies} />}
+              </td>
+              <td>
+                <Badge tone={toneOf(item.status, file)}>
+                  {text.outcome(item.status, file)}
                 </Badge>
               </td>
             </tr>
@@ -320,9 +353,50 @@ function FileTable(props: {
   );
 }
 
+/** O que o conteúdo diz de um ficheiro. */
+function identityFacts(identity: FileIdentityView | null): [string, ReactNode][] {
+  const { identify, catalogue } = text;
+  if (!identity) return [[catalogue.kind, catalogue.unknown]];
+  const known = !["UNKNOWN", "EMPTY"].includes(identity.format);
+  const facts: [string, ReactNode][] = [
+    [
+      catalogue.kind,
+      known
+        ? `${catalogue.format(identity.format)} (${identity.mime})`
+        : catalogue.format(identity.format),
+    ],
+  ];
+  const tell = (name: string, tone: Tone, label: string, hint: string) => {
+    facts.push([
+      name,
+      <Fragment key={name}>
+        <Badge tone={tone}>{label}</Badge> <small>{hint}</small>
+      </Fragment>,
+    ]);
+  };
+  if (identity.nameMatch === "MISMATCH")
+    tell(catalogue.name, "info", identify.mismatched, identify.mismatchedHint(1));
+  if (identity.encryption === "ENCRYPTED")
+    tell(identify.cipher, "info", catalogue.encrypted, identify.encryptedHint);
+  else if (identity.encryption === "POSSIBLE")
+    tell(identify.cipher, "info", identify.possible, identify.possibleHint);
+  else if (identity.format !== "EMPTY")
+    facts.push([
+      identify.cipher,
+      <Fragment key="cipher">
+        {identify.notSeen}. <small>{identify.notSeenHint}</small>
+      </Fragment>,
+    ]);
+  if (identity.partial) tell(catalogue.partial, "info", identify.partial, identify.partialHint(1));
+  return facts;
+}
+
 /** Um ficheiro, e o que se lhe pode fazer. */
 function FileDetail(props: {
+  caseId: string;
   item: ImportView;
+  imports: ImportView[];
+  run: Run;
   file: ImportItemView;
   active: boolean;
   onBack: () => void;
@@ -353,6 +427,10 @@ function FileDetail(props: {
     ]);
   }
   if (evidence) facts.push([text.acquiredAt, messages.dateTime(evidence.acquiredAt)]);
+  if (evidence && !evidence.quarantined) {
+    facts.push([text.catalogue.import, originOf(props.imports, item.sessionId)]);
+    facts.push(...identityFacts(evidence.identity));
+  }
   if (evidence?.incident) facts.push([text.incidentName, text.incident(evidence.incident)]);
   return (
     <div className="detail">
@@ -360,13 +438,22 @@ function FileDetail(props: {
         {text.backToImport}
       </button>
       <h5 className="free">{text.nameOf(path)}</h5>
-      {evidence !== null && !evidence.quarantined && !item.voided && PICTURE.test(path) && (
+      {isSealed(file) && !item.voided && isPicture(file) && (
         <>
           <PicturesSwitch />
-          <Picture objectId={evidence.objectId} name={path} />
+          <Picture objectId={file.evidence.objectId} name={path} />
         </>
       )}
       <Facts facts={facts} />
+      {isSealed(file) && !item.voided && (
+        <Copies
+          key={file.evidence.objectId}
+          caseId={props.caseId}
+          objectId={file.evidence.objectId}
+          imports={props.imports}
+          run={props.run}
+        />
+      )}
       {usable && (
         <div className="actions">
           <button
@@ -579,6 +666,7 @@ function ImportDetail(
 export function EvidenceBench(
   props: EvidenceActions & {
     caseId: string;
+    run: Run;
     imports: ImportView[];
     /** Os ficheiros adquiridos que já se leram, por importação. */
     acquired: Record<string, ImportItemView[]>;
@@ -630,17 +718,37 @@ export function EvidenceBench(
 
   const whole = useRef<HTMLDivElement>(null);
   const item = pickedImport(imports, picked);
+  const wanted = picked?.sessionId === item?.sessionId ? (picked?.wanted ?? null) : null;
+  const everywhere = wanted !== null && wanted.sessionId === null;
+  const catalogue = useCatalogue(props.run, props.caseId, wanted, imports);
   const left = {
     label: text.sources,
     children: (
       <div className="detail">
         <h5>{text.sources}</h5>
         <ul className="sources">
+          {item && imports.length > 1 && (
+            <li>
+              <button
+                type="button"
+                className="plain source all"
+                aria-pressed={everywhere}
+                onClick={() => {
+                  onPick({ ...pick(imports, item.sessionId), wanted: everything(null) });
+                }}
+              >
+                <Icon name="evidence" />
+                <span>
+                  <strong>{text.catalogue.everywhere}</strong>
+                </span>
+              </button>
+            </li>
+          )}
           {imports.map((other) => (
             <li key={other.sessionId}>
               <ImportButton
                 item={other}
-                chosen={other === item}
+                chosen={other === item && !everywhere}
                 onOpen={() => {
                   onPick(pick(imports, other.sessionId));
                 }}
@@ -665,8 +773,17 @@ export function EvidenceBench(
   const now = picked?.sessionId === item.sessionId ? picked : pick(imports, item.sessionId);
   const moving = isMoving(item, active && props.verifying);
   const only = now.acquired && !moving ? props.acquired[item.sessionId] : undefined;
-  const files = only ?? item.items;
-  const total = only ? item.acquired : item.total;
+  const found = catalogue.view;
+  const rows: Row[] =
+    wanted === null
+      ? (only ?? item.items).map((file) => ({ file, item }))
+      : (found?.files ?? []).map((one) => ({
+          file: one.item,
+          item: imports.find((other) => other.sessionId === one.sessionId) ?? item,
+          copies: one.copies,
+        }));
+  const files = rows.map((row) => row.file);
+  const total = wanted === null ? (only ? item.acquired : item.total) : (found?.total ?? 0);
   // O mesmo ficheiro, depois de a lista se voltar a ler: o que se sabe dele pode ter mudado.
   const there = files[now.index];
   const chosen =
@@ -692,6 +809,9 @@ export function EvidenceBench(
               <FileDetail
                 item={item}
                 file={file}
+                caseId={props.caseId}
+                imports={imports}
+                run={props.run}
                 active={active}
                 onBack={back}
                 onVerify={props.onVerify}
@@ -700,16 +820,43 @@ export function EvidenceBench(
             )}
             {/* Fica montada: o que se está a escrever nela não se perde por se ver um ficheiro. */}
             <div ref={whole} tabIndex={-1} className="detail" hidden={file !== null}>
-              <ImportDetail {...props} item={item} />
+              {everywhere && <p>{text.catalogue.choose}</p>}
+              <div hidden={everywhere}>
+                <ImportDetail {...props} item={item} />
+              </div>
             </div>
           </Fragment>
         ),
       }}
     >
+      {(everywhere || (!item.voided && item.acquired > 0)) && (
+        <CatalogueFilters
+          key={everywhere ? "" : item.sessionId}
+          wanted={wanted}
+          sessionId={everywhere ? null : item.sessionId}
+          onWanted={(wanted) => {
+            onPick({ ...now, wanted, file: null, index: -1 });
+          }}
+          onClear={() => {
+            onPick({ ...now, wanted: everywhere ? everything(null) : null, file: null, index: -1 });
+          }}
+        />
+      )}
+      {catalogue.error !== null && <p role="alert">{catalogue.error}</p>}
       <div className="listing">
-        <h5>{text.list(item.total)}</h5>
+        <h5 role={wanted === null ? undefined : "status"}>
+          {wanted === null
+            ? text.list(item.total)
+            : found
+              ? text.catalogue.found(total)
+              : catalogue.error === null && messages.working}
+        </h5>
+        {everywhere && <p>{text.catalogue.everywhereHint}</p>}
+        {found !== null && found.unidentified > 0 && (
+          <p className="caution">{text.catalogue.unidentified(found.unidentified)}</p>
+        )}
         {/* Os que falharam vêm primeiro, e podem ser milhares. */}
-        {!moving && item.acquired > 0 && beforeAcquired(item) > 0 && (
+        {wanted === null && !moving && item.acquired > 0 && beforeAcquired(item) > 0 && (
           <div className="actions" role="group" aria-label={text.view}>
             {[false, true].map((acquired) => (
               <button
@@ -728,28 +875,32 @@ export function EvidenceBench(
         )}
       </div>
       {files.length === 0 ? (
-        <Empty icon="file">
-          <p>{text.noFiles}</p>
-        </Empty>
+        (wanted === null || found !== null) && (
+          <Empty icon="file">
+            <p>{wanted === null ? text.noFiles : text.catalogue.none}</p>
+          </Empty>
+        )
       ) : (
         <FileTable
-          item={item}
-          files={files}
+          label={wanted === null ? text.list(item.total) : text.catalogue.found(total)}
+          rows={rows}
+          origin={everywhere}
           chosen={now.file === null ? -1 : chosen}
-          onPick={(picked, index) => {
-            onPick({ ...now, file: picked, index });
+          onPick={(row, index) => {
+            onPick({ ...now, sessionId: row.item.sessionId, file: row.file, index });
           }}
         />
       )}
       {files.length < total && (
         <div className="listing">
-          {moving ? (
+          {moving && wanted === null ? (
             <p>{text.moreLater(total - files.length)}</p>
           ) : (
             <button
               type="button"
               onClick={() => {
-                props.onMore(item, only !== undefined);
+                if (wanted === null) props.onMore(item, only !== undefined);
+                else catalogue.onMore();
               }}
             >
               {text.more(total - files.length)}

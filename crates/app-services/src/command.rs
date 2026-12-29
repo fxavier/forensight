@@ -48,6 +48,7 @@ pub enum Command {
     CancelImport(CaseInput),
     ListEvidence(CaseInput),
     ListImportItems(ImportItemsInput),
+    ListFiles(FilesInput),
     VerifyEvidence(VerifyEvidenceInput),
     CancelVerification(CaseInput),
     StartProcessing(StartProcessingInput),
@@ -476,6 +477,7 @@ impl Command {
             | Self::ListCustody(_)
             | Self::ListEvidence(_)
             | Self::ListImportItems(_)
+            | Self::ListFiles(_)
             | Self::VerifyEvidence(_)
             | Self::CancelVerification(_)
             | Self::ListJobs(_)
@@ -532,6 +534,7 @@ pub enum Reply {
     ImportPlan(ImportPlanView),
     Evidence(Vec<ImportView>),
     ImportItems(Vec<ImportItemView>),
+    Files(FilesView),
     Jobs(Vec<JobView>),
     Job(Box<ParsedView>),
     JobRows(Vec<RowView>),
@@ -1430,6 +1433,92 @@ pub struct EvidenceView {
     pub acquired_at: String,
     /// A última vez que não passou numa verificação.
     pub incident: Option<IncidentView>,
+    /// O que é, pelo conteúdo. `null` se ainda não se identificou.
+    pub identity: Option<FileIdentityView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FileIdentityView {
+    /// Como em [`FileCategoryView`].
+    pub category: String,
+    /// `UNKNOWN` se não se reconheceu, e `EMPTY` se não tem nada.
+    pub format: String,
+    pub mime: String,
+    /// Falta-lhe uma parte.
+    pub partial: bool,
+    /// `ENCRYPTED`, provado pela estrutura; `POSSIBLE`, se só parece; ou `NOT_SEEN`.
+    pub encryption: String,
+    /// O que prova que está cifrado.
+    pub proof: Option<String>,
+    /// `MATCH`, `MISMATCH`, `NO_EXTENSION` ou `UNKNOWN`: a extensão comparada com o conteúdo.
+    pub name_match: String,
+}
+
+/// Os ficheiros selados do caso. O que fica por dizer não filtra, e o resto tem de servir tudo.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FilesInput {
+    pub case_id: String,
+    /// `null` procura em todas as importações que não se anularam.
+    pub session_id: Option<String>,
+    /// Como em [`FileCategoryView`].
+    pub category: Option<String>,
+    /// Palavras que o nome ou o caminho têm. É o do telefone, se se conhece.
+    pub name: String,
+    /// Só os que têm uma extensão que não condiz com o conteúdo.
+    pub mismatched: bool,
+    /// `ENCRYPTED` ou `POSSIBLE`.
+    pub encryption: Option<String>,
+    /// Só os que têm outro igual no caso.
+    pub copied: bool,
+    /// Só os que são iguais a este objeto, e ele.
+    pub copies_of: Option<String>,
+    /// O `entry` do último que já se tem, ou zero.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub after: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FilesView {
+    /// Os que servem ao todo.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub total: u64,
+    /// Ficheiros da importação, ou do caso, por identificar: a categoria, a extensão e a cifra não os encontram.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unidentified: u64,
+    /// Pela ordem em que entraram no caso.
+    pub files: Vec<FileView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FileView {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub entry: i64,
+    /// A importação de onde veio.
+    pub session_id: String,
+    pub item: ImportItemView,
+    /// Quantos outros têm o mesmo SHA-256 e o mesmo tamanho, no caso todo.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub copies: u64,
+    /// Porque podem faltar cópias, se podem.
+    pub incomparable: Option<Incomparable>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum Incomparable {
+    /// Cada ficheiro de um backup cifrado de iPhone tem a sua chave: dois iguais ficam com bytes diferentes.
+    EncryptedBackup,
+    /// O backup de iPhone ainda não se abriu, e não se sabe se está cifrado.
+    UnopenedBackup,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

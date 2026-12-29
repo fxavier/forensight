@@ -31,6 +31,8 @@ import type {
   ImagesInput,
   ImageView,
   ImportItemView,
+  FilesInput,
+  FilesView,
   ImportInput,
   ImportItemsInput,
   ImportPlanView,
@@ -112,6 +114,7 @@ export interface Commands {
   cancel_import: [CaseInput, null];
   list_evidence: [CaseInput, ImportView[]];
   list_import_items: [ImportItemsInput, ImportItemView[]];
+  list_files: [FilesInput, FilesView];
   verify_evidence: [VerifyEvidenceInput, null];
   cancel_verification: [CaseInput, null];
   start_processing: [StartProcessingInput, null];

@@ -275,8 +275,21 @@ li.category {
   width: 5rem;
 }
 
-.files thead th:nth-child(4) {
+.files thead th:nth-child(4),
+.files thead th:nth-child(5) {
   width: 10rem;
+}
+
+.files th small {
+  display: block;
+  color: var(--quiet);
+  font-weight: normal;
+}
+
+.kinds {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 var(--s1);
 }
 
 .files td:nth-child(2) {

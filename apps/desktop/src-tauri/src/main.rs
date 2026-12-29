@@ -17,12 +17,13 @@ use app_services::{
     AnchorCheckpointInput, ArtifactsInput, BackupFilesInput, BookmarkInput, BootstrapInput, Broker,
     CaseInput, CheckpointInput, Command, CommandError, CommandErrorCode, CompareInput,
     ConversationInput, ConversationsInput, CreateCaseInput, CreateUserInput, CustodyInput,
-    Dispatcher, ExportPackageInput, ImagesInput, ImportInput, ImportItemsInput, JobInput,
-    LinksInput, LoginInput, MediaInput, PrepareImportInput, PreviewExportInput, ReadImagesInput,
-    ReauthenticateInput, RecoverCaseInput, ReopenCaseInput, Reply, RestoreCaseMemberInput,
-    RowsInput, SearchInput, SelectSourceInput, SetCaseMemberInput, SetPasswordInput,
-    SetUserRoleInput, StartImportInput, StartProcessingInput, TestRecoveryKeyInput, Timeouts,
-    UserInput, VerifyEvidenceInput, VerifyUserKeyInput, VoidImportInput,
+    Dispatcher, ExportPackageInput, FilesInput, ImagesInput, ImportInput, ImportItemsInput,
+    JobInput, LinksInput, LoginInput, MediaInput, PrepareImportInput, PreviewExportInput,
+    ReadImagesInput, ReauthenticateInput, RecoverCaseInput, ReopenCaseInput, Reply,
+    RestoreCaseMemberInput, RowsInput, SearchInput, SelectSourceInput, SetCaseMemberInput,
+    SetPasswordInput, SetUserRoleInput, StartImportInput, StartProcessingInput,
+    TestRecoveryKeyInput, Timeouts, UserInput, VerifyEvidenceInput, VerifyUserKeyInput,
+    VoidImportInput,
 };
 use components::{Refusal, confirm};
 use tauri::{Manager, RunEvent, State, WebviewWindow};
@@ -233,6 +234,11 @@ fn cancel_import(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer 
 #[tauri::command(async)]
 fn list_import_items(dispatcher: State<'_, Dispatcher>, input: ImportItemsInput) -> Answer {
     dispatcher.dispatch(Command::ListImportItems(input))
+}
+
+#[tauri::command(async)]
+fn list_files(dispatcher: State<'_, Dispatcher>, input: FilesInput) -> Answer {
+    dispatcher.dispatch(Command::ListFiles(input))
 }
 
 #[tauri::command(async)]
@@ -519,6 +525,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cancel_import,
             list_evidence,
             list_import_items,
+            list_files,
             verify_evidence,
             cancel_verification,
             start_processing,

@@ -35,6 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "cancel_import",
         "list_evidence",
         "list_import_items",
+        "list_files",
         "verify_evidence",
         "cancel_verification",
         "start_processing",

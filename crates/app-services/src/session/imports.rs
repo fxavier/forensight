@@ -1308,6 +1308,7 @@ fn item_view(item: ImportItemRecord) -> ImportItemView {
             sha256: evidence.sha256,
             acquired_at: evidence.acquired_at,
             incident: evidence.incident.map(incident_view),
+            identity: evidence.identity.map(files::identity),
         }),
     }
 }
