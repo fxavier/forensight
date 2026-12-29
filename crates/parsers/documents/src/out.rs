@@ -7,7 +7,7 @@ use parser_sqlite::{Meta, Origin, Sink, Summary, Value, Warn};
 /// Por ficheiro.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// Bytes de texto, de nomes e de metadados que saem.
+    /// Bytes que saem: os do texto, dos nomes e dos metadados, e os de cada linha.
     pub text: usize,
     /// Bytes lidos ou descomprimidos. Contam-se ao saírem, seja qual for o tamanho que o ficheiro declara.
     pub work: usize,
@@ -80,6 +80,12 @@ const ENTRIES: u32 = 3;
 /// Um valor de metadados maior do que isto não é um título nem um nome.
 const VALUE: usize = 4096;
 
+/// O nome de uma folha ou de um autor sai em cada pedaço de texto. O Office não aceita um tão grande.
+const NAME: usize = 1024;
+
+/// O que uma linha custa, por pouco que leve: milhões delas também não cabem num processo.
+const ROW: usize = 64;
+
 impl<'a> Out<'a> {
     pub fn new(sink: &'a mut dyn Sink, totals: &'a mut Totals, file: u32, limits: Limits) -> Self {
         Self {
@@ -103,6 +109,20 @@ impl<'a> Out<'a> {
         let left = self.work_left.checked_sub(bytes);
         self.work_left = left.unwrap_or(0);
         left.map(|_| ()).ok_or(Stop::Full)
+    }
+
+    /// Conta uma linha, com o que ela leva além do texto. Se já não couber, não sai.
+    fn charge(&mut self, extra: usize) -> Result<(), Stop> {
+        let left = self.text_left.checked_sub(ROW + extra);
+        self.text_left = left.ok_or(Stop::Full)?;
+        Ok(())
+    }
+
+    /// Um nome que vai sair em muitas linhas.
+    pub fn name(&mut self, mut name: String) -> String {
+        self.cut |= name.len() > NAME;
+        name.truncate(name.floor_char_boundary(NAME));
+        name
     }
 
     fn row(&mut self, table: u32, values: &mut dyn Iterator<Item = Value<'_>>) {
@@ -139,6 +159,7 @@ impl<'a> Out<'a> {
         if bytes.trim_ascii().is_empty() {
             return Ok(());
         }
+        self.charge(place.name.as_ref().map_or(0, String::len))?;
         let (text, result) = self.fit(bytes);
         if !text.trim().is_empty() {
             self.letters += i64::try_from(text.chars().count()).unwrap_or(0);
@@ -171,6 +192,7 @@ impl<'a> Out<'a> {
         {
             short = short.get(..error.valid_up_to()).unwrap_or(short);
         }
+        self.charge(name.len())?;
         let (text, result) = self.fit(short);
         self.row(METADATA, &mut [string(name), string(&text)].into_iter());
         result
@@ -181,6 +203,7 @@ impl<'a> Out<'a> {
         if self.entries as usize >= self.limits.entries {
             return Err(Stop::Full);
         }
+        self.charge(0)?;
         let (name, guessed) = entry.name();
         let (name, result) = self.fit(name.as_bytes());
         result?;

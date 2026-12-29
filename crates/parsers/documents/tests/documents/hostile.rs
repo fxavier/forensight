@@ -68,9 +68,26 @@ fn a_bomb_is_cut_whatever_size_it_declares() {
     assert!(doc.cut && !doc.damaged);
     let length = doc.of("PAGE").len();
     assert!(
-        (SMALL.text - 100..=SMALL.text).contains(&length),
+        (SMALL.text - 200..=SMALL.text).contains(&length),
         "{length}"
     );
+    assert_eq!(doc.metadata, ["CREATOR=Rui"]);
+
+    // Nem com espaços antes de tudo: ainda é o que o nome e as relações dizem, e os metadados não se perdem.
+    let mut parts = word("");
+    parts[3] = entry("word/document.xml", " ".repeat(4 << 20));
+    parts.push(entry(
+        "docProps/core.xml",
+        "<c><dc:creator>Rui</dc:creator></c>",
+    ));
+    let doc = between(
+        &zip(&parts),
+        Limits {
+            work: 3 << 20,
+            ..SMALL
+        },
+    );
+    assert!(doc.cut && doc.format == "DOCX", "{doc:?}");
     assert_eq!(doc.metadata, ["CREATOR=Rui"]);
 
     let long = "ção\n".repeat(1 << 16);
@@ -97,7 +114,7 @@ fn overlapping_entries_are_told_and_counted_each_time() {
     let ids: String = (0..15_000).map(|_| r#"<p:sldId r:id="a"/>"#).collect();
     let show = package(
         "ppt/presentation.xml",
-        &format!("<p:presentation>{ids}</p:presentation>"),
+        &format!("<p:presentation><p:sldIdLst>{ids}</p:sldIdLst></p:presentation>"),
         &[("a", "slide", "slides/a.xml")],
         &[(
             "ppt/slides/a.xml",
@@ -106,6 +123,60 @@ fn overlapping_entries_are_told_and_counted_each_time() {
     );
     let doc = between(&zip(&show), SMALL);
     assert!(doc.cut);
+}
+
+/// O que não dá texto nenhum também é trabalho: um texto em branco de muitas células, blocos vazios do DEFLATE, e o
+/// que se lê sem servir para nada.
+#[test]
+fn work_that_gives_nothing_is_counted() {
+    let shared = format!("<si><t>{}</t></si>", " ".repeat(50_000));
+    let cells = |count| format!("<row>{}</row>", r#"<c t="s"><v>0</v></c>"#.repeat(count));
+    assert!(one_with(&zip(&sheet(&shared, &cells(2))), SMALL).whole());
+    assert!(between(&zip(&sheet(&shared, &cells(100))), SMALL).cut);
+    for blocks in [200, 100_000] {
+        let doc = between(&build::empty_blocks(build::FIXED, blocks, 30), SMALL);
+        assert!(doc.cut && !doc.damaged, "{blocks}");
+    }
+    assert!(one_with(&build::empty_blocks(build::FIXED, 200, 2), SMALL).whole());
+    assert!(between(&build::slides(&build::with_rubbish(60_000), 30), SMALL).cut);
+}
+
+/// O nome de quem comentou, ou de uma folha, sai em cada linha: conta de cada vez, e um enorme corta-se.
+#[test]
+fn a_name_repeated_in_every_row_is_counted() {
+    let limits = Limits {
+        entries: 50,
+        ..Limits::default()
+    };
+    let doc = between(&zip(&build::commented(200_000, 100)), limits);
+    assert!(doc.cut && !doc.damaged);
+    assert_eq!((doc.text.len(), doc.text[0].name.len()), (101, 1024));
+    // O nome de uma folha também.
+    let mut parts = sheet("", "<row><c><v>1</v></c></row>");
+    let book = String::from_utf8(parts[3].content.clone()).unwrap();
+    parts[3] = entry("xl/workbook.xml", book.replace("Uma", &"n".repeat(5_000)));
+    let doc = between(&zip(&parts), limits);
+    assert_eq!((doc.cut, doc.text[0].name.len()), (true, 1024));
+    // Um autor comprido em cada comentário: não cabem todos.
+    let author = "ç".repeat(400);
+    let comment = format!(r#"<w:comment w:author="{author}"><w:t>a</w:t></w:comment>"#);
+    let doc = between(
+        &zip(&package(
+            "word/document.xml",
+            "<w:document/>",
+            &[("c", "comments", "comments.xml")],
+            &[(
+                "word/comments.xml",
+                &format!("<c>{}</c>", comment.repeat(100)),
+            )],
+        )),
+        SMALL,
+    );
+    assert!(doc.cut);
+    assert_eq!(doc.text.len(), SMALL.text / (ROW + 800 + 1));
+    let page = r#"<w:t>a</w:t><w:br w:type="page"/>"#.repeat(1_000);
+    let doc = between(&zip(&word(&page)), SMALL);
+    assert!(doc.cut && doc.text.len() == SMALL.text / (ROW + 1));
 }
 
 /// Um nome é só texto: sai como está, e nada se escreve em lado nenhum.
@@ -141,7 +212,7 @@ fn too_many_entries_or_too_long_names_are_cut() {
     assert_eq!((doc.cut, doc.entries.len()), (true, SMALL.entries));
     let long: Vec<_> = (0..40).map(|_| entry(&"n".repeat(1_000), "")).collect();
     let doc = between(&zip(&long), SMALL);
-    assert_eq!((doc.cut, doc.entries.len()), (true, 10));
+    assert_eq!((doc.cut, doc.entries.len()), (true, 9));
 }
 
 /// Sem entidades próprias, de dentro ou de fora: não se expandem, e o documento diz-se estragado.
@@ -260,7 +331,7 @@ fn a_damaged_file_never_stops_the_others() {
         ),
         package(
             "ppt/presentation.xml",
-            r#"<p:presentation><p:sldId id="1" r:id="a"/></p:presentation>"#,
+            r#"<p:presentation><p:sldIdLst><p:sldId id="1" r:id="a"/></p:sldIdLst></p:presentation>"#,
             &[("a", "slide", "slides/a.xml")],
             &[("ppt/slides/a.xml", slide)],
         ),
@@ -359,7 +430,7 @@ fn a_damaged_file_never_stops_the_others() {
 #[test]
 fn the_worst_files_are_bounded() {
     let limits = Limits::default();
-    for (name, bytes) in worst() {
+    for (name, bytes) in build::worst() {
         let counted = Counted(&bytes, std::cell::Cell::new(0));
         let started = Instant::now();
         let (_, totals) = read([&counted], limits);
@@ -376,60 +447,11 @@ fn the_worst_files_are_bounded() {
     }
 }
 
-/// Também para medir no Wasmtime: `write_the_worst_files`.
-pub fn worst() -> Vec<(&'static str, Vec<u8>)> {
-    let much = 70 << 20;
-    let cells = r#"<c t="s"><v>0</v></c>"#;
-    let shared: String = "<si><t>abcdefg</t></si>".repeat((1 << 20) - 8);
-    vec![
-        ("vazios.docx", zip(&word(&"<w:p/>".repeat(much / 6)))),
-        (
-            "atributos.docx",
-            zip(&word(&"<w:br a='' b=\"\" c='' type=''/>".repeat(much / 32))),
-        ),
-        (
-            "entidades.docx",
-            zip(&word(&format!("<w:t>{}</w:t>", "&#9;".repeat(much / 4)))),
-        ),
-        (
-            "comentario.docx",
-            zip(&word(&format!("<!--{}", "-".repeat(much)))),
-        ),
-        (
-            "etiquetas.docx",
-            zip(&word(
-                &format!("<w:p a='{}'/>", "x".repeat(250_000)).repeat(much / 250_000),
-            )),
-        ),
-        (
-            "celulas.xlsx",
-            zip(&sheet(
-                "<si><t/></si>",
-                &format!("<row>{}</row>", cells.repeat(much / 21)),
-            )),
-        ),
-        (
-            "partilhado.xlsx",
-            zip(&sheet(
-                &shared,
-                &format!("<row>{}</row>", cells.repeat(100)),
-            )),
-        ),
-        ("texto.txt", "ç\n".repeat(10 << 20).into_bytes()),
-        (
-            "nomes.zip",
-            zip(&(0..60_000)
-                .map(|number| entry(&format!("{number:0>300}"), "").stored())
-                .collect::<Vec<_>>()),
-        ),
-    ]
-}
-
 #[test]
 #[ignore = "escreve em FORENSIGHT_DOCUMENTS os piores ficheiros, para medir no Wasmtime"]
 fn write_the_worst_files() {
     let folder = std::path::PathBuf::from(std::env::var_os("FORENSIGHT_DOCUMENTS").unwrap());
-    for (name, bytes) in worst() {
+    for (name, bytes) in build::worst() {
         std::fs::write(folder.join(name), bytes).unwrap();
     }
 }
