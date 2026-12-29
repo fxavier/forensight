@@ -93,6 +93,7 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
 | `list_evidence` no fim | 1,8 a 1,9 s |
 
 - **Um telefone verdadeiro tem ficheiros maiores.** Um ficheiro acima de 1 MiB custa cerca de 5,5 ms, e um pequeno 0,9 ms (medido à parte, com 2 000). Com 40% de ficheiros grandes, 100 000 devem levar uns 4 a 5 minutos. É uma estimativa.
+- **Medido em 2026-12-29 com um telefone verdadeiro** (Galaxy A51, 26 987 ficheiros identificados), em `tauri dev`: cerca de 1 h 30. Não era o disco nem o parser: a decifração do cofre compilava-se no broker, que em desenvolvimento não é otimizado. Passou para funções concretas da crate `vault`, e 1 500 ficheiros sintéticos (974 MiB, 20% acima de 1 MiB) desceram de 130 s para 7 s, também em desenvolvimento. Falta repetir com os ficheiros do telefone, e medir a versão final com eles.
 - **Falta medir** num disco mecânico, em Windows, num computador básico como os do cliente, e com um backup de iPhone cifrado grande. Num disco mecânico, cada ficheiro obriga a cabeça do disco a mover-se, e pode levar muito mais.
 
 **Recomendação:** correr sozinha depois de uma extração, a seguir à análise de contactos, SMS e chamadas, e podendo parar-se. O tempo é pequeno ao lado do da extração. **Antes de a ligar, medir num computador como os do cliente,** porque enquanto corre não se pode importar nem analisar outra coisa. A decisão é do Xavier; por agora só corre a pedido.

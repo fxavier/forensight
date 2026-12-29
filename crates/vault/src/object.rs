@@ -69,6 +69,33 @@ fn stream(vault_key: &[u8; 32], object: Id, header: &[u8; HEADER]) -> Result<Str
     Ok(Stream::from_aead(cipher, &nonce))
 }
 
+// Quem lê e escreve objetos é genérico, e compila-se na crate que o usa. A cifra fica nesta, que `tauri dev` também
+// otimiza: sem isso, decifrava a 5 MB/s.
+
+#[inline(never)]
+fn encrypt(
+    stream: &Stream,
+    position: u32,
+    last: bool,
+    segment: &mut Vec<u8>,
+) -> Result<(), VaultError> {
+    stream
+        .encrypt_in_place(position, last, &[], segment)
+        .map_err(|_| VaultError::Internal)
+}
+
+#[inline(never)]
+fn decrypt(
+    stream: &Stream,
+    position: u32,
+    last: bool,
+    segment: &mut Vec<u8>,
+) -> Result<(), VaultError> {
+    stream
+        .decrypt_in_place(position, last, &[], segment)
+        .map_err(|_| VaultError::Integrity)
+}
+
 /// Cifra um objeto à medida que o conteúdo chega. Usa a memória de um segmento.
 pub struct ObjectWriter<W> {
     output: W,
@@ -128,9 +155,7 @@ impl<W: Write> ObjectWriter<W> {
     }
 
     fn flush(&mut self, last: bool) -> Result<(), VaultError> {
-        self.stream
-            .encrypt_in_place(self.position, last, &[], &mut *self.segment)
-            .map_err(|_| VaultError::Internal)?;
+        encrypt(&self.stream, self.position, last, &mut self.segment)?;
         self.output.write_all(&self.segment)?;
         self.segment.clear();
         Ok(())
@@ -169,9 +194,7 @@ pub fn read_object(
         let (current, extra) = buffer.split_at(length);
         segment.extend_from_slice(current);
         let next = extra.first().copied().unwrap_or_default();
-        stream
-            .decrypt_in_place(position, last, &[], &mut *segment)
-            .map_err(|_| VaultError::Integrity)?;
+        decrypt(&stream, position, last, &mut segment)?;
         hasher.update(&segment)?;
         sink(&segment)?;
         segment.zeroize();
@@ -249,12 +272,14 @@ impl<R: Read + Seek> ObjectReader<R> {
             .and_then(|position| position.checked_add(HEADER as u64))
             .ok_or(VaultError::Integrity)?;
         self.input.seek(SeekFrom::Start(position))?;
-        let mut segment = Zeroizing::new(vec![0; SEGMENT + TAG]);
+        // Só o que ele ocupa: apagar 1 MiB por cada ficheiro pequeno custa mais do que decifrá-lo.
+        let before = u64::from(index).saturating_mul(SEGMENT as u64);
+        let left = self.size.saturating_sub(before).min(SEGMENT as u64);
+        let left = usize::try_from(left).map_err(|_| VaultError::TooLarge)?;
+        let mut segment = Zeroizing::new(vec![0; left.saturating_add(TAG)]);
         let read = read_full(&mut self.input, &mut segment)?;
         segment.truncate(read);
-        self.stream
-            .decrypt_in_place(index, index == self.last, &[], &mut *segment)
-            .map_err(|_| VaultError::Integrity)?;
+        decrypt(&self.stream, index, index == self.last, &mut segment)?;
         Ok(segment)
     }
 }
