@@ -18,9 +18,9 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    fs,
+    fs::{self, OpenOptions},
     future::Future,
-    io,
+    io::{self, Write as _},
     path::{Path, PathBuf},
     pin::Pin,
     sync::{
@@ -67,7 +67,12 @@ impl FakeIphone {
         let key = folder.join("key");
         if !key.exists() {
             let made = Rsa::generate(2048)?.private_key_to_pem()?;
-            fs::write(key, made)?;
+            // Fazer a chave demora: entretanto, um teste pode ter posto aqui outro telefone, que já tem a sua.
+            match OpenOptions::new().write(true).create_new(true).open(key) {
+                Ok(mut file) => file.write_all(&made)?,
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
         }
         let unplug = fs::read_to_string(folder.join("unplug"));
         let left = unplug.ok().and_then(|bytes| bytes.trim().parse().ok());
