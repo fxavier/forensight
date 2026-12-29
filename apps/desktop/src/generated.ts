@@ -780,7 +780,11 @@ copiesOf: string | null,
 /**
  * O `entry` do último que já se tem, ou zero.
  */
-after: number, };
+after: number, 
+/**
+ * Quantos se querem. Dão-se pelo menos 50 e no máximo 1000, se os houver.
+ */
+limit: number, };
 
 export type Incomparable = "ENCRYPTED_BACKUP" | "UNOPENED_BACKUP";
 
@@ -807,6 +811,11 @@ total: number,
  * Ficheiros da importação, ou do caso, por identificar: a categoria, a extensão e a cifra não os encontram.
  */
 unidentified: number, 
+/**
+ * Ficheiros da importação, ou do caso, que não se podem comparar com os outros: `copied` não encontra as cópias
+ * deles. Só vem com esse filtro.
+ */
+incomparable: number | null, 
 /**
  * Pela ordem em que entraram no caso.
  */

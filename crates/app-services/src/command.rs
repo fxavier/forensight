@@ -1479,6 +1479,8 @@ pub struct FilesInput {
     /// O `entry` do último que já se tem, ou zero.
     #[cfg_attr(test, ts(type = "number"))]
     pub after: i64,
+    /// Quantos se querem. Dão-se pelo menos 50 e no máximo 1000, se os houver.
+    pub limit: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1491,6 +1493,10 @@ pub struct FilesView {
     /// Ficheiros da importação, ou do caso, por identificar: a categoria, a extensão e a cifra não os encontram.
     #[cfg_attr(test, ts(type = "number"))]
     pub unidentified: u64,
+    /// Ficheiros da importação, ou do caso, que não se podem comparar com os outros: `copied` não encontra as cópias
+    /// deles. Só vem com esse filtro.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub incomparable: Option<u64>,
     /// Pela ordem em que entraram no caso.
     pub files: Vec<FileView>,
 }

@@ -216,6 +216,8 @@ export interface Picked {
   file: ImportItemView | null;
   /** O lugar na lista. Dois podem ter o mesmo caminho, se o nome não se conseguiu guardar inteiro. */
   index: number;
+  /** Muda quando os filtros se repõem sem ser no formulário deles, que então começa outra vez. */
+  form: number;
 }
 
 export function pickedImport(imports: ImportView[], picked: Picked | null): ImportView | undefined {
@@ -225,13 +227,19 @@ export function pickedImport(imports: ImportView[], picked: Picked | null): Impo
   return imports.find((item) => item.sessionId === picked.sessionId) ?? newest;
 }
 
-export const pick = (imports: ImportView[], sessionId: string): Picked => ({
+/** Uma importação sem filtros nem ficheiro escolhido. `before` é o que se via, se alguém a escolheu agora. */
+export const pick = (
+  imports: ImportView[],
+  sessionId: string,
+  before?: Picked | null,
+): Picked => ({
   sessionId,
   newest: imports[0]?.sessionId,
   acquired: false,
   wanted: null,
   file: null,
   index: -1,
+  form: before === undefined ? 0 : (before?.form ?? 0) + 1,
 });
 
 /**
@@ -734,7 +742,7 @@ export function EvidenceBench(
                 className="plain source all"
                 aria-pressed={everywhere}
                 onClick={() => {
-                  onPick({ ...pick(imports, item.sessionId), wanted: everything(null) });
+                  onPick({ ...pick(imports, item.sessionId, picked), wanted: everything(null) });
                 }}
               >
                 <Icon name="evidence" />
@@ -750,7 +758,7 @@ export function EvidenceBench(
                 item={other}
                 chosen={other === item && !everywhere}
                 onOpen={() => {
-                  onPick(pick(imports, other.sessionId));
+                  onPick(pick(imports, other.sessionId, picked));
                 }}
               />
             </li>
@@ -831,7 +839,7 @@ export function EvidenceBench(
     >
       {(everywhere || (!item.voided && item.acquired > 0)) && (
         <CatalogueFilters
-          key={everywhere ? "" : item.sessionId}
+          key={`${everywhere ? "" : item.sessionId} ${String(now.form)}`}
           wanted={wanted}
           sessionId={everywhere ? null : item.sessionId}
           onWanted={(wanted) => {
@@ -844,16 +852,19 @@ export function EvidenceBench(
       )}
       {catalogue.error !== null && <p role="alert">{catalogue.error}</p>}
       <div className="listing">
-        <h5 role={wanted === null ? undefined : "status"}>
-          {wanted === null
-            ? text.list(item.total)
-            : found
-              ? text.catalogue.found(total)
-              : catalogue.error === null && messages.working}
-        </h5>
+        {wanted === null ? (
+          <h5>{text.list(item.total)}</h5>
+        ) : (
+          <h5 role="status" hidden={found === null && !catalogue.busy}>
+            {found && text.catalogue.found(total)} {catalogue.busy && messages.working}
+          </h5>
+        )}
         {everywhere && <p>{text.catalogue.everywhereHint}</p>}
         {found !== null && found.unidentified > 0 && (
           <p className="caution">{text.catalogue.unidentified(found.unidentified)}</p>
+        )}
+        {found !== null && found.incomparable !== null && found.incomparable > 0 && (
+          <p className="caution">{text.catalogue.uncompared(found.incomparable)}</p>
         )}
         {/* Os que falharam vêm primeiro, e podem ser milhares. */}
         {wanted === null && !moving && item.acquired > 0 && beforeAcquired(item) > 0 && (
@@ -898,6 +909,7 @@ export function EvidenceBench(
           ) : (
             <button
               type="button"
+              aria-disabled={catalogue.busy}
               onClick={() => {
                 if (wanted === null) props.onMore(item, only !== undefined);
                 else catalogue.onMore();

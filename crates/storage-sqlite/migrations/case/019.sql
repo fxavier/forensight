@@ -1,7 +1,8 @@
 -- O catálogo dos ficheiros (docs/04-ERD.md): o que falta para percorrer centenas de milhares.
 
--- Os ficheiros selados de cada importação, com o caminho para se procurar nele.
-CREATE INDEX evidence_object_sealed ON evidence_object (session_id, source_path) WHERE state = 'SEALED';
+-- Os ficheiros selados de cada importação, com o caminho para se procurar nele. O tamanho diz quais os vazios, que
+-- mesmo num backup cifrado se podem comparar.
+CREATE INDEX evidence_object_sealed ON evidence_object (session_id, source_path, size_bytes) WHERE state = 'SEALED';
 
 -- As cópias idênticas ficam juntas: o mesmo SHA-256 e o mesmo tamanho. Só quem está selado tem um hash de confiança, e
 -- era só desses que se procurava.

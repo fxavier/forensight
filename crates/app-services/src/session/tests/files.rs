@@ -209,6 +209,25 @@ fn the_catalogue_shows_what_is_known_and_what_is_missing() {
     );
 }
 
+/// Uma lista já lida volta a ler-se num só pedido, mas ninguém pede o caso inteiro de uma vez.
+#[test]
+fn the_catalogue_gives_as_many_as_asked_up_to_a_ceiling() {
+    let (app, id, ..) = many(60);
+    for (limit, given) in [(0, 50), (52, 52), (u32::MAX, 55)] {
+        let input = FilesInput {
+            case_id: id.clone(),
+            limit,
+            ..FilesInput::default()
+        };
+        match app.core.dispatch(Command::ListFiles(input)) {
+            Ok(Reply::Files(view)) => {
+                assert_eq!((view.total, view.files.len()), (60, given), "{limit}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
 /// FILE-004: quem lê é o conteúdo que escolhe, se se conhece, e a custódia diz como foi. Uma cópia do WhatsApp conhece-se
 /// pelo nome, e o que não tem leitor também fica por ele.
 #[test]

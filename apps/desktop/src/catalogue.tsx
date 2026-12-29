@@ -11,7 +11,7 @@ const text = messages.evidence.catalogue;
 const { identify } = messages.evidence;
 
 /** O que se procura entre os ficheiros. `sessionId` a `null` são todas as importações. */
-export type Wanted = Omit<FilesInput, "caseId" | "copiesOf" | "after">;
+export type Wanted = Omit<FilesInput, "caseId" | "copiesOf" | "after" | "limit">;
 export const everything = (sessionId: string | null): Wanted => ({
   sessionId,
   category: null,
@@ -131,15 +131,30 @@ interface Shown {
   view: FilesView;
 }
 
-/** Lê a seguir a `before` até ter tantos ficheiros. Se uma página falhar, dá as que já leu. */
-async function pages(run: Run, asked: Omit<FilesInput, "after">, before: FileView[], until: number) {
+/** Um pedido que já acabou, bem ou mal. */
+interface Done {
+  wanted: Wanted | null;
+  imports: ImportView[];
+  failure: string | null;
+}
+
+/**
+ * Lê a seguir a `before` até ter tantos ficheiros. Pedem-se todos de uma vez, e só uma lista maior do que o servidor
+ * dá num pedido leva mais. Se um falhar, dá os que já leu.
+ */
+async function pages(
+  run: Run,
+  asked: Omit<FilesInput, "after" | "limit">,
+  before: FileView[],
+  until: number,
+) {
   let files = before;
   let view = null as FilesView | null;
   let failure: string | null;
   let read: number;
   do {
     read = 0;
-    const input = { ...asked, after: files.at(-1)?.entry ?? 0 };
+    const input = { ...asked, after: files.at(-1)?.entry ?? 0, limit: until - files.length };
     failure = await run("list_files", input, (page) => {
       read = page.files.length;
       files = [...files, ...page.files];
@@ -152,19 +167,17 @@ async function pages(run: Run, asked: Omit<FilesInput, "after">, before: FileVie
 /** Os ficheiros que servem, por páginas. Volta a ler-se quando as importações mudam, sem encurtar o que já se via. */
 export function useCatalogue(run: Run, caseId: string, wanted: Wanted | null, imports: ImportView[]) {
   const [shown, setShown] = useState<Shown | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // O erro fica com o pedido a que pertence: enquanto se espera pelo seguinte, não se vê.
+  const [done, setDone] = useState<Done | null>(null);
   // Um pedido mais novo toma o lugar do anterior.
   const turn = useRef(0);
-  const reading = useRef(false);
 
   const read = (asked: Wanted, before: FileView[], until: number) => {
     const mine = ++turn.current;
-    reading.current = true;
     void pages(run, { ...asked, caseId, copiesOf: null }, before, until).then(({ view, failure }) => {
       if (mine !== turn.current) return;
-      reading.current = false;
       if (view !== null) setShown({ wanted: asked, view });
-      setError(failure);
+      setDone({ wanted: asked, imports, failure });
     });
   };
 
@@ -178,11 +191,15 @@ export function useCatalogue(run: Run, caseId: string, wanted: Wanted | null, im
 
   // O que se vê é sempre do que se pediu: o de outro filtro não fica à espera deste.
   const now = shown !== null && shown.wanted === wanted ? shown.view : null;
+  const settled = done !== null && done.wanted === wanted && done.imports === imports ? done : null;
+  const busy = wanted !== null && settled === null;
   return {
     view: now,
-    error: wanted === null ? null : error,
+    busy,
+    error: settled?.failure ?? null,
     onMore: () => {
-      if (reading.current || wanted === null || now === null) return;
+      if (busy || wanted === null || now === null) return;
+      setDone(null);
       read(wanted, now.files, now.files.length + 1);
     },
   };

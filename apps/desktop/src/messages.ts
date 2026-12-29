@@ -1357,7 +1357,7 @@ export const messages = {
     readImages: (count: number) =>
       `Ler data, local e câmara de ${number.format(count)} ${count === 1 ? "imagem" : "imagens"}`,
     readImagesHint:
-      "Lê o EXIF das imagens desta importação que ainda não se leram. Se forem muitas, leem-se por partes, e volta a aparecer este botão.",
+      "Lê o EXIF das imagens desta importação que ainda não se leram. Se forem muitas, leem-se por partes. As que o conteúdo já disse que são imagens vêm primeiro; as que só o nome diz que são ficam para um segundo pedido. Enquanto faltar alguma, volta a aparecer este botão.",
     identify: {
       title: "Tipos de ficheiro, pelo conteúdo",
       none: "Ainda não se identificou nenhum ficheiro desta importação.",
@@ -1446,6 +1446,8 @@ export const messages = {
       none: "Nenhum ficheiro serve.",
       unidentified: (count: number) =>
         `${count === 1 ? "Falta" : "Faltam"} identificar ${files(count)}. O tipo, a extensão e a cifra ${count === 1 ? "dele" : "deles"} ainda não se sabem, e esses filtros não ${count === 1 ? "o encontram" : "os encontram"}.`,
+      uncompared: (count: number) =>
+        `Não se ${count === 1 ? "pode" : "podem"} comparar ${files(count)}: ${count === 1 ? "é" : "são"} de um backup de iPhone cifrado, ou ainda por abrir. Pode haver mais cópias, sem se saber.`,
       same: (count: number) =>
         `${count === 1 ? "Há outro ficheiro igual" : `Há outros ${number.format(count)} ficheiros iguais`} a este no caso: o mesmo SHA-256 e o mesmo tamanho.`,
       noCopies: "Não há outro ficheiro igual a este no caso.",
