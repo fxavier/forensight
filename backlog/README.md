@@ -347,6 +347,8 @@ Decidida em 2026-12-28 (ADR-027), para a 0.4 e antes do pentest. Desenho, limite
 - Se não cumprir, um índice dentro da `case.db`, feito depois da análise e sem a atrasar. Dá exatamente os mesmos resultados do que ler tudo, provado por comparação, incluindo palavras de 1 e 2 letras e emojis.
 - Enquanto o índice não está completo, lê-se tudo: nunca faltam resultados sem se dizer.
 
+Feita em 2026-12-29 a medição, na máquina de desenvolvimento, e o que se ganhava sem um índice (`docs/04-ERD.md`, *Search with 5 million artifacts*). A timeline vazia cumpre a meta; as palavras e as pessoas não. Faltam o índice, proposto com números no mesmo sítio e que espera pela DF-017.5, e medir no hardware mínimo.
+
 ### DF-017.7 Texto em imagens
 Só começa com o spike 003 aprovado e um ADR próprio. **O spike não aprovou nenhum candidato:** não começa sem uma decisão do Xavier sobre o ADR-028. O que se faria está em `spikes/003-ocr/PLANO-DF-017.7.md`.
 

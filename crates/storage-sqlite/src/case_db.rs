@@ -34,7 +34,7 @@ pub use analyses::{
 };
 pub use artifacts::{
     ArtifactCount, ArtifactMedia, ArtifactNote, ArtifactRecord, ContactName, ConversationRecord,
-    MediaFile, MissingArtifacts, NAMES, NewArtifact, RawRow, ScannedArtifact,
+    DatedArtifacts, MediaFile, MissingArtifacts, NAMES, NewArtifact, RawRow, ScannedArtifact,
 };
 pub use backups::{BackupFileRecord, BackupRecord, NewBackupFile, ObjectCipher};
 pub use bookmarks::{Bookmark, MarkedArtifact, MarkedFile};
@@ -73,6 +73,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/case/019.sql"),
     include_str!("../migrations/case/020.sql"),
     include_str!("../migrations/case/021.sql"),
+    include_str!("../migrations/case/022.sql"),
 ];
 
 /// Pasta com uma pasta por caso.

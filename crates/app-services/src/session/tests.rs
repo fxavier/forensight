@@ -43,6 +43,7 @@ mod imports;
 mod licence;
 mod packages;
 mod recovery;
+mod search;
 mod verifications;
 
 const PASSWORD: &str = "uma frase bem comprida";

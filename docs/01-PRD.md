@@ -185,7 +185,7 @@ Valores propostos, a confirmar com o hardware do cliente. Hardware mínimo: 16 G
 | RAM total em repouso | ≤ 400 MB | Por medir |
 | RAM de um worker de parsing | ≤ 256 MiB | 29 MiB no spike 001 |
 | Arranque até ao login (p95, a frio) | ≤ 3 s | Por medir |
-| Pesquisa com 5 M de artefactos (p95) | ≤ 1 s | Por medir |
+| Pesquisa com 5 M de artefactos (p95) | ≤ 1 s | Só a timeline vazia cumpre; palavras e pessoas demoram minutos sem um índice (`04`, *Search with 5 million artifacts*). Por medir no hardware mínimo |
 
 ## 9. Regras de domínio
 
