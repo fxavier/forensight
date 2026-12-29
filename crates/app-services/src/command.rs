@@ -57,6 +57,8 @@ pub enum Command {
     ReadImages(ReadImagesInput),
     /// Diz o que é cada ficheiro de uma importação, pelos bytes, até não faltar nenhum.
     IdentifyFiles(ImportInput),
+    /// Resume cada imagem do caso, para se compararem, até não faltar nenhuma.
+    CompareImages(CaseInput),
     CancelJob(CaseInput),
     ListJobs(CaseInput),
     GetJob(JobInput),
@@ -70,6 +72,7 @@ pub enum Command {
     GetConversation(ConversationInput),
     ListBackupFiles(BackupFilesInput),
     ListImages(ImagesInput),
+    ListSimilarImages(SimilarInput),
     PreviewMedia(MediaInput),
     OpenMedia(MediaInput),
     /// Um pedaço do ficheiro, a partir deste byte. Só o pede o host, para o que a janela está a tocar.
@@ -470,6 +473,7 @@ impl Command {
             | Self::AnalyseAnswers(_)
             | Self::ReadImages(_)
             | Self::IdentifyFiles(_)
+            | Self::CompareImages(_)
             | Self::Bookmark(_)
             | Self::CancelJob(_) => only(&[Role::Examiner, Role::LabManager])?,
             // A pertença ao caso é verificada a seguir, pela cópia da chave.
@@ -491,6 +495,7 @@ impl Command {
             | Self::GetConversation(_)
             | Self::ListBackupFiles(_)
             | Self::ListImages(_)
+            | Self::ListSimilarImages(_)
             | Self::PreviewMedia(_)
             | Self::OpenMedia(_)
             | Self::ReadMedia(..)
@@ -546,6 +551,7 @@ pub enum Reply {
     Comparison(ComparisonView),
     BackupFiles(BackupFilesView),
     Images(Vec<ImageView>),
+    Similar(SimilarView),
     Preview(PreviewView),
     OpenedMedia(OpenedMedia),
     MediaPart(MediaPart),
@@ -614,6 +620,8 @@ pub enum ActivityKind {
     Analysis,
     /// Ver o que são os ficheiros de uma importação. A percentagem é do pedido todo.
     Identification,
+    /// Resumir as imagens de um caso, para se compararem. A percentagem é do pedido todo.
+    Comparison,
 }
 
 /// Estado da `app.db`.
@@ -1570,6 +1578,72 @@ pub struct ImagesInput {
     pub job_id: String,
     /// Quantas já se têm.
     pub skip: u32,
+}
+
+/// As imagens do caso parecidas com esta. A pergunta não fica na custódia, como as outras leituras.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SimilarInput {
+    pub case_id: String,
+    pub object_id: String,
+    /// Quantas já se têm.
+    pub skip: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SimilarView {
+    /// O que se percebeu da escolhida: `READ`, ou porque não se compara (`FLAT`, `UNSUPPORTED`, `DAMAGED`,
+    /// `TOO_LARGE`, `FAILED`, `UNREADABLE`). `null` se ainda não se tentou.
+    pub state: Option<String>,
+    /// Imagens do caso que se podem comparar, com a escolhida.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub compared: u64,
+    /// Quase todas da mesma cor: pareciam-se umas com as outras, e não se comparam.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub flat: u64,
+    /// De um formato que não se sabe abrir, como o HEIC.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unsupported: u64,
+    /// Estragadas, grandes demais, ou que fizeram falhar quem as lê.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub failed: u64,
+    /// As que se podem pedir agora, com as `unreadable`.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub pending: u64,
+    /// Já se tentaram, e o cofre não as deu.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unreadable: u64,
+    /// Ficheiros do caso por identificar: podem ser imagens com outro nome.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unidentified: u64,
+    /// Bits diferentes, no máximo, entre duas que se dizem parecidas.
+    pub limit: u32,
+    /// Quantas são parecidas ao todo.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub total: u64,
+    /// Das mais parecidas para as menos.
+    pub images: Vec<SimilarImageView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SimilarImageView {
+    pub object_id: String,
+    pub path: String,
+    /// O domínio e o caminho que tinha no telefone, se é de um backup já aberto.
+    pub original: Option<String>,
+    pub session_id: String,
+    /// A descrição e a data da importação.
+    pub source: String,
+    pub imported_at: String,
+    /// Bits diferentes, de 64.
+    pub distance: u32,
+    /// O mesmo SHA-256 e o mesmo tamanho. Só isto diz que é a mesma.
+    pub identical: bool,
 }
 
 #[derive(Debug, Deserialize)]

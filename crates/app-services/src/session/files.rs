@@ -5,10 +5,16 @@
 
 use std::collections::BTreeMap;
 
-use domain_processing::files::{self as rules, Category, NameMatch};
+use domain_processing::{
+    files::{self as rules, Category, NameMatch},
+    likeness::ALGORITHM,
+};
 use parser_sqlite::wire::{Layout, Owned};
 use protocol::Parser;
-use storage_sqlite::{CaseDb, FileData, FileFilter, FileIdentity, FileRecord, FileTotals};
+use storage_sqlite::{
+    AnalysisSource, CaseDb, FileData, FileFilter, FileIdentity, FileRecord, FileTotals,
+    StorageError,
+};
 
 use super::{
     Core, Work,
@@ -16,7 +22,7 @@ use super::{
     artifacts::{content, each_batch},
     cases::change_error,
     imports::{Job, Running},
-    lock, report,
+    likeness, lock, report,
     search::{has_all, words},
     verifications::incident_view,
 };
@@ -80,9 +86,74 @@ impl Span {
     }
 }
 
-/// Os ficheiros de uma importação que alguém pediu para identificar, e até onde já se chegou.
+/// O que alguém pediu, em lotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Goal {
+    /// Identificar os ficheiros desta importação.
+    Identify(String),
+    /// Resumir as imagens deste caso, para as comparar.
+    Compare(String),
+}
+
+impl Goal {
+    /// A importação ou o caso.
+    fn id(&self) -> &str {
+        match self {
+            Self::Identify(id) | Self::Compare(id) => id,
+        }
+    }
+
+    const fn parser(&self) -> Parser {
+        match self {
+            Self::Identify(_) => Parser::Signature,
+            Self::Compare(_) => Parser::Likeness,
+        }
+    }
+
+    pub(super) const fn activity(&self) -> ActivityKind {
+        match self {
+            Self::Identify(_) => ActivityKind::Identification,
+            Self::Compare(_) => ActivityKind::Comparison,
+        }
+    }
+
+    const fn batch(&self) -> usize {
+        match self {
+            Self::Identify(_) => BATCH,
+            Self::Compare(_) => likeness::BATCH,
+        }
+    }
+
+    fn pending(&self, file: &CaseDb) -> Result<u64, StorageError> {
+        Ok(match self {
+            Self::Identify(id) => file.file_totals(id)?.pending,
+            Self::Compare(_) => file.likeness_pending(ALGORITHM)?.0,
+        })
+    }
+
+    fn source(
+        &self,
+        file: &CaseDb,
+        after: Option<&str>,
+        most: usize,
+    ) -> Result<Option<AnalysisSource>, StorageError> {
+        match self {
+            Self::Identify(id) => file.file_source(id, after, most, REQUEST),
+            Self::Compare(_) => file.likeness_source(ALGORITHM, after, most, REQUEST),
+        }
+    }
+
+    fn done(&self, file: &CaseDb, job_id: &str) -> Result<Option<(usize, String)>, StorageError> {
+        match self {
+            Self::Identify(_) => file.files_done(job_id),
+            Self::Compare(_) => file.likeness_done(job_id),
+        }
+    }
+}
+
+/// Os ficheiros que alguém pediu para ler, e até onde já se chegou.
 pub(super) struct Files {
-    pub(super) session_id: String,
+    pub(super) goal: Goal,
     /// O último a que já se chegou, pelo identificador: cada um só se tenta uma vez em cada pedido.
     after: Option<String>,
     /// Quantos já passaram, e quantos eram.
@@ -103,13 +174,13 @@ struct Sent {
 }
 
 impl Files {
-    const fn new(session_id: String) -> Self {
+    const fn new(goal: Goal) -> Self {
         Self {
-            session_id,
+            most: goal.batch(),
+            goal,
             after: None,
             done: 0,
             whole: 0,
-            most: BATCH,
             failed_alone: 0,
             sent: None,
         }
@@ -125,7 +196,7 @@ impl Files {
             // Acabou bem, e nada se guardou.
             None if done.is_none() => return false,
             None => {
-                self.most = self.most.saturating_mul(2).min(BATCH);
+                self.most = self.most.saturating_mul(2).min(self.goal.batch());
                 self.failed_alone = 0;
                 (sent.count, Some(sent.last))
             }
@@ -175,25 +246,35 @@ impl Core {
         work: &mut Work,
         input: ImportInput,
     ) -> Result<(), CommandError> {
+        self.follow_files(work, input.case_id, Goal::Identify(input.session_id))
+    }
+
+    /// Começa o primeiro lote do que se pediu, e deixa os outros à espera.
+    pub(super) fn follow_files(
+        &self,
+        work: &mut Work,
+        case_id: String,
+        goal: Goal,
+    ) -> Result<(), CommandError> {
         let user_id = self.session()?.user_id;
-        let mut files = Files::new(input.session_id);
+        let mut files = Files::new(goal);
         // Depois dos que fizeram desistir: se voltassem a ser os primeiros, nunca se chegava aos outros.
-        files.after = work.gave_up.get(&files.session_id).cloned();
-        let mut started = self.next_files(work, &input.case_id, &mut files);
+        files.after = work.gave_up.get(files.goal.id()).cloned();
+        let mut started = self.next_files(work, &case_id, &mut files);
         let ended = |error: &CommandError| error.code == crate::CommandErrorCode::NothingToAnalyse;
         if files.after.is_some() && started.as_ref().is_err_and(ended) {
-            files = Files::new(files.session_id);
-            started = self.next_files(work, &input.case_id, &mut files);
+            files = Files::new(files.goal);
+            started = self.next_files(work, &case_id, &mut files);
         }
         started?;
-        work.gave_up.remove(&files.session_id);
+        work.gave_up.remove(files.goal.id());
         // Um pedido novo toma o lugar do que esperava: também volta aos que falharam.
         work.follow.retain(|follow| {
             follow.user_id != user_id
-                || !matches!(&follow.next, Next::Files(old) if old.session_id == files.session_id)
+                || !matches!(&follow.next, Next::Files(old) if old.goal == files.goal)
         });
         work.follow.push(Follow {
-            case_id: input.case_id,
+            case_id,
             user_id,
             next: Next::Files(files),
         });
@@ -209,13 +290,13 @@ impl Core {
     ) -> Result<(), CommandError> {
         let asked = Asked {
             // Nunca pelo nome do primeiro: uma cópia ou um backup não se abrem aqui.
-            parser: Some(Parser::Signature),
+            parser: Some(files.goal.parser()),
             ..Asked::default()
         };
         let mut chosen = None;
         self.start_analysis(work, case_id, &asked, |file| {
             if files.whole == 0 {
-                files.whole = file.file_totals(&files.session_id)?.pending;
+                files.whole = files.goal.pending(file)?;
             }
             // Sem procurar no fim da lista o que já se sabe que não há.
             let left = usize::try_from(files.whole.saturating_sub(files.done));
@@ -224,7 +305,7 @@ impl Core {
                 return Ok(None);
             }
             let after = files.after.as_deref();
-            let found = file.file_source(&files.session_id, after, most, REQUEST)?;
+            let found = files.goal.source(file, after, most)?;
             chosen = found.as_ref().map(|source| {
                 let last = source.more.last().unwrap_or(&source.object);
                 (source.more.len() + 1, last.object_id.clone())
@@ -247,7 +328,7 @@ impl Core {
                 last,
             });
             if let Some(shown) = &mut lock(&self.view).activity {
-                shown.kind = ActivityKind::Identification;
+                shown.kind = files.goal.activity();
                 shown.percent = span.percent(0, 1);
             }
         }
@@ -267,19 +348,19 @@ pub(super) fn batch_ended(work: &mut Work, running: &Running, stop: Option<&str>
         _ => None,
     });
     let Some((index, files)) = found else { return };
-    let done = running.file.files_done(&id).map_err(|error| {
+    let done = files.goal.done(&running.file, &id).map_err(|error| {
         report("identified files not counted", &change_error(error));
     });
     if !done.is_ok_and(|done| files.goes_on(stop, done)) {
         let ended = work.follow.remove(index);
         if let Next::Files(Files {
-            session_id,
+            goal,
             after: Some(after),
             failed_alone: GIVE_UP,
             ..
         }) = ended.next
         {
-            work.gave_up.insert(session_id, after);
+            work.gave_up.insert(goal.id().to_owned(), after);
         }
     }
 }

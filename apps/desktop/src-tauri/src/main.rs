@@ -21,7 +21,7 @@ use app_services::{
     JobInput, LinksInput, LoginInput, MediaInput, PrepareImportInput, PreviewExportInput,
     ReadImagesInput, ReauthenticateInput, RecoverCaseInput, ReopenCaseInput, Reply,
     RestoreCaseMemberInput, RowsInput, SearchInput, SelectSourceInput, SetCaseMemberInput,
-    SetPasswordInput, SetUserRoleInput, StartImportInput, StartProcessingInput,
+    SetPasswordInput, SetUserRoleInput, SimilarInput, StartImportInput, StartProcessingInput,
     TestRecoveryKeyInput, Timeouts, UserInput, VerifyEvidenceInput, VerifyUserKeyInput,
     VoidImportInput,
 };
@@ -298,6 +298,11 @@ fn identify_files(dispatcher: State<'_, Dispatcher>, input: ImportInput) -> Answ
 }
 
 #[tauri::command(async)]
+fn compare_images(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
+    dispatcher.dispatch(Command::CompareImages(input))
+}
+
+#[tauri::command(async)]
 fn cancel_job(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
     dispatcher.dispatch(Command::CancelJob(input))
 }
@@ -355,6 +360,11 @@ fn compare_artifacts(dispatcher: State<'_, Dispatcher>, input: CompareInput) -> 
 #[tauri::command(async)]
 fn list_images(dispatcher: State<'_, Dispatcher>, input: ImagesInput) -> Answer {
     dispatcher.dispatch(Command::ListImages(input))
+}
+
+#[tauri::command(async)]
+fn list_similar_images(dispatcher: State<'_, Dispatcher>, input: SimilarInput) -> Answer {
+    dispatcher.dispatch(Command::ListSimilarImages(input))
 }
 
 #[tauri::command(async)]
@@ -532,6 +542,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             analyse_answers,
             read_images,
             identify_files,
+            compare_images,
             cancel_job,
             list_jobs,
             get_job,
@@ -544,6 +555,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             bookmark,
             compare_artifacts,
             list_images,
+            list_similar_images,
             preview_media,
             open_media,
             list_backup_files,

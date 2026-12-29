@@ -109,7 +109,7 @@ impl Shown {
     /// O próximo lote de `files`, que quem o pediu ainda espera.
     pub(super) fn waiting(case_id: &str, user_id: &str, files: &files::Files) -> Self {
         Self {
-            kind: ActivityKind::Identification,
+            kind: files.goal.activity(),
             percent: files.percent(),
             case_id: case_id.to_owned(),
             members: vec![user_id.to_owned()],

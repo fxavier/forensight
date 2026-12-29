@@ -105,7 +105,7 @@ impl App {
     }
 
     /// O pormenor de cada evento da custódia com este nome.
-    fn details(&self, case_id: &str, action: &str) -> Vec<Value> {
+    pub(super) fn details(&self, case_id: &str, action: &str) -> Vec<Value> {
         let mut work = lock(&self.core.work);
         let case = self
             .core
@@ -118,7 +118,7 @@ impl App {
             .collect()
     }
 
-    fn percent(&self) -> Option<u8> {
+    pub(super) fn percent(&self) -> Option<u8> {
         self.core.status().activity.map(|activity| activity.percent)
     }
 }

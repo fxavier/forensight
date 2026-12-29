@@ -27,10 +27,10 @@ use super::{
     Core, Work, action, artifacts,
     backups::{self, Opening},
     cases::{change_error, person},
-    files::{self, Files, Span},
+    files::{self, Files, Goal, Span},
     images,
     imports::{Job, Running, Shown, new_id, parse_id},
-    report,
+    likeness, report,
 };
 use crate::{
     broker::RequestError,
@@ -109,10 +109,13 @@ impl Follow {
         let case_id = self.case_id.clone();
         match &self.next {
             Next::Answers { .. } => Command::AnalyseAnswers(CaseInput { case_id }),
-            Next::Files(files) => Command::IdentifyFiles(ImportInput {
-                case_id,
-                session_id: files.session_id.clone(),
-            }),
+            Next::Files(files) => match &files.goal {
+                Goal::Identify(session_id) => Command::IdentifyFiles(ImportInput {
+                    case_id,
+                    session_id: session_id.clone(),
+                }),
+                Goal::Compare(_) => Command::CompareImages(CaseInput { case_id }),
+            },
         }
     }
 }
@@ -157,7 +160,7 @@ pub(super) struct Analysis {
     backup: Option<Opening>,
     /// A base que estava numa cópia do WhatsApp.
     copy: Option<OpenedCopy>,
-    /// Só a que identifica ficheiros: que parte é do que se pediu.
+    /// Só a que se pediu em lotes: que parte é do que se pediu.
     pub(super) files: Option<Span>,
 }
 
@@ -379,7 +382,7 @@ impl Core {
         };
         let role = match parser {
             Parser::Exif => InputRole::Image,
-            Parser::Signature => InputRole::File,
+            Parser::Signature | Parser::Likeness => InputRole::File,
             _ => InputRole::Database,
         };
         let keyless = source.manifest.is_none() && !is_copy;
@@ -495,7 +498,7 @@ impl Core {
                 "keyFile": key_file.as_ref().map(object),
             })),
             "parser": parser.as_str(),
-            // Para identificar um ficheiro não se escolhe nada.
+            // Para identificar um ficheiro, ou resumir uma imagem, não se escolhe nada.
             "chosenBy": (role != InputRole::File).then_some(if by_content { "CONTENT" } else { "NAME" }),
             "parserVersion": parser_version,
             "moduleSha256": module_sha256,
@@ -595,7 +598,7 @@ impl Core {
         let layouts = std::mem::take(&mut analysis.decoder.tables);
         let read = analysis.finished && analysis.stop != Some("NOT_STORED");
         let backup = analysis.backup.take();
-        let identifies = analysis.files.is_some();
+        let in_batches = analysis.files.is_some();
         let id = String::from(running.session_id);
         // As linhas ficam primeiro: é delas que se tiram as mensagens, e sem elas não há nenhuma.
         let stored = running.file.add_parsed(&id, &batch).map_err(change_error);
@@ -614,8 +617,9 @@ impl Core {
                     };
                     let derived = notes.and_then(|notes| {
                         images::derive(file, &id, &layouts)?;
-                        if identifies {
+                        if in_batches {
                             files::derive(file, &id, &layouts)?;
+                            likeness::derive(file, &id, &layouts)?;
                         }
                         artifacts::derive(file, &id, &layouts, notes)
                     });

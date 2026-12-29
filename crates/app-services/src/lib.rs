@@ -32,10 +32,10 @@ pub use command::{
     RecoveryKeyCreated, RecoveryKeyStatus, RejectedItem, ReopenCaseInput, Reply,
     RestoreCaseMemberInput, RowView, RowsInput, SavedCheckpoint, SearchInput, SearchView,
     SelectSourceInput, SessionStatus, SetCaseMemberInput, SetPasswordInput, SetUserRoleInput,
-    SignedStanding, StartImportInput, StartProcessingInput, StorageState, TableView,
-    TestRecoveryKeyInput, TimePrecision, UserDisabled, UserInput, UserSummary, VerificationResult,
-    VerificationView, VerifyEvidenceInput, VerifyUserKeyInput, VersionView, VoidImportInput,
-    VoidView, WarningView,
+    SignedStanding, SimilarImageView, SimilarInput, SimilarView, StartImportInput,
+    StartProcessingInput, StorageState, TableView, TestRecoveryKeyInput, TimePrecision,
+    UserDisabled, UserInput, UserSummary, VerificationResult, VerificationView,
+    VerifyEvidenceInput, VerifyUserKeyInput, VersionView, VoidImportInput, VoidView, WarningView,
 };
 pub use dispatcher::Dispatcher;
 pub use domain_identity::Role;
