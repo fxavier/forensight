@@ -244,6 +244,10 @@ pub struct MissingArtifacts {
 
 type Key = [u64; 2];
 
+pub(super) const ROWS_BETWEEN: &str = "SELECT id, row_number, truncated, content FROM parsed_row
+     WHERE job_number = (SELECT number FROM processing_job WHERE id = ?1)
+       AND table_position = ?2 AND lost = ?3 AND id > ?4 AND id < ?5 ORDER BY id LIMIT ?6";
+
 impl CaseDb {
     /// As linhas de uma tabela de uma análise que ainda corre, por ordem, a partir de `after`. Para antes
     /// de `limit` se já tiver muitos bytes, mas só vem vazio no fim.
@@ -258,12 +262,20 @@ impl CaseDb {
         after: i64,
         limit: u32,
     ) -> Result<Vec<RawRow>, StorageError> {
-        let mut found = self.connection.prepare(
-            "SELECT id, row_number, truncated, content FROM parsed_row
-             WHERE job_number = (SELECT number FROM processing_job WHERE id = ?1)
-               AND table_position = ?2 AND lost = ?3 AND id > ?4 ORDER BY id LIMIT ?5",
-        )?;
-        let mut found = found.query(params![id, table, lost, after, limit])?;
+        self.rows_between(id, table, lost, (after, i64::MAX), limit)
+    }
+
+    /// O mesmo, só entre estas duas, sem as contar.
+    pub(super) fn rows_between(
+        &self,
+        id: &str,
+        table: usize,
+        lost: bool,
+        (after, until): (i64, i64),
+        limit: u32,
+    ) -> Result<Vec<RawRow>, StorageError> {
+        let mut found = self.connection.prepare(ROWS_BETWEEN)?;
+        let mut found = found.query(params![id, table, lost, after, until, limit])?;
         let (mut rows, mut bytes) = (Vec::new(), 0);
         while bytes < MAX_BYTES
             && let Some(row) = found.next()?

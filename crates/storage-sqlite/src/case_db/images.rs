@@ -16,7 +16,7 @@ const ENDINGS: [&str; 11] = [
     ".jpg", ".jpeg", ".heic", ".heif", ".hif", ".avif", ".png", ".webp", ".tif", ".tiff", ".dng",
 ];
 /// Os formatos que ele sabe abrir, quando o conteúdo já se conhece.
-const FORMATS: [&str; 6] = ["JPEG", "PNG", "WEBP", "TIFF", "HEIF", "AVIF"];
+pub(super) const FORMATS: [&str; 6] = ["JPEG", "PNG", "WEBP", "TIFF", "HEIF", "AVIF"];
 /// O que um objeto ocupa no pedido ao broker, sem contar com as chaves.
 const ENTRY: usize = 160;
 

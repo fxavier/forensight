@@ -62,6 +62,8 @@ pub struct DocumentTotals {
     pub archives: u64,
     /// Os que não se reconheceram: podem ser texto numa codificação que não se lê.
     pub unrecognised: u64,
+    /// JSON, XML, listas de propriedades e bases `SQLite`: têm texto, e não se leem como documentos.
+    pub structured: u64,
 }
 
 /// As colunas de [`reading`], com `d` como o documento e `j` como a análise que o leu.
@@ -208,6 +210,7 @@ impl CaseDb {
                 "OLE" | "RTF" | "ODF" => &mut totals.unsupported,
                 "7Z" | "RAR" | "GZIP" | "TAR" | "APK" => &mut totals.archives,
                 "UNKNOWN" => &mut totals.unrecognised,
+                "JSON" | "XML" | "PLIST" | "SQLITE" => &mut totals.structured,
                 _ => continue,
             };
             *to += group.count;
@@ -287,9 +290,7 @@ impl CaseDb {
         after: i64,
         limit: u32,
     ) -> Result<Vec<RawRow>, StorageError> {
-        let mut found = self.raw_rows(job_id, table, false, after.max(rows.0), limit)?;
-        found.retain(|row| row.id < rows.1);
-        Ok(found)
+        self.rows_between(job_id, table, false, (after.max(rows.0), rows.1), limit)
     }
 }
 
@@ -427,6 +428,25 @@ mod tests {
         assert_eq!(totals(&db), DocumentTotals::default());
     }
 
+    /// Os que têm texto e não se leem como documentos contam-se, mesmo sem haver nenhum para ler.
+    #[test]
+    fn files_with_text_that_is_not_read_are_counted() {
+        let (_folder, mut db) = database();
+        sealed(&db, &[&[("a", 5), ("b", 5), ("c", 5), ("d", 5), ("e", 5)]]);
+        identify(
+            &mut db,
+            "j1",
+            &["JSON", "XML", "PLIST", "SQLITE", "JPEG"].map(of),
+        );
+        stop(&mut db, "j1");
+        let files = db.file_totals("s0").unwrap();
+        let expected = DocumentTotals {
+            structured: 4,
+            ..DocumentTotals::default()
+        };
+        assert_eq!(db.document_totals("s0", &files), Ok(expected));
+    }
+
     /// Para a pesquisa, só os que se leram, na última vez, e que ainda contam.
     #[test]
     fn documents_to_search_are_read_sealed_and_not_voided() {
@@ -511,6 +531,13 @@ mod tests {
     #[test]
     fn documents_go_through_the_indexes() {
         let (_folder, db) = reading(&["TEXT"]);
+        // As linhas dos outros documentos nem se leem.
+        let rows = ["j2", "0", "0", "1", "9", "16"];
+        let rows = plan(&db, super::super::artifacts::ROWS_BETWEEN, &rows);
+        assert!(
+            rows.contains("(job_number=? AND table_position=? AND lost=? AND rowid>? AND rowid<?)"),
+            "{rows}"
+        );
         let source = plan(&db, &source_query(9), &["s0", ""]);
         for step in [
             "own USING INDEX file_identity_job (job_number=? AND format=?)",
