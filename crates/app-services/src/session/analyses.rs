@@ -4,6 +4,8 @@
 //! não é de confiança. Só o princípio e o fim ficam na custódia; uma análise que não chegou ao fim é
 //! sempre dita incompleta, e o que ela já tinha lido continua a ver-se.
 
+use std::vec;
+
 use parser_sqlite::{
     Severity, Summary, Warn,
     wire::{self, Decoder, Event as Parsed, Layout, Owned},
@@ -63,9 +65,10 @@ pub(super) struct Follow {
 pub(super) enum Next {
     /// As respostas de telefones, uma a uma.
     Answers {
-        /// Só as desta importação, que acabou agora. `None` se alguém pediu as do caso todo.
-        session_id: Option<String>,
-        tried: Vec<String>,
+        /// Ninguém as pediu: seguiram-se à extração.
+        automatic: bool,
+        /// As que faltavam ler quando se pediu e ainda não se tentaram. As que vierem depois são de outro pedido.
+        left: vec::IntoIter<String>,
     },
     Files(Files),
 }
@@ -76,13 +79,13 @@ impl Follow {
         let session_id = String::from(running.session_id);
         let unread = running.file.unread_answers(Some(&session_id));
         let unread = unread.map_err(|error| report("answers not listed", &change_error(error)));
-        unread.ok().filter(|unread| !unread.is_empty())?;
+        let unread = unread.ok().filter(|unread| !unread.is_empty())?;
         Some(Self {
             case_id: String::from(running.case_id),
             user_id: running.operator_id.clone(),
             next: Next::Answers {
-                session_id: Some(session_id),
-                tried: Vec::new(),
+                automatic: true,
+                left: unread.into_iter(),
             },
         })
     }
@@ -112,6 +115,16 @@ impl Follow {
             }),
         }
     }
+}
+
+/// A primeira destas respostas que ainda falta ler: entretanto pode ter sido lida, ou anulada a importação.
+fn next_answer(
+    file: &CaseDb,
+    left: &mut vec::IntoIter<String>,
+) -> Result<Option<AnalysisSource>, StorageError> {
+    let unread = file.unread_answers(None)?;
+    let next = left.find(|id| unread.contains(id));
+    next.map_or(Ok(None), |id| file.analysis_source(&id))
 }
 
 /// Como se pediu uma análise.
@@ -256,32 +269,26 @@ impl Core {
         work: &mut Work,
         input: CaseInput,
     ) -> Result<(), CommandError> {
-        if work.running.is_some() {
-            return Err(CommandErrorCode::ImportRunning.into());
-        }
         let user_id = self.session()?.user_id;
-        // Um pedido novo toma o lugar do anterior, mesmo que já não haja nada: senão, esse ainda ia começar a
-        // analisar uma extração que viesse depois.
+        let mut left = Vec::new().into_iter();
+        self.start_analysis(work, &input.case_id, &Asked::default(), |file| {
+            left = file.unread_answers(None)?.into_iter();
+            next_answer(file, &mut left)
+        })?;
+        // Um pedido novo toma o lugar do que esperava, que já tem tudo: senão, as que falham repetiam-se duas vezes.
         work.follow.retain(|follow| {
-            let whole = matches!(
-                &follow.next,
-                Next::Answers {
-                    session_id: None,
-                    ..
-                }
-            );
-            !(whole && follow.user_id == user_id && follow.is_for(&input.case_id))
+            follow.user_id != user_id
+                || !follow.is_for(&input.case_id)
+                || !matches!(follow.next, Next::Answers { .. })
         });
-        let mut follow = Follow {
+        work.follow.push(Follow {
             case_id: input.case_id,
             user_id,
             next: Next::Answers {
-                session_id: None,
-                tried: Vec::new(),
+                automatic: false,
+                left,
             },
-        };
-        self.next_job(work, &mut follow)?;
-        work.follow.push(follow);
+        });
         Ok(())
     }
 
@@ -321,22 +328,15 @@ impl Core {
     /// Cada resposta só se tenta uma vez: a que falha não impede as outras.
     fn next_job(&self, work: &mut Work, follow: &mut Follow) -> Result<(), CommandError> {
         let case_id = &follow.case_id;
-        let (session_id, tried) = match &mut follow.next {
-            Next::Answers { session_id, tried } => (session_id, tried),
+        let (automatic, left) = match &mut follow.next {
+            Next::Answers { automatic, left } => (*automatic, left),
             Next::Files(files) => return self.next_files(work, case_id, files),
         };
         let asked = Asked {
-            automatic: session_id.is_some(),
+            automatic,
             ..Asked::default()
         };
-        self.start_analysis(work, case_id, &asked, |file| {
-            let unread = file.unread_answers(session_id.as_deref())?;
-            let next = unread.into_iter().find(|id| !tried.contains(id));
-            let Some(next) = next else { return Ok(None) };
-            let source = file.analysis_source(&next);
-            tried.push(next);
-            source
-        })
+        self.start_analysis(work, case_id, &asked, |file| next_answer(file, left))
     }
 
     /// Começa a analisar o que `source` encontrar no caso.
