@@ -12,14 +12,15 @@ use std::{
 use domain_acquisition::SessionStatus;
 use domain_custody::{BreakKind, Link, withhold};
 use package_format::{
-    BrokenAt, Counts, ExcludedImport, Exclusion, Identification, ImportMethod, Incident,
-    Limitation, Report, ReportAnchor, ReportAnchoring, ReportCase, ReportCustody, ReportEvent,
-    ReportImport, ReportItem, ReportMark, ReportMarkedFile, ReportObject, ReportVerification,
-    ReportVersion, ReportVoid, Software,
+    BrokenAt, Counts, ExcludedImport, Exclusion, HashComparison, HashObstacle, Identification,
+    ImportMethod, Incident, Limitation, Report, ReportAnchor, ReportAnchoring, ReportCase,
+    ReportCustody, ReportEvent, ReportHashList, ReportImport, ReportItem, ReportMark,
+    ReportMarkedFile, ReportObject, ReportVerification, ReportVersion, ReportVoid, Software,
 };
 use serde_json::{Value, json};
 use storage_sqlite::{
-    CaseDb, CaseFileChange, FullItemRecord, ImportRecord, MarkedArtifact, MarkedFile,
+    CaseDb, CaseFileChange, FullItemRecord, HashListRecord, ImportRecord, Incomparable,
+    MarkedArtifact, MarkedFile,
 };
 
 use super::{
@@ -70,6 +71,10 @@ const AS_STORED: (&str, &str) = (
 const FILES_BY_CONTENT: (&str, &str) = (
     "FILES_BY_CONTENT",
     "O que se diz dos ficheiros marcados vem de uma parte dos seus bytes, no princípio e no fim. O formato é o que se reconheceu neles: não prova que o ficheiro está inteiro, nem o que ele mostra. Uma extensão que não condiz não prova que alguém o escondeu. \"NOT_SEEN\" em \"encryption\" quer dizer que não se viram sinais de cifra, e não que não está cifrado. Com \"identification\" a \"UNREADABLE\" tentou-se ler o ficheiro para saber o que é, e não se conseguiu; a \"PENDING\" não há registo de se ter tentado. Num backup cifrado de iPhone, o hash e o tamanho são os do ficheiro cifrado, tal como foi selado. As notas são de quem examinou, e não fazem parte da evidência.",
+);
+const HASH_LISTS: (&str, &str) = (
+    "HASH_LISTS",
+    "Um ficheiro está numa lista de hashes quando o SHA-256 dele é um dos que ela tem. Isso não diz o que o ficheiro é, nem quem o tinha ou porquê. Não estar em nenhuma lista não diz nada sobre o ficheiro. As listas foram trazidas para o caso por uma pessoa: o nome e a origem de cada uma são os que ela escreveu, e o programa não os confirma. Só se diz isto dos ficheiros marcados. O hash de um ficheiro de um backup cifrado de iPhone é o do ficheiro cifrado, e não se pode comparar; num backup por abrir, não se sabe se está cifrado.",
 );
 const RECOVERED: (&str, &str) = (
     "RECORDS_RECOVERED",
@@ -132,6 +137,8 @@ pub(super) struct Selection {
     /// Também os das importações que ficam de fora.
     marked: Vec<MarkedArtifact>,
     marked_files: Vec<MarkedFile>,
+    /// Só as que estão em uso.
+    hash_lists: Vec<HashListRecord>,
     marks: i64,
 }
 
@@ -327,6 +334,8 @@ impl Core {
         let marked = case.file.marked().map_err(change_error)?;
         let marked_files = case.file.marked_files().map_err(change_error)?;
         let marks = case.file.marks().map_err(change_error)?;
+        let mut hash_lists = case.file.hash_lists().map_err(change_error)?;
+        hash_lists.retain(|list| list.used);
         let imports = imports.into_iter().map(|import| {
             let running = current.as_ref() == Some(&import.session_id);
             let status = status(&import.status, running)?;
@@ -347,6 +356,7 @@ impl Core {
             events,
             marked,
             marked_files,
+            hash_lists,
             marks,
             unrecorded,
             broken: intact.err().map(|found| BrokenAt {
@@ -431,6 +441,7 @@ impl Core {
         for (applies, limitation) in [
             (!records.is_empty(), AS_STORED),
             (!marked_files.is_empty(), FILES_BY_CONTENT),
+            (!found.hash_lists.is_empty(), HASH_LISTS),
             (records.iter().any(|record| !record.live), RECOVERED),
             (analyses.iter().any(|one| !one.complete), NOT_COMPLETE),
             (found.unrecorded, UNRECORDED),
@@ -466,6 +477,7 @@ impl Core {
                 events,
             },
             excluded,
+            hash_lists: Some(found.hash_lists.into_iter().map(hash_list).collect()),
             imports: included,
             limitations: limitations
                 .into_iter()
@@ -476,7 +488,7 @@ impl Core {
                 .collect(),
             marked_files: Some(marked_files),
             records,
-            report_version: ReportVersion::V1_2,
+            report_version: ReportVersion::V1_3,
             software: Software {
                 product: "ForenSight".to_owned(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -625,10 +637,33 @@ fn included_import(import: ImportRecord, status: SessionStatus) -> ReportImport 
     }
 }
 
+fn hash_list(list: HashListRecord) -> ReportHashList {
+    ReportHashList {
+        added_at: list.added_at,
+        added_by: list.added_by,
+        hashes: list.hashes,
+        id: list.id,
+        invalid_lines: list.invalid,
+        name: list.name,
+        origin: list.origin,
+        repeated: list.repeated,
+        sha256: list.sha256,
+        size_bytes: list.size_bytes,
+        version: list.version,
+    }
+}
+
 fn marked_file(file: MarkedFile) -> ReportMarkedFile {
     let mut marked = ReportMarkedFile {
         encryption: None,
         format: None,
+        hash_comparison: Some(HashComparison {
+            incomparable: file.incomparable.map(|why| match why {
+                Incomparable::EncryptedBackup => HashObstacle::EncryptedBackup,
+                Incomparable::UnopenedBackup => HashObstacle::UnopenedBackup,
+            }),
+            lists: file.listed,
+        }),
         identification: if file.unreadable {
             Identification::Unreadable
         } else {

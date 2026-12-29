@@ -7,8 +7,9 @@ use rusqlite::{Row, params};
 use super::{
     CaseDb,
     analyses::VISIBLE,
-    backups::ORIGINAL,
-    catalog::{FileIdentity, IDENTITY, UNREADABLE, file_identity, latest_identity},
+    backups::{ORIGINAL, best_entry},
+    catalog::{FileIdentity, IDENTITY, Incomparable, UNREADABLE, file_identity, latest_identity},
+    hash_lists::{LISTED_IN, listed_in},
     imports::one,
 };
 use crate::connection::StorageError;
@@ -48,6 +49,9 @@ pub struct MarkedFile {
     /// Tentou-se identificar, e nunca se conseguiu ler.
     pub unreadable: bool,
     pub bookmark: Bookmark,
+    /// Os identificadores das listas de hashes em uso onde está.
+    pub listed: Vec<String>,
+    pub incomparable: Option<Incomparable>,
 }
 
 /// As colunas de [`file_mark`], com `m` como a marca que vale.
@@ -146,7 +150,7 @@ impl CaseDb {
     pub fn marked_files(&self) -> Result<Vec<MarkedFile>, StorageError> {
         let mut found = self.connection.prepare(&format!(
             "SELECT e.id, e.session_id, e.source_path, {ORIGINAL}, e.hash_value, e.size_bytes, {MARK}, {IDENTITY},
-                    {UNREADABLE}
+                    {UNREADABLE}, ({})
              FROM file_bookmark AS m
              JOIN evidence_object AS e ON e.id = m.object_id AND e.state = 'SEALED'
              JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL
@@ -154,15 +158,18 @@ impl CaseDb {
              WHERE m.marked = 1
                AND m.id = (SELECT MAX(id) FROM file_bookmark WHERE object_id = m.object_id)
              ORDER BY e.rowid",
+            best_entry("b.keys IS NOT NULL", "e.id"),
             latest_identity("e.id")
         ))?;
         let mut rows = found.query([])?;
         let mut found = Vec::new();
+        let mut folders = HashMap::new();
+        let mut lists = self.connection.prepare(LISTED_IN)?;
         while let Some(row) = rows.next()? {
             let Some(bookmark) = file_mark(row, 6)? else {
                 continue;
             };
-            found.push(MarkedFile {
+            let mut file = MarkedFile {
                 object_id: row.get(0)?,
                 session_id: row.get(1)?,
                 path: row.get(2)?,
@@ -172,7 +179,19 @@ impl CaseDb {
                 identity: file_identity(row, 10)?,
                 unreadable: row.get(15)?,
                 bookmark,
-            });
+                listed: Vec::new(),
+                incomparable: None,
+            };
+            let listed = listed_in(&mut lists, &file.sha256)?.into_iter();
+            file.listed = listed.map(|list| list.id).collect();
+            file.incomparable = self.obstacle(
+                &mut folders,
+                &file.session_id,
+                &file.path,
+                file.size_bytes,
+                row.get(16)?,
+            )?;
+            found.push(file);
         }
         Ok(found)
     }

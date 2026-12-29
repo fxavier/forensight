@@ -1,4 +1,4 @@
-use package_format::{Limitation, Report, ReportMarkedFile, ReportVerification};
+use package_format::{Limitation, Report, ReportHashList, ReportMarkedFile, ReportVerification};
 use serde_json::{Value, json};
 
 use super::*;
@@ -54,6 +54,7 @@ fn report(records: Vec<Value>) -> Report {
         "excluded": [{"createdAt": "2026-12-20T08:00:00Z", "reason": "VOIDED", "sessionId": "s2",
             "sourceDescription": "Outro telefone", "total": 4,
             "voided": {"at": "2026-12-21T08:00:00Z", "by": "Ana (ana)", "reason": "Pasta errada"}}],
+        "hashLists": [],
         "imports": [{
             "authorizationReference": null, "clearance": "CONFIRMED",
             "counts": {"acquired": 2, "failed": 1, "total": 3}, "createdAt": "2026-12-24T09:00:00Z",
@@ -66,7 +67,7 @@ fn report(records: Vec<Value>) -> Report {
         "limitations": [{"code": "x", "text": "Os hashes foram calculados ao importar."}],
         "markedFiles": [],
         "records": records,
-        "reportVersion": "1.2",
+        "reportVersion": "1.3",
         "software": {"product": "ForenSight", "version": "0.1.0"},
         "verifications": []
     });
@@ -111,6 +112,7 @@ fn sample() -> Report {
 fn marked(change: Value) -> ReportMarkedFile {
     let mut one = json!({
         "encryption": "NOT_SEEN", "format": "JPEG", "identification": "READ",
+        "hashComparison": {"incomparable": null, "lists": []},
         "mark": {"at": "2026-12-29T09:00:00Z", "by": "Rui (rui)", "note": null},
         "nameMatch": "MATCH", "objectId": "o2", "originalPath": null, "partial": false,
         "path": "/origem/IMG-1.jpg", "proof": null, "sessionId": "s1", "sha256": SHA, "sizeBytes": 3
@@ -178,6 +180,60 @@ fn marked_files_have_a_section_of_their_own() {
             reason_code: "HASH_MISMATCH".to_owned(),
         });
     assert!(files(&report).contains("falhou uma verificação"));
+}
+
+fn hash_list(id: &str, name: &str) -> ReportHashList {
+    serde_json::from_value(json!({
+        "addedAt": "2026-12-29T08:00:00Z", "addedBy": "Rui (rui)", "hashes": 12, "id": id, "invalidLines": 0,
+        "name": name, "origin": "Laboratório", "repeated": 0, "sha256": SHA, "sizeBytes": 780, "version": null
+    }))
+    .unwrap()
+}
+
+/// HASH-001: diz-se em que lista está cada ficheiro, com o nome dela, e nunca o que isso quer dizer.
+#[test]
+fn a_marked_file_says_which_hash_lists_have_it() {
+    let mut report = sample();
+    let compared = |why: Value, lists: Value| {
+        marked(json!({"hashComparison": {"incomparable": why, "lists": lists}}))
+    };
+    report.marked_files = Some(vec![compared(Value::Null, json!([]))]);
+    // Sem listas não há com que comparar, e não se diz que não está em nenhuma.
+    assert!(!files(&report).contains("hashes"));
+    // Com um relatório de antes, também não.
+    report.hash_lists = None;
+    assert!(!files(&report).contains("hashes"));
+
+    let mut other = hash_list("l2", "Outra");
+    (other.version, other.repeated, other.invalid_lines) = (Some("2026-12".to_owned()), 3, 4);
+    report.hash_lists = Some(vec![hash_list("l1", "Casos antigos"), other]);
+    let none = "Não está em nenhuma das listas de hashes em uso no caso. Isso não diz nada sobre o ficheiro.";
+    let first = "Está na lista de hashes: Casos antigos";
+    let second = "Está na lista de hashes: Outra (2026-12)";
+    let encrypted = "O hash é o do ficheiro cifrado, de um backup cifrado de iPhone";
+    let unopened = "É de um backup de iPhone por abrir";
+    for (why, lists, says) in [
+        (Value::Null, json!([]), &[none][..]),
+        (Value::Null, json!(["l2"]), &[second]),
+        (Value::Null, json!(["l1", "l2"]), &[first, second]),
+        (json!("ENCRYPTED_BACKUP"), json!([]), &[encrypted]),
+        (json!("UNOPENED_BACKUP"), json!(["l1"]), &[first, unopened]),
+    ] {
+        report.marked_files = Some(vec![compared(why, lists)]);
+        let all = files(&report);
+        for part in [none, first, second, encrypted, unopened] {
+            assert_eq!(all.contains(part), says.contains(&part), "{part}: {all}");
+        }
+        for part in [
+            "Listas de hashes em uso no caso",
+            "não estar em nenhuma não diz nada sobre ele",
+            "Origem: Laboratório",
+            "Trazida por: Rui (rui), em 2026-12-29 08:00:00 UTC",
+            "12 hashes SHA-256; linhas repetidas: 3; linhas que não eram um SHA-256, e não contam: 4",
+        ] {
+            assert!(all.contains(part), "{part}: {all}");
+        }
+    }
 }
 
 /// O que não se identificou não ganha um formato, nem uma opinião sobre o nome ou a cifra.
@@ -422,6 +478,9 @@ fn what_comes_from_the_phone_never_looks_like_the_report() {
         )
     });
     report.marked_files = Some(files.into());
+    let mut list = hash_list("l", hostile[0]);
+    (list.version, list.origin) = (Some(hostile[0].to_owned()), hostile[2].to_owned());
+    report.hash_lists = Some(vec![list]);
     let mut layout = layout::Layout::new().unwrap();
     sections::write(&mut layout, &report, "relatorio.json", SHA);
     for line in layout.first_lines() {

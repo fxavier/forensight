@@ -24,11 +24,11 @@ mod zip;
 
 pub use manifest::{Manifest, ManifestVersion, PackagedFile, object_name};
 pub use report::{
-    BrokenAt, Counts, ExcludedImport, Exclusion, Identification, ImportMethod, Incident,
-    Limitation, Report, ReportAnalysis, ReportAnchor, ReportAnchoring, ReportCase, ReportCustody,
-    ReportEvent, ReportFile, ReportImport, ReportItem, ReportMark, ReportMarkedFile, ReportName,
-    ReportNote, ReportObject, ReportPlace, ReportRecord, ReportVerification, ReportVersion,
-    ReportVoid, Software,
+    BrokenAt, Counts, ExcludedImport, Exclusion, HashComparison, HashObstacle, Identification,
+    ImportMethod, Incident, Limitation, Report, ReportAnalysis, ReportAnchor, ReportAnchoring,
+    ReportCase, ReportCustody, ReportEvent, ReportFile, ReportHashList, ReportImport, ReportItem,
+    ReportMark, ReportMarkedFile, ReportName, ReportNote, ReportObject, ReportPlace, ReportRecord,
+    ReportVerification, ReportVersion, ReportVoid, Software,
 };
 pub use sealed::{Opener, is_sealed};
 pub use writer::PackageWriter;

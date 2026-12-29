@@ -1,14 +1,14 @@
 import { type SubmitEvent, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 
 import { takeValues } from "./form";
-import type { EvidenceView, FilesInput, FilesView, FileView, ImportView } from "./generated";
+import type { EvidenceView, FilesInput, FilesView, FileView, HashListView, ImportView, ListedInView } from "./generated";
 import { messages } from "./messages";
 import type { Run } from "./run";
 import { fieldsOf, Filter } from "./search";
 import { Badge } from "./ui";
 
 const text = messages.evidence.catalogue;
-const { identify } = messages.evidence;
+const { identify, hashLists: listed } = messages.evidence;
 
 /** O que se procura entre os ficheiros. `sessionId` a `null` são todas as importações. */
 export type Wanted = Omit<FilesInput, "caseId" | "copiesOf" | "after" | "limit">;
@@ -19,6 +19,7 @@ export const everything = (sessionId: string | null): Wanted => ({
   mismatched: false,
   encryption: null,
   copied: false,
+  hashLists: null,
 });
 
 const options = (entries: Iterable<[string, string]>) =>
@@ -29,16 +30,21 @@ const ENCRYPTIONS = options([
   ["POSSIBLE", identify.possible],
 ]);
 
+/** Escolher todas as listas de hashes em uso. */
+const ANY = "ANY";
+
 /** Os filtros da lista de ficheiros. */
 export function CatalogueFilters(props: {
   wanted: Wanted | null;
   /** A importação à vista, ou `null` se são todas. */
   sessionId: string | null;
+  /** As listas de hashes em uso. Sem nenhuma, não há o que escolher. */
+  lists: HashListView[];
   onWanted: (wanted: Wanted) => void;
   onClear: () => void;
 }) {
   const id = useId();
-  const { wanted } = props;
+  const { wanted, lists } = props;
   const hint = (key: string) => `${id}-${key}`;
   const tick = (name: "mismatched" | "copied", label: string) => (
     <label className="tick">
@@ -60,6 +66,7 @@ export function CatalogueFilters(props: {
         event.preventDefault();
         const form = event.currentTarget;
         const values = takeValues(fieldsOf(form));
+        const list = values.get("hashList") ?? "";
         const checked = (name: string) => form.querySelector(`[name=${name}]:checked`) !== null;
         props.onWanted({
           sessionId: props.sessionId,
@@ -68,6 +75,7 @@ export function CatalogueFilters(props: {
           mismatched: checked("mismatched"),
           encryption: values.get("encryption") || null,
           copied: checked("copied"),
+          hashLists: list === "" ? null : list === ANY ? lists.map((one) => one.id) : [list],
         });
       }}
     >
@@ -86,6 +94,18 @@ export function CatalogueFilters(props: {
         options={ENCRYPTIONS}
         value={wanted?.encryption ?? ""}
       />
+      {lists.length > 0 && (
+        <Filter
+          name="hashList"
+          label={listed.filter}
+          hint={hint("hashList")}
+          options={[
+            ...(lists.length > 1 ? [{ id: ANY, label: listed.any }] : []),
+            ...lists.map((list) => ({ id: list.id, label: listed.nameOf(list) })),
+          ]}
+          value={(wanted?.hashLists?.length === 1 ? wanted.hashLists[0] : wanted?.hashLists && ANY) ?? ""}
+        />
+      )}
       {tick("mismatched", identify.mismatched)}
       {tick("copied", text.copied)}
       <div className="do">
@@ -113,6 +133,7 @@ export function CatalogueFilters(props: {
               ["content", `${text.category}, ${identify.cipher}`, text.contentHint],
               ["mismatched", identify.mismatched, identify.mismatchedHint(2)],
               ["copied", text.copied, text.copiedHint],
+              ...(lists.length > 0 ? [["hashList", listed.filter, listed.filterHint] as const] : []),
             ] as const
           ).map(([key, name, about]) => (
             <div key={key}>
@@ -206,7 +227,8 @@ export function useCatalogue(run: Run, caseId: string, wanted: Wanted | null, im
 }
 
 /** O que o conteúdo diz de um ficheiro, em poucas palavras. */
-export function Kind({ of, copies = 0 }: { of: EvidenceView; copies?: number }) {
+export function Kind(props: { of: EvidenceView; copies?: number; lists?: ListedInView[] }) {
+  const { of, copies = 0, lists = [] } = props;
   const { identity, unreadable } = of;
   return (
     <span className="kinds">
@@ -215,12 +237,23 @@ export function Kind({ of, copies = 0 }: { of: EvidenceView; copies?: number }) 
       {identity?.encryption === "ENCRYPTED" && <Badge tone="info">{text.encrypted}</Badge>}
       {identity?.encryption === "POSSIBLE" && <Badge tone="info">{identify.possible}</Badge>}
       {copies > 0 && <Badge tone="quiet">{text.copies(copies)}</Badge>}
+      {lists.length > 0 && <Badge tone="quiet">{listed.badge(lists)}</Badge>}
     </span>
   );
 }
 
-/** Os outros ficheiros do caso iguais a este, cada um com a sua origem. Nada se junta nem se esconde. */
-export function Copies(props: { caseId: string; objectId: string; imports: ImportView[]; run: Run }) {
+/**
+ * Os outros ficheiros do caso iguais a este, cada um com a sua origem, e as listas de hashes onde está. Nada se junta
+ * nem se esconde.
+ */
+export function Copies(props: {
+  caseId: string;
+  objectId: string;
+  imports: ImportView[];
+  /** Há listas de hashes em uso. */
+  compared: boolean;
+  run: Run;
+}) {
   const { caseId, objectId, run } = props;
   const [view, setView] = useState<FilesView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -250,7 +283,9 @@ export function Copies(props: { caseId: string; objectId: string; imports: Impor
   const others = view?.files.filter((file) => file.item.evidence?.objectId !== objectId) ?? [];
   const reason =
     view?.files.find((file) => file.item.evidence?.objectId === objectId)?.incomparable ?? null;
-  return (
+  // São todos iguais: as listas de um são as de qualquer outro.
+  const within = view?.files[0]?.hashLists ?? [];
+  const copies = (
     <section aria-label={text.copied}>
       <h6>{text.copied}</h6>
       {error !== null && <p role="alert">{error}</p>}
@@ -285,6 +320,23 @@ export function Copies(props: { caseId: string; objectId: string; imports: Impor
         </>
       )}
     </section>
+  );
+  return (
+    <>
+      {copies}
+      {props.compared && view && (
+        <section aria-label={listed.title}>
+          <h6>{listed.title}</h6>
+          {within.map((list) => (
+            <p key={list.id} className="free">
+              {listed.within(list)}
+            </p>
+          ))}
+          {reason !== null && <p className="caution">{listed.incomparable[reason]}</p>}
+          {reason === null && within.length === 0 && <p>{listed.nowhere}</p>}
+        </section>
+      )}
+    </>
   );
 }
 

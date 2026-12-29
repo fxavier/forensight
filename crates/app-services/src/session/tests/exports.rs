@@ -36,7 +36,7 @@ fn export(case_id: &str, sessions: &[&str], custody_seq: i64, folder: &Path) -> 
 }
 
 impl App {
-    fn preview(&self, case_id: &str, sessions: &[&str]) -> ExportPreview {
+    pub(super) fn preview(&self, case_id: &str, sessions: &[&str]) -> ExportPreview {
         match self.core.dispatch(preview(case_id, sessions)) {
             Ok(Reply::ExportPreview(found)) => found,
             other => panic!("unexpected {other:?}"),
@@ -49,7 +49,7 @@ impl App {
         self.export_seen(case_id, sessions, &seen, folder).unwrap()
     }
 
-    fn export_seen(
+    pub(super) fn export_seen(
         &self,
         case_id: &str,
         sessions: &[&str],
@@ -68,7 +68,7 @@ impl App {
     }
 
     /// O objeto do único ficheiro desta importação.
-    fn object_of(&self, case_id: &str, session_id: &str) -> String {
+    pub(super) fn object_of(&self, case_id: &str, session_id: &str) -> String {
         let mut imports = self.evidence(case_id).into_iter();
         let import = imports.find(|import| import.session_id == session_id);
         let evidence = import.unwrap().items.remove(0).evidence;

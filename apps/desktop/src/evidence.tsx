@@ -1,4 +1,12 @@
-import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef } from "react";
+import {
+  type Dispatch,
+  Fragment,
+  type KeyboardEvent,
+  type ReactNode,
+  type SetStateAction,
+  useEffect,
+  useRef,
+} from "react";
 import { flushSync } from "react-dom";
 
 import { BareFolders } from "./bare-folders";
@@ -6,8 +14,9 @@ import { Bookmark, Flag } from "./bookmark";
 import { CatalogueFilters, Copies, everything, Kind, originOf, useCatalogue, type Wanted } from "./catalogue";
 import { DocumentText, Documents } from "./document";
 import { ChoiceField, CredentialsForm, TextField } from "./form";
-import type { Activity, BackupSource, CaseView, ImportItemView, ImportView } from "./generated";
+import type { Activity, BackupSource, CaseView, ImportItemView, ImportView, ListedInView } from "./generated";
 import { identityFacts, isPicture, markable } from "./found";
+import { HashListsPanel, useHashLists } from "./hash-lists";
 import { type Batches, Identify, isInBatches } from "./identify";
 import { Picture, PicturesSwitch } from "./media";
 import { messages } from "./messages";
@@ -275,6 +284,8 @@ interface Row {
   item: ImportView;
   /** Quantos outros há iguais. Só se sabe quando se procura. */
   copies?: number;
+  /** As listas de hashes onde está. Também só quando se procura. */
+  lists?: ListedInView[];
 }
 
 /** Os ficheiros de uma importação, ou de todas. Escolhe-se uma linha com o rato, ou com as setas. */
@@ -342,7 +353,7 @@ function FileTable(props: {
               <td title={path}>{path}</td>
               <td className="number">{text.about(file.sizeBytes)}</td>
               <td>
-                {isSealed(file) && <Kind of={file.evidence} copies={row.copies} />}
+                {isSealed(file) && <Kind of={file.evidence} copies={row.copies} lists={row.lists} />}
               </td>
               <td>
                 <Badge tone={toneOf(item.status, file)}>
@@ -362,6 +373,8 @@ function FileDetail(props: {
   caseId: string;
   item: ImportView;
   imports: ImportView[];
+  /** As listas de hashes em uso. */
+  lists: string[];
   run: Run;
   file: ImportItemView;
   active: boolean;
@@ -419,8 +432,9 @@ function FileDetail(props: {
       )}
       {isSealed(file) && !item.voided && (
         <Copies
-          key={file.evidence.objectId}
+          key={[file.evidence.objectId, ...props.lists].join(" ")}
           caseId={props.caseId}
+          compared={props.lists.length > 0}
           objectId={file.evidence.objectId}
           imports={props.imports}
           run={props.run}
@@ -666,7 +680,7 @@ export function EvidenceBench(
     /** Os ficheiros adquiridos que já se leram, por importação. */
     acquired: Record<string, ImportItemView[]>;
     picked: Picked | null;
-    onPick: (picked: Picked) => void;
+    onPick: Dispatch<SetStateAction<Picked | null>>;
     /** O que verifica todo o caso. */
     verification: ReactNode;
     activity: Activity | null;
@@ -716,6 +730,8 @@ export function EvidenceBench(
   const wanted = picked?.sessionId === item?.sessionId ? (picked?.wanted ?? null) : null;
   const everywhere = wanted !== null && wanted.sessionId === null;
   const catalogue = useCatalogue(props.run, props.caseId, wanted, imports);
+  const hashLists = useHashLists(props.run, props.caseId);
+  const used = hashLists.lists?.filter((list) => list.used) ?? [];
   const left = {
     label: text.sources,
     children: (
@@ -752,6 +768,24 @@ export function EvidenceBench(
           ))}
         </ul>
         {props.verification}
+        <HashListsPanel
+          caseId={props.caseId}
+          lists={hashLists.lists}
+          error={hashLists.error}
+          canChange={props.onAnalyse !== null}
+          run={props.run}
+          onChanged={async (retired) => {
+            await hashLists.read();
+            // Enquanto se esperava pode ter-se escolhido outra coisa: conta o filtro de agora. Sai se for por várias
+            // listas, que já não são as mesmas, ou pela que se deixou de usar.
+            onPick((now) => {
+              const lists = now?.wanted?.hashLists;
+              if (!now?.wanted || !lists || (lists.length === 1 && lists[0] !== retired)) return now;
+              return { ...now, wanted: { ...now.wanted, hashLists: null }, form: now.form + 1 };
+            });
+            await onSettled();
+          }}
+        />
       </div>
     ),
   };
@@ -776,6 +810,7 @@ export function EvidenceBench(
           file: one.item,
           item: imports.find((other) => other.sessionId === one.sessionId) ?? item,
           copies: one.copies,
+          lists: one.hashLists,
         }));
   const files = rows.map((row) => row.file);
   const total = wanted === null ? (only ? item.acquired : item.total) : (found?.total ?? 0);
@@ -806,6 +841,7 @@ export function EvidenceBench(
                 file={file}
                 caseId={props.caseId}
                 imports={imports}
+                lists={used.map((list) => list.id)}
                 run={props.run}
                 active={active}
                 onBack={back}
@@ -829,6 +865,7 @@ export function EvidenceBench(
           key={`${everywhere ? "" : item.sessionId} ${String(now.form)}`}
           wanted={wanted}
           sessionId={everywhere ? null : item.sessionId}
+          lists={used}
           onWanted={(wanted) => {
             onPick({ ...now, wanted, file: null, index: -1 });
           }}

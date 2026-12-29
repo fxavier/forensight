@@ -25,6 +25,7 @@ mod checkpoints;
 mod documents;
 mod files;
 mod found;
+mod hash_lists;
 mod images;
 mod imports;
 mod verifications;
@@ -44,6 +45,7 @@ pub use checkpoints::{AnchorRecord, CheckpointRecord, NewCheckpoint};
 pub use documents::{DocumentData, DocumentRecord, DocumentTotals, READABLE};
 pub use files::{FileData, FileGroup, FileTotals};
 pub use found::{DatedFile, DatedImage, ReadDocument};
+pub use hash_lists::{HashListRecord, ListedIn, NewHashList};
 pub use images::{ImageCounts, ImageData, ImageRecord, is_image, is_image_format};
 pub use imports::{
     EvidenceRecord, FullItemRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord,
@@ -76,6 +78,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/case/020.sql"),
     include_str!("../migrations/case/021.sql"),
     include_str!("../migrations/case/022.sql"),
+    include_str!("../migrations/case/023.sql"),
 ];
 
 /// Pasta com uma pasta por caso.

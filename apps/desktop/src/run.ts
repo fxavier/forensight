@@ -10,6 +10,7 @@ import type {
   BackupFilesInput,
   BackupFilesView,
   ArtifactView,
+  AddHashListInput,
   AnchorCheckpointInput,
   BookmarkFileInput,
   BookmarkInput,
@@ -29,6 +30,7 @@ import type {
   ExportPackageInput,
   ExportPreview,
   Exported,
+  HashListView,
   ImagesInput,
   ImageView,
   ImportItemView,
@@ -52,6 +54,7 @@ import type {
   PreviewExportInput,
   StartImportInput,
   StartProcessingInput,
+  UseHashListInput,
   UserInput,
   LoginInput,
   MediaInput,
@@ -118,6 +121,10 @@ export interface Commands {
   list_evidence: [CaseInput, ImportView[]];
   list_import_items: [ImportItemsInput, ImportItemView[]];
   list_files: [FilesInput, FilesView];
+  /** `null` se a pessoa fechar o diálogo sem escolher. */
+  add_hash_list: [AddHashListInput, HashListView | null];
+  use_hash_list: [UseHashListInput, null];
+  list_hash_lists: [CaseInput, HashListView[]];
   verify_evidence: [VerifyEvidenceInput, null];
   cancel_verification: [CaseInput, null];
   start_processing: [StartProcessingInput, null];

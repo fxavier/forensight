@@ -23,6 +23,8 @@ import type {
   ImportView,
   ProblemView,
   MediaView,
+  HashListView,
+  ListedInView,
   Incomparable,
   IncidentView,
   JobView,
@@ -69,6 +71,16 @@ const newer =
   "A base de dados foi usada por uma versão mais recente da aplicação. Instale essa versão para continuar.";
 const storageUnavailable =
   "Não foi possível usar a base de dados. Confirme que o disco tem espaço e permite escrita, feche a aplicação e volte a abri-la.";
+
+/** Uma lista de hashes, com a versão se a tiver. */
+const listName = ({ name, version }: ListedInView) => (version === null ? name : `${name} (${version})`);
+
+/** O que entrou de uma lista e, sempre à vista, o que não entrou. */
+const listCounts = (list: HashListView) => {
+  const { hashes, invalid } = list;
+  const refused = `. ${number.format(invalid)} ${invalid === 1 ? "linha não serviu" : "linhas não serviram"}`;
+  return `${listName(list)}: ${number.format(hashes)} ${hashes === 1 ? "hash" : "hashes"}${invalid > 0 ? refused : ""}`;
+};
 
 const errors: Record<
   Exclude<CommandErrorCode, "THROTTLED">,
@@ -193,6 +205,15 @@ const errors: Record<
   LICENCE_EXPIRED: "Esta licença já expirou. Peça uma nova.",
   LICENCE_SHORTER:
     "Já está instalada uma licença que acaba depois desta. Ficou a que já estava. Confirme se escolheu o ficheiro mais recente.",
+  INVALID_HASH_LIST_DETAILS: "Escreva o nome e a origem da lista. Cada texto tem até 200 caracteres.",
+  HASH_LIST_NAME_TAKEN:
+    "Já há neste caso uma lista com este nome e esta versão, mesmo que não se use. Escreva outra versão.",
+  INVALID_HASH_LIST:
+    "Não se conseguiu ler este ficheiro como lista, ou nenhuma linha é só um SHA-256. Tem de ser um ficheiro de texto com um SHA-256 em cada linha, e mais nada: com o nome do ficheiro ao lado, como o sha256sum e o md5sum escrevem, não serve. Também não servem MD5 nem SHA-1. Não entrou nada.",
+  HASH_LIST_OF_ANOTHER_KIND:
+    "Pelo menos uma linha desta lista tem o tamanho de um hash de outro tipo, como MD5 ou SHA-1. Basta uma para recusar a lista inteira; também pode ser um SHA-256 cortado. O caso só guarda o SHA-256 dos ficheiros, e os outros nunca coincidiam. Não entrou nada: corrija essa linha, ou peça a lista em SHA-256.",
+  HASH_LIST_TOO_LARGE:
+    "Esta lista é grande de mais: cabem 2 milhões de linhas e 256 MiB. Não entrou nada, para não ficar uma lista incompleta. Divida-a em várias.",
   BROKER_UNAVAILABLE:
     "O serviço de evidência não respondeu. Aguarde uns segundos e tente de novo.",
   KEY_UNAVAILABLE: keyUnavailable,
@@ -327,6 +348,9 @@ const custodyActions = new Map([
   ["ANALYSIS_COMPLETED", "Análise terminada"],
   ["ANALYSIS_INCOMPLETE", "Análise parada antes do fim"],
   ["CHECKPOINT_ANCHORED", "Declarou onde guardou um ponto de controlo"],
+  ["HASH_LIST_ADDED", "Lista de hashes junta ao caso"],
+  ["HASH_LIST_RETIRED", "Deixou de se usar uma lista de hashes"],
+  ["HASH_LIST_RESTORED", "Voltou a usar-se uma lista de hashes"],
 ]);
 
 /** Porque um ficheiro não foi importado (`ReasonCode`, em `crates/protocol`). */
@@ -1617,7 +1641,7 @@ export const messages = {
       unidentified: (count: number) =>
         `${count === 1 ? "Falta" : "Faltam"} identificar ${files(count)}. O tipo, a extensão e a cifra ${count === 1 ? "dele" : "deles"} ainda não se sabem, e esses filtros não ${count === 1 ? "o encontram" : "os encontram"}.`,
       uncompared: (count: number) =>
-        `Não se ${count === 1 ? "pode" : "podem"} comparar ${files(count)}: ${count === 1 ? "é" : "são"} de um backup de iPhone cifrado, ou ainda por abrir. Pode haver mais cópias, sem se saber.`,
+        `Não se ${count === 1 ? "pode" : "podem"} comparar ${files(count)}: ${count === 1 ? "é" : "são"} de um backup de iPhone cifrado, ou ainda por abrir. Pode haver outros que servem, sem se saber.`,
       same: (count: number) =>
         `${count === 1 ? "Há outro ficheiro igual" : `Há outros ${number.format(count)} ficheiros iguais`} a este no caso: o mesmo SHA-256 e o mesmo tamanho.`,
       noCopies: "Não há outro ficheiro igual a este no caso.",
@@ -1626,6 +1650,42 @@ export const messages = {
           "Não se podem comparar as cópias deste ficheiro. É de um backup cifrado de iPhone, em que cada ficheiro tem a sua chave: dois iguais ficam com bytes diferentes. Pode haver outros iguais, sem se saber.",
         UNOPENED_BACKUP:
           "É de um backup de iPhone por abrir, e não se sabe se está cifrado. Se estiver, pode haver outros iguais, sem se saber.",
+      } satisfies Record<Incomparable, string>,
+    },
+    hashLists: {
+      title: "Listas de hashes",
+      hint: "Um ficheiro está numa lista se o SHA-256 dele lá estiver. A lista não diz o que o ficheiro é, e não estar em nenhuma não diz nada sobre ele.",
+      nameOf: listName,
+      joined: (list: HashListView) => `Lista junta: ${listCounts(list)}.`,
+      summary: (list: HashListView) =>
+        `${listCounts(list)}${list.used ? "" : ". Já não se usa"}`,
+      counts: (list: HashListView) =>
+        `${number.format(list.repeated)} ${list.repeated === 1 ? "linha repetida" : "linhas repetidas"}. ${number.format(list.invalid)} ${list.invalid === 1 ? "linha que não é um SHA-256, e que não se guardou" : "linhas que não são um SHA-256, e que não se guardaram"}.`,
+      added: (list: HashListView) =>
+        `Origem: ${list.origin}. Junta por ${list.addedBy}, ${dateTime.format(new Date(list.addedAt))}.`,
+      file: "SHA-256 do ficheiro da lista:",
+      stop: "Deixar de usar",
+      again: "Voltar a usar",
+      add: "Juntar uma lista",
+      choose: "Escolher o ficheiro da lista",
+      name: "Nome da lista",
+      version: "Versão (opcional)",
+      origin: "Origem da lista",
+      originHint: "De quem veio. O nome, a versão e a origem ficam na cadeia de custódia.",
+      fileHint: "Um ficheiro de texto com um SHA-256 em cada linha, sem o nome do ficheiro ao lado. Não serve MD5 nem SHA-1.",
+      filter: "Lista de hashes",
+      filterHint:
+        "Ficheiros cujo SHA-256 está na lista. Estar nela não diz o que o ficheiro é, e não estar não diz nada sobre ele.",
+      any: "Os que estão numa lista qualquer",
+      badge: (lists: ListedInView[]) =>
+        lists.length === 1 ? `Na lista ${lists.map(listName).join("")}` : `Em ${number.format(lists.length)} listas`,
+      within: (list: ListedInView) => `Está na lista ${listName(list)}.`,
+      nowhere: "Não está em nenhuma lista em uso. Isso não diz nada sobre o ficheiro.",
+      incomparable: {
+        ENCRYPTED_BACKUP:
+          "Não se pode comparar com as listas. É de um backup cifrado de iPhone, e o SHA-256 que se guardou é o do ficheiro cifrado, e não o do original. Pode estar numa, sem se saber.",
+        UNOPENED_BACKUP:
+          "É de um backup de iPhone por abrir, e não se sabe se está cifrado. Se estiver, não se pode comparar com as listas.",
       } satisfies Record<Incomparable, string>,
     },
     status: "Estado",
