@@ -727,6 +727,14 @@ fn subject(detail: &Value) -> Option<String> {
         let (maker, model, serial) = (of("manufacturer"), of("model"), of("serial"));
         return Some(format!("{source} ({maker} {model}, {serial})"));
     }
+    // Que lista de hashes, com o do ficheiro dela.
+    if let (Some(list), Some(hash)) = (text("listName"), text("sha256")) {
+        let version = text("listVersion").map(|version| format!(" ({version})"));
+        return Some(format!(
+            "{list}{}, SHA-256 {hash}",
+            version.unwrap_or_default()
+        ));
+    }
     if let Some(file) = text("fileName") {
         // O de um pacote é o do manifesto, que cobre tudo o que ele tem.
         let hash = text("sha256").or_else(|| text("manifestSha256"));

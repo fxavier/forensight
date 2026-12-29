@@ -23,13 +23,14 @@ use time::OffsetDateTime;
 
 use super::*;
 use crate::command::{
-    AnchorCheckpointInput, ArtifactKind, ArtifactsInput, BackupFilesInput, BookmarkFileInput,
-    BookmarkInput, CaseCreated, CaseInput, CheckpointInput, CompareInput, ConversationInput,
-    ConversationsInput, CreateCaseInput, CustodyInput, DocumentInput, ExportKind,
-    ExportPackageInput, FilesInput, ImagesInput, ImportInput, ImportItemsInput, JobInput,
-    LinksInput, MediaInput, PrepareImportInput, PreviewExportInput, ReadImagesInput,
+    AddHashListInput, AnchorCheckpointInput, ArtifactKind, ArtifactsInput, BackupFilesInput,
+    BookmarkFileInput, BookmarkInput, CaseCreated, CaseInput, CheckpointInput, CompareInput,
+    ConversationInput, ConversationsInput, CreateCaseInput, CustodyInput, DocumentInput,
+    ExportKind, ExportPackageInput, FilesInput, ImagesInput, ImportInput, ImportItemsInput,
+    JobInput, LinksInput, MediaInput, PrepareImportInput, PreviewExportInput, ReadImagesInput,
     RecoverCaseInput, ReopenCaseInput, RestoreCaseMemberInput, RowsInput, SearchInput,
-    SetCaseMemberInput, StartImportInput, StartProcessingInput, VerifyEvidenceInput,
+    SetCaseMemberInput, StartImportInput, StartProcessingInput, UseHashListInput,
+    VerifyEvidenceInput,
 };
 
 mod analyses;
@@ -39,10 +40,12 @@ mod device;
 mod documents;
 mod exports;
 mod files;
+mod hash_lists;
 mod imports;
 mod licence;
 mod packages;
 mod recovery;
+mod search;
 mod verifications;
 
 const PASSWORD: &str = "uma frase bem comprida";
@@ -827,7 +830,22 @@ fn every_command() -> Vec<Command> {
             case_id: "x".to_owned(),
             ..FilesInput::default()
         })),
-        Command::ListFiles(_) => Some(Command::CancelImport(case("x"))),
+        Command::ListFiles(_) => Some(Command::ListHashLists(case("x"))),
+        Command::ListHashLists(_) => Some(Command::AddHashList(
+            AddHashListInput {
+                case_id: "x".to_owned(),
+                name: "x".to_owned(),
+                version: String::new(),
+                origin: "x".to_owned(),
+            },
+            "x".into(),
+        )),
+        Command::AddHashList(..) => Some(Command::UseHashList(UseHashListInput {
+            case_id: "x".to_owned(),
+            list_id: "x".to_owned(),
+            used: false,
+        })),
+        Command::UseHashList(_) => Some(Command::CancelImport(case("x"))),
         Command::CancelImport(_) => Some(Command::RemoveBackupPassword(ImportInput {
             case_id: "x".to_owned(),
             session_id: "x".to_owned(),
@@ -1042,7 +1060,7 @@ fn each_state_only_runs_its_commands() {
     // list_users, create_user, set_user_role, disable_user, verify_user_key, get_recovery_key,
     // create_recovery_key, test_recovery_key, list_cases, create_case, get_case, list_custody,
     // set_case_member, close_case, reopen_case, archive_case, reset_user, restore_case_member,
-    // select_import_source, select_device, prepare_import, start_import, list_evidence, list_import_items, list_files,
+    // select_import_source, select_device, prepare_import, start_import, list_evidence, list_import_items, list_files, list_hash_lists, add_hash_list, use_hash_list,
     // cancel_import, remove_backup_password, verify_evidence, cancel_verification, start_processing, analyse_answers, read_images, identify_files, read_documents, cancel_job, list_jobs,
     // get_job, list_job_rows, list_artifacts, compare_artifacts, list_conversations, search_artifacts, list_links, bookmark, bookmark_file, get_conversation, list_backup_files, list_images, get_document, preview_media, open_media, read_media, create_checkpoint, anchor_checkpoint, save_checkpoint, verify_custody, void_import, restore_voided_import,
     // list_recoverable_cases, recover_case_access, preview_export, export_package, cancel_export, install_licence.
@@ -1121,7 +1139,10 @@ fn each_state_only_runs_its_commands() {
             no,
             no,
             no,
-            no
+            no,
+            no,
+            no,
+            no,
         ]
     );
     let no = Some(SessionLocked);
@@ -1131,7 +1152,7 @@ fn each_state_only_runs_its_commands() {
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no,
         ]
     );
     let no = Some(SessionActive);
@@ -1211,7 +1232,10 @@ fn each_state_only_runs_its_commands() {
             never,
             never,
             never,
-            Some(CommandErrorCode::InvalidLicence)
+            never,
+            never,
+            never,
+            Some(CommandErrorCode::InvalidLicence),
         ]
     );
     let own = Some(VerifierNotAllowed);
@@ -1251,6 +1275,9 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             absent,
+            absent,
+            Some(CommandErrorCode::InvalidHashList),
+            absent,
             never,
             never,
             absent,
@@ -1289,7 +1316,7 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             absent,
-            never
+            never,
         ]
     );
     let manager = || {
@@ -1326,6 +1353,9 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             absent,
+            Some(CommandErrorCode::InvalidHashList),
+            absent,
+            absent,
             absent,
             absent,
             absent,
@@ -1363,7 +1393,7 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             absent,
-            Some(CommandErrorCode::InvalidLicence)
+            Some(CommandErrorCode::InvalidLicence),
         ]
     );
     let no = Some(PasswordRequired);
@@ -1373,7 +1403,7 @@ fn each_state_only_runs_its_commands() {
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no, no,
         ]
     );
 }

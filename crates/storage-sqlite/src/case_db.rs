@@ -24,6 +24,7 @@ mod catalog;
 mod checkpoints;
 mod documents;
 mod files;
+mod hash_lists;
 mod images;
 mod imports;
 mod verifications;
@@ -34,7 +35,7 @@ pub use analyses::{
 };
 pub use artifacts::{
     ArtifactCount, ArtifactMedia, ArtifactNote, ArtifactRecord, ContactName, ConversationRecord,
-    MediaFile, MissingArtifacts, NAMES, NewArtifact, RawRow, ScannedArtifact,
+    DatedArtifacts, MediaFile, MissingArtifacts, NAMES, NewArtifact, RawRow, ScannedArtifact,
 };
 pub use backups::{BackupFileRecord, BackupRecord, NewBackupFile, ObjectCipher};
 pub use bookmarks::{Bookmark, MarkedArtifact, MarkedFile};
@@ -42,6 +43,7 @@ pub use catalog::{FileFilter, FileIdentity, FilePage, FileRecord, Incomparable};
 pub use checkpoints::{AnchorRecord, CheckpointRecord, NewCheckpoint};
 pub use documents::{DocumentData, DocumentRecord, DocumentTotals, READABLE};
 pub use files::{FileData, FileGroup, FileTotals};
+pub use hash_lists::{HashListRecord, ListedIn, NewHashList};
 pub use images::{ImageCounts, ImageData, ImageRecord, is_image, is_image_format};
 pub use imports::{
     EvidenceRecord, FullItemRecord, ImportChange, ImportCounts, ImportItemRecord, ImportRecord,
@@ -73,6 +75,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/case/019.sql"),
     include_str!("../migrations/case/020.sql"),
     include_str!("../migrations/case/021.sql"),
+    include_str!("../migrations/case/022.sql"),
+    include_str!("../migrations/case/023.sql"),
 ];
 
 /// Pasta com uma pasta por caso.

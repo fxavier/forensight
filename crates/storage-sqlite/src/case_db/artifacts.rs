@@ -182,6 +182,17 @@ impl<'a> ScannedArtifact<'a> {
     }
 }
 
+/// Os registos de uma análise entre duas datas, sem olhar para mais nada.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DatedArtifacts {
+    pub live: u64,
+    pub lost: u64,
+    /// Os sem data, que não se sabe se são de entre essas. Só se se pediram datas.
+    pub undated: u64,
+    /// A data e o `id` dos mais recentes; os sem data no fim.
+    pub latest: Vec<(Option<i64>, i64)>,
+}
+
 /// O que se sabe de uma conversa.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConversationRecord {
@@ -386,8 +397,12 @@ impl CaseDb {
     /// Se a leitura falhar.
     pub fn artifact_counts(&self, id: &str) -> Result<Vec<ArtifactCount>, StorageError> {
         let mut found = self.connection.prepare(&format!(
-            "SELECT kind, lost, COUNT(*) FROM artifact
-             WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1)
+            "WITH job AS (SELECT j.number, j.status = 'RUNNING' AS running {VISIBLE} WHERE j.id = ?1)
+             SELECT kind, lost, count FROM artifact_total
+             WHERE job_number = (SELECT number FROM job WHERE NOT running)
+             UNION ALL
+             SELECT kind, lost, COUNT(*) FROM artifact
+             WHERE job_number = (SELECT number FROM job WHERE running)
              GROUP BY kind, lost"
         ))?;
         let found = found.query_map([id], |row| {
@@ -616,6 +631,80 @@ impl CaseDb {
         ))?;
         let found = found.query_map([serde_json::json!(ids).to_string()], artifact)?;
         self.with_files(found.collect::<Result<_, _>>()?)
+    }
+
+    /// Conta os registos destes tipos de uma análise, e diz os `limit` mais recentes. Com `dates`, só os que são de
+    /// entre elas: a primeira conta, e a segunda já não. Só lê o índice `artifact_time`; sem datas, nem se conta.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn dated_artifacts(
+        &self,
+        id: &str,
+        kinds: &[&str],
+        dates: (Option<i64>, Option<i64>),
+        lost: bool,
+        limit: usize,
+    ) -> Result<DatedArtifacts, StorageError> {
+        let inside = match dates {
+            (None, None) => "1".to_owned(),
+            // Antes da primeira data de todas não há nenhuma.
+            (_, Some(i64::MIN)) => "0".to_owned(),
+            (from, until) => format!(
+                "time_ms BETWEEN {} AND {}",
+                from.unwrap_or(i64::MIN),
+                until.map_or(i64::MAX, |until| until.saturating_sub(1))
+            ),
+        };
+        let query = |columns, inside: &str| {
+            format!(
+                "SELECT {columns} FROM artifact
+                 WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind = ?2
+                   AND lost = ?3 AND {inside}"
+            )
+        };
+        let mut found = DatedArtifacts::default();
+        let counted = if dates == (None, None) {
+            self.artifact_counts(id)?
+        } else {
+            Vec::new()
+        };
+        let counted = counted.iter().filter(|of| kinds.contains(&&*of.kind));
+        for of in counted {
+            *(if of.lost {
+                &mut found.lost
+            } else {
+                &mut found.live
+            }) += of.count;
+        }
+        let mut count = self.connection.prepare(&query("COUNT(*)", &inside))?;
+        let mut undated = self
+            .connection
+            .prepare(&query("COUNT(*)", "time_ms IS NULL"))?;
+        let order = "ORDER BY time_ms DESC, id DESC LIMIT ?4";
+        let page = query("time_ms, id", &format!("{inside} {order}"));
+        let mut page = self.connection.prepare(&page)?;
+        for kind in kinds {
+            if dates != (None, None) {
+                let mut count = |lost| count.query_row(params![id, kind, lost], |row| row.get(0));
+                let (live, gone): (u64, u64) = (count(false)?, count(true)?);
+                found.live += live;
+                found.lost += gone;
+                for lost in [false, true] {
+                    let more: u64 = undated.query_row(params![id, kind, lost], |row| row.get(0))?;
+                    found.undated += more;
+                }
+            }
+            let latest = page.query_map(params![id, kind, lost, limit], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+            for one in latest {
+                found.latest.push(one?);
+            }
+        }
+        found.latest.sort_unstable_by(|one, other| other.cmp(one));
+        found.latest.truncate(limit);
+        Ok(found)
     }
 
     /// Passa por todos os registos destes tipos de uma análise. Sem `contents`, só se sabe a data e se está vivo,
@@ -929,7 +1018,8 @@ fn artifacts_query() -> String {
 fn scan_query(contents: bool) -> String {
     let contents = if contents {
         ", text_unreadable OR text_note IS NOT NULL AND text_note <> 'RECOVERED'
-            OR ?3 AND (SELECT truncated FROM parsed_row AS r WHERE r.id = row_id),
+            OR ?3 AND EXISTS (SELECT 1 FROM parsed_row AS r INDEXED BY parsed_row_truncated
+                              WHERE r.id = row_id AND r.truncated = 1),
           number, chat, recipients, name, chat_name, text, subject,
           CASE WHEN media_kind IS NOT NULL THEN
             concat_ws(char(10), media_name, media_path, media_caption,
@@ -1206,6 +1296,10 @@ mod tests {
             "DELETE FROM artifact_note",
             "INSERT OR REPLACE INTO artifact_note SELECT * FROM artifact_note",
             "INSERT INTO artifact_note VALUES (1, 'x', '', 1)",
+            "UPDATE artifact_total SET count = 9",
+            "DELETE FROM artifact_total",
+            "INSERT OR REPLACE INTO artifact_total SELECT * FROM artifact_total",
+            "INSERT INTO artifact_total VALUES (1, 'x', 0, 1)",
         ] {
             assert!(db.connection.execute_batch(change).is_err(), "{change}");
         }
@@ -1535,6 +1629,130 @@ mod tests {
             let sorted = choosing.any(|step| step.contains("TEMP B-TREE"));
             assert!(!sorted || query == conversations_query(), "{steps:#?}");
         }
+    }
+
+    /// SEARCH-003: ler menos dá o mesmo do que ler tudo.
+    #[test]
+    fn reading_less_finds_the_same() {
+        let (_folder, mut db) = with_evidence();
+        started(&mut db, "j1", "6").unwrap();
+        db.add_parsed("j1", &batch()).unwrap();
+        let row = db.raw_rows("j1", 0, false, 0, 1).unwrap()[0].id;
+        let mut state = 7_u64;
+        let mut dice = |limit: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            usize::try_from((state >> 33) % limit).unwrap()
+        };
+        let mut new = Vec::new();
+        for _ in 0..2000 {
+            // Muitos com a mesma data, e alguns sem nenhuma.
+            let time = [None, Some(i64::MIN), Some(i64::MAX), Some(5)][dice(4)];
+            let time = if dice(4) == 0 {
+                time
+            } else {
+                Some(i64::try_from(dice(50)).unwrap())
+            };
+            new.push(NewArtifact {
+                kind: ["MESSAGE", "CALL", "MEMBER", "CONTACT"][dice(4)],
+                ..message(row, dice(3) == 0, time)
+            });
+        }
+        db.add_artifacts("j1", &new, &[]).unwrap();
+
+        let mut all: Vec<(Option<i64>, i64, bool)> = Vec::new();
+        let talk = ["MESSAGE", "CALL"];
+        let visit =
+            &mut |found: ScannedArtifact<'_>| all.push((found.time_ms, found.id, found.lost));
+        db.scan_artifacts("j1", &talk, true, true, visit).unwrap();
+        all.sort_unstable_by(|one, other| other.cmp(one));
+        let counted = db.artifact_counts("j1").unwrap();
+        // A correr, conta-se; acabada, está guardado.
+        for ended in [false, true] {
+            if ended {
+                let rest = Batch::default();
+                db.change_analysis(&end("j1", &rest, COMPLETED), &event("7"))
+                    .unwrap();
+                let kept = "SELECT COUNT(*) FROM artifact_total";
+                let kept: usize = db.connection.query_row(kept, [], |row| row.get(0)).unwrap();
+                assert_eq!((kept, counted.len()), (8, 8));
+                assert_eq!(db.artifact_counts("j1").unwrap(), counted);
+            }
+            let edges = [
+                None,
+                Some(i64::MIN),
+                Some(0),
+                Some(5),
+                Some(20),
+                Some(i64::MAX),
+            ];
+            for (from, until) in edges
+                .iter()
+                .flat_map(|from| edges.map(|until| (*from, until)))
+            {
+                let bounded = (from, until) != (None, None);
+                let inside = |time: Option<i64>| match time {
+                    Some(time) => {
+                        from.is_none_or(|from| time >= from)
+                            && until.is_none_or(|until| time < until)
+                    }
+                    None => !bounded,
+                };
+                for lost in [false, true] {
+                    let found = db
+                        .dated_artifacts("j1", &talk, (from, until), lost, 60)
+                        .unwrap();
+                    let count = |lost| {
+                        all.iter()
+                            .filter(|one| one.2 == lost && inside(one.0))
+                            .count() as u64
+                    };
+                    assert_eq!(
+                        (found.live, found.lost),
+                        (count(false), count(true)),
+                        "{from:?} {until:?}"
+                    );
+                    let undated = all.iter().filter(|one| bounded && one.0.is_none()).count();
+                    assert_eq!(found.undated, undated as u64);
+                    let page = all.iter().filter(|one| one.2 == lost && inside(one.0));
+                    let page: Vec<_> = page.take(60).map(|one| (one.0, one.1)).collect();
+                    assert_eq!(found.latest, page, "{from:?} {until:?}");
+                }
+            }
+        }
+    }
+
+    /// A migração 022 conta o que as análises acabadas têm; uma interrompida continua a contar-se de cada vez.
+    #[test]
+    fn earlier_analyses_have_their_totals() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.pragma_update(None, "foreign_keys", false).unwrap();
+        let (before, after) = super::super::MIGRATIONS.split_at(21);
+        for sql in before {
+            db.execute_batch(sql).unwrap();
+        }
+        db.execute_batch(
+            "DROP TRIGGER artifact_once;
+             INSERT INTO processing_job (number, id, status, stop_reason, parser_name, parser_version,
+               parser_module_hash, wal, journal, started_by, started_by_name, started_at, finished_at)
+               VALUES (1, 'a', 'INCOMPLETE', 'x', 'sqlite', '1', 'h', 'NONE', 0, 'u', 'u', 't', 't'),
+                 (2, 'b', 'RUNNING', NULL, 'sqlite', '1', 'h', 'NONE', 0, 'u', 'u', 't', NULL);
+             INSERT INTO artifact (job_number, row_id, kind, lost, recently_deleted, number_recovered,
+               text_unreadable)
+               VALUES (1, 1, 'MESSAGE', 0, 0, 0, 0), (1, 2, 'MESSAGE', 0, 0, 0, 0),
+                 (1, 3, 'MESSAGE', 1, 0, 0, 0), (2, 4, 'CALL', 0, 0, 0, 0);",
+        )
+        .unwrap();
+        for sql in after {
+            db.execute_batch(sql).unwrap();
+        }
+        let mut kept = db
+            .prepare("SELECT job_number || kind || lost || count FROM artifact_total ORDER BY 1")
+            .unwrap();
+        let kept = kept.query_map([], |row| row.get(0)).unwrap();
+        let kept: Vec<String> = kept.map(Result::unwrap).collect();
+        assert_eq!(kept, ["1MESSAGE02", "1MESSAGE11"]);
     }
 
     #[test]

@@ -107,7 +107,7 @@ button.source[aria-pressed="true"] small {
 }
 
 /* Uma categoria: o nome, uma barra e o número, alinhados com os das outras. */
-.category {
+.categories .category {
   display: grid;
   grid-template-columns: auto 9rem minmax(0, 1fr) auto;
   align-items: center;
@@ -119,18 +119,18 @@ button.source[aria-pressed="true"] small {
   text-align: start;
 }
 
-li.category {
+.categories li.category {
   box-sizing: border-box;
   grid-template-columns: auto 9rem 1fr;
   /* A moldura que um botão tem, sem se ver. */
   border: 1px solid transparent;
 }
 
-.category .icon {
+.categories .category .icon {
   color: var(--quiet);
 }
 
-.category strong {
+.categories .category strong {
   min-width: 4rem;
   font-variant-numeric: tabular-nums;
   text-align: end;
@@ -240,7 +240,7 @@ li.category {
   margin-block-start: var(--s2);
 }
 
-.pane.left > .detail > form {
+.pane.left > .detail > :is(form, details) {
   width: auto;
 }
 

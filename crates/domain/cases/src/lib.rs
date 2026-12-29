@@ -87,6 +87,12 @@ pub fn note(text: &str) -> Option<String> {
     visible_text(text, 2000)
 }
 
+/// O nome, a versão ou a origem de uma lista de hashes: 1 a 200 caracteres visíveis.
+#[must_use]
+pub fn list_text(text: &str) -> Option<String> {
+    visible_text(text, 200)
+}
+
 /// Onde se guardou um checkpoint: 1 a 500 caracteres visíveis.
 #[must_use]
 pub fn location(text: &str) -> Option<String> {

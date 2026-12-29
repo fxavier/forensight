@@ -49,6 +49,10 @@ pub enum Command {
     ListEvidence(CaseInput),
     ListImportItems(ImportItemsInput),
     ListFiles(FilesInput),
+    /// O ficheiro vem do diálogo nativo, como em `SaveCheckpoint`.
+    AddHashList(AddHashListInput, PathBuf),
+    UseHashList(UseHashListInput),
+    ListHashLists(CaseInput),
     VerifyEvidence(VerifyEvidenceInput),
     CancelVerification(CaseInput),
     StartProcessing(StartProcessingInput),
@@ -479,6 +483,9 @@ impl Command {
             | Self::ReadDocuments(_)
             | Self::Bookmark(_)
             | Self::BookmarkFile(_)
+            // Uma lista é um meio de análise, e não evidência: não a traz quem importa, e não precisa de licença.
+            | Self::AddHashList(..)
+            | Self::UseHashList(_)
             | Self::CancelJob(_) => only(&[Role::Examiner, Role::LabManager])?,
             // A pertença ao caso é verificada a seguir, pela cópia da chave.
             Self::GetCase(_)
@@ -486,6 +493,7 @@ impl Command {
             | Self::ListEvidence(_)
             | Self::ListImportItems(_)
             | Self::ListFiles(_)
+            | Self::ListHashLists(_)
             | Self::VerifyEvidence(_)
             | Self::CancelVerification(_)
             | Self::ListJobs(_)
@@ -544,6 +552,8 @@ pub enum Reply {
     Evidence(Vec<ImportView>),
     ImportItems(Vec<ImportItemView>),
     Files(FilesView),
+    HashList(HashListView),
+    HashLists(Vec<HashListView>),
     Jobs(Vec<JobView>),
     Job(Box<ParsedView>),
     JobRows(Vec<RowView>),
@@ -1642,6 +1652,8 @@ pub struct FilesInput {
     pub copied: bool,
     /// Só os que são iguais a este objeto, e ele.
     pub copies_of: Option<String>,
+    /// Só os que estão numa destas listas de hashes, pelo `id` delas. As que já não se usam não contam.
+    pub hash_lists: Option<Vec<String>>,
     /// O `entry` do último que já se tem, ou zero.
     #[cfg_attr(test, ts(type = "number"))]
     pub after: i64,
@@ -1659,8 +1671,8 @@ pub struct FilesView {
     /// Ficheiros da importação, ou do caso, por identificar: a categoria, a extensão e a cifra não os encontram.
     #[cfg_attr(test, ts(type = "number"))]
     pub unidentified: u64,
-    /// Ficheiros da importação, ou do caso, que não se podem comparar com os outros: `copied` não encontra as cópias
-    /// deles. Só vem com esse filtro.
+    /// Ficheiros da importação, ou do caso, que não se podem comparar com os outros nem com uma lista: `copied` e
+    /// `hashLists` não os encontram. Só vem com um desses filtros.
     #[cfg_attr(test, ts(type = "number | null"))]
     pub incomparable: Option<u64>,
     /// Pela ordem em que entraram no caso.
@@ -1679,8 +1691,68 @@ pub struct FileView {
     /// Quantos outros têm o mesmo SHA-256 e o mesmo tamanho, no caso todo.
     #[cfg_attr(test, ts(type = "number"))]
     pub copies: u64,
-    /// Porque podem faltar cópias, se podem.
+    /// Porque o hash dele não serve para o comparar, se não serve.
     pub incomparable: Option<Incomparable>,
+    /// As listas de hashes em uso onde está. Não diz o que o ficheiro é, e vazio não diz nada dele.
+    pub hash_lists: Vec<ListedInView>,
+}
+
+/// Uma lista de hashes onde um ficheiro está.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ListedInView {
+    pub id: String,
+    pub name: String,
+    pub version: Option<String>,
+}
+
+/// Uma lista de SHA-256 trazida de fora. O ficheiro escolhe-se no diálogo.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct AddHashListInput {
+    pub case_id: String,
+    pub name: String,
+    /// Vazia se não tiver nenhuma.
+    pub version: String,
+    /// De quem veio. Texto livre.
+    pub origin: String,
+}
+
+/// Deixar de usar uma lista, ou voltar a usá-la. Nenhuma se apaga.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UseHashListInput {
+    pub case_id: String,
+    pub list_id: String,
+    pub used: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct HashListView {
+    pub id: String,
+    pub name: String,
+    pub version: Option<String>,
+    pub origin: String,
+    /// O do ficheiro da lista.
+    pub sha256: String,
+    /// Hashes diferentes.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub hashes: u64,
+    /// Linhas com um hash que já lá estava.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub repeated: u64,
+    /// Linhas que não são um SHA-256, e que não se guardaram.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub invalid: u64,
+    pub added_by: String,
+    pub added_at: String,
+    /// Falso se já não se usa.
+    pub used: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -2758,6 +2830,16 @@ pub enum CommandErrorCode {
     LicenceExpired,
     /// Acaba antes da que já está instalada.
     LicenceShorter,
+    /// Falta o nome ou a origem da lista de hashes, ou um texto não serve.
+    InvalidHashListDetails,
+    /// Já há no caso uma lista com este nome e esta versão, mesmo que não se use.
+    HashListNameTaken,
+    /// O ficheiro não se consegue ler, ou não tem nenhum SHA-256.
+    InvalidHashList,
+    /// Basta uma linha com o tamanho de um hash de outro tipo, como MD5 ou SHA-1.
+    HashListOfAnotherKind,
+    /// Tem mais linhas, ou mais bytes, do que cabem. Nunca se corta.
+    HashListTooLarge,
     BrokerUnavailable,
     KeyUnavailable,
     AppInUse,

@@ -122,6 +122,7 @@ erDiagram
   PROCESSING_JOB ||--o{ ARTIFACT : creates
   ARTIFACT ||--o{ ARTIFACT_FILE : has_more
   PROCESSING_JOB ||--o{ ARTIFACT_NOTE : leaves
+  PROCESSING_JOB ||--o{ ARTIFACT_TOTAL : adds_up_to
   PROCESSING_JOB ||--o{ PARSER_WARNING : reports
   PROCESSING_JOB ||--o| BACKUP : opens
   BACKUP ||--o{ BACKUP_FILE : lists
@@ -433,6 +434,12 @@ erDiagram
     string subject PK
     int count
   }
+  ARTIFACT_TOTAL {
+    int job_number PK,FK
+    string kind PK
+    boolean lost PK
+    int count
+  }
   CUSTODY_EVENT {
     int seq PK
     string id UK
@@ -484,6 +491,8 @@ erDiagram
 `BOOKMARK(id, artifact_id, marked, note, by_id, by_name, at)` holds what the examiner marks and writes (FR-028), apart from the evidence: no table of evidence or analysis refers to it. Rows are only added; the last one of an artifact counts, and the others are its history.
 
 `FILE_BOOKMARK(id, object_id, marked, note, by_id, by_name, at)` is the same for a sealed file (FR-040), with the same rules. It is a table of its own because a file is known by its object, whether or not anything was analysed or identified in it.
+
+`HASH_LIST(number, id, name, version, origin, sha256, size_bytes, hash_count, repeated_count, invalid_count, added_by, added_by_name, added_at, used)` is a list of SHA-256 brought from outside into this case (FR-046, migration `023`), and `HASH_LIST_ENTRY(list_number, hash)` its hashes, as 32 bytes, each once. `sha256` is that of the file of the list. The name and version are unique in the case. Nothing in either table changes or is deleted, except `used`, which says if the list still counts. The hashes, the row of the list and its custody event enter in one transaction; no hash enters after the row. Whether a file is in a list is not stored: it is looked up each time.
 
 ## Ingest session states
 
@@ -550,7 +559,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - Vault path: `cases/<caseId>/objects/<aa>/<objectId>`. The hash lives only in the encrypted database. No deduplication across cases.
 - An `EVIDENCE_OBJECT` row is inserted once, as `SEALED`, only after the ciphertext is durable, reread, decrypted and its hash confirmed, or as `QUARANTINED` if that check failed. The insert and its custody event share one transaction. Triggers reject any later change, as they do for a cleared plan and for a used clearance. A quarantined object may have no hash or size: what was read back is not trusted.
 - `INGEST_SESSION.operator_name`, like the names in custody, is readable without `app.db`.
-- Migration 002 of `case.db` creates the import tables without `device_id`, the void columns, `parent_object_id`, `object_group_id` and `object_type`, which arrive with the stories that fill them. Migration 003 adds `object_group_id`; migration 004, `VERIFICATION` and `INTEGRITY_INCIDENT`; migration 006, the void columns, which are all `NULL` or all filled. Migration 018 rebuilds `JOB_INPUT` to accept `FILE`, and adds `FILE_IDENTITY`. Migration 019 adds `FILE_IDENTITY.again` and the indexes of the file catalogue. Migration 021 adds `DOCUMENT`.
+- Migration 002 of `case.db` creates the import tables without `device_id`, the void columns, `parent_object_id`, `object_group_id` and `object_type`, which arrive with the stories that fill them. Migration 003 adds `object_group_id`; migration 004, `VERIFICATION` and `INTEGRITY_INCIDENT`; migration 006, the void columns, which are all `NULL` or all filled. Migration 018 rebuilds `JOB_INPUT` to accept `FILE`, and adds `FILE_IDENTITY`. Migration 019 adds `FILE_IDENTITY.again` and the indexes of the file catalogue. Migration 021 adds `DOCUMENT`. Migration 022 adds `ARTIFACT_TOTAL`, how many artifacts of each kind a finished job has, written in the transaction that ends it, and an index of the truncated rows; for the jobs that had already ended it counts them once, the first time the user's list of cases is read after the update, for all their cases, one after the other, and nothing on the screen says so. A job that never ended has no totals, and is counted each time.
 - `VERIFICATION` gets one row when a verification ends, however it ends; `object_id` is `NULL` for the whole case. While it runs it exists only in the memory of the app: if the app is killed there is no row, and the incidents already found stay. `INTEGRITY_INCIDENT` gets a row as soon as an object fails. Both are append-only and share a transaction with their custody event. An incident stays visible even if a later verification passes; the evidence keeps its state.
 - `object_group_id` ties files that are only meaningful together, such as `db`, `-wal`, `-shm` and `-journal`. It comes from the `groupId` of the plan item, so the hash of the plan covers it. Files are grouped by folder and exact name; `NULL` means no companion was in the same import.
 - `EXPORT` and `EXPORT_ITEM` do not exist yet: a report leaves only its custody event, `REPORT_EXPORTED`, with the name, hash, size and the imports included and left out.
@@ -572,10 +581,63 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - `INGEST_SESSION(created_at)`.
 - `EVIDENCE_OBJECT(session_id, acquired_at)`, `EVIDENCE_OBJECT(hash_value, size_bytes, session_id)` non-unique and `EVIDENCE_OBJECT(session_id, source_path)`, both only of what is `SEALED`, `FILE_IDENTITY(object_id)` only where `again` is 1, `EVIDENCE_OBJECT(object_group_id)`.
 - `BOOKMARK(artifact_id, id)`, `FILE_BOOKMARK(object_id, id)`.
+- `HASH_LIST_ENTRY` is its own index, by `(list_number, hash)`.
 - `ARTIFACT(job_number, kind, lost, time_ms, id)`; `ARTIFACT(job_number, conversation, lost, time_ms, id, kind, number, number_recovered, chat, chat_name, name, recipients)` without the people of groups.
 - `BACKUP_FILE(job_number, lost, domain, path, id)`, `BACKUP_FILE(object_id)`.
 - `list_links` keeps no table: it counts again each time, in one pass over the messages and calls of the case.
-- No index over artifact content: `search_artifacts` reads it all. Measured with 500 000 messages, it takes 2.5 s on the development machine; an FTS5 index made the analysis write 2 to 4 times slower, and its word form misses parts of words and emoji. FTS5 is still allowed if a basic machine needs it, because `case.db` is encrypted; index tables would stay inside it.
+- `PARSED_ROW(id)` only where `truncated = 1`: to know whether an artifact was cut, a search no longer reads its row.
+- No index over artifact content: `search_artifacts` reads it all, except for the empty timeline, which comes from `ARTIFACT_TOTAL` and from the end of the first `ARTIFACT` index. A search with dates only, without words or a person, also reads only that index, but counts the range each time: it was not measured with 5 million. The measurements and the index that is proposed are below.
+
+### Search with 5 million artifacts (DF-017.6, `SEARCH-003`)
+
+**Words and people do not reach the target of the PRD (p95 up to 1 s); the empty timeline does.** A word took between 137 and 242 s, and a person between 98 and 192 s, on a busy machine. The timeline went from about a minute to less than 0.1 s.
+
+How it was measured, on 2026-12-29, with `measure_a_large_case`:
+
+- Machine: Intel i9-9880H at 2.30 GHz (16 threads), 16 GB, internal SSD with APFS, macOS 15.3; Rust 1.100.1, release build, ForenSight 0.1.0 at commit `6378a82`. It is the development machine, faster than the minimum hardware, which is still to be measured.
+- Data: 5 million synthetic messages in Portuguese, with accents and emoji, of 1200 people, three fifths of WhatsApp and the rest SMS, 2 % recovered. They go through the real path of an analysis, and the search is the command that the window sends. `case.db` has 3438 MiB (63 MiB with 100 000 messages, 671 with 1 million).
+- Cold: before each search, the file is mapped and taken out of the memory of the system with `msync(MS_INVALIDATE)`, and `mincore` confirms that none of it is left. This does not empty the cache of the disk itself. SQLite keeps nothing from one search to the next, because each command opens `case.db` again.
+- The machine was compiling and measuring other things, with a load of 6 to 160 for 16 threads, so the seconds are an upper bound and vary by up to two times. The instructions and the bytes read vary by less than 2 %, and are what compares the two versions. With 300 000 messages and a load near 10, the version before took about 7 µs of wall time per message: even an idle machine would need tens of seconds for 5 million.
+
+Before the changes, one cold search of each; after, two cold and two hot (20 hot of the timeline). With two searches, p95 is the slower one.
+
+| Search | Before, cold | After, cold p50 / p95 | After, hot p50 / p95 | Read before → after | Instructions before → after (10⁹) |
+|---|---|---|---|---|---|
+| Empty timeline | 57 s | 0.05 / 0.06 s | 0.02 / 0.07 s | 292 → under 1 MiB | 27.5 → 0.1 |
+| Rare word (24 found) | 332 s | 143 / 167 s | 178 / 185 s | 2814 → 1360 MiB | 286 → 175 |
+| Common word (793 884 found) | 378 s | 149 / 170 s | 162 / 242 s | 2863 → 1356 MiB | 288 → 177 |
+| Two letters | 301 s | 157 / 169 s | 137 / 212 s | 2817 → 1357 MiB | 291 → 176 |
+| Person, by number | 163 s | 98 / 132 s | 134 / 181 s | 1354 → 1353 MiB | 149 → 148 |
+| Person, by name | 145 s | 160 / 176 s | 105 / 192 s | 1355 → 1358 MiB | 181 → 173 |
+
+Hot is no faster than cold because the system did not have the memory to keep the table: these searches read it from the disk again. Searches for people gained nothing; their seconds differ only by the load of the machine.
+
+Three changes gave this without an index over the content: totals kept when an analysis ends, the page of the timeline read from the end of an index, and the index of truncated rows. Text that is already ASCII is also no longer normalised, and only the page stays in memory. The results are the same: the first page and every count were compared with the version before with 300 000 messages, the number found with 5 million, and tests compare with the full scan. Opening for the first time a case of 5 million, to count its totals, took less than 45 s. What is left is reading and decrypting the table of artifacts, and that only an index avoids.
+
+### Proposed index (not implemented)
+
+An FTS5 `trigram` index inside `case.db`. It waits for DF-017.5, which decides what else is searched. The SQLCipher of the product (SQLite 3.54.1, SQLCipher 4.21.0) has FTS5 and `trigram`. A prototype, `measure_a_trigram_index`, measured it with 1 million messages in a `case.db` of 671 MiB, with a load around 100:
+
+| | `detail=full` | `detail=none` |
+|---|---|---|
+| Size | 314 MiB (47 %) | 89 MiB (13 %) |
+| Time to build | 256 s, 135 s of processor | 143 s, 69 s of processor |
+| Longest batch of 20 000 | 9.0 s | 6.5 s |
+| Rare word (5 found): count, newest page | 3 ms, 5 ms | 3 ms, 6 ms |
+| Common word (161 943 found): count, newest page | 273 ms, 13 ms | 75 ms, 3 ms, with 25 that do not have it |
+| Whole number (412 found): count, newest page | 321 ms, 27 ms | 326 ms, 30 ms |
+| Reading every candidate of the common word to confirm it | not needed | 30 s |
+
+The order of the screen, below, cost another 27 s and 11 MiB. With 5 million, in proportion and not measured, `detail=full` is about 1.6 GiB and 11 minutes of processor, and the count of a common word may pass 1 s on a busy machine.
+
+- **`detail=full`.** Without positions the count is not exact until every candidate is read, and that is as slow as today. With them, the count of the prototype was the same as that of the full scan in all four searches.
+- **What it holds.** The text of `plain()` for every text that is searched today, joined with a line break, so that a word never starts in one text and ends in another. `case_sensitive 1`, because `plain()` already folds. Contentless, with `columnsize=0`: nothing is kept twice.
+- **Order.** A table gives each artifact a number in the order of the screen, which is the `rowid` of the index: the newest page comes from its end without sorting. Each analysis has its own range, because a later one does not renumber the others.
+- **When.** After the analysis, in short transactions that can be interrupted and go on later, and never in the transaction of the analysis. The batches must be smaller than 20 000, because the other commands wait for them.
+- **Half built.** An analysis is searched in the index only when its range is complete; until then it is read in full, as today. No result is missing without being said.
+- **Words of 1 and 2 letters** are not in a trigram index. If all the words are short, it reads everything, and stays far from 1 s; if one is longer, that one chooses the candidates and the others are confirmed. An emoji alone may have a single character, and is a short word.
+- **People** are not solved by it: a number has several spellings and a name comes from the contacts. They need a table of the addresses of each analysis, and from there the artifacts of each address. What cannot be read or attributed is still counted: the first with the index of truncated rows, the second with the same table.
+- **Proof.** `SEARCH-003`: the same results as the full scan for generated searches, with 1 and 2 letters, accents and emoji, and with the index half built.
 
 ## Retention and deletion
 
