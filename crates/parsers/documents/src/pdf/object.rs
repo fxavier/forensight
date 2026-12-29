@@ -88,7 +88,7 @@ pub struct Lexer<'a> {
     pub kept: usize,
 }
 
-const fn is_space(byte: u8) -> bool {
+pub const fn is_space(byte: u8) -> bool {
     matches!(byte, 0 | 9 | 10 | 12 | 13 | 32)
 }
 
@@ -105,9 +105,13 @@ fn hex(byte: u8) -> Option<u8> {
 
 /// Bytes escritos em hexadecimal, com espaços pelo meio (7.3.4.3). Um que falte no fim é zero.
 pub fn from_hex(text: &[u8]) -> Vec<u8> {
-    let digits: Vec<u8> = text.iter().filter_map(|byte| hex(*byte)).collect();
-    let pair = |two: &[u8]| two.first().unwrap_or(&0) << 4 | two.get(1).unwrap_or(&0);
-    digits.chunks(2).map(pair).collect()
+    let mut digits = text.iter().filter_map(|byte| hex(*byte));
+    // De uma vez: a crescer, um texto grande ocupava várias vezes o que é.
+    let mut to = Vec::with_capacity(text.len().div_ceil(2));
+    while let Some(high) = digits.next() {
+        to.push(high << 4 | digits.next().unwrap_or(0));
+    }
+    to
 }
 
 impl<'a> Lexer<'a> {
@@ -335,7 +339,7 @@ impl<'a> Lexer<'a> {
     }
 
     /// Depois de `ID`: salta uma imagem que está no meio do conteúdo (8.9.7). O tamanho dela não vem escrito. Dá
-    /// `false` se ela não acaba, e deixa em `values` quantas vezes teve de espreitar.
+    /// `false` se ela não acaba, ou se podia ter acabado antes, e deixa em `values` quantas vezes teve de espreitar.
     pub fn skip_image(&mut self) -> bool {
         let rest = self.data.get(self.at..).unwrap_or_default();
         let mut tries = 0;
@@ -354,15 +358,19 @@ impl<'a> Lexer<'a> {
         let end = (0..rest.len()).find_map(ends);
         self.at += end.unwrap_or(rest.len());
         self.values = tries;
-        end.is_some()
+        end.is_some() && tries < 2
     }
 }
 
+/// O que se espreita depois do fim de uma imagem: um dicionário de marcas pode ser comprido.
+pub const PEEKING: usize = 512;
+
 /// O que aqui começa é um operador com os seus valores, ou é o fim (anexo A).
 fn operators(data: &[u8]) -> bool {
-    const KNOWN: &str = "B B* BDC BI BMC BT BX CS DP Do EMC EX F G J K M MP Q RG S SC SCN W W* b b* c cm cs d f f* \
-        g gs h i j k l m n q re rg ri s sc scn sh v w y";
-    let mut lexer = Lexer::new(data.get(..64).unwrap_or(data), 0, false);
+    const KNOWN: &str = "B B* BDC BI BMC BT BX CS DP Do EMC EX F G J K M MP Q RG S SC SCN W W* b b* c cm cs d d0 d1 f f* \
+        g gs h i j k l m n q re rg ri s sc scn sh v w y \
+        ET T* TD TJ TL Tc Td Tf Tj Tm Tr Ts Tw Tz ' \"";
+    let mut lexer = Lexer::new(data.get(..PEEKING).unwrap_or(data), 0, false);
     for _ in 0..8 {
         match lexer.next() {
             Ok(None) => return true,

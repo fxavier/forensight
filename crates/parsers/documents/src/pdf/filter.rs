@@ -20,6 +20,8 @@ pub fn decode(
     data: &[u8],
     out: &mut Out<'_>,
 ) -> Result<Vec<u8>, Stop> {
+    // O que se vai fazer pode ocupar muito: pergunta-se antes se cabe.
+    out.work(0)?;
     let mut to = Vec::new();
     let result = match name {
         b"FlateDecode" | b"Fl" => flate(data, &mut to, out),

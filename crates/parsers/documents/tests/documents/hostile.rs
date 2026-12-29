@@ -366,16 +366,21 @@ fn a_damaged_file_never_stops_the_others() {
             b"<</Title(um)/First 13 0 R/Next 13 0 R>>".to_vec(),
             b"<</Title(dois)>>".to_vec(),
             b"<</Font[7 0 R 9]>>".to_vec(),
+            b"<</T(sig)/V<</Name(Ana)/M(D:1)>>/Kids[16 0 R]>>".to_vec(),
+            b"<</Parent 15 0 R/V[(z)]>>".to_vec(),
         ],
     );
     paper[1] =
         b"<</Type/Pages/Kids[3 0 R]/Resources<</Font<</F 5 0 R/G 7 0 R>>/XObject<</X 6 0 R>>/ExtGState<</S 14 0 R>>>>>>"
             .to_vec();
-    paper[0] = b"<</Type/Catalog/Pages 2 0 R/Outlines<</First 12 0 R>>>>".to_vec();
+    paper[0] = b"<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[10 0 R 15 0 R]>>/Outlines<</First 12 0 R>>>>".to_vec();
     paper[2] = b"<</Type/Page/Contents 4 0 R/Annots[9 0 R 11 0 R]>>".to_vec();
     let doc = one(&pdf(&paper));
     let kinds = ["PAGE", "FIELD", "LINK", "OUTLINE"].map(|kind| doc.of(kind));
-    assert_eq!(kinds, ["çè 🚓\nola\nè\u{fffd}", "valor", "a:b", "um\ndois"]);
+    assert_eq!(
+        kinds,
+        ["çè 🚓\nola\nè\u{fffd}", "valorAna\nD:1z", "a:b", "um\ndois"]
+    );
     let real = include_bytes!("../fixtures/qpdf-fluxos.pdf");
     let pieces: [&[u8]; 22] = [
         b"<",

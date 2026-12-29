@@ -604,25 +604,7 @@ fn worst_pdf() -> Vec<(&'static str, Vec<u8>)> {
             pdf(&all)
         }),
         // Um estado por repor guarda a fonte dele.
-        ("fontes-guardadas.pdf", {
-            let numbered = |text: &str| -> String {
-                (0..64)
-                    .map(|at| {
-                        text.replace("AT", &at.to_string())
-                            .replace("NEXT", &(at + 7).to_string())
-                    })
-                    .collect()
-            };
-            let mut all =
-                sheet_of_paper(stream("", numbered("q/FAT 9 Tf ").as_bytes()), PLAIN, &[]);
-            all[1] = b"<</Type/Pages/Kids[3 0 R]/Resources 6 0 R>>".to_vec();
-            all.push(format!("<</Font<<{}>>>>", numbered("/FAT NEXT 0 R")).into_bytes());
-            let font = b"<</Subtype/Type0/ToUnicode 71 0 R/DescendantFonts[<<>>]>>";
-            all.extend(vec![font.to_vec(); 64]);
-            let letters = format!("{}endbfchar ", "<0><0>".repeat(23_000)).repeat(3);
-            all.push(deflated("", letters.as_bytes()));
-            pdf(&all)
-        }),
+        ("fontes-guardadas.pdf", kept_fonts(64)),
         ("objetos.pdf", pdf(&vec![b"<<>>".to_vec(); 300_000])),
         // Sem tabela: tem de se procurar no ficheiro todo.
         (
@@ -660,4 +642,28 @@ fn worst_pdf() -> Vec<(&'static str, Vec<u8>)> {
             pdf(&all)
         }),
     ]
+}
+
+/// Tantas fontes, que os estados por repor guardam, e depois um fluxo em hexadecimal, que ocupa muito ao abrir-se.
+pub fn kept_fonts(count: usize) -> Vec<u8> {
+    let numbered = |text: &str| -> String {
+        (0..count)
+            .map(|at| {
+                text.replace("AT", &at.to_string())
+                    .replace("NEXT", &(at + 9).to_string())
+            })
+            .collect()
+    };
+    let content = format!("{}/X Do", numbered("q/FAT 9 Tf "));
+    let mut all = sheet_of_paper(stream("", content.as_bytes()), PLAIN, &[]);
+    all[1] = b"<</Type/Pages/Kids[3 0 R]/Resources 6 0 R>>".to_vec();
+    let fonts = numbered("/FAT NEXT 0 R");
+    all.push(format!("<</Font<<{fonts}>>/XObject<</X 7 0 R>>>>").into_bytes());
+    let hexadecimal = compress_to_vec(&vec![b'2'; (8 << 20) - (64 << 10)], 6);
+    all.push(stream("/Subtype/Form/Filter[/Fl/AHx]", &hexadecimal));
+    let letters = format!("{}endbfchar ", "<0><0>".repeat(23_000)).repeat(3);
+    all.push(deflated("", letters.as_bytes()));
+    let font = b"<</Subtype/Type0/ToUnicode 8 0 R/DescendantFonts[<<>>]>>";
+    all.extend(vec![font.to_vec(); count]);
+    pdf(&all)
 }

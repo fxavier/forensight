@@ -63,7 +63,6 @@ pub(crate) struct Out<'a> {
     limits: Limits,
     text_left: usize,
     work_left: usize,
-    memory: usize,
     pub damaged: bool,
     pub cut: bool,
     pub overlaps: bool,
@@ -90,21 +89,10 @@ const NAME: usize = 1024;
 /// O que uma linha custa, por pouco que leve: milhões delas também não cabem num processo.
 const ROW: usize = 64;
 
-/// O que se pode ocupar, de 64 MiB: o que falta é para o que se faz entre duas perguntas. Seja o que for que um
-/// ficheiro obrigue a guardar, para-se aqui e diz-se; se fosse o Wasmtime a parar, perdia-se o que já se leu.
-const MAX_MEMORY: usize = 40 << 20;
-
-/// O que o módulo já ocupou. Nunca diminui: o que um ficheiro deixou livre serve ao seguinte.
-#[cfg(target_arch = "wasm32")]
-fn memory() -> usize {
-    core::arch::wasm32::memory_size::<0>() << 16
-}
-
-/// Fora do módulo, só nos testes, não se sabe.
-#[cfg(not(target_arch = "wasm32"))]
-const fn memory() -> usize {
-    0
-}
+/// O que pode estar a servir ao mesmo tempo, dos 64 MiB: o que falta é para o que se faz entre duas perguntas. Seja o
+/// que for que um ficheiro obrigue a guardar, para-se aqui e diz-se; se fosse o Wasmtime a parar, perdia-se o que já se
+/// leu.
+const MAX_MEMORY: usize = 32 << 20;
 
 impl<'a> Out<'a> {
     pub fn new(sink: &'a mut dyn Sink, totals: &'a mut Totals, file: u32, limits: Limits) -> Self {
@@ -115,7 +103,6 @@ impl<'a> Out<'a> {
             limits,
             text_left: limits.text,
             work_left: limits.work,
-            memory: MAX_MEMORY.max(memory()),
             damaged: false,
             cut: false,
             overlaps: false,
@@ -127,7 +114,7 @@ impl<'a> Out<'a> {
 
     /// Conta trabalho feito. O que passar do limite já não se usa.
     pub fn work(&mut self, bytes: usize) -> Result<(), Stop> {
-        if memory() > self.memory {
+        if parser_api::memory() > MAX_MEMORY {
             return Err(Stop::Full);
         }
         let left = self.work_left.checked_sub(bytes);

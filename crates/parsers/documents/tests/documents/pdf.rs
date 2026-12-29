@@ -771,8 +771,6 @@ fn an_image_inside_the_content_hides_no_text() {
         ("\u{1}\u{2} EI BT/F 9 Tf", true),
         // Sem o espaço antes, vale se o que vem depois forem operadores.
         ("\u{1}\u{2}EI\nBT/F 9 Tf", true),
-        ("\u{1}EI \u{2}EI Q 1 0 0 1 0 0 cm BT/F 9 Tf", true),
-        ("aEI (EI\nq BT/F 9 Tf", true),
         // Nunca acaba.
         ("\u{1}\u{2} BT/F 9 Tf", false),
     ] {
@@ -785,6 +783,49 @@ fn an_image_inside_the_content_hides_no_text() {
         );
     }
     assert!(page("BT/F 9 Tf(a)Tj ET BI/W 1/H 1 ID \u{1}\u{2}EI").whole());
+    // Podia ter acabado antes: lê-se o que há, e diz-se.
+    for data in [
+        "\u{1}EI \u{2}EI Q 1 0 0 1 0 0 cm BT/F 9 Tf",
+        "aEI (EI\nq BT/F 9 Tf",
+    ] {
+        let doc = page(&image(data));
+        assert_eq!(
+            (doc.damaged, &*doc.of("PAGE")),
+            (true, "depois"),
+            "{data:?}"
+        );
+    }
+    let marks = "/Artifact<</Type/Pagination/Subtype/Footer/BBox[0 0 595.32 841.92]/Attached[/Bottom]>>BDC BT/F 9 Tf(um)Tj ET EMC";
+    let doc = page(&format!(
+        "BI ID \u{1}EI {marks} BI ID \u{2} EI BT/F 9 Tf 0 -20 Td(dois)Tj ET"
+    ));
+    assert_eq!((doc.whole(), &*doc.of("PAGE")), (true, "um\ndois"));
+    for next in [
+        "0 -20 Td",
+        "0 -20 TD",
+        "1 0 0 1 0 -20 Tm",
+        "T*",
+        "/F 9 Tf",
+        "0 Tc",
+        "0 Tw",
+        "100 Tz",
+        "0 TL",
+        "0 Ts",
+        "0 Tr",
+        "ET BT/F 9 Tf",
+        "()Tj",
+        "[]TJ",
+        "()'",
+        "0 0()\"",
+    ] {
+        let doc = page(&format!(
+            "BT/F 9 Tf(um)Tj BI ID \u{1}EI {next}(dois)Tj BI ID \u{2} EI ET"
+        ));
+        assert!(
+            doc.whole() && doc.of("PAGE").ends_with("dois"),
+            "{next}: {doc:?}"
+        );
+    }
 }
 
 /// Uma página com estas anotações, que começam no objeto 7, e com estes objetos depois delas.
@@ -814,16 +855,17 @@ fn what_was_written_in_a_field_is_never_hidden() {
         &[
             "<</Subtype/Widget/FT/Tx/T(nome)/V<FEFF0041006E00E3>>>",
             "<</Subtype/Widget/Parent 14 0 R>>",
-            "<</Subtype/Widget/T(igual)/V(1 234)/AP<</N 15 0 R>>>>",
+            "<</Subtype/Widget/T(igual)/V( 1234)/AP<</N 15 0 R>>>>",
             "<</Subtype/Widget/T(outro)/V(5678)/AP<</N 15 0 R>>>>",
             "<</Subtype/Widget/T(lista)/V[(a)(b)]>>",
             "<</Subtype/Widget/T(sim)/V/Certo/AS/Certo/AP<</N<</Certo 15 0 R>>>>>>",
-            "<</Subtype/Widget/T(grupo)/V/Certo/AS/Off>>",
+            "<</Subtype/Widget/T(grupo)/Parent 17 0 R/AS/Off>>",
         ],
         &[
             b"<</T(pai)/V 16 0 R>>".to_vec(),
             look("1234"),
             stream("", b"comprido"),
+            b"<</V/Certo>>".to_vec(),
         ],
     );
     assert!(doc.whole(), "{doc:?}");
@@ -841,6 +883,88 @@ fn what_was_written_in_a_field_is_never_hidden() {
     assert_eq!(doc.text.len(), 1);
 }
 
+/// Um documento com estes campos no formulário, a partir do objeto 7, que não estão na página.
+fn form(fields: &str, objects: &[&str]) -> Doc {
+    let mut all = sheet_of_paper(stream("", b"BT/F 9 Tf(corpo)Tj ET"), PLAIN, &[]);
+    all[0] = format!("<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[{fields}]>>>>").into_bytes();
+    all[2] = b"<</Type/Page/Contents 4 0 R/Annots[7 0 R]>>".to_vec();
+    all.push(b"null".to_vec());
+    all.extend(objects.iter().map(|object| object.as_bytes().to_vec()));
+    one(&pdf(&all))
+}
+
+/// Um desenho que só contém o valor não o mostra; e o que está fora das páginas, ou longe, também se diz.
+#[test]
+fn a_value_that_no_page_shows_is_told() {
+    let look = |text: &str| {
+        stream(
+            "/Subtype/Form/Resources<</Font<</F 5 0 R>>>>",
+            format!("BT/F 9 Tf 0 -99 Td({text})Tj ET").as_bytes(),
+        )
+    };
+    let doc = annotated(
+        &[
+            "<</Subtype/Widget/T(a)/V(100)/AP<</N 9 0 R>>>>",
+            "<</Subtype/Widget/T(b)/V[10 0 R]>>",
+        ],
+        &[look("1000"), b"(longe)".to_vec()],
+    );
+    let expected = [
+        piece("PAGE", 1, "", "corpo\n1000"),
+        piece("FIELD", 1, "a", "100"),
+        piece("FIELD", 1, "b", "longe"),
+    ];
+    assert_eq!((doc.whole(), &*doc.text), (true, &expected[..]));
+    // Dez campos, cada um dentro do seguinte.
+    let mut chain: Vec<String> = (8..17).map(|at| format!("<</Parent {at} 0 R>>")).collect();
+    chain[0] = "<</Subtype/Widget/Parent 8 0 R>>".into();
+    chain.push("<</T(alto)/V(valor)>>".into());
+    let chain: Vec<&str> = chain.iter().map(String::as_str).collect();
+    assert!(annotated(&chain[..1], &[b"<</V(perto)/T(a)>>".to_vec()]).whole());
+    assert!(annotated(&chain, &[]).damaged);
+
+    let doc = form(
+        "7 0 R 8 0 R 11 0 R",
+        &[
+            "<</Subtype/Widget/T(visto)/V(um)>>",
+            "<</T(pai)/Kids[9 0 R 10 0 R]>>",
+            "<</Parent 8 0 R/T(filho)/V(dois)>>",
+            "<</Parent 8 0 R/V(tres)>>",
+            // Nenhum dos botões está escolhido, e o grupo diz que sim.
+            "<</T(grupo)/V/Certo/Kids[12 0 R]>>",
+            "<</Parent 11 0 R/AS/Off>>",
+        ],
+    );
+    let field = |name: &str, text: &str| Piece {
+        part: None,
+        ..piece("FIELD", 0, name, text)
+    };
+    let expected = [
+        piece("PAGE", 1, "", "corpo"),
+        piece("FIELD", 1, "visto", "um"),
+        field("filho", "dois"),
+        field("pai", "tres"),
+        field("grupo", "Certo"),
+    ];
+    assert_eq!((doc.whole(), &*doc.text), (true, &expected[..]));
+    let doc = form("8 0 R", &["null", "<</T(a)/V(b)/Kids[8 0 R]>>"]);
+    assert_eq!((doc.damaged, &*doc.of("FIELD")), (true, "b"));
+}
+
+/// O que uma assinatura digital diz por escrito.
+#[test]
+fn who_signed_is_read() {
+    let doc = annotated(
+        &["<</Subtype/Widget/FT/Sig/T(assinatura)/V 8 0 R>>"],
+        &[b"<</Type/Sig/Contents<00>/Reason(Aprovo)/Name(Ana)/M(D:2026)>>".to_vec()],
+    );
+    assert!(doc.whole());
+    assert_eq!(
+        doc.text[1],
+        piece("FIELD", 1, "assinatura", "Ana\nAprovo\nD:2026")
+    );
+}
+
 /// Um carimbo só com desenho, as ligações e os marcadores também se leem.
 #[test]
 fn stamps_links_and_bookmarks_are_read() {
@@ -851,13 +975,38 @@ fn stamps_links_and_bookmarks_are_read() {
     let link = "<</Subtype/Link/A<</S/URI/URI(http://exemplo.mz)>>>>";
     let doc = annotated(
         &["<</Subtype/Stamp/AP<</N 10 0 R>>>>", link, link],
-        &[stamp],
+        std::slice::from_ref(&stamp),
     );
     let expected = [
         piece("PAGE", 1, "", "corpo\naprovado"),
         piece("LINK", 1, "", "http://exemplo.mz"),
     ];
     assert_eq!((doc.whole(), &*doc.text), (true, &expected[..]));
+    // O desenho lê-se sempre; se diz o mesmo que a nota, só se diz uma vez.
+    for (contents, texts) in [
+        ("()", vec![piece("PAGE", 1, "", "corpo\naprovado")]),
+        (
+            "(isto)",
+            vec![
+                piece("PAGE", 1, "", "corpo\naprovado"),
+                piece("COMMENT", 1, "Ana", "isto"),
+            ],
+        ),
+        (
+            "(aprovado)",
+            vec![
+                piece("PAGE", 1, "", "corpo"),
+                piece("COMMENT", 1, "Ana", "aprovado"),
+            ],
+        ),
+    ] {
+        let note = format!("<</Subtype/Stamp/T(Ana)/Contents{contents}/AP<</N 8 0 R>>>>");
+        assert_eq!(
+            annotated(&[&note], std::slice::from_ref(&stamp)).text,
+            texts,
+            "{contents}"
+        );
+    }
     let mut all = sheet_of_paper(stream("", b""), PLAIN, &[]);
     all[0] = b"<</Type/Catalog/Pages 2 0 R/Outlines<</First 6 0 R>>>>".to_vec();
     all.extend([
@@ -991,6 +1140,9 @@ fn what_comes_after_the_end_is_measured_from_the_end() {
         ("x".repeat(5_000), 5_000),
         ("x".repeat(200_000), 200_000),
         (" \r\n".to_owned(), 0),
+        ("\n".repeat(300), 0),
+        ("\0".repeat(50_000), 0),
+        (format!("{}x{}", "\n".repeat(300), "\0".repeat(20_000)), 1),
     ] {
         let doc = one(&[&*good, rest.as_bytes()].concat());
         let told = (size > 0).then(|| format!("TRAILING_BYTES={size}"));

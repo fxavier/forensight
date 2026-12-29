@@ -9,7 +9,7 @@ use parser_api::ReadAt;
 
 use super::{
     filter::{self, MAX_STREAM},
-    object::{Dict, Lexer, Object},
+    object::{Dict, Lexer, Object, is_space},
 };
 use crate::out::{Out, Stop};
 
@@ -26,6 +26,8 @@ const ASKING: usize = 128;
 /// O que se guarda dos fluxos de objetos já descomprimidos, e quantos.
 const MAX_KEPT: usize = 8 << 20;
 const MAX_PACKED: usize = 32;
+/// Os brancos que se saltam depois do fim. Os que forem mais contam-se como o resto.
+const MAX_BLANK: u64 = 4 << 20;
 /// O que se guarda do fim do ficheiro. Pode haver muitos, e com tudo o que se lá quiser pôr.
 const ENDING: [&str; 3] = ["Root", "Info", "Encrypt"];
 
@@ -231,12 +233,28 @@ impl<'f> Pdf<'f> {
         lexer.next()?;
         let end = near.windows(5).position(|part| part == b"%%EOF");
         let from = at + end.map_or(lexer.at, |end| end + 5) as u64;
-        let left = self.file.size() - from;
-        let blank = |part: &[u8]| part.len() - part.trim_ascii_start().len();
-        self.after = left - blank(self.bytes(from, 64, out)?) as u64;
-        if self.after > 0 {
-            let last = self.bytes(self.file.size() - left.min(64), 64, out)?;
-            self.after -= (last.len() - last.trim_ascii_end().len()) as u64;
+        self.after = self.file.size() - from;
+        // Linhas em branco e zeros, no princípio e no fim, não são nada que se tenha escondido.
+        let mut at = from;
+        while self.after > 0 && at - from < MAX_BLANK {
+            let part = self.bytes(at, CHUNK, out)?;
+            let (size, found) = (part.len(), part.iter().position(|byte| !is_space(*byte)));
+            let blank = found.unwrap_or(size) as u64;
+            (self.after, at) = (self.after - blank, at + blank);
+            if found.is_some() {
+                break;
+            }
+        }
+        let mut end = self.file.size();
+        while end > at && self.file.size() - end < MAX_BLANK {
+            let start = end.saturating_sub(CHUNK as u64).max(at);
+            let part = self.bytes(start, (end - start) as usize, out)?;
+            let found = part.iter().rposition(|byte| !is_space(*byte));
+            let blank = (part.len() - found.map_or(0, |found| found + 1)) as u64;
+            (self.after, end) = (self.after - blank, end - blank);
+            if found.is_some() {
+                break;
+            }
         }
         Ok(())
     }

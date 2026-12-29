@@ -34,7 +34,7 @@ forensight/
 │   │   ├── android/              # ADB, spoken directly; only reads
 │   │   └── ios/                  # a backup asked to an iPhone, through the service of Apple
 │   ├── parsers/                  # compiled to wasm32-unknown-unknown
-│   │   ├── parser-api/           # guest binding; the only unsafe outside platform/
+│   │   ├── parser-api/           # guest binding, and the count of the memory in use; the only unsafe outside platform/
 │   │   ├── sqlite/
 │   │   ├── structured-text/      # JSON, XML, plist
 │   │   ├── exif/

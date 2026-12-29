@@ -1542,7 +1542,7 @@ export const messages = {
         ],
         [
           "PDF",
-          "O texto vem pela ordem em que o ficheiro o desenha, e pode não ser a que se vê. Também se lê o que está escondido, como o texto por baixo de uma digitalização. Uma página que não apareça aqui não tem texto: pode ser uma imagem, e não foi lida por OCR. O valor de um campo aparece à parte se o desenho dele não o mostra. Não se leem ficheiros anexos, formulários XFA, metadados XMP, o texto alternativo do que está desenhado (ActualText), nem o que foi substituído por uma versão mais nova do mesmo ficheiro. Se alguém juntou outro PDF ao fim deste, pode não se dizer.",
+          "O texto vem pela ordem em que o ficheiro o desenha, e pode não ser a que se vê. Também se lê o que está escondido, como o texto por baixo de uma digitalização. Uma página que não apareça aqui não tem texto: pode ser uma imagem, e não foi lida por OCR. O valor de um campo aparece à parte se o desenho dele não diz só isso, e sem página se o campo não está em nenhuma. De uma assinatura digital só se lê o que lá está escrito (quem assinou, porquê, onde e quando), e não se verifica se é válida. Não se leem ficheiros anexos, formulários XFA, metadados XMP, o texto alternativo do que está desenhado (ActualText), nem o que foi substituído por uma versão mais nova do mesmo ficheiro. Se alguém juntou outro PDF ao fim deste, pode não se dizer.",
         ],
         [
           "ZIP",

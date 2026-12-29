@@ -23,6 +23,8 @@ const MAX_PAGES: usize = 20_000;
 /// O princípio e o fim em que se procura o que diz que é um PDF, como na identificação.
 const NEAR: usize = 1024;
 
+/// O que uma assinatura digital diz por escrito: quem assinou, porquê, onde e quando. Não se verifica.
+const SIGNATURE: [&str; 5] = ["Name", "Reason", "Location", "ContactInfo", "M"];
 /// Um campo dentro de outro.
 const MAX_FIELDS: usize = 8;
 /// Um pedaço com os títulos dos marcadores acaba no primeiro depois disto.
@@ -96,6 +98,7 @@ pub fn read(file: &dyn ReadAt, start: u64, out: &mut Out<'_>) -> Result<(), Stop
     let mut fonts = Fonts::default();
     // Os recursos estão quase sempre no mesmo sítio para muitas páginas.
     let mut shared = (None, Dict::default());
+    let mut said = BTreeSet::new();
     for (number, page) in (1..).zip(pages) {
         let Some((page, holder)) = page else {
             out.damaged = true;
@@ -111,8 +114,9 @@ pub fn read(file: &dyn ReadAt, start: u64, out: &mut Out<'_>) -> Result<(), Stop
         // Também o que se leu antes de se chegar a um limite.
         let written = writer.end(out);
         let drawn = result.and_then(|drawn| written.map(|()| drawn))?;
-        notes(&mut pdf, page, number, &drawn, out)?;
+        notes(&mut pdf, page, number, &drawn, &mut said, out)?;
     }
+    fields(&mut pdf, &mut said, out)?;
     outline(&mut pdf, out)
 }
 
@@ -184,9 +188,6 @@ fn draw(
             continue;
         };
         let field = note.get("Subtype").name() == Some(b"Widget");
-        if !field && note.get("Contents") != &Object::Null {
-            continue;
-        }
         let looks = writer.pdf.get(&note, "AP", out)?;
         let Some(look) = looks.dict().map(|looks| looks.get("N")) else {
             continue;
@@ -199,13 +200,17 @@ fn draw(
         {
             continue;
         }
-        let shown = writer.capture(look, out)?;
-        if field && let Some((_, value)) = written(writer.pdf, &note, &mut parents, out)? {
-            let squeeze = |text: &str| text.split_whitespace().collect::<String>();
-            out.work(value.len() + shown.len())?;
-            if squeeze(&shown).contains(&squeeze(&value)) {
-                drawn.insert(at);
+        let known = if field {
+            written(writer.pdf, None, &note, &mut parents, out)?.map(|own| own.text)
+        } else {
+            match writer.pdf.get(&note, "Contents", out)? {
+                Object::Text(text) => Some(words(&text)),
+                _ => None,
             }
+        };
+        // Uma nota diz-se à parte, com o nome de quem a pôs.
+        if writer.capture(look, known.as_deref().unwrap_or_default(), !field, out)? && field {
+            drawn.insert(at);
         }
     }
     Ok(drawn)
@@ -219,32 +224,48 @@ fn annotations(pdf: &mut Pdf<'_>, page: &Dict, out: &mut Out<'_>) -> Result<Vec<
     Ok(all.iter().take(MAX_PAGES).cloned().collect())
 }
 
-/// O nome de um campo e o que se escreveu nele, que podem estar num campo acima (12.7.3). `parents` são os últimos
-/// que se viram: muitos campos têm o mesmo.
+/// O que se escreveu num campo.
+struct Written {
+    name: Option<String>,
+    text: String,
+    /// O objeto que o tem, se se sabe.
+    holder: Option<u32>,
+}
+
+/// O nome de um campo e o que se escreveu nele, que podem estar num campo acima (12.7.3). `number` é o do próprio, e
+/// `parents` são os últimos que se viram: muitos campos têm o mesmo.
 fn written(
     pdf: &mut Pdf<'_>,
+    number: Option<u32>,
     field: &Dict,
     parents: &mut Vec<(u32, Dict)>,
     out: &mut Out<'_>,
-) -> Result<Option<(Option<String>, String)>, Stop> {
+) -> Result<Option<Written>, Stop> {
     let (mut name, mut value) = (Object::Null, Object::Null);
-    let mut own = field.clone();
-    for level in 0..MAX_FIELDS {
+    let (mut own, mut here, mut holder) = (field.clone(), number, None);
+    for level in 0..=MAX_FIELDS {
+        if level == MAX_FIELDS {
+            // Mais acima pode estar o que falta.
+            out.damaged = true;
+            break;
+        }
         if name == Object::Null {
             name = pdf.get(&own, "T", out)?;
         }
         if value == Object::Null {
-            value = own.get("V").clone();
+            (value, holder) = (own.get("V").clone(), here);
         }
         let above = own.get("Parent").clone();
         let (Object::Ref(above), false) = (above, name != Object::Null && value != Object::Null)
         else {
             break;
         };
+        here = Some(above);
         own = match parents.get(level) {
             Some((number, dict)) if *number == above => dict.clone(),
             _ => {
                 let dict = pdf.follow(&Object::Ref(above), out)?;
+                out.damaged |= dict.dict().is_none();
                 let dict = dict.dict().cloned().unwrap_or_default();
                 parents.truncate(level);
                 parents.push((above, dict.clone()));
@@ -256,22 +277,27 @@ fn written(
     let text = match pdf.content(&value, out) {
         Ok(Some((_, data))) => words(&data),
         Ok(None) => match pdf.follow(&value, out)? {
+            Object::Null => return Ok(None),
             Object::Text(text) => words(&text),
             // Numa lista podem escolher-se vários.
-            Object::Array(all) => {
-                let chosen = all.iter().filter_map(|one| match one {
-                    Object::Text(text) => Some(words(text)),
-                    _ => None,
-                });
-                chosen.collect::<Vec<_>>().join("\n")
+            Object::Array(all) => texts(pdf, all.iter(), out)?,
+            // De uma assinatura (12.8.1), o que lá está escrito por quem assinou.
+            Object::Dict(own) => {
+                let said = SIGNATURE.iter().map(|key| own.get(key));
+                texts(pdf, said.filter(|one| **one != Object::Null), out)?
             }
-            // Um botão: só o que está escolhido, e não os outros do mesmo grupo.
-            Object::Name(state)
-                if *state != *b"Off" && field.get("AS").name().is_none_or(|own| *own == *state) =>
-            {
+            Object::Name(state) => {
+                // Um botão: só o que está escolhido, e não os outros do mesmo grupo.
+                let other = field.get("AS").name().is_some_and(|own| *own != *state);
+                if *state == *b"Off" || other && field.get("V") == &Object::Null {
+                    return Ok(None);
+                }
                 String::from_utf8_lossy(&state).into_owned()
             }
-            _ => return Ok(None),
+            _ => {
+                out.damaged = true;
+                return Ok(None);
+            }
         },
         Err(Stop::Broken) => {
             out.damaged = true;
@@ -283,7 +309,72 @@ fn written(
         Object::Text(name) => Some(words(&name)).filter(|name| !name.is_empty()),
         _ => None,
     };
-    Ok(Some((name, text)))
+    Ok(Some(Written { name, text, holder }))
+}
+
+/// Vários textos, um por linha.
+fn texts<'o>(
+    pdf: &mut Pdf<'_>,
+    all: impl Iterator<Item = &'o Object>,
+    out: &mut Out<'_>,
+) -> Result<String, Stop> {
+    let mut to = String::new();
+    for one in all {
+        if let Object::Text(text) = pdf.follow(one, out)? {
+            out.work(text.len())?;
+            to.push_str(&words(&text));
+            to.push('\n');
+        } else {
+            out.damaged = true;
+        }
+    }
+    to.truncate(to.trim_end().len());
+    Ok(to)
+}
+
+/// Os campos preenchidos que não estão em página nenhuma (12.7.2). `said` são os que já se disseram.
+fn fields(pdf: &mut Pdf<'_>, said: &mut BTreeSet<u32>, out: &mut Out<'_>) -> Result<(), Stop> {
+    let root = pdf.ending("Root");
+    let Object::Dict(root) = pdf.follow(&root, out)? else {
+        return Ok(());
+    };
+    let Object::Dict(form) = pdf.get(&root, "AcroForm", out)? else {
+        return Ok(());
+    };
+    let (mut waiting, mut seen, mut parents) = (Vec::new(), BTreeSet::new(), Vec::new());
+    let mut own = pdf.get(&form, "Fields", out)?;
+    loop {
+        let below = own.array();
+        out.work(below.len())?;
+        if waiting.len() + below.len() > 10 * MAX_PAGES {
+            return Err(Stop::Full);
+        }
+        waiting.extend(below.iter().rev().cloned());
+        let Some(next) = waiting.pop() else {
+            return Ok(());
+        };
+        let number = match next {
+            Object::Ref(number) => Some(number),
+            _ => None,
+        };
+        own = Object::Null;
+        // Um que se tem a si próprio não acabava.
+        if number.is_some_and(|number| !seen.insert(number)) {
+            out.damaged = true;
+            continue;
+        }
+        let Object::Dict(field) = pdf.follow(&next, out)? else {
+            out.damaged = true;
+            continue;
+        };
+        if field.get("V") != &Object::Null
+            && number.is_none_or(|number| !said.contains(&number))
+            && let Some(found) = written(pdf, number, &field, &mut parents, out)?
+        {
+            piece("FIELD", None, found.name, &found.text, out)?;
+        }
+        own = pdf.get(&field, "Kids", out)?;
+    }
 }
 
 /// O que está na página e não no desenho dela: as notas que alguém pôs, com o nome que está nelas (12.5.6), os campos
@@ -293,14 +384,19 @@ fn notes(
     page: u32,
     number: u32,
     drawn: &BTreeSet<usize>,
+    said: &mut BTreeSet<u32>,
     out: &mut Out<'_>,
 ) -> Result<(), Stop> {
     let Object::Dict(page) = pdf.follow(&Object::Ref(page), out)? else {
         return Ok(());
     };
     let (mut parents, mut last) = (Vec::new(), None);
-    for (at, note) in annotations(pdf, &page, out)?.iter().enumerate() {
-        let Object::Dict(note) = pdf.follow(note, out)? else {
+    for (at, place) in annotations(pdf, &page, out)?.iter().enumerate() {
+        let own = match place {
+            Object::Ref(number) => Some(*number),
+            _ => None,
+        };
+        let Object::Dict(note) = pdf.follow(place, out)? else {
             continue;
         };
         if let Object::Dict(action) = pdf.get(&note, "A", out)?
@@ -312,11 +408,16 @@ fn notes(
             last = Some(address);
         }
         let (kind, name, text) = match note.get("Subtype").name() {
-            Some(b"Widget") if drawn.contains(&at) => continue,
-            Some(b"Widget") => match written(pdf, &note, &mut parents, out)? {
-                Some((name, text)) => ("FIELD", name, text),
-                None => continue,
-            },
+            Some(b"Widget") => {
+                let Some(found) = written(pdf, own, &note, &mut parents, out)? else {
+                    continue;
+                };
+                said.extend(found.holder);
+                if drawn.contains(&at) {
+                    continue;
+                }
+                ("FIELD", found.name, found.text)
+            }
             // O que ela é.
             Some(b"Link") => continue,
             _ => {

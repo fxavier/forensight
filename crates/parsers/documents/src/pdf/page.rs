@@ -10,7 +10,7 @@ use super::VALUE;
 use super::{
     file::Pdf,
     font::Font,
-    object::{Dict, Lexer, Object},
+    object::{Dict, Lexer, Object, PEEKING},
 };
 use crate::out::{Out, Place, Stop};
 
@@ -20,8 +20,6 @@ const PIECE: usize = 16 << 10;
 const MAX_DEPTH: usize = 8;
 const MAX_STATES: usize = 64;
 const MAX_VALUES: usize = 64;
-/// Procurar o fim de uma imagem: ver se o que vem depois são operadores.
-const PEEKING: usize = 64;
 /// O que as fontes que já se leram podem ocupar.
 const MAX_FONTS: usize = 6 << 20;
 /// O conteúdo da página e dos desenhos que estão abertos ao mesmo tempo.
@@ -202,12 +200,26 @@ impl<'p, 'f> Writer<'p, 'f> {
         self.run(&data, &mut Run::new(&resources, state), depth, out)
     }
 
-    /// Junta à página o que está fora do conteúdo dela, e dá-o também sozinho.
-    pub fn capture(&mut self, look: &Object, out: &mut Out<'_>) -> Result<String, Stop> {
-        let from = self.text.len();
+    /// Junta à página o que está fora do conteúdo dela, e diz se é o mesmo que `known`. Se for e se vai dizer de outra
+    /// maneira (`twice`), não se junta.
+    pub fn capture(
+        &mut self,
+        look: &Object,
+        known: &str,
+        twice: bool,
+        out: &mut Out<'_>,
+    ) -> Result<bool, Stop> {
+        let (from, last, unknown) = (self.text.len(), self.last, self.unknown);
         self.form(look, None, out)?;
         // Se era tanto que já saiu, não se sabe.
-        Ok(self.text.get(from..).unwrap_or_default().to_owned())
+        let shown = self.text.get(from..).unwrap_or_default();
+        out.work(shown.len() + known.len())?;
+        let same = shown.split_whitespace().eq(known.split_whitespace());
+        if same && twice && self.text.len() > from {
+            self.text.truncate(from);
+            (self.last, self.unknown) = (last, unknown);
+        }
+        Ok(same)
     }
 
     fn run(
@@ -254,7 +266,7 @@ impl<'p, 'f> Writer<'p, 'f> {
             };
             let values = std::mem::take(&mut run.values);
             if *word == *b"ID" {
-                // Se não acaba, tudo o que vinha depois ficou por ler.
+                // O que se saltou a mais ficou por ler.
                 out.damaged |= !lexer.skip_image();
                 out.work(lexer.values * PEEKING)?;
             } else {

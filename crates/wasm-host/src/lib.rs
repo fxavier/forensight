@@ -113,8 +113,9 @@ impl Limits {
 
     /// Ler o texto de muitos documentos. O parser gasta de cada um só até um limite, por maior que seja, e di-lo:
     /// conta quantos são. O pior que se fez para isto gasta 14 mil milhões de instruções, 9 s numa máquina
-    /// ocupada, 42 MiB de memória e 4,6 MiB de saída; um normal, uns milhões, 2 ms e 2 MiB. Aqui há três vezes
-    /// as instruções, e quase o dobro da saída. Da memória sobra menos, mas o parser para aos 40 MiB.
+    /// ocupada, 43 MiB de memória (54 com vários seguidos) e 4,6 MiB de saída; um normal, uns milhões, 2 ms e
+    /// 2 MiB. Aqui há três vezes as instruções, e quase o dobro da saída. Da memória sobra menos, mas o parser para
+    /// quando tem 32 MiB a servir.
     #[must_use]
     pub const fn for_documents(count: u64) -> Self {
         Self {
@@ -687,6 +688,23 @@ mod tests {
             );
             assert!(spent > 0 && spent * 3 < share, "{name}: {spent} de {share}");
             assert!(written < two.output - limits.output, "{name}: {written}");
+        }
+    }
+
+    /// A memória de um módulo não diminui: um ficheiro que a encheu não pode fazer cair os que vêm depois.
+    #[test]
+    fn heavy_documents_one_after_the_other_fit_in_the_memory() {
+        let module = Compiled::new(DOCUMENTS).unwrap();
+        // Com estas fontes, umas enchem a memória até quase ao limite, e as outras passam dele.
+        let heavy: Vec<&'static [u8]> = [8, 11, 12, 16, 64]
+            .map(|count| &*crate::build::kept_fonts(count).leak())
+            .into();
+        for first in &heavy {
+            let order = [first, &heavy[1], first, &heavy[3]];
+            let sources = order.map(|bytes| Some(Box::new(Bytes(bytes)) as Box<_>));
+            let limits = Limits::for_documents(4);
+            let result = module.run(sources.into(), limits, Box::new(|_| true));
+            assert_eq!(result, Ok(()));
         }
     }
 
