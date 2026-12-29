@@ -1249,7 +1249,7 @@ impl Lab {
     fn exporting_a_large_file(&self) -> PathBuf {
         let path = self.folder.join("origem").join("grande");
         if !path.exists() {
-            fs::File::create(&path).unwrap().set_len(24 << 20).unwrap();
+            fs::File::create(&path).unwrap().set_len(128 << 20).unwrap();
             self.start(&self.plan(&path)).unwrap();
             self.wait();
         }

@@ -1054,6 +1054,28 @@ fn answers_follow_an_extraction_one_at_a_time_and_are_tried_once() {
     assert_eq!(app.analysing(), 4);
 }
 
+/// O pedido anterior não fica à espera do que vier depois.
+#[test]
+fn asking_for_the_answers_again_replaces_the_earlier_request() {
+    let (app, id) = answered();
+    for _ in 1..=3 {
+        app.analysing();
+        app.finish(app.parsing(), Some(ParseStop::Time));
+    }
+    assert_eq!(app.analysing(), 3);
+    for _ in 0..2 {
+        assert_eq!(app.code(Command::AnalyseAnswers(case(&id))), None);
+        app.finish(app.parsing(), Some(ParseStop::Time));
+    }
+    for count in 6..=7 {
+        assert_eq!(app.analysing(), count);
+        app.finish(app.parsing(), Some(ParseStop::Time));
+    }
+    // Numa volta acaba um pedido, e o anterior só começaria na seguinte.
+    assert_eq!(app.analysing(), 7);
+    assert_eq!(app.analysing(), 7);
+}
+
 #[test]
 fn cancelling_one_answer_or_losing_the_broker_stops_the_rest() {
     let (app, id) = answered();

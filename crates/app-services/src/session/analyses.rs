@@ -259,9 +259,22 @@ impl Core {
         if work.running.is_some() {
             return Err(CommandErrorCode::ImportRunning.into());
         }
+        let user_id = self.session()?.user_id;
+        // Um pedido novo toma o lugar do anterior, mesmo que já não haja nada: senão, esse ainda ia começar a
+        // analisar uma extração que viesse depois.
+        work.follow.retain(|follow| {
+            let whole = matches!(
+                &follow.next,
+                Next::Answers {
+                    session_id: None,
+                    ..
+                }
+            );
+            !(whole && follow.user_id == user_id && follow.is_for(&input.case_id))
+        });
         let mut follow = Follow {
             case_id: input.case_id,
-            user_id: self.session()?.user_id,
+            user_id,
             next: Next::Answers {
                 session_id: None,
                 tried: Vec::new(),

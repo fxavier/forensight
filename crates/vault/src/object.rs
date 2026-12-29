@@ -69,6 +69,33 @@ fn stream(vault_key: &[u8; 32], object: Id, header: &[u8; HEADER]) -> Result<Str
     Ok(Stream::from_aead(cipher, &nonce))
 }
 
+// Quem lê e escreve objetos é genérico, e compila-se na crate que o usa. A cifra fica nesta, que `tauri dev` também
+// otimiza: sem isso, decifrava a 5 MB/s.
+
+#[inline(never)]
+fn encrypt(
+    stream: &Stream,
+    position: u32,
+    last: bool,
+    segment: &mut Vec<u8>,
+) -> Result<(), VaultError> {
+    stream
+        .encrypt_in_place(position, last, &[], segment)
+        .map_err(|_| VaultError::Internal)
+}
+
+#[inline(never)]
+fn decrypt(
+    stream: &Stream,
+    position: u32,
+    last: bool,
+    segment: &mut Vec<u8>,
+) -> Result<(), VaultError> {
+    stream
+        .decrypt_in_place(position, last, &[], segment)
+        .map_err(|_| VaultError::Integrity)
+}
+
 /// Cifra um objeto à medida que o conteúdo chega. Usa a memória de um segmento.
 pub struct ObjectWriter<W> {
     output: W,
@@ -128,9 +155,7 @@ impl<W: Write> ObjectWriter<W> {
     }
 
     fn flush(&mut self, last: bool) -> Result<(), VaultError> {
-        self.stream
-            .encrypt_in_place(self.position, last, &[], &mut *self.segment)
-            .map_err(|_| VaultError::Internal)?;
+        encrypt(&self.stream, self.position, last, &mut self.segment)?;
         self.output.write_all(&self.segment)?;
         self.segment.clear();
         Ok(())
@@ -169,9 +194,7 @@ pub fn read_object(
         let (current, extra) = buffer.split_at(length);
         segment.extend_from_slice(current);
         let next = extra.first().copied().unwrap_or_default();
-        stream
-            .decrypt_in_place(position, last, &[], &mut *segment)
-            .map_err(|_| VaultError::Integrity)?;
+        decrypt(&stream, position, last, &mut segment)?;
         hasher.update(&segment)?;
         sink(&segment)?;
         segment.zeroize();
@@ -249,12 +272,17 @@ impl<R: Read + Seek> ObjectReader<R> {
             .and_then(|position| position.checked_add(HEADER as u64))
             .ok_or(VaultError::Integrity)?;
         self.input.seek(SeekFrom::Start(position))?;
-        let mut segment = Zeroizing::new(vec![0; SEGMENT + TAG]);
+        // Só o que ele ocupa: apagar 1 MiB por cada ficheiro pequeno custa mais do que decifrá-lo.
+        let before = u64::from(index).saturating_mul(SEGMENT as u64);
+        let left = self.size.saturating_sub(before).min(SEGMENT as u64);
+        let left = usize::try_from(left).map_err(|_| VaultError::TooLarge)?;
+        // No último, um byte a mais: se o ficheiro cresceu depois de aberto, a autenticação falha.
+        let spare = usize::from(index == self.last);
+        let room = left.saturating_add(TAG).saturating_add(spare);
+        let mut segment = Zeroizing::new(vec![0; room]);
         let read = read_full(&mut self.input, &mut segment)?;
         segment.truncate(read);
-        self.stream
-            .decrypt_in_place(index, index == self.last, &[], &mut *segment)
-            .map_err(|_| VaultError::Integrity)?;
+        decrypt(&self.stream, index, index == self.last, &mut segment)?;
         Ok(segment)
     }
 }
@@ -451,6 +479,29 @@ mod tests {
         for (key, object_id) in [(KEY, id(2)), ([8; 32], id(1))] {
             let wrong = Reader::new(std::io::Cursor::new(&object[..]), &key, object_id);
             assert!(matches!(wrong, Err(VaultError::Integrity)));
+        }
+    }
+
+    /// Quem já o abriu não lê o último segmento de um ficheiro que entretanto cresceu ou foi cortado.
+    #[test]
+    fn an_object_that_changes_after_it_is_opened_is_refused() {
+        for size in [0, 9, SEGMENT, SEGMENT + 9, 2 * SEGMENT] {
+            let (_, object) = seal(&content(size), SEGMENT);
+            let open = || {
+                let input = std::io::Cursor::new(object.clone());
+                ObjectReader::new(input, &KEY, id(1)).unwrap()
+            };
+            let mut same = open();
+            assert!(same.segment(same.last).is_ok(), "{size}");
+            for length in [object.len() - 1, object.len() + 1, object.len() + SEGMENT] {
+                let mut changed = open();
+                changed.input.get_mut().resize(length, 0);
+                let last = changed.segment(changed.last);
+                assert!(
+                    matches!(last, Err(VaultError::Integrity)),
+                    "{size}/{length}"
+                );
+            }
         }
     }
 
