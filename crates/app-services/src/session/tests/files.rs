@@ -265,6 +265,16 @@ fn the_content_chooses_the_reader_and_custody_says_so() {
     assert_eq!(read("foto.jpg"), by(Parser::Sqlite, "CONTENT"));
     assert_eq!(read("sem nome"), by(Parser::Exif, "CONTENT"));
     assert_eq!(read("a.json"), by(Parser::Json, "NAME"));
+    // São as duas que o conteúdo diz que são imagens. A que só tem o nome de uma é uma base, e fica de fora.
+    let images = Command::ReadImages(crate::command::ReadImagesInput {
+        case_id: id.clone(),
+        session_id: session.clone(),
+    });
+    app.core.dispatch(images).unwrap();
+    assert_eq!(lock(&app.broker).parses.last().unwrap().sources.len(), 2);
+    app.finish(app.parsing(), Some(ParseStop::Cancelled));
+    let own = app.details(&id, "ANALYSIS_STARTED").pop().unwrap();
+    assert_eq!(own["chosenBy"], "CONTENT");
     assert_eq!(read(".crypt14"), by(Parser::Sqlite, "NAME"));
     assert!(lock(&app.broker).parses.last().unwrap().copy.is_some());
     // O que já se tinha analisado não muda.

@@ -648,6 +648,7 @@ mod tests {
                 "allow-cancel-import",
                 "allow-list-evidence",
                 "allow-list-import-items",
+                "allow-list-files",
                 "allow-verify-evidence",
                 "allow-cancel-verification",
                 "allow-start-processing",
