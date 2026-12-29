@@ -353,19 +353,29 @@ fn a_damaged_file_never_stops_the_others() {
     let mut paper = sheet_of_paper(
         stream(
             "",
-            b"BT/F 9 Tf 1 0 0 1 9 90 Tm[<00010002>-300<0003>]TJ/G 9 Tf 0 -12 Td(ola)Tj ET/X Do",
+            b"BT/F 9 Tf 1 0 0 1 9 90 Tm[<00010002>-300<0003>]TJ/G 9 Tf 0 -12 Td(ola)Tj ET/X Do BI ID xEI q/S gs Q",
         ),
         "<</Type/Font/Subtype/Type0/Encoding/Identity-H/ToUnicode 8 0 R/DescendantFonts[<</W[1[500 500]3 9 700]>>]>>",
         &[
             stream("/Subtype/Form/Matrix[1 0 0 1 9 9]", b"BT/F 9 Tf<0002>Tj ET"),
             PLAIN.into(),
             stream("", b"1 begincodespacerange<0000><ffff>endcodespacerange<0001><0002><00e7>endbfrange<0003><d83dde93>endbfchar"),
+            b"<</Subtype/Widget/Parent 10 0 R/AP<</N 6 0 R>>>>".to_vec(),
+            b"<</T(campo)/V(valor)>>".to_vec(),
+            b"<</Subtype/Link/A<</URI(a:b)>>>>".to_vec(),
+            b"<</Title(um)/First 13 0 R/Next 13 0 R>>".to_vec(),
+            b"<</Title(dois)>>".to_vec(),
+            b"<</Font[7 0 R 9]>>".to_vec(),
         ],
     );
     paper[1] =
-        b"<</Type/Pages/Kids[3 0 R]/Resources<</Font<</F 5 0 R/G 7 0 R>>/XObject<</X 6 0 R>>>>>>"
+        b"<</Type/Pages/Kids[3 0 R]/Resources<</Font<</F 5 0 R/G 7 0 R>>/XObject<</X 6 0 R>>/ExtGState<</S 14 0 R>>>>>>"
             .to_vec();
-    assert_eq!(one(&pdf(&paper)).of("PAGE"), "çè 🚓\nola\nè");
+    paper[0] = b"<</Type/Catalog/Pages 2 0 R/Outlines<</First 12 0 R>>>>".to_vec();
+    paper[2] = b"<</Type/Page/Contents 4 0 R/Annots[9 0 R 11 0 R]>>".to_vec();
+    let doc = one(&pdf(&paper));
+    let kinds = ["PAGE", "FIELD", "LINK", "OUTLINE"].map(|kind| doc.of(kind));
+    assert_eq!(kinds, ["çè 🚓\nola\nè\u{fffd}", "valor", "a:b", "um\ndois"]);
     let real = include_bytes!("../fixtures/qpdf-fluxos.pdf");
     let pieces: [&[u8]; 22] = [
         b"<",

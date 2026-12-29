@@ -25,7 +25,7 @@ const LISTED: u32 = 200;
 const DETAILS: u32 = 50;
 
 /// Os textos do contrato do parser que se deixam passar.
-const KINDS: [&str; 10] = [
+const KINDS: [&str; 13] = [
     "PAGE",
     "SHEET",
     "SLIDE",
@@ -34,6 +34,9 @@ const KINDS: [&str; 10] = [
     "FOOTER",
     "NOTE",
     "COMMENT",
+    "FIELD",
+    "LINK",
+    "OUTLINE",
     "DELETED",
     "LINE",
 ];

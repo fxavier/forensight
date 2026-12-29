@@ -1,7 +1,10 @@
 //! O texto de uma página, pela ordem em que ela o desenha (9.4). Os espaços e as linhas vêm de onde cada letra está,
 //! porque um PDF pode não ter nenhum.
 
-use std::{collections::BTreeMap, rc::Rc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use super::VALUE;
 use super::{
@@ -17,6 +20,8 @@ const PIECE: usize = 16 << 10;
 const MAX_DEPTH: usize = 8;
 const MAX_STATES: usize = 64;
 const MAX_VALUES: usize = 64;
+/// Procurar o fim de uma imagem: ver se o que vem depois são operadores.
+const PEEKING: usize = 64;
 /// O que as fontes que já se leram podem ocupar.
 const MAX_FONTS: usize = 6 << 20;
 /// O conteúdo da página e dos desenhos que estão abertos ao mesmo tempo.
@@ -73,6 +78,8 @@ struct State {
 #[derive(Default)]
 pub struct Fonts {
     known: BTreeMap<u32, Rc<Font>>,
+    /// Os estados com nome que não dizem a letra.
+    none: BTreeSet<u32>,
     size: usize,
 }
 
@@ -167,10 +174,13 @@ impl<'p, 'f> Writer<'p, 'f> {
         }
         // Só se descomprime o que for um desenho, e não uma imagem.
         let kind = self.pdf.follow(value, out)?;
-        let Some(dict) = kind.dict() else {
-            return Ok(());
+        let kind = match kind.dict() {
+            Some(dict) => self.pdf.get(dict, "Subtype", out)?,
+            None => Object::Null,
         };
-        if self.pdf.get(dict, "Subtype", out)?.name() != Some(b"Form") {
+        if kind.name() != Some(b"Form") {
+            // Não se sabe o que lá devia estar.
+            out.damaged |= kind.name().is_none();
             return Ok(());
         }
         let (dict, data) = match self.pdf.content(value, out) {
@@ -190,6 +200,14 @@ impl<'p, 'f> Writer<'p, 'f> {
         let outer = run.map(|(run, _)| run.resources.clone());
         let resources = own.dict().cloned().or(outer).unwrap_or_default();
         self.run(&data, &mut Run::new(&resources, state), depth, out)
+    }
+
+    /// Junta à página o que está fora do conteúdo dela, e dá-o também sozinho.
+    pub fn capture(&mut self, look: &Object, out: &mut Out<'_>) -> Result<String, Stop> {
+        let from = self.text.len();
+        self.form(look, None, out)?;
+        // Se era tanto que já saiu, não se sabe.
+        Ok(self.text.get(from..).unwrap_or_default().to_owned())
     }
 
     fn run(
@@ -236,7 +254,9 @@ impl<'p, 'f> Writer<'p, 'f> {
             };
             let values = std::mem::take(&mut run.values);
             if *word == *b"ID" {
-                lexer.skip_image();
+                // Se não acaba, tudo o que vinha depois ficou por ler.
+                out.damaged |= !lexer.skip_image();
+                out.work(lexer.values * PEEKING)?;
             } else {
                 self.operator(&word, &values, run, depth, out)?;
             }
@@ -258,6 +278,9 @@ impl<'p, 'f> Writer<'p, 'f> {
         let state = &mut run.state;
         match word {
             b"q" if run.saved.len() < MAX_STATES => run.saved.push(state.clone()),
+            b"q" => run.lost += 1,
+            // O estado que este repõe não se guardou: os outros são de outros.
+            b"Q" if run.lost > 0 => (run.lost, out.damaged) = (run.lost - 1, true),
             b"Q" => {
                 if let Some(saved) = run.saved.pop() {
                     *state = saved;
@@ -279,6 +302,10 @@ impl<'p, 'f> Writer<'p, 'f> {
                 let size = number(1);
                 let font = self.font(name, run, out)?;
                 (run.state.font, run.state.size) = (font, size);
+            }
+            b"gs" => {
+                let name = values.first().and_then(Object::name).unwrap_or_default();
+                self.look(name, run, out)?;
             }
             b"Tm" => {
                 if let Some(matrix) = Matrix::of(values) {
@@ -318,7 +345,10 @@ impl<'p, 'f> Writer<'p, 'f> {
                 };
                 let form = forms.dict().and_then(|forms| forms.0.get(name)).cloned();
                 run.forms = Some(forms);
-                self.form(&form.unwrap_or(Object::Null), Some((run, depth)), out)?;
+                match form {
+                    Some(form) => self.form(&form, Some((run, depth)), out)?,
+                    None => out.damaged = true,
+                }
             }
             _ => {}
         }
@@ -332,6 +362,40 @@ impl<'p, 'f> Writer<'p, 'f> {
         };
         let value = fonts.dict().and_then(|fonts| fonts.0.get(name)).cloned();
         run.fonts = Some(fonts);
+        self.load(value, out)
+    }
+
+    /// A letra também se pode escolher num estado com nome (8.4.5).
+    fn look(&mut self, name: &[u8], run: &mut Run, out: &mut Out<'_>) -> Result<(), Stop> {
+        let looks = match &run.looks {
+            Some(looks) => looks.clone(),
+            None => self.pdf.get(&run.resources, "ExtGState", out)?,
+        };
+        let look = looks.dict().and_then(|looks| looks.0.get(name)).cloned();
+        run.looks = Some(looks);
+        let number = match &look {
+            Some(Object::Ref(number)) => Some(*number),
+            _ => None,
+        };
+        // Quase nenhum a diz, e um desenho pode ter milhares.
+        if number.is_some_and(|number| self.fonts.none.contains(&number)) {
+            return Ok(());
+        }
+        let look = self.pdf.follow(&look.unwrap_or(Object::Null), out)?;
+        let font = match look.dict() {
+            Some(look) => self.pdf.get(look, "Font", out)?,
+            None => Object::Null,
+        };
+        if let [font, size] = font.array() {
+            let size = size.number().unwrap_or(0.0);
+            (run.state.font, run.state.size) = (self.load(Some(font.clone()), out)?, size);
+        } else if let Some(number) = number {
+            self.fonts.none.insert(number);
+        }
+        Ok(())
+    }
+
+    fn load(&mut self, value: Option<Object>, out: &mut Out<'_>) -> Result<Rc<Font>, Stop> {
         let number = match value {
             Some(Object::Ref(number)) => Some(number),
             _ => None,
@@ -435,8 +499,11 @@ pub struct Run {
     /// Os recursos que já se procuraram.
     fonts: Option<Object>,
     forms: Option<Object>,
+    looks: Option<Object>,
     state: State,
     saved: Vec<State>,
+    /// Quantos estados não couberam.
+    lost: usize,
     text: Matrix,
     line: Matrix,
     values: Vec<Object>,
@@ -448,8 +515,10 @@ impl Run {
             resources: resources.clone(),
             fonts: None,
             forms: None,
+            looks: None,
             state,
             saved: Vec::new(),
+            lost: 0,
             text: Matrix::SAME,
             line: Matrix::SAME,
             values: Vec::new(),

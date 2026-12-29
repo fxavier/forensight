@@ -113,8 +113,8 @@ impl Limits {
 
     /// Ler o texto de muitos documentos. O parser gasta de cada um só até um limite, por maior que seja, e di-lo:
     /// conta quantos são. O pior que se fez para isto gasta 14 mil milhões de instruções, 9 s numa máquina
-    /// ocupada, 34 MiB de memória e 4,6 MiB de saída; um normal, uns milhões, 2 ms e 2 MiB. Aqui há três vezes
-    /// as instruções, e quase o dobro da memória e da saída.
+    /// ocupada, 41 MiB de memória e 4,6 MiB de saída; um normal, uns milhões, 2 ms e 2 MiB. Aqui há três vezes
+    /// as instruções, e quase o dobro da saída. Da memória sobra menos, mas o parser para aos 40 MiB.
     #[must_use]
     pub const fn for_documents(count: u64) -> Self {
         Self {

@@ -84,6 +84,8 @@ pub struct Lexer<'a> {
     references: bool,
     /// Quantos tinha o último valor, com os que estão dentro dele.
     pub values: usize,
+    /// Quantos valores se leram ao todo.
+    pub kept: usize,
 }
 
 const fn is_space(byte: u8) -> bool {
@@ -116,6 +118,7 @@ impl<'a> Lexer<'a> {
             ended: false,
             references,
             values: 0,
+            kept: 0,
         }
     }
 
@@ -153,6 +156,7 @@ impl<'a> Lexer<'a> {
 
     fn object(&mut self, depth: usize) -> Result<Option<Object>, Stop> {
         self.values += 1;
+        self.kept += 1;
         if depth > MAX_DEPTH || self.values > MAX_VALUES {
             return Err(Stop::Broken);
         }
@@ -330,14 +334,47 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// Depois de `ID`: salta uma imagem que está no meio do conteúdo (8.9.7). O tamanho dela não vem escrito.
-    pub fn skip_image(&mut self) {
+    /// Depois de `ID`: salta uma imagem que está no meio do conteúdo (8.9.7). O tamanho dela não vem escrito. Dá
+    /// `false` se ela não acaba, e deixa em `values` quantas vezes teve de espreitar.
+    pub fn skip_image(&mut self) -> bool {
         let rest = self.data.get(self.at..).unwrap_or_default();
-        let end = rest.windows(4).position(|four| {
-            matches!(four, [before, b'E', b'I', after] if is_space(*before) && is_space(*after))
-        });
-        self.at += end.map_or(rest.len(), |end| end + 3);
+        let mut tries = 0;
+        let ends = |at: usize| {
+            let after = rest.get(at + 2..).unwrap_or_default();
+            if !rest.get(at..)?.starts_with(b"EI")
+                || !after.first().is_none_or(|byte| is_space(*byte))
+            {
+                return None;
+            }
+            let before = at.checked_sub(1).and_then(|at| rest.get(at));
+            tries += 1;
+            // Muitos não põem o espaço antes. Então só é o fim se o que vem depois forem operadores.
+            (before.is_none_or(|byte| is_space(*byte)) || operators(after)).then_some(at + 2)
+        };
+        let end = (0..rest.len()).find_map(ends);
+        self.at += end.unwrap_or(rest.len());
+        self.values = tries;
+        end.is_some()
     }
+}
+
+/// O que aqui começa é um operador com os seus valores, ou é o fim (anexo A).
+fn operators(data: &[u8]) -> bool {
+    const KNOWN: &str = "B B* BDC BI BMC BT BX CS DP Do EMC EX F G J K M MP Q RG S SC SCN W W* b b* c cm cs d f f* \
+        g gs h i j k l m n q re rg ri s sc scn sh v w y";
+    let mut lexer = Lexer::new(data.get(..64).unwrap_or(data), 0, false);
+    for _ in 0..8 {
+        match lexer.next() {
+            Ok(None) => return true,
+            Ok(Some(Object::Word(word))) => {
+                let word = std::str::from_utf8(&word).unwrap_or_default();
+                return KNOWN.split_ascii_whitespace().any(|known| known == word);
+            }
+            Ok(Some(_)) => {}
+            Err(_) => return false,
+        }
+    }
+    false
 }
 
 impl Lexer<'_> {

@@ -102,7 +102,7 @@ impl Map {
             out.damaged = true;
             None
         }) {
-            out.work(VALUE)?;
+            out.work(lexer.values * VALUE)?;
             let Object::Word(word) = &value else {
                 if values.len() < MAX_ENTRIES {
                     values.push(value);
@@ -270,10 +270,15 @@ impl Font {
 
     pub fn read(pdf: &mut Pdf<'_>, dict: &Dict, out: &mut Out<'_>) -> Result<Self, Stop> {
         out.work(READING)?;
-        let map = pdf.content(dict.get("ToUnicode"), out)?;
-        let letters = match map {
-            Some((_, data)) => Map::read(&data, out)?,
-            None => Map::default(),
+        let letters = match pdf.content(dict.get("ToUnicode"), out) {
+            Ok(Some((_, data))) => Map::read(&data, out)?,
+            Ok(None) => Map::default(),
+            // A codificação ainda pode dizer que letras são.
+            Err(Stop::Broken) => {
+                out.damaged = true;
+                Map::default()
+            }
+            Err(stop) => return Err(stop),
         };
         let kind = pdf.get(dict, "Subtype", out)?;
         if kind.name() == Some(b"Type0") {
@@ -367,14 +372,24 @@ impl Font {
         let name = pdf.get(dict, "BaseFont", out)?;
         let name = short(name.name().unwrap_or_default());
         let has = |word: &[u8]| name.windows(word.len()).any(|part| part == word);
-        // 9.6.6.1 e 9.8.2: numa fonte de símbolos, o byte não diz que letra é.
+        // 9.6.6.1 e 9.8.2: numa fonte de símbolos, o byte não diz que letra é, diga ela o que disser.
+        let own = name.split(|byte| *byte == b'+').next_back();
+        let own = own.unwrap_or_default();
+        let signs = has(b"Dingbats")
+            || [&b"Symbol"[..], b"Wingdings", b"Webdings"]
+                .iter()
+                .any(|sign| own.starts_with(sign));
         let flags = descriptor
             .as_ref()
             .and_then(|own| own.get("Flags").whole::<i64>());
-        let symbols = drawn
-            || has(b"Symbol")
-            || has(b"Dingbats")
-            || flags.is_some_and(|flags| flags & 4 != 0 && flags & 32 == 0);
+        // Uma que vem no ficheiro tem a sua própria codificação, que está dentro dela e não se lê.
+        let inside = descriptor.as_ref().is_some_and(|own| {
+            ["FontFile", "FontFile2", "FontFile3"]
+                .iter()
+                .any(|key| own.get(key) != &Object::Null)
+        });
+        let hidden =
+            drawn || inside || flags.is_some_and(|flags| flags & 4 != 0 && flags & 32 == 0);
         let encoding = pdf.get(dict, "Encoding", out)?;
         let (base, changes) = match &encoding {
             Object::Dict(own) => (
@@ -384,12 +399,16 @@ impl Font {
             other => (other.clone(), Object::Null),
         };
         let base: Option<fn(u8) -> Option<char>> = match base.name() {
+            // A que todos os leitores têm (D.6). Uma que venha no ficheiro pode ter outras letras.
+            _ if name == b"Symbol" && !inside => Some(symbol),
+            _ if signs => None,
             Some(b"WinAnsiEncoding") => Some(windows),
             Some(b"MacRomanEncoding") => Some(mac),
-            // A que todos os leitores têm (D.6). Uma que venha no ficheiro pode ter outras letras.
-            _ if name == b"Symbol" && descriptor.is_none() => Some(symbol),
-            _ if symbols => None,
-            _ => Some(standard),
+            Some(b"StandardEncoding") => Some(standard),
+            // Outra, como a MacExpertEncoding, não se conhece.
+            Some(_) => None,
+            None if hidden => None,
+            None => Some(standard),
         };
         let mut names: Vec<Option<&[u8]>> = vec![None; CODES];
         let mut at = 0_usize;
@@ -527,6 +546,8 @@ impl Font {
 fn windows(byte: u8) -> Option<char> {
     match byte {
         ..32 | 127 => None,
+        // D.2: é outro hífen, e não o que só se vê no fim de uma linha.
+        173 => Some('-'),
         128..160 => WINDOWS.chars().nth((byte - 128).into()),
         _ => Some(byte.into()),
     }

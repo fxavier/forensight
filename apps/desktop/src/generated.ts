@@ -744,7 +744,7 @@ name: string, value: string, };
 
 export type TextPieceView = { id: number, 
 /**
- * `PAGE`, `SHEET`, `SLIDE`, `SLIDE_NOTES`, `HEADER`, `FOOTER`, `NOTE`, `COMMENT`, `DELETED` ou `LINE`.
+ * `PAGE`, `SHEET`, `SLIDE`, `SLIDE_NOTES`, `HEADER`, `FOOTER`, `NOTE`, `COMMENT`, `FIELD`, `LINK`, `OUTLINE`, `DELETED` ou `LINE`.
  */
 kind: string, 
 /**

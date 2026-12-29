@@ -679,7 +679,7 @@ fn work_that_gives_nothing_in_a_pdf_is_counted() {
     let named = format!("<</Subtype/Type1/Encoding<</Differences[0 {names}]>>>>");
     let widths = format!(
         "<</Subtype/Type0/DescendantFonts[<</W[{}]>>]>>",
-        "0 9 9 ".repeat(30_000)
+        "0 9 9 ".repeat(2_000)
     );
     let sizes = [
         "<ffffff00><ffffffff>".repeat(250),
@@ -711,7 +711,7 @@ fn work_that_gives_nothing_in_a_pdf_is_counted() {
         ),
         (
             "larguras",
-            [2, 9].map(|count| inline(widths.clone(), set(count), &[])),
+            [2, 40].map(|count| inline(widths.clone(), set(count), &[])),
         ),
         (
             "nomes",
@@ -761,4 +761,307 @@ fn what_is_open_at_the_same_time_has_a_limit() {
     let zeros = stream("/Subtype/Form/Filter[/Fl/A85]", &text);
     let doc = one(&pdf(&sheet_of_paper(stream("", b"/X Do"), PLAIN, &[zeros])));
     assert!(doc.cut);
+}
+
+/// Uma imagem no meio do conteúdo não leva o texto que vem depois dela (8.9.7).
+#[test]
+fn an_image_inside_the_content_hides_no_text() {
+    let image = |data: &str| format!("BI/W 1/H 1 ID {data} 0 -12 Td(depois)Tj ET");
+    for (data, whole) in [
+        ("\u{1}\u{2} EI BT/F 9 Tf", true),
+        // Sem o espaço antes, vale se o que vem depois forem operadores.
+        ("\u{1}\u{2}EI\nBT/F 9 Tf", true),
+        ("\u{1}EI \u{2}EI Q 1 0 0 1 0 0 cm BT/F 9 Tf", true),
+        ("aEI (EI\nq BT/F 9 Tf", true),
+        // Nunca acaba.
+        ("\u{1}\u{2} BT/F 9 Tf", false),
+    ] {
+        let doc = page(&image(data));
+        assert_eq!(doc.damaged, !whole, "{data:?}");
+        assert_eq!(
+            doc.of("PAGE"),
+            if whole { "depois" } else { "" },
+            "{data:?}"
+        );
+    }
+    assert!(page("BT/F 9 Tf(a)Tj ET BI/W 1/H 1 ID \u{1}\u{2}EI").whole());
+}
+
+/// Uma página com estas anotações, que começam no objeto 7, e com estes objetos depois delas.
+fn annotated(notes: &[&str], more: &[Vec<u8>]) -> Doc {
+    let mut all = sheet_of_paper(stream("", b"BT/F 9 Tf(corpo)Tj ET"), PLAIN, &[]);
+    let places: String = (0..notes.len())
+        .map(|at| format!("{} 0 R ", at + 7))
+        .collect();
+    all[2] = b"<</Type/Page/Contents 4 0 R/Annots 6 0 R>>".to_vec();
+    all.push(format!("[{places}]").into_bytes());
+    all.extend(notes.iter().map(|note| note.as_bytes().to_vec()));
+    all.extend(more.iter().cloned());
+    one(&pdf(&all))
+}
+
+/// O que se escreveu num campo está em `/V`. Se o desenho dele falta, ou diz outra coisa, sai à parte.
+#[test]
+fn what_was_written_in_a_field_is_never_hidden() {
+    let look = |text: &str| {
+        let content = format!("BT/F 9 Tf 0 -99 Td({text})Tj ET");
+        stream(
+            "/Subtype/Form/Resources<</Font<</F 5 0 R>>>>",
+            content.as_bytes(),
+        )
+    };
+    let doc = annotated(
+        &[
+            "<</Subtype/Widget/FT/Tx/T(nome)/V<FEFF0041006E00E3>>>",
+            "<</Subtype/Widget/Parent 14 0 R>>",
+            "<</Subtype/Widget/T(igual)/V(1 234)/AP<</N 15 0 R>>>>",
+            "<</Subtype/Widget/T(outro)/V(5678)/AP<</N 15 0 R>>>>",
+            "<</Subtype/Widget/T(lista)/V[(a)(b)]>>",
+            "<</Subtype/Widget/T(sim)/V/Certo/AS/Certo/AP<</N<</Certo 15 0 R>>>>>>",
+            "<</Subtype/Widget/T(grupo)/V/Certo/AS/Off>>",
+        ],
+        &[
+            b"<</T(pai)/V 16 0 R>>".to_vec(),
+            look("1234"),
+            stream("", b"comprido"),
+        ],
+    );
+    assert!(doc.whole(), "{doc:?}");
+    let expected = [
+        piece("PAGE", 1, "", "corpo\n1234\n1234"),
+        piece("FIELD", 1, "nome", "Anã"),
+        piece("FIELD", 1, "pai", "comprido"),
+        piece("FIELD", 1, "outro", "5678"),
+        piece("FIELD", 1, "lista", "a\nb"),
+        piece("FIELD", 1, "sim", "Certo"),
+    ];
+    assert_eq!(doc.text, expected);
+    // Um campo que está dentro de si próprio.
+    let doc = annotated(&["<</Subtype/Widget/Parent 7 0 R>>"], &[]);
+    assert_eq!(doc.text.len(), 1);
+}
+
+/// Um carimbo só com desenho, as ligações e os marcadores também se leem.
+#[test]
+fn stamps_links_and_bookmarks_are_read() {
+    let stamp = stream(
+        "/Subtype/Form/Resources<</Font<</F 5 0 R>>>>",
+        b"BT/F 9 Tf 0 -99 Td(aprovado)Tj ET",
+    );
+    let link = "<</Subtype/Link/A<</S/URI/URI(http://exemplo.mz)>>>>";
+    let doc = annotated(
+        &["<</Subtype/Stamp/AP<</N 10 0 R>>>>", link, link],
+        &[stamp],
+    );
+    let expected = [
+        piece("PAGE", 1, "", "corpo\naprovado"),
+        piece("LINK", 1, "", "http://exemplo.mz"),
+    ];
+    assert_eq!((doc.whole(), &*doc.text), (true, &expected[..]));
+    let mut all = sheet_of_paper(stream("", b""), PLAIN, &[]);
+    all[0] = b"<</Type/Catalog/Pages 2 0 R/Outlines<</First 6 0 R>>>>".to_vec();
+    all.extend([
+        b"<</Title(um)/First 7 0 R/Next 8 0 R>>".to_vec(),
+        b"<</Title(dentro)>>".to_vec(),
+        b"<</Title(dois)>>".to_vec(),
+    ]);
+    let doc = one(&pdf(&all));
+    assert_eq!(
+        (doc.whole(), &*doc.of("OUTLINE")),
+        (true, "um\ndentro\ndois")
+    );
+    all[7] = b"<</Title(dois)/Next 6 0 R>>".to_vec();
+    assert!(one(&pdf(&all)).damaged);
+}
+
+/// Onde uma fonte não diz que letras tem, não se adivinha, e diz-se.
+#[test]
+fn a_font_that_does_not_say_its_letters_is_told() {
+    let inside = "/BaseFont/AAAAAA+Letra/FontDescriptor<</Flags 32/FontFile2 9 0 R>>";
+    for (font, expected) in [
+        ("/Type1/Encoding/MacExpertEncoding", None),
+        ("/Type1/Encoding/Qualquer", None),
+        ("/Type1/Encoding<</BaseEncoding/MacExpertEncoding>>", None),
+        ("/Type1/Encoding/StandardEncoding", Some("abc")),
+        (&format!("/TrueType{inside}"), None),
+        (
+            &format!("/TrueType{}", inside.replace("/Flags 32", "")),
+            None,
+        ),
+        (
+            &format!("/TrueType{inside}/Encoding/WinAnsiEncoding"),
+            Some("abc"),
+        ),
+        (
+            "/Type1/BaseFont/ZapfDingbats/Encoding/WinAnsiEncoding",
+            None,
+        ),
+        (
+            "/Type1/BaseFont/Symbol/Encoding/WinAnsiEncoding",
+            Some("αβχ"),
+        ),
+        (
+            "/TrueType/BaseFont/AAAAAA+SymbolMT/Encoding/WinAnsiEncoding",
+            None,
+        ),
+        (
+            "/TrueType/BaseFont/Wingdings-Regular/Encoding/WinAnsiEncoding",
+            None,
+        ),
+        (
+            "/TrueType/BaseFont/SegoeUISymbol/Encoding/WinAnsiEncoding",
+            Some("abc"),
+        ),
+    ] {
+        let font = format!("<</Type/Font/Subtype{font}>>");
+        let doc = with_font("BT/F 9 Tf(abc)Tj ET", &font, &[]);
+        assert_eq!(doc.of("PAGE"), expected.unwrap_or("\u{fffd}"), "{font}");
+        assert_eq!(doc.damaged, expected.is_none(), "{font}");
+    }
+    // O byte 0xAD é um hífen que se vê (anexo D).
+    assert_eq!(page(r"BT/F 9 Tf(a\255b)Tj ET").of("PAGE"), "a-b");
+    // Um mapa que não se consegue abrir não estraga uma codificação boa.
+    let font = PLAIN.replace("<<", "<</ToUnicode 6 0 R");
+    let map = stream("/Filter/Nenhum", b"x");
+    let doc = with_font("BT/F 9 Tf(abc)Tj ET", &font, &[map]);
+    assert_eq!((doc.damaged, &*doc.of("PAGE")), (true, "abc"));
+}
+
+/// A letra que se escolhe de outra maneira, ou que se repõe, é a que o desenho usa.
+#[test]
+fn the_font_is_the_one_of_the_state() {
+    let show = |content: &str| {
+        let mut all = sheet_of_paper(stream("", content.as_bytes()), PLAIN, &[]);
+        all[1] = b"<</Type/Pages/Kids[3 0 R]/Resources<</Font<</F 5 0 R/G 6 0 R>>/ExtGState<</S 7 0 R/N<</CA 1>>>>>>>>".to_vec();
+        all.push(b"<</Subtype/Type1/Encoding<</Differences[97/b/c/d]>>>>".to_vec());
+        all.push(b"<</Font[6 0 R 9]>>".to_vec());
+        one(&pdf(&all))
+    };
+    let doc = show("BT/F 9 Tf(abc)Tj/N gs(abc)Tj/S gs(abc)Tj ET");
+    assert_eq!((doc.whole(), &*doc.of("PAGE")), (true, "abcabcbcd"));
+    // Mais estados por repor do que se guardam: o que se perdeu não tira o lugar aos outros.
+    let deep = |lost: usize| {
+        let content = "q ".repeat(63);
+        let lost = ["q ".repeat(lost), "Q ".repeat(lost)].concat();
+        show(&format!(
+            "BT/F 9 Tf {content}q /G 9 Tf {lost}(abc)Tj Q(abc)Tj ET"
+        ))
+    };
+    let doc = deep(0);
+    assert_eq!((doc.whole(), &*doc.of("PAGE")), (true, "bcdabc"));
+    let doc = deep(5);
+    assert_eq!((doc.damaged, &*doc.of("PAGE")), (true, "bcdabc"));
+}
+
+/// Um desenho que falta diz-se. Uma imagem não falta.
+#[test]
+fn a_missing_drawing_is_told() {
+    let known = [stream("/Subtype/Image", b"x"), b"null".to_vec()];
+    for (content, damaged) in [("/X Do", false), ("/Y Do", true), ("/Z Do", true)] {
+        let doc = with_font(&format!("BT/F 9 Tf(ola)Tj ET {content}"), PLAIN, &known);
+        assert_eq!(
+            (doc.damaged, &*doc.of("PAGE")),
+            (damaged, "ola"),
+            "{content}"
+        );
+    }
+}
+
+/// O número de uma página é o que se cita: uma que não se lê fica no lugar.
+#[test]
+fn an_unreadable_page_keeps_its_place() {
+    let mut all = sheet_of_paper(stream("", b"BT/F 9 Tf(ola)Tj ET"), PLAIN, &[]);
+    for kids in ["6 0 R 3 0 R", "null 3 0 R", "99 0 R 3 0 R"] {
+        all[1] =
+            format!("<</Type/Pages/Kids[{kids}]/Resources<</Font<</F 5 0 R>>>>>>").into_bytes();
+        all.truncate(5);
+        all.push(b"(nada)".to_vec());
+        let doc = one(&pdf(&all));
+        assert_eq!((doc.damaged, doc.parts), (true, Some(2)), "{kids}");
+        assert_eq!(doc.text, [piece("PAGE", 2, "", "ola")], "{kids}");
+    }
+}
+
+/// O que está depois do fim conta-se do primeiro fim, por muito que seja e traga o que trouxer.
+#[test]
+fn what_comes_after_the_end_is_measured_from_the_end() {
+    let good = page_of("BT/F 9 Tf(ola)Tj ET");
+    for (rest, size) in [
+        ("\nescondido\n%%EOF\n".to_owned(), 15),
+        ("x".repeat(5_000), 5_000),
+        ("x".repeat(200_000), 200_000),
+        (" \r\n".to_owned(), 0),
+    ] {
+        let doc = one(&[&*good, rest.as_bytes()].concat());
+        let told = (size > 0).then(|| format!("TRAILING_BYTES={size}"));
+        assert_eq!(doc.metadata, Vec::from_iter(told), "{size}");
+        assert_eq!(doc.of("PAGE"), "ola");
+    }
+}
+
+/// Um ficheiro que só a meio se descobre cifrado, e um que diz que está e não diz como.
+#[test]
+fn text_already_read_is_never_said_to_be_encrypted() {
+    let mut all = sheet_of_paper(stream("", b"BT/F 9 Tf(ola)Tj ET"), PLAIN, &[]);
+    all[1] = b"<</Type/Pages/Kids[3 0 R 6 0 R]/Resources<</Font<</F 5 0 R>>>>>>".to_vec();
+    all.push(b"<</Type/Page/Contents 7 0 R>>".to_vec());
+    all.push(stream("", b"BT/F 9 Tf(mundo)Tj ET"));
+    let good = pdf(&all);
+    let old = b"%PDF-1.7\ntrailer\n<</Encrypt<</V 1>>>>\n";
+    let mut late = replaced(&good, "%PDF-1.7\n", std::str::from_utf8(old).unwrap());
+    // Todos os sítios mudaram: descobre-se logo, e nada saiu.
+    assert_eq!(between(&late, SMALL).state, "ENCRYPTED");
+    // Só está errado o sítio da segunda página, que se vê antes de se ler a primeira, ou só o do conteúdo dela.
+    let rows = good
+        .windows(6)
+        .position(|part| part == b"\nxref\n")
+        .unwrap()
+        + 6
+        + 4;
+    for (object, state, text) in [(6, "ENCRYPTED", ""), (7, "READ", "ola")] {
+        late = [&good[..], b"\ntrailer\n<</Encrypt<</V 1>>>>\n"].concat();
+        late[rows + 20 * object + 8] ^= 1;
+        let doc = one(&late);
+        assert_eq!((&*doc.state, &*doc.of("PAGE")), (state, text), "{doc:?}");
+        assert!(doc.damaged);
+    }
+    let missing = replaced(&good, "/Root 1 0 R", "/Root 1 0 R/Encrypt 99 0 R");
+    let doc = one(&missing);
+    assert_eq!((&*doc.state, doc.damaged), ("READ", true), "{doc:?}");
+    assert_eq!(doc.of("PAGE"), "olamundo");
+    // Está no ficheiro, e a tabela é que não o diz.
+    let hidden = replaced(&missing, "\nxref\n", "\n99 0 obj\n<</V 1>>\nendobj\nxref\n");
+    let start = hidden
+        .windows(5)
+        .position(|part| part == b"xref\n")
+        .unwrap();
+    let end = hidden
+        .windows(9)
+        .position(|part| part == b"startxref")
+        .unwrap();
+    let hidden = [
+        &hidden[..end],
+        format!("startxref\n{start}\n%%EOF").as_bytes(),
+    ]
+    .concat();
+    assert_eq!(between(&hidden, SMALL).state, "ENCRYPTED");
+}
+
+/// Ao procurar os objetos sem as tabelas, vale o que se escreveu por último, também dentro de um fluxo deles.
+#[test]
+fn the_newest_copy_wins_without_the_tables() {
+    let inner = |text: &str| format!("<</Subtype/Text/Contents({text})>>");
+    let file = tight(&[(6, "[9 0 R]"), (9, &inner("novo"))], "");
+    let old = format!("%PDF-1.7\n9 0 obj\n{}\nendobj\n", inner("velho"));
+    // Sem a tabela, para se procurar.
+    let cut = file
+        .windows(9)
+        .position(|part| part == b"startxref")
+        .unwrap();
+    let before = replaced(&file[..cut], "%PDF-1.7\n", &old);
+    let doc = one(&before);
+    assert_eq!((doc.damaged, &*doc.of("COMMENT")), (true, "novo"));
+    let last = format!("9 0 obj\n{}\nendobj\n", inner("ultimo"));
+    let doc = one(&[&file[..cut], last.as_bytes()].concat());
+    assert_eq!(doc.of("COMMENT"), "ultimo");
 }

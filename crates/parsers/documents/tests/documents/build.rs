@@ -573,6 +573,55 @@ fn worst_pdf() -> Vec<(&'static str, Vec<u8>)> {
                 &[form("/X Do/Y Do "), form("/Y Do/X Do ")],
             ),
         ),
+        // O que se interpreta ocupa muito mais do que no ficheiro: cada um destes, se se guardasse, não cabia.
+        ("fins-cheios.pdf", {
+            let mut file = pdf(&sheet_of_paper(stream("", b""), PLAIN, &[]));
+            let mut before = file.windows(5).position(|part| part == b"xref\n");
+            for section in 0..60 {
+                let names: String = (0..49_000)
+                    .map(|name| format!("/{:x} 0", section * 49_000 + name))
+                    .collect();
+                let start = file.len();
+                let end = format!(
+                    "xref\n0 0\ntrailer\n<</Root 1 0 R/Prev {}{names}>>\nstartxref\n{start}\n%%EOF\n",
+                    before.unwrap_or_default()
+                );
+                file.extend(end.as_bytes());
+                before = Some(start);
+            }
+            file
+        }),
+        ("recursos-das-paginas.pdf", {
+            let names: String = (0..330).map(|name| format!("/{name:x} 0")).collect();
+            let kids: String = (3..9_003).map(|page| format!("{page} 0 R ")).collect();
+            let mut all = vec![
+                b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+                format!("<</Type/Pages/Kids[{kids}]>>").into_bytes(),
+            ];
+            all.extend((0..9_000).map(|page| {
+                format!("<</Type/Page/Resources<</Font<</p{page} 0{names}>>>>>>").into_bytes()
+            }));
+            pdf(&all)
+        }),
+        // Um estado por repor guarda a fonte dele.
+        ("fontes-guardadas.pdf", {
+            let numbered = |text: &str| -> String {
+                (0..64)
+                    .map(|at| {
+                        text.replace("AT", &at.to_string())
+                            .replace("NEXT", &(at + 7).to_string())
+                    })
+                    .collect()
+            };
+            let mut all =
+                sheet_of_paper(stream("", numbered("q/FAT 9 Tf ").as_bytes()), PLAIN, &[]);
+            all[1] = b"<</Type/Pages/Kids[3 0 R]/Resources 6 0 R>>".to_vec();
+            all.push(format!("<</Font<<{}>>>>", numbered("/FAT NEXT 0 R")).into_bytes());
+            let widths = "0 ".repeat(69_000);
+            let font = format!("<</Subtype/Type0/DescendantFonts[<</W[0[{widths}]]>>]>>");
+            all.extend(vec![font.into_bytes(); 64]);
+            pdf(&all)
+        }),
         ("objetos.pdf", pdf(&vec![b"<<>>".to_vec(); 300_000])),
         // Sem tabela: tem de se procurar no ficheiro todo.
         (

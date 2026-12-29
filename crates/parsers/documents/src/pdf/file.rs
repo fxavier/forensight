@@ -19,11 +19,15 @@ const CHUNK: usize = 16 << 10;
 const MAX_OBJECT: usize = 2 << 20;
 /// Os objetos de que se toma nota.
 const MAX_OBJECTS: usize = 400_000;
+/// Guardar um valor custa mais do que ler os bytes dele, e a maior parte tem poucos.
+const KEEPING: usize = 16;
 /// Pedir um objeto também é trabalho.
 const ASKING: usize = 128;
 /// O que se guarda dos fluxos de objetos já descomprimidos, e quantos.
 const MAX_KEPT: usize = 8 << 20;
 const MAX_PACKED: usize = 32;
+/// O que se guarda do fim do ficheiro. Pode haver muitos, e com tudo o que se lá quiser pôr.
+const ENDING: [&str; 3] = ["Root", "Info", "Encrypt"];
 
 #[derive(Debug, Clone, Copy)]
 enum At {
@@ -51,13 +55,13 @@ pub struct Pdf<'f> {
     start: u64,
     window: (u64, Vec<u8>),
     objects: BTreeMap<u32, At>,
-    pub trailer: BTreeMap<Rc<[u8]>, Object>,
+    trailer: [Object; ENDING.len()],
     rebuilt: bool,
     kept: Vec<(u32, Rc<Packed>)>,
     /// Está a abrir-se um fluxo de objetos.
     opening: bool,
     /// Quantos bytes há a mais, depois do fim.
-    pub after: usize,
+    pub after: u64,
 }
 
 /// Um objeto, e onde começa o fluxo dele, se o tem.
@@ -70,7 +74,7 @@ impl<'f> Pdf<'f> {
             start,
             window: (0, Vec::new()),
             objects: BTreeMap::new(),
-            trailer: BTreeMap::new(),
+            trailer: [const { Object::Null }; ENDING.len()],
             rebuilt: false,
             kept: Vec::new(),
             opening: false,
@@ -85,13 +89,38 @@ impl<'f> Pdf<'f> {
 
     /// Um valor do fim do ficheiro (7.5.5).
     pub fn ending(&self, key: &str) -> Object {
-        let found = self.trailer.get(key.as_bytes());
-        found.cloned().unwrap_or(Object::Null)
+        let found = ENDING.iter().zip(&self.trailer);
+        let mut found = found.filter(|(name, _)| **name == key);
+        found
+            .next()
+            .map_or(Object::Null, |(_, value)| value.clone())
+    }
+
+    /// Toma nota do que ainda não se sabe: o primeiro que se vê é o mais novo.
+    fn end_with(&mut self, trailer: &Dict) {
+        for (key, value) in ENDING.iter().zip(&mut self.trailer) {
+            if *value == Object::Null {
+                value.clone_from(trailer.get(key));
+            }
+        }
     }
 
     /// Está cifrado, e nada do que lá está se percebe sem uma palavra-passe, mesmo que ela seja vazia (7.6.1).
-    pub fn encrypted(&self) -> bool {
-        self.ending("Encrypt") != Object::Null
+    pub fn encrypted(&mut self, out: &mut Out<'_>) -> Result<bool, Stop> {
+        let how = self.ending("Encrypt");
+        if how == Object::Null {
+            return Ok(false);
+        }
+        if self.follow(&how, out)? != Object::Null {
+            return Ok(true);
+        }
+        // Diz como, e isso não está onde diz. Procura-se; se não o há, nada está cifrado, e não se esconde o texto.
+        out.damaged = true;
+        if self.rebuilt {
+            return Ok(false);
+        }
+        self.rebuild(out)?;
+        self.encrypted(out)
     }
 
     /// Os bytes a partir daqui: `size`, ou os que houver.
@@ -125,7 +154,7 @@ impl<'f> Pdf<'f> {
             let short = data.len() < size;
             let mut lexer = Lexer::new(data, 0, true);
             let found = Self::parse(&mut lexer);
-            let (used, ended) = (lexer.at, lexer.ended);
+            let (used, ended) = (lexer.at + lexer.kept * KEEPING, lexer.ended);
             out.work(used)?;
             // Se se chegou ao fim do que se leu, o que se percebeu pode não estar inteiro.
             if !ended || short || size >= MAX_OBJECT {
@@ -160,15 +189,12 @@ impl<'f> Pdf<'f> {
         let size = self.file.size();
         let from = size.saturating_sub(2048);
         let tail = self.bytes(from, 2048, out)?;
-        let word = b"startxref";
-        let last = tail.windows(word.len()).rposition(|part| part == word);
-        let mut lexer = Lexer::new(tail, last.ok_or(Stop::Broken)? + word.len(), false);
-        let first = lexer.next()?.and_then(|at| at.whole::<u64>());
-        // 7.5.5: a última linha. Se há mais de 2 KiB depois dela, já não se chega aqui.
-        let end = tail.windows(5).rposition(|part| part == b"%%EOF");
-        let rest = end.and_then(|end| tail.get(end + 5..)).unwrap_or_default();
-        let after = rest.trim_ascii().len();
-        self.after = after;
+        let last = tail.windows(9).rposition(|part| part == b"startxref");
+        let last = last.ok_or(Stop::Broken)?;
+        let first = Lexer::new(tail, last + 9, false).next()?;
+        let first = first.and_then(|at| at.whole::<u64>());
+        let at = from + last as u64;
+        self.measure_rest(at, out)?;
         let (mut waiting, mut seen) = (vec![first.ok_or(Stop::Broken)?], BTreeSet::new());
         while let Some(at) = waiting.pop() {
             // Uma tabela que aponta para trás dela própria não acabava.
@@ -186,17 +212,31 @@ impl<'f> Pdf<'f> {
             } else {
                 self.stream_table(at, out)?
             };
-            for (key, value) in trailer.0.iter() {
-                self.trailer
-                    .entry(Rc::clone(key))
-                    .or_insert_with(|| value.clone());
-            }
+            self.end_with(&trailer);
             // 7.5.8.4: um ficheiro para programas velhos e novos. A parte dos novos vem antes da tabela anterior.
             waiting.extend(
                 ["Prev", "XRefStm"]
                     .iter()
                     .filter_map(|key| trailer.get(key).whole::<u64>()),
             );
+        }
+        Ok(())
+    }
+
+    /// Quantos bytes há depois do fim (7.5.5): o primeiro `%%EOF` a seguir ao último `startxref`, que está aqui. Pode
+    /// haver outros mais adiante, no que se acrescentou.
+    fn measure_rest(&mut self, at: u64, out: &mut Out<'_>) -> Result<(), Stop> {
+        let near = self.bytes(at, 128, out)?;
+        let mut lexer = Lexer::new(near, 9, false);
+        lexer.next()?;
+        let end = near.windows(5).position(|part| part == b"%%EOF");
+        let from = at + end.map_or(lexer.at, |end| end + 5) as u64;
+        let left = self.file.size() - from;
+        let blank = |part: &[u8]| part.len() - part.trim_ascii_start().len();
+        self.after = left - blank(self.bytes(from, 64, out)?) as u64;
+        if self.after > 0 {
+            let last = self.bytes(self.file.size() - left.min(64), 64, out)?;
+            self.after -= (last.len() - last.trim_ascii_end().len()) as u64;
         }
         Ok(())
     }
@@ -261,7 +301,7 @@ impl<'f> Pdf<'f> {
             let short = data.len() < size;
             let mut lexer = Lexer::new(data, 0, true);
             let (found, ended) = (lexer.next(), lexer.ended);
-            out.work(lexer.at)?;
+            out.work(lexer.at + lexer.kept * KEEPING)?;
             if !ended || short || size >= MAX_OBJECT {
                 let found = found?.ok_or(Stop::Broken)?;
                 return found.dict().cloned().ok_or(Stop::Broken);
@@ -327,7 +367,7 @@ impl<'f> Pdf<'f> {
         self.objects.clear();
         self.kept.clear();
         let (mut packed, mut catalog, mut trailers) = (Vec::new(), None, Vec::new());
-        let mut at = self.start;
+        let (mut at, mut ending) = (self.start, None);
         // O fim de um bocado volta a ler-se com o seguinte: um objeto pode estar no meio dos dois.
         let overlap = 256;
         let size = self.file.size();
@@ -372,6 +412,8 @@ impl<'f> Pdf<'f> {
                 };
                 found.push((number, at + place as u64, kind));
             }
+            let last = data.windows(9).rposition(|part| part == b"startxref");
+            ending = last.map(|last| at + last as u64).or(ending);
             let words = data.windows(7).enumerate();
             let words = words.filter(|(index, part)| *index < end && *part == b"trailer");
             let before = trailers.len();
@@ -394,31 +436,31 @@ impl<'f> Pdf<'f> {
             }
             at = next;
         }
+        if let Some(ending) = ending {
+            // Se o que lá está não se percebe, não se sabe quanto há a mais.
+            match self.measure_rest(ending, out) {
+                Err(Stop::Broken) => {}
+                result => result?,
+            }
+        }
         trailers.sort_unstable();
         for (at, plain) in trailers.into_iter().rev() {
             let found = if plain {
                 let mut lexer = Lexer::new(self.bytes(at, CHUNK, out)?, 0, true);
                 let found = lexer.next().ok().flatten();
-                out.work(lexer.at)?;
+                out.work(lexer.at + lexer.kept * KEEPING)?;
                 found
             } else {
                 self.indirect(at, out).map(|(_, (value, _))| value).ok()
             };
-            for (key, value) in found
-                .iter()
-                .filter_map(Object::dict)
-                .flat_map(|dict| dict.0.iter())
-            {
-                self.trailer
-                    .entry(Rc::clone(key))
-                    .or_insert_with(|| value.clone());
+            if let Some(found) = found.as_ref().and_then(Object::dict) {
+                self.end_with(found);
             }
         }
-        if let Some(catalog) = catalog {
-            self.trailer
-                .insert(Rc::from(&b"Root"[..]), Object::Ref(catalog));
+        if let (Some(catalog), [root, ..]) = (catalog, &mut self.trailer) {
+            *root = Object::Ref(catalog);
         }
-        if self.encrypted() {
+        if self.encrypted(out)? {
             return Ok(());
         }
         for number in packed.into_iter().rev() {
@@ -426,7 +468,16 @@ impl<'f> Pdf<'f> {
                 Err(Stop::Broken) => continue,
                 inside => inside?,
             };
+            let place = |at: Option<&At>| match at {
+                Some(At::File(at)) => *at,
+                _ => 0,
+            };
+            let own = place(self.objects.get(&number));
             for inner in inside.places.keys() {
+                // Um que se escreveu sozinho antes deste fluxo é mais velho.
+                if (1..own).contains(&place(self.objects.get(inner))) {
+                    self.objects.insert(*inner, At::Inside(number));
+                }
                 self.add(*inner, At::Inside(number))?;
             }
         }
@@ -487,7 +538,7 @@ impl<'f> Pdf<'f> {
         }
         if !self.rebuilt && !self.opening {
             self.rebuild(out)?;
-            if self.encrypted() {
+            if self.encrypted(out)? {
                 return Err(Stop::Encrypted);
             }
             match self.try_object(number, out) {
@@ -517,7 +568,7 @@ impl<'f> Pdf<'f> {
                 let at = *packed.places.get(&number).ok_or(Stop::Broken)?;
                 let mut lexer = Lexer::new(&packed.data, at, true);
                 let value = lexer.next()?.ok_or(Stop::Broken)?;
-                out.work(lexer.at.saturating_sub(at))?;
+                out.work(lexer.at.saturating_sub(at) + lexer.kept * KEEPING)?;
                 Ok((value, None))
             }
         }
