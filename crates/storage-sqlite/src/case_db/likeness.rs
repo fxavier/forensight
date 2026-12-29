@@ -234,17 +234,29 @@ impl CaseDb {
         })
     }
 
-    /// As análises destas que ficaram sem fim, porque a aplicação morreu, e têm linhas por escrever em `image_likeness`.
+    /// As análises destas que ficaram sem fim, porque a aplicação morreu, e têm imagens que ninguém resumiu ainda. Só as
+    /// desta versão do parser: as linhas não dizem o algoritmo, e as de outra podiam ficar com o nome do atual.
     ///
     /// # Errors
     /// Se a leitura falhar.
-    pub fn likeness_left(&self) -> Result<Vec<String>, StorageError> {
+    pub fn likeness_left(
+        &self,
+        algorithm: &str,
+        parser_version: &str,
+    ) -> Result<Vec<String>, StorageError> {
         let mut found = self.connection.prepare(
-            "SELECT j.id FROM processing_job AS j WHERE j.parser_name = 'likeness' AND j.status = 'RUNNING'
-               AND (SELECT COUNT(*) FROM parsed_row AS r WHERE r.job_number = j.number AND r.table_position = 0 AND r.lost = 0)
-                 > (SELECT COUNT(*) FROM image_likeness AS l WHERE l.job_number = j.number)",
+            "SELECT j.id FROM processing_job AS j
+             WHERE j.parser_name = 'likeness' AND j.status = 'RUNNING' AND j.parser_version = ?2
+               AND EXISTS (
+                 SELECT 1 FROM parsed_row AS r
+                 JOIN job_input AS i ON i.job_number = r.job_number AND i.role = 'FILE' AND i.position = r.row_number - 1
+                 WHERE r.job_number = j.number AND r.table_position = 0 AND r.lost = 0
+                   AND NOT EXISTS (SELECT 1 FROM image_likeness AS l
+                                   WHERE l.object_id = i.object_id AND l.algorithm = ?1
+                                     AND (l.state <> 'UNREADABLE' OR l.job_number = j.number)))
+             ORDER BY j.number",
         )?;
-        let found = found.query_map([], |row| row.get(0))?;
+        let found = found.query_map([algorithm, parser_version], |row| row.get(0))?;
         Ok(found.collect::<Result<_, _>>()?)
     }
 
@@ -261,7 +273,7 @@ impl CaseDb {
         )?)
     }
 
-    /// Escreve o que se percebeu de cada imagem, com o lugar dela na análise.
+    /// Escreve o que se percebeu de cada imagem, com o lugar dela na análise. Salta as que outra análise já resumiu.
     ///
     /// # Errors
     /// [`StorageError::Conflict`] se não for uma análise destas a correr, ou se não recebeu essa imagem; ou se a
@@ -281,7 +293,17 @@ impl CaseDb {
                  WHERE j.id = ?1 AND j.status = 'RUNNING' AND j.parser_name = 'likeness'
                    AND i.role = 'FILE' AND i.position = ?2",
             )?;
+            let mut known = transaction.prepare(
+                "SELECT EXISTS (
+                   SELECT 1 FROM processing_job AS j JOIN job_input AS i ON i.job_number = j.number
+                   JOIN image_likeness AS l ON l.object_id = i.object_id
+                   WHERE j.id = ?1 AND i.role = 'FILE' AND i.position = ?2 AND l.algorithm = ?3
+                     AND l.state <> 'UNREADABLE' AND l.job_number <> j.number)",
+            )?;
             for (position, image) in images {
+                if known.query_row(params![id, position, algorithm], |row| row.get(0))? {
+                    continue;
+                }
                 super::imports::one(insert.execute(params![
                     id,
                     position,
@@ -596,6 +618,26 @@ mod tests {
         stop(&mut db, "j1", STOPPED);
         let late = db.add_likeness("j1", NAME, &[(1, read(1))]);
         assert_eq!(late, Err(StorageError::Conflict));
+    }
+
+    /// SIM-001: as linhas não dizem o algoritmo. As de outra versão do parser podiam ser de outro, e não se aproveitam.
+    #[test]
+    fn only_the_rows_of_this_version_are_recovered() {
+        let (_folder, mut db) = database();
+        sealed(&db, &[&[("a.jpg", 5), ("b.jpg", 5)]]);
+        start(&mut db, "j1", "likeness");
+        assert_eq!(db.likeness_left(NAME, "1"), Ok(Vec::new()));
+        db.connection
+            .execute_batch(
+                "INSERT INTO parsed_row (job_number, table_position, origin, row_number, page, page_offset,
+                   truncated, content) SELECT number, 0, 'LIVE', 1, 1, 0, 0, x'' FROM processing_job",
+            )
+            .unwrap();
+        assert_eq!(db.likeness_left(NAME, "1"), Ok(vec!["j1".to_owned()]));
+        assert_eq!(db.likeness_left(NAME, "2"), Ok(Vec::new()));
+        db.add_likeness("j1", NAME, &[(0, without("UNREADABLE"))])
+            .unwrap();
+        assert_eq!(db.likeness_left(NAME, "1"), Ok(Vec::new()));
     }
 
     /// Comparar lê só o índice dos resumos.

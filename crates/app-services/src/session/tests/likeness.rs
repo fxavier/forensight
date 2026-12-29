@@ -245,6 +245,34 @@ fn what_was_read_before_the_application_died_is_recovered() {
     }
 }
 
+/// SIM-001: se outra análise já resumiu algumas das mesmas, aproveitam-se as outras; e uma análise que não se recupera
+/// não impede as seguintes.
+#[test]
+fn a_recovery_skips_what_is_known_and_goes_on_after_an_error() {
+    let (app, id, objects) = photos(4);
+    // Morta a meio de um lote, com estas linhas guardadas.
+    let killed = |app: App, said: &[Said]| {
+        assert_eq!(app.compare_images(&id), None);
+        app.advance(Duration::from_secs(6));
+        app.output(app.parsing(), &cut(output(said)));
+        let app = app.restart();
+        app.enter("rui", PASSWORD);
+        app
+    };
+    let app = killed(app, &[read(1); 2]);
+    // Sem abrir o caso, pedem-se outra vez, e só a primeira chega ao fim.
+    assert_eq!(app.compare_images(&id), None);
+    assert_eq!(app.images(), objects);
+    app.hashes(&[read(1)], Some(ParseStop::Cancelled));
+    // Esta diz mais imagens do que recebeu, e nunca se recupera.
+    let app = killed(app, &[read(1); 9]);
+    // E esta não leu a segunda, que só a primeira análise leu.
+    let app = killed(app, &[("UNREADABLE", None), read(1), read(1)]);
+    assert_eq!(app.code(Command::GetCase(case(&id))), None);
+    let found = app.like(&id, objects[0]);
+    assert_eq!((found.compared, missing(&found).pending), (4, 0));
+}
+
 /// O que não é uma imagem diz-se, e só a primeira página conta o que falta.
 #[test]
 fn what_is_not_an_image_says_so_and_only_the_first_page_counts() {

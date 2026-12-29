@@ -395,7 +395,7 @@ impl Channel for Mutex<FakeBroker> {
             PARSE_START => {
                 fake.parses.push(from_payload(payload).unwrap());
                 let started = StartParseResponse {
-                    parser_version: "0.1.0".to_owned(),
+                    parser_version: env!("CARGO_PKG_VERSION").to_owned(),
                     module_sha256: Sha256Hex::from_digest(&[9; 32]),
                 };
                 Ok(to_payload(&started).unwrap())

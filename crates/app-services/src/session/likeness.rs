@@ -100,17 +100,26 @@ fn view(image: SimilarImage) -> SimilarImageView {
 }
 
 /// Guarda os resumos que uma análise deixou nas linhas dela, e que a aplicação não chegou a tirar de lá porque a mataram.
+/// Uma que falhe não impede as outras; devolve o último erro. O parser tem a versão do programa.
 pub(super) fn recover(file: &mut CaseDb) -> Result<(), CommandError> {
-    for id in file.likeness_left().map_err(change_error)? {
-        let layouts = file.table_layouts(&id).map_err(change_error)?;
-        let layouts = layouts.into_iter().map(|(name, _)| Layout {
-            name,
-            previous: false,
-            columns: None,
-        });
-        derive(file, &id, &layouts.collect::<Vec<_>>())?;
+    let left = file.likeness_left(ALGORITHM, env!("CARGO_PKG_VERSION"));
+    let mut result = Ok(());
+    for id in left.map_err(change_error)? {
+        if let Err(error) = recover_one(file, &id) {
+            result = Err(error);
+        }
     }
-    Ok(())
+    result
+}
+
+fn recover_one(file: &mut CaseDb, id: &str) -> Result<(), CommandError> {
+    let layouts = file.table_layouts(id).map_err(change_error)?;
+    let layouts = layouts.into_iter().map(|(name, _)| Layout {
+        name,
+        previous: false,
+        columns: None,
+    });
+    derive(file, id, &layouts.collect::<Vec<_>>())
 }
 
 /// Guarda o resumo de cada imagem que o worker viu, a seguir às que já estejam guardadas. As que ele não chegou a ver
