@@ -360,7 +360,11 @@ impl Core {
                 self.record_package(running, action::PACKAGE_EXPORTED, detail);
             }
             Some(finished) => {
-                let reason = finished.failure.map_or(INTERRUPTED, PackageFailure::as_str);
+                // Ao fechar a aplicação, o broker também pára: ninguém o cancelou.
+                let stopped = finished.failure == Some(PackageFailure::Cancelled)
+                    && outgoing.cancelled_by.is_none();
+                let failure = finished.failure.filter(|_| !stopped);
+                let reason = failure.map_or(INTERRUPTED, PackageFailure::as_str);
                 self.package_failed(running, reason, finished.object_id, finished.file_left);
             }
             None => {

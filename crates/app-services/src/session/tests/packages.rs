@@ -451,6 +451,18 @@ fn a_package_that_stops_in_the_middle_is_recorded_as_failed() {
     assert_eq!(detail["reasonCode"], "INTERRUPTED");
 }
 
+/// Ao fechar a aplicação, o broker pára o pacote e pode ainda dizê-lo: não foi ninguém que o cancelou.
+#[test]
+fn a_package_that_nobody_cancelled_is_interrupted() {
+    let ready = Ready::new();
+    ready.export(true);
+    ready.finish(Some(PackageFailure::Cancelled), None);
+    let [(action, detail)] = ready.last();
+    assert_eq!(action, "PACKAGE_EXPORT_FAILED");
+    assert_eq!(detail["reasonCode"], "INTERRUPTED");
+    assert_eq!(detail["cancelledBy"], Value::Null);
+}
+
 /// O destino pode desaparecer, ou não deixar apagar: não se diz que não ficou nada.
 #[test]
 fn a_file_that_may_have_stayed_is_never_denied() {
