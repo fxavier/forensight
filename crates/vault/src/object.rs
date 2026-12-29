@@ -276,7 +276,10 @@ impl<R: Read + Seek> ObjectReader<R> {
         let before = u64::from(index).saturating_mul(SEGMENT as u64);
         let left = self.size.saturating_sub(before).min(SEGMENT as u64);
         let left = usize::try_from(left).map_err(|_| VaultError::TooLarge)?;
-        let mut segment = Zeroizing::new(vec![0; left.saturating_add(TAG)]);
+        // No último, um byte a mais: se o ficheiro cresceu depois de aberto, a autenticação falha.
+        let spare = usize::from(index == self.last);
+        let room = left.saturating_add(TAG).saturating_add(spare);
+        let mut segment = Zeroizing::new(vec![0; room]);
         let read = read_full(&mut self.input, &mut segment)?;
         segment.truncate(read);
         decrypt(&self.stream, index, index == self.last, &mut segment)?;
@@ -476,6 +479,29 @@ mod tests {
         for (key, object_id) in [(KEY, id(2)), ([8; 32], id(1))] {
             let wrong = Reader::new(std::io::Cursor::new(&object[..]), &key, object_id);
             assert!(matches!(wrong, Err(VaultError::Integrity)));
+        }
+    }
+
+    /// Quem já o abriu não lê o último segmento de um ficheiro que entretanto cresceu ou foi cortado.
+    #[test]
+    fn an_object_that_changes_after_it_is_opened_is_refused() {
+        for size in [0, 9, SEGMENT, SEGMENT + 9, 2 * SEGMENT] {
+            let (_, object) = seal(&content(size), SEGMENT);
+            let open = || {
+                let input = std::io::Cursor::new(object.clone());
+                ObjectReader::new(input, &KEY, id(1)).unwrap()
+            };
+            let mut same = open();
+            assert!(same.segment(same.last).is_ok(), "{size}");
+            for length in [object.len() - 1, object.len() + 1, object.len() + SEGMENT] {
+                let mut changed = open();
+                changed.input.get_mut().resize(length, 0);
+                let last = changed.segment(changed.last);
+                assert!(
+                    matches!(last, Err(VaultError::Integrity)),
+                    "{size}/{length}"
+                );
+            }
         }
     }
 
