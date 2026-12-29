@@ -43,8 +43,10 @@ pub struct MarkedFile {
     pub original: Option<String>,
     pub sha256: String,
     pub size_bytes: u64,
-    /// `None` se ainda não se identificou.
+    /// `None` se ainda não se identificou, ou se não se conseguiu ler.
     pub identity: Option<FileIdentity>,
+    /// Tentou-se identificar, e nunca se conseguiu ler.
+    pub unreadable: bool,
     pub bookmark: Bookmark,
 }
 
@@ -143,7 +145,8 @@ impl CaseDb {
     /// Se a leitura falhar.
     pub fn marked_files(&self) -> Result<Vec<MarkedFile>, StorageError> {
         let mut found = self.connection.prepare(&format!(
-            "SELECT e.id, e.session_id, e.source_path, {ORIGINAL}, e.hash_value, e.size_bytes, {MARK}, {IDENTITY}
+            "SELECT e.id, e.session_id, e.source_path, {ORIGINAL}, e.hash_value, e.size_bytes, {MARK}, {IDENTITY},
+                    f.id IS NULL AND EXISTS (SELECT 1 FROM file_identity WHERE object_id = e.id)
              FROM file_bookmark AS m
              JOIN evidence_object AS e ON e.id = m.object_id AND e.state = 'SEALED'
              JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL
@@ -167,6 +170,7 @@ impl CaseDb {
                 sha256: row.get(4)?,
                 size_bytes: row.get(5)?,
                 identity: file_identity(row, 10)?,
+                unreadable: row.get(15)?,
                 bookmark,
             });
         }
@@ -229,7 +233,7 @@ mod tests {
     use super::{
         super::{
             CaseFileChange, FileFilter, ImportChange, InputRole,
-            files::tests::{KNOWN, STOPPED, sealed, start, stop},
+            files::tests::{KNOWN, STOPPED, UNREADABLE, sealed, start, stop},
             tests::{database, event},
         },
         *,
@@ -330,18 +334,29 @@ mod tests {
     #[test]
     fn a_marked_file_says_what_is_known_of_it() {
         let (_folder, mut db) = database();
-        sealed(&db, &[&[("/a", 5), ("/b", 6)]]);
-        for object in ["/a", "/b"] {
+        sealed(&db, &[&[("/a", 5), ("/b", 6), ("/c", 7)]]);
+        for object in ["/a", "/b", "/c"] {
             db.bookmark_file(object, true, &new("")).unwrap();
         }
-        let source = db.file_source("s0", None, 1, 100_000).unwrap().unwrap();
-        start(&mut db, "j", &source, InputRole::File);
-        db.add_files("j", &[(0, KNOWN)]).unwrap();
-        stop(&mut db, "j", STOPPED);
-        let formats = db.marked_files().unwrap().into_iter();
-        let formats: Vec<_> = formats
-            .map(|file| file.identity.map(|identity| identity.format))
-            .collect();
-        assert_eq!(formats, [Some("JPEG".to_owned()), None]);
+        let source = db.file_source("s0", None, 2, 100_000).unwrap().unwrap();
+        // Uma identificação que falha depois de outra que se leu não a apaga, e uma que se lê vale sobre a que falhou.
+        let good = Some("JPEG");
+        for (job, read, expected) in [
+            ("j1", [KNOWN, UNREADABLE], [(good, false), (None, true)]),
+            ("j2", [UNREADABLE, KNOWN], [(good, false), (good, false)]),
+        ] {
+            start(&mut db, job, &source, InputRole::File);
+            db.add_files(job, &[(0, read[0]), (1, read[1])]).unwrap();
+            stop(&mut db, job, STOPPED);
+            let files = db.marked_files().unwrap();
+            let said = files.iter().map(|file| {
+                let identity = file.identity.as_ref();
+                (identity.map(|one| &*one.format), file.unreadable)
+            });
+            let said: Vec<_> = said.collect();
+            assert_eq!(said[..2], expected, "{job}");
+            // Neste ninguém tocou.
+            assert_eq!(said[2], (None, false));
+        }
     }
 }

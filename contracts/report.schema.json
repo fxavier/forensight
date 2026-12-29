@@ -206,6 +206,26 @@
         }
       ]
     },
+    "Identification": {
+      "description": "Se se leram os bytes de um ficheiro para saber o que é. Vale a última vez em que se conseguiu.",
+      "oneOf": [
+        {
+          "description": "Leram-se. O formato pode ser `UNKNOWN`.",
+          "type": "string",
+          "const": "READ"
+        },
+        {
+          "description": "Tentou-se, e nunca se conseguiu ler o ficheiro.",
+          "type": "string",
+          "const": "UNREADABLE"
+        },
+        {
+          "description": "Não há registo de se ter tentado.",
+          "type": "string",
+          "const": "PENDING"
+        }
+      ]
+    },
     "ImportMethod": {
       "type": "object",
       "properties": {
@@ -768,11 +788,11 @@
       ]
     },
     "ReportMarkedFile": {
-      "description": "Um ficheiro que alguém marcou. O conteúdo não está aqui. `encryption`, `format`, `nameMatch` e `partial` são todos\n`null` se ele ainda não se identificou.",
+      "description": "Um ficheiro que alguém marcou. O conteúdo não está aqui. `encryption`, `format`, `nameMatch` e `partial` existem\ntodos se `identification` é `READ`, e senão são todos `null`, e `proof` também.",
       "type": "object",
       "properties": {
         "encryption": {
-          "description": "`ENCRYPTED`, só com a prova em `proof`; `POSSIBLE`; ou `NOT_SEEN`, que não quer dizer que não esteja cifrado.",
+          "description": "`ENCRYPTED`, só com a prova em `proof`; `POSSIBLE`, só num formato `UNKNOWN`; ou `NOT_SEEN`, que não quer dizer que não esteja cifrado.",
           "type": [
             "string",
             "null"
@@ -784,6 +804,9 @@
             "string",
             "null"
           ]
+        },
+        "identification": {
+          "$ref": "#/$defs/Identification"
         },
         "mark": {
           "$ref": "#/$defs/ReportMark"
@@ -818,7 +841,7 @@
           "type": "string"
         },
         "proof": {
-          "description": "O que na estrutura do ficheiro prova a cifra.",
+          "description": "O que na estrutura do ficheiro prova a cifra. Só com `ENCRYPTED`, e então sempre.",
           "type": [
             "string",
             "null"
@@ -838,6 +861,7 @@
       },
       "additionalProperties": false,
       "required": [
+        "identification",
         "mark",
         "objectId",
         "path",

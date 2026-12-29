@@ -234,7 +234,7 @@ mod tests {
     fn every_proof_has_words() {
         let path = concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../app-services/src/session/files.rs"
+            "/../domain/processing/src/files.rs"
         );
         let known = std::fs::read_to_string(path).unwrap();
         let known = known.split("const PROOFS").nth(1).unwrap();

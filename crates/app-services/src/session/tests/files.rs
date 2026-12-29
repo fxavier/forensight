@@ -1,7 +1,12 @@
+use package_format::Identification;
 use parser_sqlite::{Meta, Origin, Sink as _, Summary, Table, Value as Cell, wire::Encoder};
 use protocol::{INGEST_PROGRESS, IngestProgress, ParseStop, Parser};
 
-use super::{analyses::cut, *};
+use super::{
+    analyses::cut,
+    exports::{mark, read as read_report},
+    *,
+};
 use crate::command::{Activity, ActivityKind, FileTotalsView, FilesInput, FilesView, JobStatus};
 
 /// O que o parser diz de um ficheiro: formato, cifra, prova, entropia e estado. Vazio é NULL.
@@ -548,6 +553,47 @@ fn the_totals_say_what_the_files_are() {
     let nothing = Some(CommandErrorCode::NothingToAnalyse);
     assert_eq!(app.code(identify(&id, &session)), nothing);
     assert_eq!(app.jobs(&id), []);
+}
+
+/// O relatório não diz que ninguém tentou quando a leitura falhou, nem perde o que já se sabia.
+#[test]
+fn a_marked_file_that_could_not_be_read_is_not_shown_as_untried() {
+    let (app, id, session, objects) = many(3);
+    for object in &objects {
+        assert_eq!(app.code(mark(&id, &String::from(*object), true, "")), None);
+    }
+    let outside = tempfile::tempdir().unwrap();
+    let said = || {
+        let done = app.export(&id, &[&session], outside.path());
+        let (_, report) = read_report(outside.path(), &done);
+        let files = report.marked_files.unwrap();
+        let of = |object: &Id| {
+            let own = files
+                .iter()
+                .find(|one| one.object_id == String::from(*object));
+            let own = own.unwrap();
+            (
+                own.identification,
+                own.format.clone(),
+                own.encryption.clone(),
+            )
+        };
+        objects.iter().map(of).collect::<Vec<_>>()
+    };
+    let jpeg = || {
+        let some = |text: &str| Some(text.to_owned());
+        (Identification::Read, some("JPEG"), some("NOT_SEEN"))
+    };
+    let pending = (Identification::Pending, None, None);
+    let unreadable = (Identification::Unreadable, None, None);
+    assert_eq!(said(), [pending.clone(), pending.clone(), pending.clone()]);
+
+    // O último não chegou a ser visto: a análise parou antes dele.
+    assert_eq!(app.code(identify(&id, &session)), None);
+    let files = [(1, JPEG), (2, UNREADABLE)];
+    app.output(app.parsing(), &output(&files, false));
+    app.finish(app.parsing(), Some(ParseStop::Cancelled));
+    assert_eq!(said(), [jpeg(), unreadable, pending]);
 }
 
 /// O que não se consegue ler não prende os outros, e tenta-se uma vez em cada pedido.

@@ -404,16 +404,30 @@ pub struct ReportRecord {
     pub video: Option<bool>,
 }
 
-/// Um ficheiro que alguém marcou. O conteúdo não está aqui. `encryption`, `format`, `nameMatch` e `partial` são todos
-/// `null` se ele ainda não se identificou.
+/// Se se leram os bytes de um ficheiro para saber o que é. Vale a última vez em que se conseguiu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum Identification {
+    /// Leram-se. O formato pode ser `UNKNOWN`.
+    Read,
+    /// Tentou-se, e nunca se conseguiu ler o ficheiro.
+    Unreadable,
+    /// Não há registo de se ter tentado.
+    Pending,
+}
+
+/// Um ficheiro que alguém marcou. O conteúdo não está aqui. `encryption`, `format`, `nameMatch` e `partial` existem
+/// todos se `identification` é `READ`, e senão são todos `null`, e `proof` também.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReportMarkedFile {
-    /// `ENCRYPTED`, só com a prova em `proof`; `POSSIBLE`; ou `NOT_SEEN`, que não quer dizer que não esteja cifrado.
+    /// `ENCRYPTED`, só com a prova em `proof`; `POSSIBLE`, só num formato `UNKNOWN`; ou `NOT_SEEN`, que não quer dizer que não esteja cifrado.
     pub encryption: Option<String>,
     /// O que se reconheceu nos bytes, sem contar com o nome. `UNKNOWN` se não se reconheceu, `EMPTY` se está vazio.
     pub format: Option<String>,
+    pub identification: Identification,
     pub mark: ReportMark,
     /// A extensão comparada com `format`: `MATCH`, `MISMATCH`, `NO_EXTENSION` ou `UNKNOWN`.
     pub name_match: Option<String>,
@@ -425,7 +439,7 @@ pub struct ReportMarkedFile {
     pub partial: Option<bool>,
     /// Onde estava quando se importou.
     pub path: String,
-    /// O que na estrutura do ficheiro prova a cifra.
+    /// O que na estrutura do ficheiro prova a cifra. Só com `ENCRYPTED`, e então sempre.
     pub proof: Option<String>,
     pub session_id: String,
     pub sha256: String,
@@ -649,6 +663,7 @@ mod tests {
             marked_files: Some(vec![ReportMarkedFile {
                 encryption: Some(text("ENCRYPTED")),
                 format: Some(text("ZIP")),
+                identification: Identification::Read,
                 mark: ReportMark {
                     at: text("a"),
                     by: text("b"),

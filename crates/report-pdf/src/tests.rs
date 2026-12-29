@@ -110,7 +110,7 @@ fn sample() -> Report {
 /// Um ficheiro marcado, já identificado, e o que `change` disser de outra maneira.
 fn marked(change: Value) -> ReportMarkedFile {
     let mut one = json!({
-        "encryption": "NOT_SEEN", "format": "JPEG",
+        "encryption": "NOT_SEEN", "format": "JPEG", "identification": "READ",
         "mark": {"at": "2026-12-29T09:00:00Z", "by": "Rui (rui)", "note": null},
         "nameMatch": "MATCH", "objectId": "o2", "originalPath": null, "partial": false,
         "path": "/origem/IMG-1.jpg", "proof": null, "sessionId": "s1", "sha256": SHA, "sizeBytes": 3
@@ -184,15 +184,20 @@ fn marked_files_have_a_section_of_their_own() {
 #[test]
 fn a_marked_file_that_was_not_identified_says_so() {
     let mut report = sample();
-    let nothing = json!({"encryption": null, "format": null, "nameMatch": null, "partial": null});
-    report.marked_files = Some(vec![marked(nothing)]);
-    let all = files(&report);
-    assert!(
-        all.contains("Formato reconhecido nos bytes: por identificar"),
-        "{all}"
-    );
-    for part in ["Cifra", "Extensão", "JPEG"] {
-        assert!(!all.contains(part), "{part}: {all}");
+    let pending = "Formato reconhecido nos bytes: por identificar";
+    // Tentou-se e não se conseguiu: não é o mesmo que ninguém ter tentado.
+    let unreadable = "Formato reconhecido nos bytes: não foi possível ler o ficheiro";
+    for (state, says, other) in [
+        ("PENDING", pending, unreadable),
+        ("UNREADABLE", unreadable, pending),
+    ] {
+        report.marked_files = Some(vec![marked(json!({"identification": state,
+            "encryption": null, "format": null, "nameMatch": null, "partial": null}))]);
+        let all = files(&report);
+        assert!(all.contains(says), "{all}");
+        for part in [other, "Cifra", "Extensão", "JPEG"] {
+            assert!(!all.contains(part), "{part}: {all}");
+        }
     }
     // De um vazio não se diz que não se viu cifra.
     report.marked_files = Some(vec![marked(json!({"format": "EMPTY", "sizeBytes": 0}))]);

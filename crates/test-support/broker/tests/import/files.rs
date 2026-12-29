@@ -927,19 +927,32 @@ fn a_marked_file_goes_all_the_way_to_the_verifier() {
         files.find(own).unwrap()
     };
     let said = |one: &serde_json::Value| {
-        ["format", "nameMatch", "encryption", "proof"].map(|name| one[name].clone())
+        [
+            "identification",
+            "format",
+            "nameMatch",
+            "encryption",
+            "proof",
+        ]
+        .map(|name| one[name].clone())
     };
     let none = serde_json::Value::Null;
     let one = of("nota.txt");
     assert_eq!(
         said(one),
-        ["JPEG".into(), "MISMATCH".into(), "NOT_SEEN".into(), none]
+        [
+            "READ".into(),
+            "JPEG".into(),
+            "MISMATCH".into(),
+            "NOT_SEEN".into(),
+            none
+        ]
     );
     assert_eq!(one["sha256"], sha256(images::JPEG));
     assert_eq!(one["sizeBytes"], images::JPEG.len());
     assert_eq!(one["objectId"], photo);
     assert_eq!(one["mark"]["note"], "a casa da praia");
-    let archive = ["ZIP", "MATCH", "ENCRYPTED", "ZIP_ENTRY"].map(serde_json::Value::from);
+    let archive = ["READ", "ZIP", "MATCH", "ENCRYPTED", "ZIP_ENTRY"].map(serde_json::Value::from);
     assert_eq!(said(of("conta.zip")), archive);
 
     // O pacote leva o mesmo relatório, com tudo, e o verificador aceita-o.
@@ -959,4 +972,5 @@ fn a_marked_file_goes_all_the_way_to_the_verifier() {
     let files = report["markedFiles"].as_array().unwrap();
     assert_eq!(files.len(), 3);
     assert_eq!(files[2]["format"], serde_json::Value::Null);
+    assert_eq!(files[2]["identification"], "PENDING");
 }

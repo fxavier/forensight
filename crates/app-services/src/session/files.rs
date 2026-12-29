@@ -30,19 +30,6 @@ use crate::command::{
 const BATCH: usize = if cfg!(test) { 4 } else { 5_000 };
 const REQUEST: usize = 800_000;
 
-/// O que um parser pode dizer que prova a cifra.
-const PROOFS: [&str; 9] = [
-    "ZIP_ENTRY",
-    "ZIP_DIRECTORY",
-    "OFFICE_PACKAGE",
-    "PDF_TRAILER",
-    "RAR_FILE",
-    "RAR_HEADERS",
-    "SEVENZIP_FILE",
-    "SEVENZIP_HEADERS",
-    "ODF_MANIFEST",
-];
-
 /// As paragens do parser: outro lote, mais pequeno, pode correr bem.
 const PARSER_STOPS: [&str; 8] = [
     "CRASHED",
@@ -410,7 +397,7 @@ fn read(values: &[Owned], names: &[String]) -> Option<(u32, FileData)> {
     };
     let proof = match proof {
         Owned::Null => None,
-        proof => Some(known(proof, &PROOFS)?),
+        proof => Some(known(proof, &rules::PROOFS)?),
     };
     let entropy = match entropy {
         Owned::Null => None,

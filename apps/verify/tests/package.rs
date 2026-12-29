@@ -10,10 +10,11 @@ use std::{
 use domain_custody::{Chain, Checkpoint, GENESIS};
 use forensight_verify::{Options, Refusal, Verified, verify};
 use package_format::{
-    CHECKPOINT, CUSTODY, Counts, ExcludedImport, Exclusion, ImportMethod, Limitation, MANIFEST,
-    Manifest, ManifestVersion, PackageWriter, PackagedFile, README, README_TEXT, REPORT, Report,
-    ReportAnchoring, ReportCase, ReportCustody, ReportEvent, ReportImport, ReportItem, ReportMark,
-    ReportMarkedFile, ReportObject, ReportVersion, Software, object_name,
+    CHECKPOINT, CUSTODY, Counts, ExcludedImport, Exclusion, Identification, ImportMethod,
+    Limitation, MANIFEST, Manifest, ManifestVersion, PackageWriter, PackagedFile, README,
+    README_TEXT, REPORT, Report, ReportAnchoring, ReportCase, ReportCustody, ReportEvent,
+    ReportImport, ReportItem, ReportMark, ReportMarkedFile, ReportObject, ReportVersion, Software,
+    object_name,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -138,6 +139,7 @@ fn report(events: Vec<ReportEvent>) -> Report {
         marked_files: Some(vec![ReportMarkedFile {
             encryption: None,
             format: None,
+            identification: Identification::Pending,
             mark: ReportMark {
                 at: text("2026-12-29T10:00:00Z"),
                 by: text("Rui (rui)"),

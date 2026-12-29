@@ -12,10 +12,10 @@ use std::{
 use domain_acquisition::SessionStatus;
 use domain_custody::{BreakKind, Link, withhold};
 use package_format::{
-    BrokenAt, Counts, ExcludedImport, Exclusion, ImportMethod, Incident, Limitation, Report,
-    ReportAnchor, ReportAnchoring, ReportCase, ReportCustody, ReportEvent, ReportImport,
-    ReportItem, ReportMark, ReportMarkedFile, ReportObject, ReportVerification, ReportVersion,
-    ReportVoid, Software,
+    BrokenAt, Counts, ExcludedImport, Exclusion, Identification, ImportMethod, Incident,
+    Limitation, Report, ReportAnchor, ReportAnchoring, ReportCase, ReportCustody, ReportEvent,
+    ReportImport, ReportItem, ReportMark, ReportMarkedFile, ReportObject, ReportVerification,
+    ReportVersion, ReportVoid, Software,
 };
 use serde_json::{Value, json};
 use storage_sqlite::{
@@ -69,7 +69,7 @@ const AS_STORED: (&str, &str) = (
 );
 const FILES_BY_CONTENT: (&str, &str) = (
     "FILES_BY_CONTENT",
-    "O que se diz dos ficheiros marcados vem de uma parte dos seus bytes, no princípio e no fim. O formato é o que se reconheceu neles: não prova que o ficheiro está inteiro, nem o que ele mostra. Uma extensão que não condiz não prova que alguém o escondeu. \"NOT_SEEN\" em \"encryption\" quer dizer que não se viram sinais de cifra, e não que não está cifrado. Um \"format\" a \"null\" é um ficheiro que ainda não se identificou. Num backup cifrado de iPhone, o hash e o tamanho são os do ficheiro cifrado, tal como foi selado. As notas são de quem examinou, e não fazem parte da evidência.",
+    "O que se diz dos ficheiros marcados vem de uma parte dos seus bytes, no princípio e no fim. O formato é o que se reconheceu neles: não prova que o ficheiro está inteiro, nem o que ele mostra. Uma extensão que não condiz não prova que alguém o escondeu. \"NOT_SEEN\" em \"encryption\" quer dizer que não se viram sinais de cifra, e não que não está cifrado. Com \"identification\" a \"UNREADABLE\" tentou-se ler o ficheiro para saber o que é, e não se conseguiu; a \"PENDING\" não há registo de se ter tentado. Num backup cifrado de iPhone, o hash e o tamanho são os do ficheiro cifrado, tal como foi selado. As notas são de quem examinou, e não fazem parte da evidência.",
 );
 const RECOVERED: (&str, &str) = (
     "RECORDS_RECOVERED",
@@ -629,6 +629,11 @@ fn marked_file(file: MarkedFile) -> ReportMarkedFile {
     let mut marked = ReportMarkedFile {
         encryption: None,
         format: None,
+        identification: if file.unreadable {
+            Identification::Unreadable
+        } else {
+            Identification::Pending
+        },
         mark: ReportMark {
             at: file.bookmark.at,
             by: file.bookmark.by_name,
@@ -645,6 +650,7 @@ fn marked_file(file: MarkedFile) -> ReportMarkedFile {
         size_bytes: file.size_bytes,
     };
     if let Some(identity) = file.identity {
+        marked.identification = Identification::Read;
         marked.encryption = Some(identity.encryption);
         marked.format = Some(identity.format);
         marked.name_match = Some(identity.name_match);

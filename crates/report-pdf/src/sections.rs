@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use package_format::{
-    ExcludedImport, Exclusion, Report, ReportAnalysis, ReportFile, ReportImport, ReportMark,
-    ReportMarkedFile, ReportNote, ReportObject, ReportRecord,
+    ExcludedImport, Exclusion, Identification, Report, ReportAnalysis, ReportFile, ReportImport,
+    ReportMark, ReportMarkedFile, ReportNote, ReportObject, ReportRecord,
 };
 use serde_json::Value;
 use time::{OffsetDateTime, macros::format_description};
@@ -314,7 +314,11 @@ fn marked_file(
     field(page, "SHA-256:", &one.sha256);
     field(page, "Tamanho:", &format!("{} bytes", one.size_bytes));
     let format = one.format.as_deref();
-    let shown = format.map_or("por identificar", |format| label(labels::FORMATS, format));
+    let shown = match one.identification {
+        Identification::Unreadable => "não foi possível ler o ficheiro",
+        Identification::Pending => "por identificar",
+        Identification::Read => format.map_or("", |format| label(labels::FORMATS, format)),
+    };
     field(page, "Formato reconhecido nos bytes:", shown);
     if let Some(found) = &one.name_match {
         field(page, "Extensão do nome:", label(labels::NAMES, found));

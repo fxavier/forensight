@@ -92,13 +92,13 @@ impl App {
     }
 }
 
-fn read(folder: &Path, done: &Exported) -> (String, Report) {
+pub(super) fn read(folder: &Path, done: &Exported) -> (String, Report) {
     let text = fs::read_to_string(folder.join(&done.file)).unwrap();
     let report = Report::from_json(&text).unwrap();
     (text, report)
 }
 
-fn mark(case_id: &str, object_id: &str, marked: bool, note: &str) -> Command {
+pub(super) fn mark(case_id: &str, object_id: &str, marked: bool, note: &str) -> Command {
     Command::BookmarkFile(BookmarkFileInput {
         case_id: case_id.to_owned(),
         object_id: object_id.to_owned(),
@@ -167,6 +167,7 @@ fn marked_files_reach_the_report_and_nothing_of_what_was_left_out() {
     for unknown in ["format", "encryption", "nameMatch", "partial", "proof"] {
         assert_eq!(written.get(unknown), Some(&Value::Null), "{unknown}");
     }
+    assert_eq!(written["identification"], "PENDING");
     assert!(codes(&report).contains(&"FILES_BY_CONTENT"));
     for hidden in [
         "SEGREDO",
