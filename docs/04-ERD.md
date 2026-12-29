@@ -587,7 +587,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - `list_links` keeps no table: it counts again each time, in one pass over the messages and calls of the case.
 - `PARSED_ROW(id)` only where `truncated = 1`: to know whether an artifact was cut, a search no longer reads its row.
 - No index over artifact content: `search_artifacts` reads it all, except for the empty timeline, which comes from `ARTIFACT_TOTAL` and from the end of the first `ARTIFACT` index. A search with dates only, without words or a person, also reads only that index, but counts the range each time: it was not measured with 5 million. The measurements and the index that is proposed are below.
-- No index for the search in files either (DF-017.5): when it is asked for, names, dates and the text of the documents are read each time, in entry order, and joined in memory (tens of bytes for each file, until the end of the search).
+- No index for the search in files either (DF-017.5): when it is asked for, names, dates and the text of the documents are read each time, in entry order, and joined in memory (tens of bytes for each file, until the end of the search). Every page does all of it again, because nothing is kept between two pages: the tenth page costs as much as the first.
 
 ### Search in files (DF-017.5, `SEARCH-002`, `TL-002`)
 
