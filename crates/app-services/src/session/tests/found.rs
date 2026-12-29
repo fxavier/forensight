@@ -1,6 +1,6 @@
 //! SEARCH-002 e TL-002: as imagens, os ficheiros e os documentos na pesquisa e na timeline.
 
-use std::{collections::HashMap, fs, time::SystemTime};
+use std::{collections::HashMap, fs, path::Path, time::SystemTime};
 
 use parser_sqlite::{Meta, Origin, Sink as _, Summary, Table, Value as Cell, wire::Encoder};
 use protocol::Parser;
@@ -54,7 +54,7 @@ impl Case {
             // A ordem do plano não é a dos nomes que se deram.
             let named = |item: &protocol::PlanItem| {
                 let mut names = files.iter().map(|(name, _)| *name);
-                names.find(|name| item.path.ends_with(&format!("/{name}")))
+                names.find(|name| Path::new(&item.path).ends_with(name))
             };
             paths = plan.items.iter().map(|item| named(item).unwrap()).collect();
             plan
