@@ -10,9 +10,9 @@ use rusqlite::OptionalExtension as _;
 use super::{
     CaseDb, DocumentData, FileRecord, ImageRecord,
     backups::ORIGINAL,
-    catalog::SESSIONS,
+    catalog::{SESSIONS, latest_identity},
     documents::{READING, reading},
-    images::{image, image_columns},
+    images::{FORMATS, image, image_columns},
 };
 use crate::connection::StorageError;
 
@@ -46,8 +46,31 @@ pub struct ReadDocument {
     pub data: DocumentData,
 }
 
-const BACKED_UP: &str = "SELECT object_id, domain || '/' || path, modified_ms FROM backup_file
-     WHERE lost = 0 AND +object_id IS NOT NULL ORDER BY id";
+/// Só dos backups destas importações. Com o `+`, lê-se a lista pela ordem do disco.
+fn backed_up_query() -> String {
+    format!(
+        "SELECT object_id, domain || '/' || path, modified_ms FROM backup_file
+         WHERE lost = 0 AND +object_id IS NOT NULL AND +job_number IN (
+           SELECT i.job_number FROM backup AS b JOIN job_input AS i ON i.job_number = b.job_number
+           JOIN evidence_object AS e ON e.id = i.object_id
+           WHERE i.role = 'DATABASE' AND e.session_id IN {SESSIONS})
+         ORDER BY id"
+    )
+}
+
+/// As que pareciam imagens, e que o leitor não reconheceu. Uma que depois se identificou como outra coisa não é uma.
+fn unrecognised_query() -> String {
+    format!(
+        "SELECT COUNT(*) FROM image AS i CROSS JOIN evidence_object AS e ON e.id = i.object_id
+         WHERE i.state = 'UNKNOWN' AND e.state = 'SEALED' AND e.session_id IN {SESSIONS}
+           AND NOT EXISTS (SELECT 1 FROM image AS n
+                           WHERE n.object_id = i.object_id AND n.state <> 'UNREADABLE' AND n.id > i.id)
+           AND COALESCE((SELECT f.format FROM file_identity AS f WHERE f.id = ({})), 'UNKNOWN')
+             IN ('UNKNOWN', '{}')",
+        latest_identity("i.object_id"),
+        FORMATS.join("', '")
+    )
+}
 
 /// Pela ordem em que entraram: um índice, que não tem tudo, obrigava a saltar de um lado para o outro da tabela.
 fn files_query() -> String {
@@ -107,8 +130,8 @@ impl CaseDb {
     ) -> Result<(), StorageError> {
         // Junta-se aqui, como em [`CaseDb::files`]: procurar cada ficheiro na lista do backup demora mais.
         let mut backed_up: HashMap<String, (bool, Option<i64>)> = HashMap::new();
-        let mut rows = self.connection.prepare(BACKED_UP)?;
-        let mut rows = rows.query([])?;
+        let mut rows = self.connection.prepare(&backed_up_query())?;
+        let mut rows = rows.query([session])?;
         while let Some(row) = rows.next()? {
             let name = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
             backed_up.insert(row.get(0)?, (serves(name), row.get(2)?));
@@ -178,6 +201,35 @@ impl CaseDb {
             }
         }
         Ok(())
+    }
+
+    /// Quantas pareciam imagens, e o leitor não as reconheceu.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn unrecognised_images(&self, session: Option<&str>) -> Result<u64, StorageError> {
+        let query = unrecognised_query();
+        Ok(self
+            .connection
+            .query_row(&query, [session], |row| row.get(0))?)
+    }
+
+    /// Uma marca do que já se analisou e do que está anulado. Enquanto for a mesma, os ficheiros que já estavam selados
+    /// têm os mesmos nomes, datas e textos. O que se sela depois não a muda.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn revision(&self) -> Result<String, StorageError> {
+        // O que muda a ordem conta-se logo, com o trabalho ainda a meio. O resto, quando ele acaba.
+        let newest = ["backup_file", "image", "document"]
+            .map(|table| format!("COALESCE((SELECT MAX(id) FROM {table}), 0)"))
+            .join(" || ':' || ");
+        let query = format!(
+            "SELECT {newest} || ':' || (SELECT COUNT(*) FROM processing_job WHERE status <> 'RUNNING')
+               || ':' || COALESCE((SELECT group_concat(number, ',') FROM (
+                 SELECT rowid AS number FROM ingest_session WHERE voided_at IS NOT NULL ORDER BY rowid)), '')"
+        );
+        Ok(self.connection.query_row(&query, [], |row| row.get(0))?)
     }
 
     /// Os documentos de que se leu alguma coisa, cada um na última leitura; ou só o deste lugar.
@@ -321,6 +373,25 @@ mod tests {
         expected.push(one("/x", false, None));
         assert_eq!(dates(&db, None), expected);
         assert_eq!(db.sessions(None).unwrap(), ["s0", "s1"]);
+
+        // Os nomes dos backups de outra importação, ou de uma anulada, nem se leem.
+        let asked = |db: &CaseDb, session| {
+            let names = std::cell::RefCell::new(Vec::new());
+            let serves = |name: &str| {
+                names.borrow_mut().push(name.to_owned());
+                false
+            };
+            db.dated_files(session, &serves, &mut |_| ()).unwrap();
+            names.into_inner()
+        };
+        assert_eq!(asked(&db, S0).len(), 4);
+        assert_eq!(asked(&db, Some("s1")), ["/x"]);
+        let voided = ImportChange::Voided {
+            session_id: "s0",
+            reason: "engano",
+        };
+        db.change_import(&voided, &event("v")).unwrap();
+        assert_eq!(asked(&db, None), ["/x"]);
     }
 
     /// O que se anulou, ou ficou em quarentena, não se encontra de maneira nenhuma.
@@ -367,6 +438,9 @@ mod tests {
             found
         };
         assert_eq!(images(&db), [(true, None), (true, Some(1))]);
+        // A que o leitor não reconheceu não aparece, e conta-se.
+        assert_eq!(db.unrecognised_images(None), Ok(1));
+        assert_eq!(db.unrecognised_images(Some("s1")), Ok(0));
         assert_eq!(dates(&db, None).len(), 4);
 
         db.connection
@@ -384,8 +458,36 @@ mod tests {
         };
         db.change_import(&voided, &event("v")).unwrap();
         assert!(images(&db).is_empty() && dates(&db, S0).is_empty());
+        assert_eq!(db.unrecognised_images(None), Ok(0));
         assert_eq!(dates(&db, None).len(), 1);
         assert_eq!(db.sessions(None).unwrap(), ["s1"]);
+    }
+
+    /// Só conta como imagem por reconhecer se o conteúdo não disser que é outra coisa.
+    #[test]
+    fn what_is_known_to_be_something_else_is_not_an_unrecognised_image() {
+        let (_folder, mut db) = database();
+        sealed(&db, &[&[("a.jpg", 5), ("b.jpg", 5), ("c.jpg", 5)]]);
+        let source = db.image_source("s0", 100_000).unwrap().unwrap();
+        start(&mut db, "j1", &source, InputRole::Image);
+        let unknown = ImageData {
+            state: "UNKNOWN".to_owned(),
+            ..ImageData::default()
+        };
+        let images = [0, 1, 2].map(|at| (at, unknown.clone()));
+        let before = db.revision().unwrap();
+        db.add_images("j1", &images).unwrap();
+        // O que já se leu conta, mesmo antes de o trabalho acabar.
+        assert_ne!(db.revision().unwrap(), before);
+        stop(&mut db, "j1", STOPPED);
+        assert_eq!(db.unrecognised_images(None), Ok(3));
+        let of = |format| FileData {
+            format: Some(format),
+            ..KNOWN
+        };
+        identify(&mut db, "j2", &[of("TEXT"), of("JPEG"), of("UNKNOWN")]);
+        stop(&mut db, "j2", STOPPED);
+        assert_eq!(db.unrecognised_images(None), Ok(2));
     }
 
     #[test]

@@ -143,6 +143,7 @@ mod images;
 mod imports;
 mod index;
 mod licence;
+mod likeness;
 mod links;
 mod media;
 pub use media::media_type;
@@ -465,11 +466,18 @@ impl Core {
             Command::StartProcessing(input) => self.start_processing(&mut work, &input)?,
             Command::AnalyseAnswers(input) => self.analyse_answers(&mut work, input)?,
             Command::ReadImages(input) => self.read_images(&mut work, &input)?,
-            Command::IdentifyFiles(input) => {
-                self.start_files(&mut work, files::Task::Identify, input)?;
-            }
-            Command::ReadDocuments(input) => {
-                self.start_files(&mut work, files::Task::Read, input)?;
+            Command::IdentifyFiles(crate::ImportInput {
+                case_id,
+                session_id,
+            }) => self.start_files(&mut work, files::Task::Identify, case_id, session_id)?,
+            Command::ReadDocuments(crate::ImportInput {
+                case_id,
+                session_id,
+            }) => self.start_files(&mut work, files::Task::Read, case_id, session_id)?,
+            // São de todas as importações do caso.
+            Command::CompareImages(crate::CaseInput { case_id }) => {
+                let scope = case_id.clone();
+                self.start_files(&mut work, files::Task::Compare, case_id, scope)?;
             }
             Command::GetDocument(input) => {
                 let document = self.document(&mut work, &input)?;
@@ -510,6 +518,9 @@ impl Core {
             }
             Command::ListLinks(input) => {
                 return Ok(Reply::Links(self.list_links(&mut work, &input)?));
+            }
+            Command::ListSimilarImages(input) => {
+                return Ok(Reply::Similar(self.similar_images(&mut work, &input)?));
             }
             Command::ListBackupFiles(input) => {
                 return Ok(Reply::BackupFiles(self.backup_files(&mut work, &input)?));

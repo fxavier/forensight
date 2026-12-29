@@ -225,6 +225,9 @@ impl Core {
                 keep(&mut matched, (time, entry, what), last);
             }
         })?;
+        if view.files.is_some() {
+            view.revision = Some(file.revision().map_err(change_error)?);
+        }
         matched.sort_unstable_by(|one, other| other.cmp(one));
         let page: Vec<_> = matched.into_iter().skip(skip).take(PAGE).collect();
         let records = page.iter().filter_map(|(time, id, what)| match what {

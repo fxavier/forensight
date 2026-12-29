@@ -152,7 +152,7 @@ fn an_analysis_keeps_every_row_and_where_it_came_from() {
     let job = &app.jobs(&id)[0];
     assert_eq!(job.status, JobStatus::Completed);
     assert_eq!(job.object_id, String::from(objects[0]));
-    assert_eq!(job.parser_version, "0.1.0");
+    assert_eq!(job.parser_version, env!("CARGO_PKG_VERSION"));
     assert_eq!(job.module_sha256, "09".repeat(32));
     let view = app.job(&id, &job.id);
     let found: Vec<_> = view

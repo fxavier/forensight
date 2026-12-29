@@ -32,7 +32,7 @@ passwordRequired: boolean,
  */
 key: KeyStatus | null, };
 
-export type ActivityKind = "IMPORT" | "RECOVERY" | "VERIFICATION" | "EXPORT" | "ANALYSIS" | "IDENTIFICATION" | "DOCUMENTS";
+export type ActivityKind = "IMPORT" | "RECOVERY" | "VERIFICATION" | "EXPORT" | "ANALYSIS" | "IDENTIFICATION" | "DOCUMENTS" | "COMPARISON";
 
 export type LicenceStatus = { 
 /**
@@ -734,7 +734,11 @@ archives: number,
 /**
  * Não se reconheceram: podem ser texto numa codificação que não se lê, como Windows-1252.
  */
-unrecognised: number, };
+unrecognised: number, 
+/**
+ * JSON, XML, listas de propriedades e bases SQLite: têm texto, e não se leem como documentos.
+ */
+structured: number, };
 
 export type DocumentInput = { caseId: string, objectId: string, 
 /**
@@ -1335,7 +1339,8 @@ export type SearchedFilesView = {
  */
 total: number, 
 /**
- * As imagens que servem e têm uma hora sem fuso. As três seguintes são zero se não se pediram imagens.
+ * As imagens que servem, com uma hora sem fuso e sem a dos satélites. As quatro primeiras são zero se não se pediram
+ * imagens.
  */
 withoutZone: number, 
 /**
@@ -1347,9 +1352,18 @@ withoutDate: number,
  */
 imagesUnread: number, 
 /**
- * Os ficheiros por identificar: podem ser documentos. Só se conta quando se procura no texto deles.
+ * As que não têm uma data que se saiba ler: GIF, BMP, e as que o leitor não reconheceu.
+ */
+imagesUnsupported: number, 
+/**
+ * Os ficheiros que ainda não se tentaram identificar: podem ser documentos ou imagens. Este e o seguinte só se
+ * contam quando se procura no texto deles, ou se pedem imagens.
  */
 unidentified: number, 
+/**
+ * Os que já se tentaram identificar, e o cofre não deu.
+ */
+unreadable: number, 
 /**
  * O que se leu e o que não se leu dos documentos. `null` se não se procurou no texto deles.
  */
@@ -1387,7 +1401,12 @@ repeated: number,
 /**
  * `null` se não se pediram, ou se se pediu uma pessoa ou uma aplicação, que os ficheiros não têm.
  */
-files: SearchedFilesView | null, found: Array<FoundView>, };
+files: SearchedFilesView | null, 
+/**
+ * Uma marca do que já se analisou e do que está anulado. Se mudar entre duas páginas, a ordem dos ficheiros já pode
+ * ser outra, mesmo com os mesmos totais: volta-se a pedir do princípio. `null` se `files` o for.
+ */
+revision: string | null, found: Array<FoundView>, };
 
 export type LinkRef = { sessionId: string, 
 /**
@@ -1724,6 +1743,87 @@ export type ImagesInput = { caseId: string, jobId: string,
  * Quantas já se têm.
  */
 skip: number, };
+
+export type SimilarInput = { caseId: string, objectId: string, 
+/**
+ * Quantas já se têm.
+ */
+skip: number, };
+
+export type NotComparedView = { 
+/**
+ * Quase todas da mesma cor, ou com pouca coisa sobre um fundo liso: pareciam-se umas com as outras.
+ */
+flat: number, 
+/**
+ * De um formato que não se sabe abrir, como o HEIC.
+ */
+unsupported: number, 
+/**
+ * Estragadas, grandes demais, ou que fizeram falhar quem as lê.
+ */
+failed: number, 
+/**
+ * As que se podem pedir agora, com as `unreadable`.
+ */
+pending: number, 
+/**
+ * Já se tentaram, e o cofre não as deu.
+ */
+unreadable: number, 
+/**
+ * De um backup cifrado de iPhone que não tem a chave delas.
+ */
+noKey: number, 
+/**
+ * Ficheiros do caso por identificar: podem ser imagens com outro nome.
+ */
+unidentified: number, };
+
+export type SimilarImageView = { objectId: string, path: string, 
+/**
+ * O domínio e o caminho que tinha no telefone, se é de um backup já aberto.
+ */
+original: string | null, sessionId: string, 
+/**
+ * A descrição e a data da importação.
+ */
+source: string, importedAt: string, 
+/**
+ * Bits diferentes, de 64.
+ */
+distance: number, 
+/**
+ * O mesmo SHA-256 e o mesmo tamanho. Só isto diz que é a mesma.
+ */
+identical: boolean, };
+
+export type SimilarView = { 
+/**
+ * O que se percebeu da escolhida: `READ`, ou porque não se compara (`FLAT`, `UNSUPPORTED`, `DAMAGED`,
+ * `TOO_LARGE`, `FAILED`, `UNREADABLE`, `NO_KEY`, `NOT_AN_IMAGE`). `null` se ainda não se tentou.
+ */
+state: string | null, 
+/**
+ * Imagens do caso que se podem comparar, com a escolhida. Se mudar entre duas páginas, a lista já é outra.
+ */
+compared: number, 
+/**
+ * As que não se compararam. Só com a primeira página, porque contá-las demora: `null` nas outras.
+ */
+missing: NotComparedView | null, 
+/**
+ * Bits diferentes, no máximo, entre duas que se dizem parecidas.
+ */
+limit: number, 
+/**
+ * Quantas são parecidas ao todo.
+ */
+total: number, 
+/**
+ * Das mais parecidas para as menos.
+ */
+images: Array<SimilarImageView>, };
 
 export type MediaInput = { caseId: string, objectId: string, };
 

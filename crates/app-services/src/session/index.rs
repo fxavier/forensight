@@ -13,6 +13,7 @@ use super::{
     Core, Work,
     artifacts::content,
     cases::change_error,
+    documents::any_piece,
     found::Pieces,
     report,
     search::{Person, has_all, is_anonymous, places, plain},
@@ -160,7 +161,7 @@ fn index_documents(file: &mut CaseDb, id: &str, state: &IndexState) -> Result<()
             through = document.rows.0;
             tails.clear();
         }
-        let mut pieces = Pieces::new(&document, LONGEST, std::mem::take(&mut tails));
+        let mut pieces = Pieces::new(&document, LONGEST, any_piece, std::mem::take(&mut tails));
         let found = file.document_rows(id, document.rows, pieces.table(), through, ROWS);
         let found = found.map_err(change_error)?;
         if found.is_empty() {

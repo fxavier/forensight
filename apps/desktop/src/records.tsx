@@ -220,6 +220,8 @@ const FileRow = memo(function FileRow(props: {
         : files.otherTime(files.camera, image.takenMs ?? 0)
       : null;
   const unplaced = image !== null && item.timeMs === null;
+  // Está no lugar que os satélites dizem: a da câmara não tem fuso, e não se compara.
+  const raw = image?.takenMs === null && item.timeMs !== null ? image.takenRaw : null;
   const choose = () => {
     props.onChoose(item);
   };
@@ -249,10 +251,11 @@ const FileRow = memo(function FileRow(props: {
         <strong>{messages.evidence.nameOf(name)}</strong>
       </td>
       <td role="gridcell">
-        {(other !== null || unplaced) && (
+        {(other !== null || unplaced || raw !== null) && (
           <span className="signals">
             {other !== null && <Badge tone="info">{other}</Badge>}
             {unplaced && <Badge tone="info">{files.noZone}</Badge>}
+            {raw !== null && <Badge tone="info">{files.cameraWithoutZone(raw)}</Badge>}
           </span>
         )}
         <span className="line">

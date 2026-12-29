@@ -119,6 +119,8 @@ erDiagram
   EVIDENCE_OBJECT ||--o{ FILE_IDENTITY : is
   PROCESSING_JOB ||--o{ DOCUMENT : reads
   EVIDENCE_OBJECT ||--o{ DOCUMENT : is_read_as
+  PROCESSING_JOB ||--o{ IMAGE_LIKENESS : summarises
+  EVIDENCE_OBJECT ||--o{ IMAGE_LIKENESS : looks_like
   PROCESSING_JOB ||--o{ ARTIFACT : creates
   ARTIFACT ||--o{ ARTIFACT_FILE : has_more
   PROCESSING_JOB ||--o{ ARTIFACT_NOTE : leaves
@@ -335,6 +337,15 @@ erDiagram
     int rows_after
     int rows_until
   }
+  IMAGE_LIKENESS {
+    int id PK
+    int job_number FK
+    string object_id FK
+    int position
+    string state
+    string algorithm
+    int hash
+  }
   PARSED_TABLE {
     int job_number PK,FK
     int position PK
@@ -486,6 +497,8 @@ erDiagram
 
 `DOCUMENT` is how one document or ZIP was read, in a job that may have many: each is a `JOB_INPUT` with the role `FILE` and its `position`. The text is not copied: it stays in `PARSED_ROW`, and what came out of a file are the rows of that job with an `id` between `rows_after` and `rows_until`, both exclusive, so it can be read as a stream, in the order of the document. The parser declares four tables: `documents` (0), `text` (1), `metadata` (2) and `entries` (3); a row of `text` has the kind of its place (`PAGE`, `SHEET`, `SLIDE`, `SLIDE_NOTES`, `HEADER`, `FOOTER`, `NOTE`, `COMMENT`, `DELETED` or `LINE`), its number, a name and up to about 16 KiB of text. A number of page exists only when the document marks where its pages end. `cut` says that a limit was reached, `damaged` that some part was not understood, and `overlaps` that entries of the ZIP share the same bytes. `letters` is zero when it has no text, `parts` counts pages, sheets or slides, and `entries` what a ZIP lists. `format` is `NULL` only when the state is `UNREADABLE`, which is asked for again. The table never changes after the job ends.
 
+`IMAGE_LIKENESS` is the summary of one image, to compare it with the others of the case, read from the rows of a job of many images, which are `JOB_INPUT` with the role `FILE`. `hash` is 64 bits kept as a signed integer, and exists only when the state is `READ`. `algorithm` (`DHASH64-2`) changes whenever the same image would give another hash, and only hashes of the same algorithm are compared; the version of the parser and the hash of its module are in the job. `FLAT` is an image almost all of one colour, or with little on a plain background, which would look like every other one; `UNSUPPORTED` a format that is not opened, as HEIC; `DAMAGED` also a JPEG that was cut; `FAILED` one on which the parser stopped. Each image has at most one row for each algorithm, besides those that are `UNREADABLE`, the only ones asked for again. They are also taken from a job that did not end, and, if the application was killed, when the case is next opened. The hashes are compared one by one: there is no index for likeness, because reading them all is fast enough (`12-NATIVE-ANALYSIS.md`, section 4).
+
 `BACKUP` is an iPhone backup opened by an analysis of its `Manifest.db`, and `BACKUP_FILE` each file of its list, read from one `PARSED_ROW`. `domain` and `path` are the application and the place it had on the phone, `object_id` is `NULL` when the file is not sealed in the same import, and `lost` follows the row. Folders and links are only in the rows. `folded` is the domain and the path in lower case and without accents, for searching. `keys` and `file_key` are encrypted: the first with a key that only the broker derives, the second with one of the first, as the iPhone wrote it. `keys` is `NULL` if the backup is not encrypted. When a backup was opened more than once, the last list that was read whole gives the names. Neither table changes after the job ends.
 
 `BOOKMARK(id, artifact_id, marked, note, by_id, by_name, at)` holds what the examiner marks and writes (FR-028), apart from the evidence: no table of evidence or analysis refers to it. Rows are only added; the last one of an artifact counts, and the others are its history.
@@ -549,6 +562,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 | `FILE_IDENTITY.name_match` | `MATCH`, `MISMATCH`, `NO_EXTENSION`, `UNKNOWN` |
 | `DOCUMENT.state` | `READ`, `ENCRYPTED`, `UNREADABLE` |
 | `DOCUMENT.format` | `DOCX`, `XLSX`, `PPTX`, `ZIP`, `TEXT`; `PDF` is accepted, and nothing writes it yet |
+| `IMAGE_LIKENESS.state` | `READ`, `FLAT`, `UNSUPPORTED`, `DAMAGED`, `TOO_LARGE`, `FAILED`, `UNREADABLE` |
 | `PARSED_ROW.version_place` | `BASE_REPLACED`, `WAL_OLD`, `WAL_UNCOMMITTED`, `JOURNAL`; NULL when the row was not in an older version of a page |
 | `PARSED_ROW.origin` | `LIVE`, `WAL_ONLY`, `WAL_MODIFIED`, `SUPERSEDED`, `RECOVERED` |
 | `EXPORT.kind` | `REPORT`, `EVIDENCE_PACKAGE`, `CASE_BACKUP` |
@@ -561,7 +575,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - Vault path: `cases/<caseId>/objects/<aa>/<objectId>`. The hash lives only in the encrypted database. No deduplication across cases.
 - An `EVIDENCE_OBJECT` row is inserted once, as `SEALED`, only after the ciphertext is durable, reread, decrypted and its hash confirmed, or as `QUARANTINED` if that check failed. The insert and its custody event share one transaction. Triggers reject any later change, as they do for a cleared plan and for a used clearance. A quarantined object may have no hash or size: what was read back is not trusted.
 - `INGEST_SESSION.operator_name`, like the names in custody, is readable without `app.db`.
-- Migration 002 of `case.db` creates the import tables without `device_id`, the void columns, `parent_object_id`, `object_group_id` and `object_type`, which arrive with the stories that fill them. Migration 003 adds `object_group_id`; migration 004, `VERIFICATION` and `INTEGRITY_INCIDENT`; migration 006, the void columns, which are all `NULL` or all filled. Migration 018 rebuilds `JOB_INPUT` to accept `FILE`, and adds `FILE_IDENTITY`. Migration 019 adds `FILE_IDENTITY.again` and the indexes of the file catalogue. Migration 021 adds `DOCUMENT`. Migration 022 adds `ARTIFACT_TOTAL`, how many artifacts of each kind a finished job has, written in the transaction that ends it, and an index of the truncated rows; for the jobs that had already ended it counts them once, the first time the user's list of cases is read after the update, for all their cases, one after the other, and nothing on the screen says so. A job that never ended has no totals, and is counted each time.
+- Migration 002 of `case.db` creates the import tables without `device_id`, the void columns, `parent_object_id`, `object_group_id` and `object_type`, which arrive with the stories that fill them. Migration 003 adds `object_group_id`; migration 004, `VERIFICATION` and `INTEGRITY_INCIDENT`; migration 006, the void columns, which are all `NULL` or all filled. Migration 018 rebuilds `JOB_INPUT` to accept `FILE`, and adds `FILE_IDENTITY`. Migration 019 adds `FILE_IDENTITY.again` and the indexes of the file catalogue. Migration 021 adds `DOCUMENT`. Migration 022 adds `ARTIFACT_TOTAL`, how many artifacts of each kind a finished job has, written in the transaction that ends it, and an index of the truncated rows; for the jobs that had already ended it counts them once, the first time the user's list of cases is read after the update, for all their cases, one after the other, and nothing on the screen says so. A job that never ended has no totals, and is counted each time. Migration 024 adds `IMAGE_LIKENESS`.
 - `VERIFICATION` gets one row when a verification ends, however it ends; `object_id` is `NULL` for the whole case. While it runs it exists only in the memory of the app: if the app is killed there is no row, and the incidents already found stay. `INTEGRITY_INCIDENT` gets a row as soon as an object fails. Both are append-only and share a transaction with their custody event. An incident stays visible even if a later verification passes; the evidence keeps its state.
 - `object_group_id` ties files that are only meaningful together, such as `db`, `-wal`, `-shm` and `-journal`. It comes from the `groupId` of the plan item, so the hash of the plan covers it. Files are grouped by folder and exact name; `NULL` means no companion was in the same import.
 - `EXPORT` and `EXPORT_ITEM` do not exist yet: a report leaves only its custody event, `REPORT_EXPORTED`, with the name, hash, size and the imports included and left out.
@@ -581,7 +595,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 ## Indexes
 
 - `INGEST_SESSION(created_at)`.
-- `EVIDENCE_OBJECT(session_id, acquired_at)`, `EVIDENCE_OBJECT(hash_value, size_bytes, session_id)` non-unique and `EVIDENCE_OBJECT(session_id, source_path)`, both only of what is `SEALED`, `FILE_IDENTITY(object_id)` only where `again` is 1, `EVIDENCE_OBJECT(object_group_id)`.
+- `EVIDENCE_OBJECT(session_id, acquired_at)`, `EVIDENCE_OBJECT(hash_value, size_bytes, session_id)` non-unique and `EVIDENCE_OBJECT(session_id, source_path)`, both only of what is `SEALED`, `FILE_IDENTITY(object_id)` only where `again` is 1, `IMAGE_LIKENESS(job_number, algorithm, state, hash)`, `IMAGE_LIKENESS(object_id, algorithm)` unique where it is not `UNREADABLE`, `EVIDENCE_OBJECT(object_group_id)`.
 - `BOOKMARK(artifact_id, id)`, `FILE_BOOKMARK(object_id, id)`.
 - `HASH_LIST_ENTRY` is its own index, by `(list_number, hash)`.
 - `ARTIFACT(job_number, kind, lost, time_ms, id)`; `ARTIFACT(job_number, conversation, lost, time_ms, id, kind, number, number_recovered, chat, chat_name, name, recipients)` without the people of groups.
@@ -589,8 +603,8 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - `list_links` keeps no table: it counts again each time, in one pass over the messages and calls of the case.
 - `PARSED_ROW(id)` only where `truncated = 1`: to know whether an artifact was cut, a search no longer reads its row.
 - `SEARCH_PARTY(job_number, number, chat)`; `SEARCH_RECORD(artifact_id)` only where `incomplete = 1`.
-- The text of artifacts and documents is in the search index (migration `024`), described below. The empty timeline does not use it: it comes from `ARTIFACT_TOTAL` and from the end of the first `ARTIFACT` index. A search with dates only, without words or a person, also reads only that index, but counts the range each time: it was not measured with 5 million.
-- The names and dates of the files are read each time, in entry order, and joined in memory (tens of bytes for each file, until the end of the search).
+- The text of artifacts and documents is in the search index (migration `025`), described below. The empty timeline does not use it: it comes from `ARTIFACT_TOTAL` and from the end of the first `ARTIFACT` index. A search with dates only, without words or a person, also reads only that index, but counts the range each time: it was not measured with 5 million.
+- The names and dates of the files are read each time, in entry order, and joined in memory (tens of bytes for each file, until the end of the search). Every page does all of it again, because nothing is kept between two pages: the tenth page costs as much as the first.
 
 ### Search in files (DF-017.5, `SEARCH-002`, `TL-002`)
 
@@ -633,7 +647,7 @@ Three changes gave this without an index over the content: totals kept when an a
 An FTS5 `trigram` index inside the encrypted `case.db`. **It is not evidence, nor proof of anything:** everything in it comes from `ARTIFACT` and `PARSED_ROW`, it can be thrown away and made again, and no view, report or package shows what it says. It is not in the custody chain.
 
 - **It only chooses what to read.** Each artifact that is found or counted is compared with the words by the same code as in the full scan, over the text in `ARTIFACT`. So is each document, over its rows. For the person, that code compares the addresses and names of `SEARCH_PARTY`, and with no words the text is not read.
-- **`SEARCH_ARTIFACT` and `SEARCH_DOCUMENT`** hold where each three letters are, with positions (`detail=full`), and not the text. The first has the text, subject and files of an artifact, by its `id`; the second a piece of text of a document, or a name in a ZIP, by the `id` of its `PARSED_ROW`. A piece starts with the last 256 bytes of the one before it in the same place, so that a word cut in two is found.
+- **`SEARCH_ARTIFACT` and `SEARCH_DOCUMENT`** hold where each three letters are, with positions (`detail=full`), and not the text. The first has the text, subject and files of an artifact, by its `id`; the second a piece of text of a document, or a name in a ZIP, by the `id` of its `PARSED_ROW`. A piece starts with the last 256 bytes of the one before it in the same place, so that a word cut in two is found. Text of any kind is indexed, also of those that the search does not show yet.
 - **`SEARCH_PARTY`** has each combination of addresses and names of an analysis once, and **`SEARCH_RECORD`** the artifacts of each, with the time and whether text is missing (`incomplete`): those are always read, because what is missing may be the word.
 - **`SEARCH_INDEX`** says how far each analysis goes (`through`), and is written in the same transaction as the batch. An interruption therefore neither repeats nor skips. `rule` is the way the text is written before it is indexed (no accents or case): with another rule in the program, the index is not used, and is deleted and made again. A test fails when that way changes.
 - **When.** For the case opened or analysed last, with the vault open and no job running or waiting to follow. Each batch has up to 1000 artifacts or 64 KiB of text; between two there is a pause of 25 ms for the commands. A batch that fails stops it until the case is opened again or a job ends. Older cases get it the same way, the first time that they are opened; opening does not wait. The status of the case does not matter: it is not a change to the case.

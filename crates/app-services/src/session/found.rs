@@ -5,9 +5,10 @@
 
 use std::collections::{HashMap, HashSet};
 
+use domain_processing::files::{Category, category};
 use parser_sqlite::wire::Owned;
 use serde_json::{Value, json};
-use storage_sqlite::{CaseDb, DatedFile, DocumentData, ReadDocument};
+use storage_sqlite::{CaseDb, DatedFile, DocumentData, ReadDocument, is_image_format};
 
 use super::{
     artifacts::content,
@@ -20,13 +21,15 @@ use super::{
 };
 use crate::command::{
     CommandError, DocumentTotalsView, FoundView, Included, SearchInput, SearchedFilesView,
-    TextPlaceView,
+    TextPieceView, TextPlaceView,
 };
 
 /// Quantas linhas de um documento se leem de cada vez.
 const ROWS: u32 = 16;
 /// O que se guarda, no máximo, do fim de um pedaço de texto, para uma palavra que continue no seguinte.
 const TAIL: usize = 4096;
+/// De quantos tipos de texto se guarda o fim, no máximo: são uns quinze.
+const PLACES: usize = 64;
 /// Os caracteres que se mostram antes e depois da palavra.
 const BEFORE: usize = 60;
 const AFTER: usize = 160;
@@ -94,7 +97,10 @@ impl Search<'_> {
                     read.insert(document.entry);
                 }
             }
-            view.documents = Some(self.totals(&mut view.unidentified)?);
+            view.documents = Some(DocumentTotalsView::default());
+        }
+        if images || unplaced || view.documents.is_some() {
+            self.count(&mut view, images || unplaced)?;
         }
 
         let mut named = HashSet::new();
@@ -154,24 +160,37 @@ impl Search<'_> {
             }
         });
         scan.map_err(change_error)?;
-        for session in file.sessions(session).map_err(change_error)? {
-            let (_, unread) = file.import_images(&session).map_err(change_error)?;
-            view.images_unread += unread;
-        }
         Ok(Some(view))
     }
 
-    /// O que se sabe dos documentos de todas as importações em que se procurou.
-    fn totals(&self, unidentified: &mut u64) -> Result<DocumentTotalsView, CommandError> {
-        let mut all = DocumentTotalsView::default();
-        let session = self.input.session_id.as_deref();
-        for session in self.file.sessions(session).map_err(change_error)? {
-            let files = self.file.file_totals(&session).map_err(change_error)?;
-            *unidentified += files.pending + files.not_opened + files.no_key;
-            let own = self.file.document_totals(&session, &files);
-            all.add(&documents::totals(own.map_err(change_error)?));
+    /// O que não se pôde ver em todas as importações em que se procurou.
+    fn count(&self, view: &mut SearchedFilesView, images: bool) -> Result<(), CommandError> {
+        let (file, session) = (self.file, self.input.session_id.as_deref());
+        for session in file.sessions(session).map_err(change_error)? {
+            let files = file.file_totals(&session).map_err(change_error)?;
+            // Os que já se tentaram também estão em `pending`.
+            view.unidentified +=
+                files.pending.saturating_sub(files.unreadable) + files.not_opened + files.no_key;
+            view.unreadable += files.unreadable;
+            if let Some(all) = &mut view.documents {
+                let own = file.document_totals(&session, &files);
+                all.add(&documents::totals(own.map_err(change_error)?));
+            }
+            if images {
+                let (_, unread) = file.import_images(&session).map_err(change_error)?;
+                view.images_unread += unread;
+                let groups = files.groups.iter().filter(|group| {
+                    category(&group.format) == Some(Category::Image)
+                        && !is_image_format(&group.format)
+                });
+                view.images_unsupported += groups.map(|group| group.count).sum::<u64>();
+            }
         }
-        Ok(all)
+        if images {
+            let unknown = file.unrecognised_images(session);
+            view.images_unsupported += unknown.map_err(change_error)?;
+        }
+        Ok(())
     }
 
     /// O que se mostra destes, por lugar.
@@ -255,14 +274,22 @@ pub(super) struct Pieces {
     zip: bool,
     /// Os bytes que se guardam do fim de cada um, depois de `plain`.
     keep: usize,
+    /// O texto de uma linha, se é dos que se querem.
+    piece: fn(&(i64, Vec<Owned>)) -> Option<TextPieceView>,
     pub left: Vec<Tail>,
 }
 
 impl Pieces {
-    pub fn new(document: &DocumentData, keep: usize, left: Vec<Tail>) -> Self {
+    pub fn new(
+        document: &DocumentData,
+        keep: usize,
+        piece: fn(&(i64, Vec<Owned>)) -> Option<TextPieceView>,
+        left: Vec<Tail>,
+    ) -> Self {
         Self {
             zip: document.format.as_deref() == Some("ZIP"),
             keep,
+            piece,
             left,
         }
     }
@@ -277,7 +304,7 @@ impl Pieces {
         if self.zip {
             return documents::entry(row).map(|entry| (TextPlaceView::entry(), entry.name));
         }
-        let piece = documents::piece(row)?;
+        let piece = (self.piece)(row)?;
         let place = TextPlaceView {
             kind: piece.kind,
             part: piece.part,
@@ -297,6 +324,10 @@ impl Pieces {
             place: place.clone(),
             text: text.get(start..).unwrap_or_default().to_owned(),
         });
+        // Os tipos são poucos. Um parser estragado que invente muitos não enche a memória.
+        if self.left.len() > PLACES {
+            self.left.remove(0);
+        }
         Some((place, text))
     }
 
@@ -334,7 +365,12 @@ fn passage(
         return Ok(None);
     };
     // Com o que se mostra antes de uma palavra que comece no fim de um pedaço.
-    let mut pieces = Pieces::new(&document.data, longest + 4 * BEFORE, Vec::new());
+    let mut pieces = Pieces::new(
+        &document.data,
+        longest + 4 * BEFORE,
+        documents::piece,
+        Vec::new(),
+    );
     let table = pieces.table();
     let mut left: Vec<&String> = words.iter().collect();
     let mut first = None;

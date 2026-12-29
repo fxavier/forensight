@@ -1,51 +1,45 @@
--- Um índice do que se pode procurar (docs/04-ERD.md, «Search index»). Não é evidência nem prova: tira-se todo de
--- `artifact` e de `parsed_row`, só serve para saber o que vale a pena ler, e pode apagar-se e fazer-se outra vez.
-
--- Até onde vai o índice de cada análise. Só serve uma que chegou ao fim.
-CREATE TABLE search_index (
-  job_number  INTEGER PRIMARY KEY REFERENCES processing_job (number),
-  -- A maneira de escrever o texto antes de o indexar. Se o programa já usa outra, o índice não serve.
-  rule        INTEGER NOT NULL,
-  -- Os `id` que lhe pertencem, e o último que já lá está: de `artifact`, ou de `parsed_row` se são documentos.
-  first_id    INTEGER NOT NULL,
-  last_id     INTEGER NOT NULL,
-  through     INTEGER NOT NULL,
-  -- O fim dos últimos pedaços de texto do documento que ficou a meio, para uma palavra que continue no seguinte.
-  tails       TEXT,
-  CHECK (through >= first_id - 1 AND through <= last_id)
-) STRICT;
-
--- De quem são os registos: cada combinação de endereços e nomes, uma vez por análise.
-CREATE TABLE search_party (
+-- O resumo de cada imagem, para as comparar (docs/04-ERD.md). Tirado de `parsed_row`: pode sempre refazer-se a partir
+-- dela. O parser, a sua versão e o hash do módulo são os do trabalho.
+CREATE TABLE image_likeness (
   id         INTEGER PRIMARY KEY,
   job_number INTEGER NOT NULL REFERENCES processing_job (number),
-  kind       TEXT NOT NULL,
-  lost       INTEGER NOT NULL CHECK (lost IN (0, 1)),
-  outgoing   INTEGER NOT NULL CHECK (outgoing IN (0, 1)),
-  number     TEXT,
-  chat       TEXT,
-  recipients TEXT,
-  name       TEXT,
-  chat_name  TEXT
+  object_id  TEXT NOT NULL REFERENCES evidence_object (id),
+  -- O lugar em `job_input`. A tabela do parser conta-o a partir de 1.
+  position   INTEGER NOT NULL CHECK (position >= 0),
+  -- `FLAT`: quase toda da mesma cor, e parecia-se com todas as que também o são. `FAILED`: o parser parou nela.
+  -- `UNREADABLE`: não se conseguiu ler do cofre, e volta a pedir-se. Só `READ` se compara.
+  state      TEXT NOT NULL
+             CHECK (state IN ('READ', 'FLAT', 'UNSUPPORTED', 'DAMAGED', 'TOO_LARGE', 'FAILED', 'UNREADABLE')),
+  -- Só se comparam resumos do mesmo.
+  algorithm  TEXT NOT NULL,
+  -- Os 64 bits do resumo, num inteiro com sinal.
+  hash       INTEGER,
+  CHECK ((hash IS NULL) = (state <> 'READ'))
 ) STRICT;
 
-CREATE INDEX search_party_number ON search_party (job_number, number, chat);
+-- Comparar lê só daqui: percorrem-se todos os resumos do caso.
+CREATE INDEX image_likeness_job ON image_likeness (job_number, algorithm, state, hash);
+-- Para saber as que faltam. Uma imagem que se leu não volta a ler-se.
+CREATE UNIQUE INDEX image_likeness_object ON image_likeness (object_id, algorithm) WHERE state <> 'UNREADABLE';
+CREATE INDEX image_likeness_unreadable ON image_likeness (object_id, algorithm) WHERE state = 'UNREADABLE';
 
-CREATE TABLE search_record (
-  party_id    INTEGER NOT NULL REFERENCES search_party (id),
-  artifact_id INTEGER NOT NULL REFERENCES artifact (id),
-  time_ms     INTEGER,
-  -- Falta-lhe texto, ou pode faltar: conta-se mesmo que não se encontre nele a palavra.
-  incomplete  INTEGER NOT NULL CHECK (incomplete IN (0, 1)),
-  PRIMARY KEY (party_id, artifact_id)
-) STRICT, WITHOUT ROWID;
+CREATE TRIGGER image_likeness_no_update BEFORE UPDATE ON image_likeness
+BEGIN
+  SELECT RAISE(ABORT, 'a finished analysis does not change');
+END;
 
-CREATE INDEX search_record_incomplete ON search_record (artifact_id) WHERE incomplete = 1;
+CREATE TRIGGER image_likeness_no_delete BEFORE DELETE ON image_likeness
+BEGIN
+  SELECT RAISE(ABORT, 'a finished analysis does not change');
+END;
 
--- O texto não fica cá outra vez, só onde está cada três letras. O `rowid` é o `id` em `artifact` ou em `parsed_row`.
-CREATE VIRTUAL TABLE search_artifact USING fts5(
-  text, content = '', columnsize = 0, detail = full, tokenize = 'trigram case_sensitive 1'
-);
-CREATE VIRTUAL TABLE search_document USING fts5(
-  text, content = '', columnsize = 0, detail = full, tokenize = 'trigram case_sensitive 1'
-);
+-- `INSERT OR REPLACE` apagaria a linha sem disparar o trigger de DELETE.
+CREATE TRIGGER image_likeness_once BEFORE INSERT ON image_likeness
+WHEN NOT EXISTS (SELECT 1 FROM processing_job WHERE number = NEW.job_number AND status = 'RUNNING')
+  OR EXISTS (SELECT 1 FROM image_likeness WHERE id = NEW.id)
+  OR (NEW.state <> 'UNREADABLE'
+      AND EXISTS (SELECT 1 FROM image_likeness
+                  WHERE object_id = NEW.object_id AND algorithm = NEW.algorithm AND state <> 'UNREADABLE'))
+BEGIN
+  SELECT RAISE(ABORT, 'a finished analysis does not change');
+END;

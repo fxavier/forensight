@@ -39,6 +39,7 @@ import type {
   LinksView,
   LinkView,
   MediaView,
+  NotComparedView,
   ParsedView,
   RecoverableCases,
   RecoveryKeyStatus,
@@ -48,7 +49,10 @@ import type {
   FileIdentityView,
   FilesInput,
   FilesView,
-  FileView, HashListView,
+  FileView,
+  HashListView,
+  SimilarImageView,
+  SimilarView,
 } from "./generated";
 import { errorText } from "./run";
 
@@ -93,6 +97,7 @@ let parsed: ParsedView | null = null;
 let backupFiles: BackupFilesView = { total: 0, files: [] };
 let images: ImageView[] = [];
 let documents: DocumentView[] = [];
+let similar: SimilarView | Promise<SimilarView> | null = null;
 let rows: RowView[] = [];
 let artifacts: ArtifactView[] = [];
 const nothing: SearchView = {
@@ -105,6 +110,7 @@ const nothing: SearchView = {
   gaps: [],
   repeated: 0,
   files: null,
+  revision: null,
   found: [],
 };
 let searched = nothing;
@@ -426,6 +432,7 @@ beforeEach(async () => {
       const { after } = (args as { input: DocumentInput }).input;
       return Promise.resolve(documents[after] ?? { ...unread, state: "NOT_A_DOCUMENT" });
     }
+    if (command === "list_similar_images") return Promise.resolve(similar);
     if (command === "open_media") {
       const known = JSON.stringify(args).includes("v1");
       return Promise.resolve({ format: known ? "mp4" : null, failure: known ? null : "UNKNOWN_FORMAT" });
@@ -3256,6 +3263,7 @@ it("searches the whole case and says when, from where and what it left out", asy
     gaps: ["/origem/outra.db"],
     repeated: 1,
     files: null,
+    revision: null,
     found: [found({ id: 1 }), found({ id: 2, kind: "CALL", duration: 61, text: null }, true)],
   };
   await openCase("REVIEWER");
@@ -3999,6 +4007,7 @@ const read = (changes: Partial<DocumentTotalsView> = {}): DocumentTotalsView => 
   unsupported: 0,
   archives: 0,
   unrecognised: 0,
+  structured: 0,
   ...changes,
 });
 
@@ -5619,7 +5628,9 @@ const noFiles = {
   withoutZone: 0,
   withoutDate: 0,
   imagesUnread: 0,
+  imagesUnsupported: 0,
   unidentified: 0,
+  unreadable: 0,
   documents: null,
 };
 
@@ -5641,7 +5652,16 @@ it("joins images and files to the timeline only when asked, and says what each d
   const ms = snapped.takenMs ?? 0;
   searched = {
     ...searched,
-    files: { ...noFiles, total: 4, withoutZone: 2, withoutDate: 1, imagesUnread: 3 },
+    files: {
+      ...noFiles,
+      total: 4,
+      withoutZone: 2,
+      withoutDate: 1,
+      imagesUnread: 3,
+      imagesUnsupported: 5,
+      unidentified: 6,
+      unreadable: 7,
+    },
     found: [
       { type: "FILE", file: stored(8, "/b/00ab", "HomeDomain/nota.txt"), timeMs: ms + 1 },
       // Os três têm o mesmo número: são coisas diferentes.
@@ -5659,6 +5679,9 @@ it("joins images and files to the timeline only when asked, and says what each d
   expect(visible()).toContain("2 imagens têm uma hora sem fuso");
   expect(visible()).toContain("1 imagem lida não diz quando foi tirada");
   expect(visible()).toContain("3 imagens estão por ler");
+  expect(visible()).toContain("5 imagens são de um formato de que não se lê a data");
+  expect(visible()).toContain("6 ficheiros estão por identificar, e pode haver imagens");
+  expect(visible()).toContain("Não se conseguiram ler 7 ficheiros");
 
   const cells = () => records().map((row) => [...row.children].slice(2, 4).map((cell) => cell.textContent));
   expect(cells().slice(0, 3)).toEqual([
@@ -5719,21 +5742,22 @@ it("shows where the words are in a document, and which text was not searched", a
 
   const totals: DocumentTotalsView = {
     read: 5,
-    listed: 0,
+    listed: 7,
     empty: 1,
     encrypted: 2,
     cut: 3,
     damaged: 0,
     pending: 4,
-    unreadable: 0,
+    unreadable: 1,
     pdf: 6,
     unsupported: 0,
     archives: 0,
     unrecognised: 0,
+    structured: 8,
   };
   searched = {
     ...nothing,
-    files: { ...noFiles, total: 1, unidentified: 9, documents: totals },
+    files: { ...noFiles, total: 1, unidentified: 9, unreadable: 2, documents: totals },
     found: [
       {
         type: "DOCUMENT",
@@ -5750,11 +5774,14 @@ it("shows where the words are in a document, and which text was not searched", a
   const missing = [...document.querySelectorAll("main .caution dl > div")].map((one) => one.textContent);
   expect(missing).toEqual([
     "Por identificar9",
-    "Por ler4",
+    "Não se conseguiram ler3",
+    "Por ler3",
     "Sem texto nenhum1",
     "Com palavra-passe2",
     "Lidos até ao limite3",
     "PDF6",
+    "JSON, XML, listas de propriedades (plist) e bases SQLite: não se procurou no que têm dentro8",
+    "ZIP: só se procurou nos nomes do que têm dentro7",
   ]);
   // O texto todo só se pede quando se quer.
   expect(calls("get_document")).toBe(0);
@@ -5766,6 +5793,66 @@ it("shows where the words are in a document, and which text was not searched", a
   searched = nothing;
   await press("Procurar");
   expect(visible()).toContain("não se sabe de que pessoa são");
+  expect(document.querySelector("main .found h6")?.textContent).toBe(
+    "Não se procurou em imagens nem em ficheiros",
+  );
+  expect(visible()).not.toContain("Imagens e ficheiros: 0");
+  expect(visible()).toContain("Tire a pessoa e a aplicação dos filtros");
+  expect(visible()).not.toContain("Nada com estes filtros");
+  expect(visible()).not.toContain("escreva-o em «Pessoa»");
+
+  // Procurou-se, e não há: agora o zero é verdade, e não se fala de registos.
+  fill("Procurar", "person", "");
+  searched = { ...nothing, undated: 2, files: noFiles, revision: "1" };
+  await press("Procurar");
+  expect(visible()).toContain("Imagens e ficheiros: 0");
+  expect(visible()).toContain("Nenhuma imagem e nenhum ficheiro com estes filtros");
+  expect(visible()).toContain("2 resultados sem data certa ficaram de fora");
+  expect(visible()).not.toContain("na base ou apagadas");
+  expect(visible()).not.toContain("escreva-o em «Pessoa»");
+});
+
+it("does not join a page of files whose order or total changed meanwhile", async () => {
+  jobs = [analysis()];
+  imports = [sealed()];
+  searched = { ...nothing, total: 1, found: [found({ id: 1 })] };
+  await openCase("REVIEWER");
+  await press("Artefactos e pesquisa");
+  const files = (total: number, revision: string, id: number): SearchView => ({
+    ...nothing,
+    files: { ...noFiles, total },
+    revision,
+    found: [{ type: "FILE", file: stored(id, `/origem/${String(id)}`), timeMs: id }],
+  });
+  searched = files(3, "a", 3);
+  await pressIn("Categorias", "Nomes e documentos");
+  // Mais ficheiros, ou os mesmos por outra ordem.
+  for (const other of [files(4, "a", 2), files(3, "b", 2)]) {
+    searched = other;
+    await press("Mostrar mais (faltam 2)");
+    expect(visible()).toContain("mudaram entretanto");
+    expect(records()).toHaveLength(1);
+  }
+  searched = files(3, "a", 2);
+  await press("Mostrar mais (faltam 2)");
+  expect(visible()).not.toContain("mudaram entretanto");
+  expect(records()).toHaveLength(2);
+});
+
+it("shows the raw time of the camera when the satellites give the place in the order", async () => {
+  jobs = [analysis()];
+  imports = [sealed()];
+  const ms = 1_741_364_464_000;
+  const image = { ...snapped, takenOffset: null, takenMs: null, gpsMs: ms };
+  searched = {
+    ...nothing,
+    files: { ...noFiles, total: 1 },
+    found: [{ type: "IMAGE", file: stored(7, "/origem/praia.jpg"), timeMs: ms, image }],
+  };
+  await openCase("REVIEWER");
+  await press("Artefactos e pesquisa");
+  expect(records()[0]?.textContent).toContain("Hora da câmara, sem fuso: 2025:03:07 18:21:05");
+  expect(records()[0]?.textContent).toContain("Satélites");
 });
 
 it("tells a file that could not be read from one that was not tried", async () => {
@@ -5789,4 +5876,182 @@ it("tells a file that could not be read from one that was not tried", async () =
     expect(kind?.textContent).toContain(wanted);
     expect(kind?.textContent).not.toContain(other);
   }
+});
+
+/** Um caso com uma imagem já lida, e ela escolhida. */
+const openImage = async (role: Role) => {
+  imports = [sealed()];
+  jobs = [analysis({ parser: "exif", images: 2 })];
+  parsed = {
+    job: jobs[0] ?? analysis(),
+    tables: [],
+    warnings: [],
+    artifacts: { messages: 0, lostMessages: 0, calls: 0, lostCalls: 0, members: 0, lostMembers: 0, contacts: 0, lostContacts: 0 },
+    backup: null,
+    artifactNotes: [],
+    images: { total: 1, dated: 0, placed: 0, withCamera: 0, bare: 1, damaged: 0 },
+  };
+  images = [
+    {
+      objectId: "o1", path: "/origem/a.jpg", original: null, number: 1, state: "READ", format: "JPEG", tags: 0,
+      takenRaw: null, takenKind: null, takenOffset: null, takenMs: null, gpsMs: null, place: null,
+      altitude: null, make: null, model: null, software: null,
+    },
+  ];
+  await openCase(role);
+  await press("Imagens");
+};
+
+const nothingMissing: NotComparedView = {
+  flat: 0,
+  unsupported: 0,
+  failed: 0,
+  pending: 0,
+  unreadable: 0,
+  noKey: 0,
+  unidentified: 0,
+};
+
+const alike = (changes: Partial<SimilarView> = {}): SimilarView => ({
+  state: "READ",
+  compared: 4,
+  missing: nothingMissing,
+  limit: 10,
+  total: 0,
+  images: [],
+  ...changes,
+});
+
+const similarCard = () => document.querySelector<HTMLElement>("[role=group][aria-label='Pormenor da imagem']")?.textContent ?? "";
+
+// SIM-001
+it("shows similar images as similar, with their distance and origin, and says what was not compared", async () => {
+  await openImage("REVIEWER");
+  expect(calls("list_similar_images")).toBe(0);
+  const one = { sessionId: "i1", source: "Telemóvel", importedAt: "2026-12-23T10:00:00Z" };
+  similar = alike({
+    total: 3,
+    images: [
+      { ...one, objectId: "o2", path: "/origem/igual.jpg", original: null, distance: 0, identical: true },
+      { ...one, objectId: "o3", path: "/origem/pequena.jpg", original: "CameraRollDomain/b.jpg", distance: 0, identical: false },
+    ],
+    missing: { flat: 2, unsupported: 5, failed: 1, pending: 3, unreadable: 1, noKey: 6, unidentified: 7 },
+  });
+  await press("Procurar parecidas no caso");
+  expect(invoke).toHaveBeenCalledWith("list_similar_images", { input: { caseId: "c1", objectId: "o1", skip: 0 } });
+  const found = [...document.querySelectorAll(".similar > li")].map((item) => item.textContent);
+  expect(found[0]).toContain("Cópia idêntica (mesmo SHA-256)");
+  // A distância zero não faz delas a mesma.
+  expect(found[1]).toContain("Parecida");
+  expect(found[1]).not.toContain("idêntica");
+  expect(found[1]).toContain("Distância: 0 em 64");
+  expect(found[1]).toContain("Importação «Telemóvel»");
+  expect(found[1]).toContain("CameraRollDomain/b.jpg");
+  expect(similarCard()).toContain("Parecida não quer dizer a mesma");
+  for (const missing of [
+    "2 imagens por comparar",
+    "1 imagem que não se conseguiu ler do cofre",
+    "5 imagens de um formato que não se sabe abrir, como o HEIC",
+    "1 imagem estragada",
+    "2 imagens quase todas da mesma cor",
+    "6 imagens de um backup cifrado de iPhone, sem a chave no caso",
+    "7 ficheiros por identificar",
+  ])
+    expect(similarCard()).toContain(missing);
+  // Quem só lê não manda comparar.
+  expect(similarCard()).not.toContain("Comparar 3 imagens do caso");
+  await press("Mostrar mais (faltam 1)");
+  expect(invoke).toHaveBeenCalledWith("list_similar_images", { input: { caseId: "c1", objectId: "o1", skip: 2 } });
+});
+
+it("compares the images of the case, can stop, and refreshes when it ends", async () => {
+  await openImage("EXAMINER");
+  similar = alike({ state: null, compared: 0, missing: { ...nothingMissing, pending: 9 } });
+  await press("Procurar parecidas no caso");
+  expect(similarCard()).toContain("Esta imagem ainda não se comparou.");
+  expect(similarCard()).not.toContain("Nenhuma das imagens");
+  activity = { kind: "COMPARISON", percent: 12, caseId: "c1" };
+  await press("Comparar 9 imagens do caso");
+  expect(invoke).toHaveBeenCalledWith("compare_images", { input: { caseId: "c1" } });
+  expect(similarCard()).toContain("Há uma comparação de imagens a correr: 12%");
+  await press("Parar a comparação");
+  expect(invoke).toHaveBeenCalledWith("cancel_job", { input: { caseId: "c1" } });
+  similar = alike({ state: "FLAT", compared: 8, missing: { ...nothingMissing, flat: 1 } });
+  activity = null;
+  await wait(2000);
+  expect(calls("list_similar_images")).toBe(2);
+  expect(similarCard()).toContain("Esta imagem não se compara: é quase toda da mesma cor");
+  expect(similarCard()).not.toContain("Parar a comparação");
+  expect(similarCard()).toContain("em Evidência, com o filtro «Cópias idênticas»");
+});
+
+const near = (objectId: string): SimilarImageView => ({
+  sessionId: "i1", source: "Telemóvel", importedAt: "2026-12-23T10:00:00Z",
+  objectId, path: `/origem/${objectId}.jpg`, original: null, distance: 3, identical: false,
+});
+
+it("asks again when the comparison ends in the middle of another request", async () => {
+  await openImage("EXAMINER");
+  similar = alike({ total: 2, images: [near("o2")] });
+  activity = { kind: "COMPARISON", percent: 90, caseId: "c1" };
+  await wait(2000);
+  await press("Procurar parecidas no caso");
+  let answer: (page: SimilarView) => void = () => undefined;
+  similar = new Promise((resolve) => {
+    answer = resolve;
+  });
+  await press("Mostrar mais (faltam 1)");
+  activity = null;
+  await wait(2000);
+  expect(calls("list_similar_images")).toBe(2);
+  similar = alike({ compared: 9, total: 1, images: [near("o7")] });
+  await act(async () => {
+    answer(alike({ total: 2, missing: null, images: [near("o3")] }));
+    await vi.advanceTimersByTimeAsync(0);
+  });
+  expect(calls("list_similar_images")).toBe(3);
+  expect(similarCard()).toContain("o7.jpg");
+  expect(similarCard()).not.toContain("o2.jpg");
+});
+
+it("starts the list of similar images again when it changed between two pages", async () => {
+  await openImage("REVIEWER");
+  similar = alike({ total: 3, images: [near("o2")], missing: { ...nothingMissing, pending: 5 } });
+  await press("Procurar parecidas no caso");
+  similar = alike({ total: 3, missing: null, images: [near("o3")] });
+  await press("Mostrar mais (faltam 2)");
+  // A página seguinte não diz o que falta, e o que a primeira disse fica.
+  expect(document.querySelectorAll(".similar > li")).toHaveLength(2);
+  expect(similarCard()).toContain("5 imagens por comparar");
+
+  similar = alike({ compared: 5, total: 3, images: [near("o4")] });
+  await press("Mostrar mais (faltam 1)");
+  const skips = invoke.mock.calls
+    .filter(([command]) => command === "list_similar_images")
+    .map(([, args]) => (args as { input: { skip: number } }).input.skip);
+  expect(skips).toEqual([0, 1, 2, 0]);
+  expect(document.querySelectorAll(".similar > li")).toHaveLength(1);
+  expect(similarCard()).toContain("o4.jpg");
+});
+
+it("says that what is not an image, or has no key, will not be compared", async () => {
+  await openImage("EXAMINER");
+  similar = alike({ state: "NOT_AN_IMAGE" });
+  await press("Procurar parecidas no caso");
+  expect(similarCard()).toContain("o conteúdo dele não é o de uma imagem que se saiba comparar");
+  expect(similarCard()).not.toContain("ainda não se comparou");
+});
+
+it("forgets the similar images when the imports that count change", async () => {
+  await openImage("EXAMINER");
+  similar = alike({ total: 1, images: [near("o2")] });
+  await press("Procurar parecidas no caso");
+  expect(similarCard()).toContain("o2.jpg");
+  activity = { kind: "COMPARISON", percent: 90, caseId: "c1" };
+  await wait(2000);
+  imports = [{ ...sealed(), voided: { by: "Ana (ana)", at: "2026-12-23T10:00:00Z", reason: "engano" } }];
+  activity = null;
+  await wait(2000);
+  expect(similarCard()).not.toContain("o2.jpg");
+  expect(similarCard()).toContain("Procurar parecidas no caso");
 });

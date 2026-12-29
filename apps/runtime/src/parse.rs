@@ -28,13 +28,14 @@ use zeroize::Zeroizing;
 use crate::{
     backup::Input,
     ingest::{Worker, report},
+    likeness,
 };
 
 /// Segmentos que o worker guarda: uma base até 64 MiB lê-se uma só vez. De muitos ficheiros só se lê o
 /// princípio e o fim, ou uma parte a seguir à outra, e de cada um por sua vez: guardar os anteriores só gastava memória.
 const fn cached(parser: Parser) -> usize {
     match parser {
-        Parser::Signature | Parser::Documents => 4,
+        Parser::Signature | Parser::Documents | Parser::Likeness => 4,
         _ => 64,
     }
 }
@@ -48,7 +49,7 @@ const fn module(parser: Parser) -> &'static [u8] {
         Parser::Sqlite => wasm_host::SQLITE,
         Parser::Plist | Parser::Json | Parser::Xml | Parser::Content => wasm_host::STRUCTURED_TEXT,
         Parser::Exif => wasm_host::EXIF,
-        Parser::Image => wasm_host::IMAGE,
+        Parser::Image | Parser::Likeness => wasm_host::IMAGE,
         Parser::Signature => wasm_host::SIGNATURE,
         Parser::Documents => wasm_host::DOCUMENTS,
     }
@@ -64,6 +65,7 @@ fn limits(parser: Parser, sizes: &[Option<u64>]) -> Limits {
         Parser::Image => Limits::for_image(),
         Parser::Signature => Limits::for_files(sizes.len() as u64),
         Parser::Documents => Limits::for_documents(sizes.len() as u64),
+        Parser::Likeness => likeness::limits(sizes.len()),
         _ => Limits::for_input(sizes.iter().flatten().copied().fold(0, u64::saturating_add)),
     }
 }
@@ -92,17 +94,30 @@ pub fn parse() -> ExitCode {
 }
 
 /// O canal com o broker, usado pelas fontes e pela saída, uma de cada vez.
-struct Channel<W> {
+pub(crate) struct Channel<W> {
     frames: mpsc::Receiver<Frame>,
-    output: W,
+    pub(crate) output: W,
     /// Os segmentos usados há menos tempo, com a vez em que o foram.
     cache: HashMap<(usize, u32), (u64, Vec<u8>)>,
     /// Quantos se guardam.
-    cached: usize,
+    pub(crate) cached: usize,
     turn: u64,
+    /// Um segmento não se conseguiu ler: não é culpa do ficheiro.
+    pub(crate) skipped: bool,
 }
 
 impl<W: Write> Channel<W> {
+    pub(crate) fn new(frames: mpsc::Receiver<Frame>, output: W) -> Self {
+        Self {
+            frames,
+            output,
+            cache: HashMap::new(),
+            cached: 0,
+            turn: 0,
+            skipped: false,
+        }
+    }
+
     fn segment(&mut self, source: usize, index: u32) -> Option<&[u8]> {
         self.turn = self.turn.wrapping_add(1);
         let key = (source, index);
@@ -127,7 +142,7 @@ impl<W: Write> Channel<W> {
     }
 
     /// Um bloco, em frames que cabem num evento. O primeiro byte diz se continua.
-    fn send(&mut self, block: &[u8]) -> Option<()> {
+    pub(crate) fn send(&mut self, block: &[u8]) -> Option<()> {
         let mut parts = block.chunks(OUTPUT_PART).peekable();
         while let Some(part) = parts.next() {
             let more = u8::from(parts.peek().is_some());
@@ -138,10 +153,10 @@ impl<W: Write> Channel<W> {
     }
 }
 
-struct Remote<W> {
-    channel: Arc<Mutex<Channel<W>>>,
-    source: usize,
-    size: u64,
+pub(crate) struct Remote<W> {
+    pub(crate) channel: Arc<Mutex<Channel<W>>>,
+    pub(crate) source: usize,
+    pub(crate) size: u64,
 }
 
 impl<W: Write> Source for Remote<W> {
@@ -159,6 +174,7 @@ impl<W: Write> Source for Remote<W> {
                 .ok_or(ReadFailure::Lost)?;
             // Vazio, o broker não o conseguiu ler, e quer que se continue.
             if segment.is_empty() {
+                channel.skipped = true;
                 return Err(ReadFailure::Skipped);
             }
             // Um segmento mais curto do que o tamanho prometia não pode dar uma volta sem fim.
@@ -176,13 +192,7 @@ impl<W: Write> Source for Remote<W> {
 
 /// Só acaba se o broker não cumprir o contrato: quando ele fecha o canal, acaba o processo.
 fn work(frames: mpsc::Receiver<Frame>, output: impl Write + Send + 'static) {
-    let channel = Arc::new(Mutex::new(Channel {
-        frames,
-        output,
-        cache: HashMap::new(),
-        cached: 0,
-        turn: 0,
-    }));
+    let channel = Arc::new(Mutex::new(Channel::new(frames, output)));
     let mut compiled = None;
     while serve(&channel, &mut compiled).is_some() {}
 }
@@ -219,6 +229,7 @@ fn serve(
         | Parser::Image
         | Parser::Signature
         | Parser::Documents => 0,
+        Parser::Likeness => likeness::PLACE,
     };
     let given = run.sizes.iter().enumerate().map(|(source, size)| {
         size.map(|size| -> Box<dyn Source + Send> {
@@ -242,7 +253,11 @@ fn serve(
         *compiled = Some((run.parser, Compiled::new(module(run.parser)).ok()?));
     }
     let (_, module) = compiled.as_ref()?;
-    let ran = module.run(sources, limits(run.parser, &run.sizes), Box::new(send));
+    let ran = if run.parser == Parser::Likeness {
+        likeness::run(channel, module, sources)
+    } else {
+        module.run(sources, limits(run.parser, &run.sizes), Box::new(send))
+    };
     let stop = match ran {
         Ok(()) => None,
         Err(Stop::Crashed) => Some(ParseStop::Crashed),
@@ -573,13 +588,8 @@ mod tests {
     #[test]
     fn segments_of_earlier_files_are_dropped() {
         let (sender, frames) = mpsc::channel();
-        let mut channel = Channel {
-            frames,
-            output: Vec::new(),
-            cache: HashMap::new(),
-            cached: cached(Parser::Signature),
-            turn: 0,
-        };
+        let mut channel = Channel::new(frames, Vec::new());
+        channel.cached = cached(Parser::Signature);
         for file in 0..100 {
             for index in [0, 9] {
                 let payload = vec![file as u8; 3];

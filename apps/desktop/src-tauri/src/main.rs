@@ -21,9 +21,9 @@ use app_services::{
     ImagesInput, ImportInput, ImportItemsInput, JobInput, LinksInput, LoginInput, MediaInput,
     PrepareImportInput, PreviewExportInput, ReadImagesInput, ReauthenticateInput, RecoverCaseInput,
     ReopenCaseInput, Reply, RestoreCaseMemberInput, RowsInput, SearchInput, SelectSourceInput,
-    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput, StartProcessingInput,
-    TestRecoveryKeyInput, Timeouts, UseHashListInput, UserInput, VerifyEvidenceInput,
-    VerifyUserKeyInput, VoidImportInput,
+    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, SimilarInput, StartImportInput,
+    StartProcessingInput, TestRecoveryKeyInput, Timeouts, UseHashListInput, UserInput,
+    VerifyEvidenceInput, VerifyUserKeyInput, VoidImportInput,
 };
 use components::{Refusal, confirm};
 use tauri::{Manager, RunEvent, State, WebviewWindow};
@@ -326,6 +326,11 @@ fn read_documents(dispatcher: State<'_, Dispatcher>, input: ImportInput) -> Answ
 }
 
 #[tauri::command(async)]
+fn compare_images(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
+    dispatcher.dispatch(Command::CompareImages(input))
+}
+
+#[tauri::command(async)]
 fn get_document(dispatcher: State<'_, Dispatcher>, input: DocumentInput) -> Answer {
     dispatcher.dispatch(Command::GetDocument(input))
 }
@@ -393,6 +398,11 @@ fn compare_artifacts(dispatcher: State<'_, Dispatcher>, input: CompareInput) -> 
 #[tauri::command(async)]
 fn list_images(dispatcher: State<'_, Dispatcher>, input: ImagesInput) -> Answer {
     dispatcher.dispatch(Command::ListImages(input))
+}
+
+#[tauri::command(async)]
+fn list_similar_images(dispatcher: State<'_, Dispatcher>, input: SimilarInput) -> Answer {
+    dispatcher.dispatch(Command::ListSimilarImages(input))
 }
 
 #[tauri::command(async)]
@@ -574,6 +584,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             read_images,
             identify_files,
             read_documents,
+            compare_images,
             cancel_job,
             list_jobs,
             get_job,
@@ -588,6 +599,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             compare_artifacts,
             list_images,
             get_document,
+            list_similar_images,
             preview_media,
             open_media,
             list_backup_files,
@@ -703,6 +715,7 @@ mod tests {
                 "allow-read-images",
                 "allow-identify-files",
                 "allow-read-documents",
+                "allow-compare-images",
                 "allow-cancel-job",
                 "allow-list-jobs",
                 "allow-get-job",
@@ -717,6 +730,7 @@ mod tests {
                 "allow-compare-artifacts",
                 "allow-list-images",
                 "allow-get-document",
+                "allow-list-similar-images",
                 "allow-preview-media",
                 "allow-open-media",
                 "allow-list-backup-files",

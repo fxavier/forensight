@@ -23,6 +23,9 @@ export function Explorer(props: {
   open: boolean;
   run: Run;
   onAnalyse: (objectId: string) => void;
+  /** Resumir as imagens do caso, para se compararem, e parar. */
+  onCompare: () => Promise<string | null>;
+  onStop: () => Promise<string | null>;
   onCancelled: () => Promise<void>;
 }) {
   const { caseId, jobs, run } = props;
@@ -52,7 +55,22 @@ export function Explorer(props: {
         <ConversationsPanel caseId={caseId} jobs={jobs} jobId={talks} onJob={setTalks} run={run} />
       </Screen>
       <Screen place="images">
-        <Gallery caseId={caseId} jobs={jobs} jobId={images} onJob={setImages} run={run} />
+        <Gallery
+          caseId={caseId}
+          jobs={jobs}
+          jobId={images}
+          onJob={setImages}
+          comparing={{
+            activity: props.activity,
+            onStart: allowed ? props.onCompare : null,
+            onStop: props.onStop,
+            among: props.imports
+              .filter(({ voided }) => voided === null)
+              .map(({ sessionId }) => sessionId)
+              .join(),
+          }}
+          run={run}
+        />
       </Screen>
       <Screen place="analyses">
         <AnalysisPanel

@@ -46,7 +46,7 @@ impl App {
     }
 
     /// Tudo o que está no índice, com o lugar de cada três letras. O que lá estivesse duas vezes via-se duas vezes.
-    fn indexed(&self, case_id: &str) -> Vec<String> {
+    pub(super) fn indexed(&self, case_id: &str) -> Vec<String> {
         let db = self.raw(case_id);
         let mut all = Vec::new();
         for part in ["search_artifact", "search_document"] {

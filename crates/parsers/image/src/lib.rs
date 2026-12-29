@@ -11,6 +11,8 @@
     clippy::panic
 )]
 
+mod likeness;
+
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 
 use image::{
@@ -18,6 +20,8 @@ use image::{
     metadata::Orientation,
 };
 use parser_api::ReadAt;
+
+pub use likeness::{FLAT, likeness};
 
 /// O lado maior do que sai. Uma imagem mais pequena sai como é.
 pub const SIDE: u32 = 1600;

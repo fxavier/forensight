@@ -45,6 +45,8 @@ pub enum Parser {
     Signature,
     /// O texto de muitos documentos de uma vez, e a lista do que um ZIP tem. Também aqui um não pára os outros.
     Documents,
+    /// Um resumo de cada uma de muitas imagens, para as comparar. A que falhar não pára as outras.
+    Likeness,
 }
 
 impl Parser {
@@ -61,6 +63,7 @@ impl Parser {
             Self::Image => "image",
             Self::Signature => "signature",
             Self::Documents => "documents",
+            Self::Likeness => "likeness",
         }
     }
 }
@@ -75,7 +78,7 @@ pub struct StartParseRequest {
     pub wrapped_key: String,
     pub parser: Parser,
     /// Pela ordem que o parser espera: para `sqlite`, a base, o WAL e o `-journal`, ou `null` no que não veio;
-    /// para `exif`, as imagens; para `signature` e `documents`, os ficheiros. Os outros leem um só.
+    /// para `exif` e `likeness`, as imagens; para `signature` e `documents`, os ficheiros. Os outros leem um só.
     pub sources: Vec<Option<ParseSource>>,
     /// Só para o `Manifest.db` de um backup de iPhone, que é então a primeira fonte.
     pub backup: Option<OpenBackupRequest>,
@@ -292,8 +295,10 @@ mod tests {
 
     #[test]
     fn the_name_of_a_parser_is_the_one_in_the_contract() {
-        use Parser::{Documents, Exif, Image, Json, Plist, Signature, Sqlite, Xml};
-        for parser in [Sqlite, Plist, Json, Xml, Exif, Image, Signature, Documents] {
+        use Parser::{Documents, Exif, Image, Json, Likeness, Plist, Signature, Sqlite, Xml};
+        for parser in [
+            Sqlite, Plist, Json, Xml, Exif, Image, Signature, Documents, Likeness,
+        ] {
             assert_eq!(serde_json::to_value(parser).unwrap(), parser.as_str());
         }
     }

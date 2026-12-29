@@ -7,16 +7,16 @@ use super::{
     analyses::{AnalysisSource, BesideRecord, SourceObject, VISIBLE},
     backups::ORIGINAL,
     catalog::{LATEST, SESSIONS, count_query, identified_query, jobs},
-    files::IN_ORDER,
+    files::{IN_ORDER, keyless},
 };
 use crate::connection::StorageError;
 
 /// O fim do nome das imagens que o leitor de EXIF sabe abrir. O conteúdo só ele o vê.
-const ENDINGS: [&str; 11] = [
+pub(super) const ENDINGS: [&str; 11] = [
     ".jpg", ".jpeg", ".heic", ".heif", ".hif", ".avif", ".png", ".webp", ".tif", ".tiff", ".dng",
 ];
 /// Os formatos que ele sabe abrir, quando o conteúdo já se conhece.
-const FORMATS: [&str; 6] = ["JPEG", "PNG", "WEBP", "TIFF", "HEIF", "AVIF"];
+pub(super) const FORMATS: [&str; 6] = ["JPEG", "PNG", "WEBP", "TIFF", "HEIF", "AVIF"];
 /// O que um objeto ocupa no pedido ao broker, sem contar com as chaves.
 const ENTRY: usize = 160;
 
@@ -110,22 +110,28 @@ pub(super) fn image(row: &Row<'_>) -> Result<ImageRecord, rusqlite::Error> {
     })
 }
 
-/// Se ainda ninguém a leu.
-const UNREAD: &str = "NOT EXISTS (SELECT 1 FROM image AS i
+/// Se ainda ninguém a leu, e há com que a ler.
+const UNREAD: &str = "NOT named.keyless AND NOT EXISTS (SELECT 1 FROM image AS i
                        WHERE i.object_id = named.id AND i.state <> 'UNREADABLE')";
 
 /// As imagens seladas de uma importação: pelo conteúdo, se já se sabe o que é, e senão pelo nome que tinham no
-/// telefone. `known` é o formato, se é o conteúdo que o diz.
-fn sealed(select: &str) -> String {
-    let endings = ENDINGS
+/// telefone. `known` é o formato, se é o conteúdo que o diz. `keyless` diz que é de um backup cifrado que não tem a
+/// chave dela: não se pode ler, e não é o cofre que está estragado.
+pub(super) fn sealed(select: &str, endings: &[&str], formats: &[&str]) -> String {
+    let endings: Vec<_> = endings
+        .iter()
         .map(|end| format!("name GLOB '*{end}'"))
-        .join(" OR ");
-    let formats = FORMATS.map(|format| format!("'{format}'")).join(", ");
+        .collect();
+    let endings = endings.join(" OR ");
+    let formats: Vec<_> = formats.iter().map(|format| format!("'{format}'")).collect();
+    let formats = formats.join(", ");
     let by_name = |files: &str| {
         format!(
-            "SELECT id, NULL FROM (
-               SELECT e.id AS id, lower(COALESCE({ORIGINAL}, e.source_path)) AS name FROM {files})
-             WHERE {endings}"
+            "SELECT id, NULL, {} FROM (
+               SELECT e.id AS id, e.size_bytes AS size, lower(COALESCE({ORIGINAL}, e.source_path)) AS name
+               FROM {files}) AS own
+             WHERE {endings}",
+            keyless("own.id", "own.size")
         )
     };
     let unknown = by_name(
@@ -144,8 +150,8 @@ fn sealed(select: &str) -> String {
         "WITH content AS (
            SELECT i.object_id, i.format FROM file_identity AS i
            WHERE i.job_number IN ({}) AND {LATEST}),
-         named (id, known) AS (
-           SELECT object_id, format FROM content WHERE format IN ({formats})
+         named (id, known, keyless) AS (
+           SELECT object_id, format, 0 FROM content WHERE format IN ({formats})
            UNION ALL {unknown}
            UNION ALL {unidentified})
          SELECT {select} FROM named",
@@ -153,13 +159,64 @@ fn sealed(select: &str) -> String {
     )
 }
 
+/// As imagens de um pedido ao broker, até não caber mais nenhuma.
+pub(super) struct Request {
+    first: Option<AnalysisSource>,
+    size: usize,
+    most: usize,
+    last_keys: Option<String>,
+}
+
+impl Request {
+    pub(super) const fn new(most: usize) -> Self {
+        Self {
+            first: None,
+            size: 0,
+            most,
+            last_keys: None,
+        }
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.first.as_ref().map_or(0, |first| first.more.len() + 1)
+    }
+
+    /// `false` se já não cabe. A primeira cabe sempre.
+    pub(super) fn add(&mut self, source: AnalysisSource) -> bool {
+        self.size += ENTRY;
+        if let Some(cipher) = &source.object.cipher {
+            self.size += cipher.file_key.len();
+            // Só se enviam quando mudam.
+            if self.last_keys.as_ref() != Some(&cipher.keys) {
+                self.size += cipher.keys.len();
+                self.last_keys = Some(cipher.keys.clone());
+            }
+        }
+        match &mut self.first {
+            None => self.first = Some(source),
+            Some(_) if self.size > self.most => return false,
+            Some(first) => first.more.push(source.object),
+        }
+        true
+    }
+
+    pub(super) fn into_source(self) -> Option<AnalysisSource> {
+        self.first
+    }
+}
+
 impl CaseDb {
-    /// Quantas imagens tem uma importação, e quantas delas falta ler.
+    /// Quantas imagens tem uma importação, e quantas delas falta ler. As que não têm chave não contam: dizem-se nos
+    /// totais dos ficheiros.
     ///
     /// # Errors
     /// Se a leitura falhar.
     pub fn import_images(&self, session_id: &str) -> Result<(u64, u64), StorageError> {
-        let query = sealed(&format!("COUNT(*), COUNT(*) FILTER (WHERE {UNREAD})"));
+        let query = sealed(
+            &format!("COUNT(*) FILTER (WHERE NOT named.keyless), COUNT(*) FILTER (WHERE {UNREAD})"),
+            &ENDINGS,
+            &FORMATS,
+        );
         Ok(self
             .connection
             .query_row(&query, [session_id], |row| Ok((row.get(0)?, row.get(1)?)))?)
@@ -180,18 +237,17 @@ impl CaseDb {
         let query = format!(
             "{} WHERE {UNREAD} ORDER BY EXISTS (SELECT 1 FROM image AS i WHERE i.object_id = named.id),
                known IS NULL, id",
-            sealed("id, known")
+            sealed("id, known", &ENDINGS, &FORMATS)
         );
         let mut found = self.connection.prepare(&query)?;
         let found = found.query_map([session_id], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
         })?;
-        let mut first: Option<AnalysisSource> = None;
-        let mut size = 0_usize;
-        let mut last_keys = None;
+        let mut batch = Request::new(most);
         for image in found {
             let (id, format) = image?;
-            if first
+            if batch
+                .first
                 .as_ref()
                 .is_some_and(|first| first.format.is_some() != format.is_some())
             {
@@ -200,26 +256,15 @@ impl CaseDb {
             let Some(source) = self.object(&id, format)? else {
                 continue;
             };
-            size += ENTRY;
-            if let Some(cipher) = &source.object.cipher {
-                size += cipher.file_key.len();
-                // Só se enviam quando mudam.
-                if last_keys.as_ref() != Some(&cipher.keys) {
-                    size += cipher.keys.len();
-                    last_keys = Some(cipher.keys.clone());
-                }
-            }
-            match &mut first {
-                None => first = Some(source),
-                Some(_) if size > most => break,
-                Some(first) => first.more.push(source.object),
+            if !batch.add(source) {
+                break;
             }
         }
-        Ok(first)
+        Ok(batch.into_source())
     }
 
     /// Um objeto selado, sem nada do que possa estar ao lado.
-    fn object(
+    pub(super) fn object(
         &self,
         object_id: &str,
         format: Option<String>,
@@ -227,7 +272,7 @@ impl CaseDb {
         let found = self.connection.query_row(
             "SELECT hash_value, size_bytes, source_path FROM evidence_object WHERE id = ?1",
             [object_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, row.get::<_, u64>(1)?, row.get(2)?)),
         );
         let Some((sha256, size_bytes, path)) = found.optional()? else {
             return Ok(None);
@@ -239,7 +284,11 @@ impl CaseDb {
                 object_id: object_id.to_owned(),
                 sha256,
                 size_bytes,
-                cipher: entry.as_ref().and_then(|entry| entry.cipher.clone()),
+                // De um ficheiro vazio não há nada para decifrar.
+                cipher: entry
+                    .as_ref()
+                    .and_then(|entry| entry.cipher.clone())
+                    .filter(|_| size_bytes > 0),
             },
             more: Vec::new(),
             wal: BesideRecord::None,

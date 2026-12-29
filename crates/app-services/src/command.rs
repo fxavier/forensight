@@ -64,6 +64,8 @@ pub enum Command {
     /// Lê o texto dos documentos já identificados de uma importação, e a lista do que há nos ZIP, até não faltar
     /// nenhum.
     ReadDocuments(ImportInput),
+    /// Resume cada imagem do caso, para se compararem, até não faltar nenhuma.
+    CompareImages(CaseInput),
     CancelJob(CaseInput),
     ListJobs(CaseInput),
     GetJob(JobInput),
@@ -80,6 +82,7 @@ pub enum Command {
     ListImages(ImagesInput),
     /// O texto de um documento, ou a lista de um ZIP, aos poucos.
     GetDocument(DocumentInput),
+    ListSimilarImages(SimilarInput),
     PreviewMedia(MediaInput),
     OpenMedia(MediaInput),
     /// Um pedaço do ficheiro, a partir deste byte. Só o pede o host, para o que a janela está a tocar.
@@ -481,6 +484,7 @@ impl Command {
             | Self::ReadImages(_)
             | Self::IdentifyFiles(_)
             | Self::ReadDocuments(_)
+            | Self::CompareImages(_)
             | Self::Bookmark(_)
             | Self::BookmarkFile(_)
             // Uma lista é um meio de análise, e não evidência: não a traz quem importa, e não precisa de licença.
@@ -508,6 +512,7 @@ impl Command {
             | Self::ListBackupFiles(_)
             | Self::ListImages(_)
             | Self::GetDocument(_)
+            | Self::ListSimilarImages(_)
             | Self::PreviewMedia(_)
             | Self::OpenMedia(_)
             | Self::ReadMedia(..)
@@ -566,6 +571,7 @@ pub enum Reply {
     BackupFiles(BackupFilesView),
     Images(Vec<ImageView>),
     Document(Box<DocumentView>),
+    Similar(SimilarView),
     Preview(PreviewView),
     OpenedMedia(OpenedMedia),
     MediaPart(MediaPart),
@@ -636,6 +642,8 @@ pub enum ActivityKind {
     Identification,
     /// Ler os documentos de uma importação. O mesmo.
     Documents,
+    /// Resumir as imagens de um caso, para se compararem. A percentagem é do pedido todo.
+    Comparison,
 }
 
 /// Estado da `app.db`.
@@ -1351,6 +1359,9 @@ pub struct DocumentTotalsView {
     /// Não se reconheceram: podem ser texto numa codificação que não se lê, como Windows-1252.
     #[cfg_attr(test, ts(type = "number"))]
     pub unrecognised: u64,
+    /// JSON, XML, listas de propriedades e bases SQLite: têm texto, e não se leem como documentos.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub structured: u64,
 }
 
 impl DocumentTotalsView {
@@ -1370,6 +1381,7 @@ impl DocumentTotalsView {
             unsupported,
             archives,
             unrecognised,
+            structured,
         } = other;
         self.read += *read;
         self.listed += *listed;
@@ -1383,6 +1395,7 @@ impl DocumentTotalsView {
         self.unsupported += *unsupported;
         self.archives += *archives;
         self.unrecognised += *unrecognised;
+        self.structured += *structured;
     }
 }
 
@@ -1850,6 +1863,84 @@ pub struct ImagesInput {
     pub skip: u32,
 }
 
+/// As imagens do caso parecidas com esta. A pergunta não fica na custódia, como as outras leituras.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SimilarInput {
+    pub case_id: String,
+    pub object_id: String,
+    /// Quantas já se têm.
+    pub skip: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SimilarView {
+    /// O que se percebeu da escolhida: `READ`, ou porque não se compara (`FLAT`, `UNSUPPORTED`, `DAMAGED`,
+    /// `TOO_LARGE`, `FAILED`, `UNREADABLE`, `NO_KEY`, `NOT_AN_IMAGE`). `null` se ainda não se tentou.
+    pub state: Option<String>,
+    /// Imagens do caso que se podem comparar, com a escolhida. Se mudar entre duas páginas, a lista já é outra.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub compared: u64,
+    /// As que não se compararam. Só com a primeira página, porque contá-las demora: `null` nas outras.
+    pub missing: Option<NotComparedView>,
+    /// Bits diferentes, no máximo, entre duas que se dizem parecidas.
+    pub limit: u32,
+    /// Quantas são parecidas ao todo.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub total: u64,
+    /// Das mais parecidas para as menos.
+    pub images: Vec<SimilarImageView>,
+}
+
+/// As imagens do caso que não se compararam, e porquê: entre elas pode haver outras parecidas.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct NotComparedView {
+    /// Quase todas da mesma cor, ou com pouca coisa sobre um fundo liso: pareciam-se umas com as outras.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub flat: u64,
+    /// De um formato que não se sabe abrir, como o HEIC.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unsupported: u64,
+    /// Estragadas, grandes demais, ou que fizeram falhar quem as lê.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub failed: u64,
+    /// As que se podem pedir agora, com as `unreadable`.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub pending: u64,
+    /// Já se tentaram, e o cofre não as deu.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unreadable: u64,
+    /// De um backup cifrado de iPhone que não tem a chave delas.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub no_key: u64,
+    /// Ficheiros do caso por identificar: podem ser imagens com outro nome.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unidentified: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SimilarImageView {
+    pub object_id: String,
+    pub path: String,
+    /// O domínio e o caminho que tinha no telefone, se é de um backup já aberto.
+    pub original: Option<String>,
+    pub session_id: String,
+    /// A descrição e a data da importação.
+    pub source: String,
+    pub imported_at: String,
+    /// Bits diferentes, de 64.
+    pub distance: u32,
+    /// O mesmo SHA-256 e o mesmo tamanho. Só isto diz que é a mesma.
+    pub identical: bool,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -1896,7 +1987,7 @@ pub enum Included {
     Records,
     /// As imagens já lidas em que se sabe quando foram tiradas, ou a hora dos satélites.
     Images,
-    /// As que têm uma hora sem fuso: não se sabe onde ficam na ordem, e vêm no fim.
+    /// As que têm uma hora sem fuso, e não têm a dos satélites: não se sabe onde ficam na ordem, e vêm no fim.
     ImagesWithoutZone,
     /// Os ficheiros selados, pela data de modificação. Com palavras, pelo nome e pelo texto dos documentos.
     Files,
@@ -2498,7 +2589,8 @@ pub struct FoundRecordView {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub enum FoundView {
     Record(Box<FoundRecordView>),
-    /// Quando foi tirada, segundo ela própria: a hora da câmara, ou a dos satélites. `image` tem as duas.
+    /// Quando foi tirada, segundo ela própria: a hora da câmara, se diz o fuso, ou a dos satélites. `image` tem as duas:
+    /// uma hora da câmara sem fuso só está em `takenRaw`, e tem de se mostrar.
     Image {
         file: FileView,
         #[cfg_attr(test, ts(type = "number | null"))]
@@ -2562,7 +2654,8 @@ pub struct SearchedFilesView {
     /// Quantos se encontraram, sem os registos.
     #[cfg_attr(test, ts(type = "number"))]
     pub total: u64,
-    /// As imagens que servem e têm uma hora sem fuso. As três seguintes são zero se não se pediram imagens.
+    /// As imagens que servem, com uma hora sem fuso e sem a dos satélites. As quatro primeiras são zero se não se pediram
+    /// imagens.
     #[cfg_attr(test, ts(type = "number"))]
     pub without_zone: u64,
     /// As que servem, e não dizem quando foram tiradas.
@@ -2571,9 +2664,16 @@ pub struct SearchedFilesView {
     /// As que ainda não se leram.
     #[cfg_attr(test, ts(type = "number"))]
     pub images_unread: u64,
-    /// Os ficheiros por identificar: podem ser documentos. Só se conta quando se procura no texto deles.
+    /// As que não têm uma data que se saiba ler: GIF, BMP, e as que o leitor não reconheceu.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub images_unsupported: u64,
+    /// Os ficheiros que ainda não se tentaram identificar: podem ser documentos ou imagens. Este e o seguinte só se
+    /// contam quando se procura no texto deles, ou se pedem imagens.
     #[cfg_attr(test, ts(type = "number"))]
     pub unidentified: u64,
+    /// Os que já se tentaram identificar, e o cofre não deu.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unreadable: u64,
     /// O que se leu e o que não se leu dos documentos. `null` se não se procurou no texto deles.
     pub documents: Option<DocumentTotalsView>,
 }
@@ -2605,6 +2705,9 @@ pub struct SearchView {
     pub repeated: u32,
     /// `null` se não se pediram, ou se se pediu uma pessoa ou uma aplicação, que os ficheiros não têm.
     pub files: Option<SearchedFilesView>,
+    /// Uma marca do que já se analisou e do que está anulado. Se mudar entre duas páginas, a ordem dos ficheiros já pode
+    /// ser outra, mesmo com os mesmos totais: volta-se a pedir do princípio. `null` se `files` o for.
+    pub revision: Option<String>,
     pub found: Vec<FoundView>,
 }
 
