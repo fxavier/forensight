@@ -465,6 +465,8 @@ erDiagram
 
 `FILE_BOOKMARK(id, object_id, marked, note, by_id, by_name, at)` is the same for a sealed file (FR-040), with the same rules. It is a table of its own because a file is known by its object, whether or not anything was analysed or identified in it.
 
+`HASH_LIST(number, id, name, version, origin, sha256, size_bytes, hash_count, repeated_count, invalid_count, added_by, added_by_name, added_at, used)` is a list of SHA-256 brought from outside into this case (FR-046, migration `021`), and `HASH_LIST_ENTRY(list_number, hash)` its hashes, as 32 bytes, each once. `sha256` is that of the file of the list. The name and version are unique in the case. Nothing in either table changes or is deleted, except `used`, which says if the list still counts. The hashes, the row of the list and its custody event enter in one transaction; no hash enters after the row. Whether a file is in a list is not stored: it is looked up each time.
+
 ## Ingest session states
 
 ```mermaid
@@ -550,6 +552,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - `INGEST_SESSION(created_at)`.
 - `EVIDENCE_OBJECT(session_id, acquired_at)`, `EVIDENCE_OBJECT(hash_value, size_bytes, session_id)` non-unique and `EVIDENCE_OBJECT(session_id, source_path)`, both only of what is `SEALED`, `FILE_IDENTITY(object_id)` only where `again` is 1, `EVIDENCE_OBJECT(object_group_id)`.
 - `BOOKMARK(artifact_id, id)`, `FILE_BOOKMARK(object_id, id)`.
+- `HASH_LIST_ENTRY` is its own index, by `(list_number, hash)`.
 - `ARTIFACT(job_number, kind, lost, time_ms, id)`; `ARTIFACT(job_number, conversation, lost, time_ms, id, kind, number, number_recovered, chat, chat_name, name, recipients)` without the people of groups.
 - `BACKUP_FILE(job_number, lost, domain, path, id)`, `BACKUP_FILE(object_id)`.
 - `list_links` keeps no table: it counts again each time, in one pass over the messages and calls of the case.
