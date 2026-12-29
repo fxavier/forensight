@@ -2,6 +2,7 @@ import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef } from 
 import { flushSync } from "react-dom";
 
 import { BareFolders } from "./bare-folders";
+import { Bookmark, Flag } from "./bookmark";
 import { CatalogueFilters, Copies, everything, Kind, originOf, useCatalogue, type Wanted } from "./catalogue";
 import { ChoiceField, CredentialsForm, TextField } from "./form";
 import type { Activity, BackupSource, CaseView, FileIdentityView, ImportItemView, ImportView } from "./generated";
@@ -251,6 +252,12 @@ const isSealed = (
 ): file is ImportItemView & { evidence: NonNullable<ImportItemView["evidence"]> } =>
   file.evidence !== null && !file.evidence.quarantined;
 
+/** O que se marca de um ficheiro é o objeto no cofre. */
+const markable = ({ objectId, bookmark }: NonNullable<ImportItemView["evidence"]>) => ({
+  id: objectId,
+  bookmark,
+});
+
 /** Se se oferece ver como imagem: pelo conteúdo, se já se sabe o que é, e senão pelo nome. */
 function isPicture(file: ImportItemView): boolean {
   const identity = file.evidence?.identity;
@@ -333,6 +340,7 @@ function FileTable(props: {
             >
               <th scope="row" className="free">
                 {text.nameOf(path)}
+                {isSealed(file) && !item.voided && <Flag item={markable(file.evidence)} />}
                 {props.origin && <small>{text.title(item.sourceDescription, item.createdAt)}</small>}
               </th>
               <td title={path}>{path}</td>
@@ -445,6 +453,12 @@ function FileDetail(props: {
         </>
       )}
       <Facts facts={facts} />
+      {isSealed(file) && !item.voided && (
+        <section aria-label={messages.bookmarks.heading}>
+          <h6>{messages.bookmarks.heading}</h6>
+          <Bookmark key={file.evidence.objectId} item={markable(file.evidence)} />
+        </section>
+      )}
       {isSealed(file) && !item.voided && (
         <Copies
           key={file.evidence.objectId}
