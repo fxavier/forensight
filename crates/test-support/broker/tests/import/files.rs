@@ -13,7 +13,7 @@ const HEADER: usize = 40;
 
 impl Lab {
     /// Importa a origem, sem limite de tempo: com milhares de ficheiros, uma máquina ocupada leva minutos.
-    fn import_many(&self) {
+    pub(super) fn import_many(&self) {
         self.start(&self.plan(&self.folder.join("origem"))).unwrap();
         while self.importing() {
             thread::sleep(Duration::from_millis(100));
@@ -34,21 +34,21 @@ impl Lab {
     }
 
     /// Identifica os ficheiros da última importação, e espera que os lotes acabem.
-    fn identified(&self) -> FileTotalsView {
+    pub(super) fn identified(&self) -> FileTotalsView {
         let session_id = self.evidence().remove(0).session_id;
         let before = self.identifications().len();
         self.identify(&session_id).unwrap();
-        self.settled(before);
+        self.settled("signature", before);
         self.totals()
     }
 
     /// Entre dois lotes há um instante em que nada corre: só acabou se nada começa durante mais tempo.
-    fn settled(&self, before: usize) {
+    pub(super) fn settled(&self, parser: &str, before: usize) {
         let (mut quiet, mut last) = (0, Instant::now());
         let mut progress = (0, false);
         while quiet < 40 {
             // Esta espera se um lote estiver a começar, e então a seguir vê-se que ele corre.
-            let now = (self.identifications().len(), self.importing());
+            let now = (self.batches(parser).len(), self.importing());
             if now != progress {
                 (progress, last) = (now, Instant::now());
             }
@@ -63,9 +63,13 @@ impl Lab {
     }
 
     /// Os lotes, do último para o primeiro.
-    fn identifications(&self) -> Vec<JobView> {
+    pub(super) fn batches(&self, parser: &str) -> Vec<JobView> {
         let jobs = self.jobs().into_iter();
-        jobs.filter(|job| job.parser == "signature").collect()
+        jobs.filter(|job| job.parser == parser).collect()
+    }
+
+    fn identifications(&self) -> Vec<JobView> {
+        self.batches("signature")
     }
 
     /// Formato, cifra, prova e estado de cada ficheiro de um lote, pela ordem por que o parser os recebeu.
@@ -89,7 +93,7 @@ fn categories(totals: &FileTotalsView) -> Vec<(&str, u64)> {
 }
 
 /// Estraga os segmentos `lost` de um objeto selado.
-fn damage(path: &Path, lost: std::ops::RangeInclusive<usize>) {
+pub(super) fn damage(path: &Path, lost: std::ops::RangeInclusive<usize>) {
     let mut bytes = fs::read(path).unwrap();
     for index in lost {
         bytes[HEADER + index * STORED + 9] ^= 1;
@@ -368,7 +372,7 @@ fn cancelling_an_identification_keeps_what_was_read() {
     // O parser entrega de uma vez o que já disse de umas centenas.
     wait_until("a part of the files", || percent() >= 65);
     lab.run(Command::CancelJob(lab.input())).unwrap();
-    lab.settled(0);
+    lab.settled("signature", 0);
     let jobs = lab.identifications();
     assert_eq!(jobs.len(), 1, "{jobs:?}");
     assert_eq!(jobs[0].status, JobStatus::Incomplete);
@@ -504,14 +508,14 @@ fn the_answers_of_a_phone_are_still_analysed_after_being_identified() {
 
 /// O maior tamanho que cada processo do broker teve em memória, visto de fora de 50 em 50 ms.
 #[cfg(unix)]
-struct Watch {
+pub(super) struct Watch {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     thread: thread::JoinHandle<(u64, u64)>,
 }
 
 #[cfg(unix)]
 impl Watch {
-    fn start(broker: u32) -> Self {
+    pub(super) fn start(broker: u32) -> Self {
         use std::sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -541,7 +545,7 @@ impl Watch {
     }
 
     /// Em MiB, o broker e o maior dos workers.
-    fn end(self) -> (u64, u64) {
+    pub(super) fn end(self) -> (u64, u64) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let (own, worker) = self.thread.join().unwrap();
         (own >> 10, worker >> 10)
