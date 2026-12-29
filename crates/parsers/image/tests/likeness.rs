@@ -118,7 +118,11 @@ fn chat(random: &mut Random) -> RgbImage {
             while x < left + long - 12.0 {
                 let word = random.within(6.0, 40.0).min(left + long - 8.0 - x);
                 let text = |px: f32, py: f32| {
-                    px > x && px < x + word && py > at && py < at + 9.0 && px as u32 % 3 != 0
+                    px > x
+                        && px < x + word
+                        && py > at
+                        && py < at + 9.0
+                        && !(px as u32).is_multiple_of(3)
                 };
                 paint(&mut image, text, [40.0; 3]);
                 x += word + 5.0;
