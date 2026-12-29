@@ -557,3 +557,69 @@ fn pages_have_every_result_once_even_with_the_same_number_and_date() {
     all.dedup();
     assert_eq!(all.len(), 120);
 }
+
+/// Quanto demora procurar no texto: `FORENSIGHT_DOCUMENTS` documentos (1000), de 26 KiB cada um. É uma medição.
+#[test]
+#[ignore = "mede"]
+fn measure_many_documents() {
+    const WORDS: [&str; 8] = [
+        "entrega",
+        "armazém",
+        "não",
+        "Matola",
+        "dinheiro",
+        "à",
+        "transferência",
+        "ficou",
+    ];
+    let count = std::env::var("FORENSIGHT_DOCUMENTS").map_or(1000, |many| many.parse().unwrap());
+    let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+    let names: Vec<_> = (0..count)
+        .map(|name| (leak(format!("doc{name:05}.txt")), DAY))
+        .collect();
+    let case = Case::new(&names);
+    let formats: Vec<_> = names.iter().map(|(name, _)| (*name, is("TEXT"))).collect();
+    case.identify(&formats);
+    // Os leitores dão pedaços de 16 KiB.
+    let piece = |from: usize, bytes: usize| {
+        let mut text = String::new();
+        let mut word = from;
+        while text.len() < bytes {
+            text.push_str(WORDS[word % 8 ^ word / 8 % 8]);
+            text.push(' ');
+            word += 1;
+        }
+        leak(text)
+    };
+    let pieces = [(0, 16), (3, 10)].map(|(from, kib)| piece(from, kib << 10));
+    case.read(|name, file| {
+        let mut rows = pieces.map(|text| page(file, 1, text)).to_vec();
+        if name.ends_with("0.txt") {
+            rows.push(page(file, 2, "caleidoscópio"));
+        }
+        rows.push(ended(file, ("TEXT", "READ", false, 9)));
+        rows
+    });
+    for (what, text, include) in [
+        ("sem ficheiros", "caleidoscopio", Included::Records),
+        ("palavra que não há", "inexistente", Included::Files),
+        ("palavra de um em dez", "caleidoscopio", Included::Files),
+        ("palavra comum", "armazem", Included::Files),
+        ("só o nome", "doc00001", Included::Files),
+        ("sem palavras", "", Included::Files),
+    ] {
+        let input = input(text, &[include]);
+        let mut taken: Vec<_> = (0..5)
+            .map(|_| {
+                let started = std::time::Instant::now();
+                let found = case.search(&input).files.map_or(0, |files| files.total);
+                (started.elapsed(), found)
+            })
+            .collect();
+        taken.sort();
+        println!(
+            "{what}: {} em {:?}, a menor {:?}",
+            taken[0].1, taken[2].0, taken[0].0
+        );
+    }
+}

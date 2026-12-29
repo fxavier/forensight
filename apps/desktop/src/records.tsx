@@ -195,8 +195,8 @@ export function dateKind(item: FoundFile): string {
   if (item.type !== "IMAGE") return files.modified;
   const { takenKind, takenMs } = item.image;
   return item.timeMs === null || item.timeMs === takenMs
-    ? (files.taken[takenKind ?? ""] ?? files.camera)
-    : files.satellites;
+    ? (files.taken[takenKind ?? ""] ?? files.taken.ORIGINAL ?? "")
+    : files.bySatellites;
 }
 
 /** A hora da câmara e a dos satélites, se há as duas e não são iguais. */
@@ -219,6 +219,7 @@ const FileRow = memo(function FileRow(props: {
         ? files.otherTime(files.satellites, image.gpsMs ?? 0)
         : files.otherTime(files.camera, image.takenMs ?? 0)
       : null;
+  const unplaced = image !== null && item.timeMs === null;
   const choose = () => {
     props.onChoose(item);
   };
@@ -240,7 +241,7 @@ const FileRow = memo(function FileRow(props: {
         {item.timeMs !== null
           ? text.timeOf(item.timeMs)
           : typeof image?.takenRaw === "string"
-            ? files.noZone(image.takenRaw)
+            ? image.takenRaw
             : text.noTime(false)}
       </td>
       <td role="gridcell">{dateKind(item)}</td>
@@ -248,9 +249,10 @@ const FileRow = memo(function FileRow(props: {
         <strong>{messages.evidence.nameOf(name)}</strong>
       </td>
       <td role="gridcell">
-        {other !== null && (
+        {(other !== null || unplaced) && (
           <span className="signals">
-            <Badge tone="info">{other}</Badge>
+            {other !== null && <Badge tone="info">{other}</Badge>}
+            {unplaced && <Badge tone="info">{files.noZone}</Badge>}
           </span>
         )}
         <span className="line">
@@ -294,6 +296,7 @@ export function Records<Item extends Listed>(props: {
 }) {
   const { kind, label, found, readdressed, origins, chosen, left } = props;
   const people = isPeople(kind);
+  const mixed = found.some(isFile);
   const columns: [string, ReactNode][] = people
     ? [
         ["name", kind === "CONTACT" ? text.contactOf : text.group],
@@ -303,8 +306,8 @@ export function Records<Item extends Listed>(props: {
       ]
     : [
         ["date", text.date],
-        ["way", found.some(isFile) ? files.way : text.direction],
-        ["who", text.who],
+        ["way", mixed ? files.way : text.direction],
+        ["who", mixed ? files.who : text.who],
         ["content", text.text],
       ];
   const first = found[0];
@@ -316,7 +319,7 @@ export function Records<Item extends Listed>(props: {
       <table
         role="grid"
         aria-label={label}
-        className={people ? "people" : undefined}
+        className={people ? "people" : mixed ? "mixed" : undefined}
         onKeyDown={(event) => {
           moveFocus(event, ".record");
         }}

@@ -5505,7 +5505,7 @@ it("joins images and files to the timeline only when asked, and says what each d
   };
   await press("Ver essas imagens");
   expect(input()).toMatchObject({ include: ["IMAGES_WITHOUT_ZONE"], skip: 0 });
-  expect(records()[0]?.textContent).toContain("2025:03:07 18:21:05, sem fuso");
+  expect(records()[0]?.textContent).toMatch(/^2025:03:07 18:21:05Tirada.*Sem fuso/);
   expect(visible()).toContain("Não diz o fuso horário");
   expect(document.querySelector("[aria-label=Categorias] [aria-current=true]")?.textContent).toBe(
     "Imagens com hora sem fuso",

@@ -368,21 +368,26 @@ function FilesLeftOut({ asked, view, onList }: {
   const unplaced = files.withoutZone > 0 && !includes(asked, "IMAGES_WITHOUT_ZONE");
   return (
     <>
-      {unplaced && (
-        <p role="alert" className="caution">
-          {own.noZones(files.withoutZone)}{" "}
-          <button
-            type="button"
-            onClick={() => {
-              onList("IMAGES_WITHOUT_ZONE");
-            }}
-          >
-            {own.seeNoZones}
-          </button>
-        </p>
+      {(unplaced || files.withoutDate > 0 || files.imagesUnread > 0) && (
+        <div role="alert" className="caution">
+          {unplaced && (
+            <p>
+              {own.noZones(files.withoutZone)}{" "}
+              <button
+                type="button"
+                className="plain"
+                onClick={() => {
+                  onList("IMAGES_WITHOUT_ZONE");
+                }}
+              >
+                {own.seeNoZones}
+              </button>
+            </p>
+          )}
+          {files.withoutDate > 0 && <p>{own.noDates(files.withoutDate)}</p>}
+          {files.imagesUnread > 0 && <p>{own.unread(files.imagesUnread)}</p>}
+        </div>
       )}
-      {files.withoutDate > 0 && <p role="alert" className="caution">{own.noDates(files.withoutDate)}</p>}
-      {files.imagesUnread > 0 && <p role="alert" className="caution">{own.unread(files.imagesUnread)}</p>}
       <Unsearched files={files} />
     </>
   );

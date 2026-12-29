@@ -2300,24 +2300,27 @@ export const messages = {
       files: "Ficheiros",
       lists: {
         FILES: "Nomes e documentos",
-        IMAGES: "Imagens, quando foram tiradas",
+        IMAGES: "Imagens com data",
         IMAGES_WITHOUT_ZONE: "Imagens com hora sem fuso",
       },
       hint: "Os ficheiros selados, pela data de modificação, e as imagens já lidas, pela hora em que foram tiradas. Uma fotografia pode aparecer duas vezes, em duas datas: a da imagem e a do ficheiro. Cada linha diz de que é a data.",
       found: (count: number) => `Imagens e ficheiros: ${number.format(count)}`,
-      way: "Sentido, ou de que é a data",
+      way: "Sentido/data",
+      who: "Pessoa ou ficheiro",
       kinds: { IMAGE: "Imagem", FILE: "Ficheiro", DOCUMENT: "Documento" } satisfies Record<
         FoundFile["type"],
         string
       >,
       modified: "Modificado",
-      taken: { ORIGINAL: "Tirada", DIGITIZED: "Digitalizada", MODIFIED: "Alterada, diz a imagem" } as Record<
+      // Curtos, para caberem inteiros na coluna.
+      taken: { ORIGINAL: "Tirada", DIGITIZED: "Digitalizada", MODIFIED: "Alterada" } as Record<
         string,
         string
       >,
+      bySatellites: "Satélites",
       satellites: "Hora dos satélites",
       camera: "Hora da câmara",
-      noZone: (raw: string) => `${raw}, sem fuso`,
+      noZone: "Sem fuso",
       otherTime: (name: string, ms: number) => `${name}: ${exactTime.format(new Date(ms))}`,
       twoTimes: "A hora da câmara e a dos satélites não são iguais. As duas estão aqui, e não se escolhe uma.",
       ownDate:

@@ -732,6 +732,15 @@ mod tests {
                     page.incomparable
                 );
             }
+            // O que a pesquisa e a timeline leem de todos.
+            for (name, serves) in [("sem nome", None), ("nome raro", Some(&rare))] {
+                let db = CaseDb::open(folder.path(), CASE, KEY).unwrap();
+                let (timed, mut dated) = (Instant::now(), 0);
+                let serves = |name: &str| serves.is_none_or(|serves| serves(name));
+                let visit = &mut |file: super::super::DatedFile| dated += u64::from(file.named);
+                db.dated_files(None, &serves, visit).unwrap();
+                println!("datas, {name}: {:?}, {dated}", timed.elapsed());
+            }
         }
     }
 
