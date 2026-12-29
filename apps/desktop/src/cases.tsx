@@ -710,6 +710,17 @@ export function CasesPanel({
                         return thenUpdate(caseId, run("cancel_job", { caseId }));
                       },
                     }}
+                    reading={{
+                      onStart: (sessionId) => {
+                        const caseId = opened.view.id;
+                        return thenUpdate(caseId, run("read_documents", { caseId, sessionId }));
+                      },
+                      onStop: () => {
+                        const caseId = opened.view.id;
+                        return thenUpdate(caseId, run("cancel_job", { caseId }));
+                      },
+                    }}
+                    run={run}
                     onOpenBackup={async (objectId, password, keyObjectId) => {
                       const caseId = opened.view.id;
                       const input = { caseId, objectId, password, keyObjectId };

@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { isIntact } from "./custody";
 import { ImportButton, isRunning } from "./evidence";
 import type { Activity, ArtifactKind, CaseView, CustodyView, ImportView, JobView } from "./generated";
+import { readsMany } from "./identify";
 import { type Part, useNavigation } from "./menu";
 import { hasRecords, messages } from "./messages";
 import { Badge, Card, Empty, Facts, Icon, type IconName, type Tone } from "./ui";
@@ -33,8 +34,8 @@ function counted(jobs: JobView[]): Map<string, JobView> {
   const found = new Map<string, JobView>();
   // A lista vem da mais recente para a mais antiga.
   for (const job of jobs) {
-    // Identificar um ficheiro não é analisá-lo: não pode tomar o lugar da análise que leu as mensagens dele.
-    if (job.parser === "signature") continue;
+    // Identificar um ficheiro, ou ler-lhe o texto, não é analisá-lo: não pode tomar o lugar da análise que leu as mensagens dele.
+    if (readsMany(job.parser)) continue;
     if (job.status !== "COMPLETED" && (job.status !== "INCOMPLETE" || !anything(job))) continue;
     const last = found.get(job.objectId);
     if (!last || (last.status !== "COMPLETED" && job.status === "COMPLETED")) {

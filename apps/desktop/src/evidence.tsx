@@ -2,9 +2,10 @@ import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef } from 
 import { flushSync } from "react-dom";
 
 import { BareFolders } from "./bare-folders";
+import { DocumentText, Documents } from "./document";
 import { ChoiceField, CredentialsForm, TextField } from "./form";
 import type { Activity, BackupSource, CaseView, ImportItemView, ImportView } from "./generated";
-import { type Identification, Identify, isIdentifying } from "./identify";
+import { type Batches, Identify, isInBatches } from "./identify";
 import { Picture, PicturesSwitch } from "./media";
 import { messages } from "./messages";
 import { Progress } from "./progress";
@@ -328,6 +329,8 @@ function FileDetail(props: {
   onBack: () => void;
   onVerify: (objectId: string) => void;
   onAnalyse: ((objectId: string) => void) | null;
+  caseId: string;
+  run: Run;
 }) {
   const { item, file, onAnalyse } = props;
   const { evidence } = file;
@@ -391,6 +394,15 @@ function FileDetail(props: {
           )}
         </div>
       )}
+      {evidence !== null && !evidence.quarantined && !item.voided && (
+        // Um trabalho que acaba pode ter lido este ficheiro.
+        <DocumentText
+          key={`${evidence.objectId} ${String(props.active)}`}
+          caseId={props.caseId}
+          objectId={evidence.objectId}
+          run={props.run}
+        />
+      )}
     </div>
   );
 }
@@ -411,7 +423,10 @@ interface EvidenceActions {
   /** Ler o EXIF das imagens de uma importação. Só com `onAnalyse`. */
   onReadImages: (sessionId: string) => void;
   /** Identificar os ficheiros pelo conteúdo. Só começa e para com `onAnalyse`. */
-  identification: Identification;
+  identification: Batches;
+  /** Ler o texto dos documentos e o que há nos ZIP. O mesmo. */
+  reading: Batches;
+  run: Run;
   /** Tirar a palavra-passe que ficou no iPhone. Devolve o erro, ou `null`. `null` se esta pessoa não extrai. */
   onRemovePassword: ((sessionId: string) => Promise<string | null>) | null;
   /** Só para o responsável, que é quem pode anular. */
@@ -503,6 +518,17 @@ function ImportDetail(
           activity={activity}
           onStart={props.onAnalyse && identification.onStart}
           onStop={identification.onStop}
+        />
+      )}
+      {item.files && item.documents && (
+        <Documents
+          sessionId={item.sessionId}
+          files={item.files}
+          documents={item.documents}
+          caseId={props.caseId}
+          activity={activity}
+          onStart={props.onAnalyse && props.reading.onStart}
+          onStop={props.reading.onStop}
         />
       )}
       {!active &&
@@ -612,9 +638,9 @@ export function EvidenceBench(
     was.current = kind;
   }, [kind, onSettled]);
 
-  // A identificação tem muitas partes, e os totais mudam com cada uma. Ler tudo a cada consulta seria pesado num
+  // Um trabalho destes tem muitas partes, e os totais mudam com cada uma. Ler tudo a cada consulta seria pesado num
   // caso grande: lê-se a cada 10%, e nunca duas vezes ao mesmo tempo.
-  const step = isIdentifying(props.caseId, activity) ? Math.floor(activity.percent / 10) : null;
+  const step = isInBatches(props.caseId, activity) ? Math.floor(activity.percent / 10) : null;
   const seen = useRef(step);
   const reading = useRef(false);
   useEffect(() => {
@@ -696,6 +722,8 @@ export function EvidenceBench(
                 onBack={back}
                 onVerify={props.onVerify}
                 onAnalyse={props.onAnalyse}
+                caseId={props.caseId}
+                run={props.run}
               />
             )}
             {/* Fica montada: o que se está a escrever nela não se perde por se ver um ficheiro. */}

@@ -41,6 +41,9 @@ import type {
   FoundView,
   TimePrecision,
   SearchInput,
+  ArchiveEntryView,
+  DocumentState,
+  TextPieceView,
 } from "./generated";
 import type { Place } from "./menu";
 import type { Tone } from "./ui";
@@ -413,6 +416,7 @@ const readers = new Map([
   ["exif", "EXIF"],
   ["content", "respostas do Android"],
   ["signature", "formatos de ficheiro"],
+  ["documents", "texto de documentos"],
 ]);
 
 /** Os leitores que dão mensagens, chamadas e contactos. */
@@ -557,6 +561,8 @@ const problems = new Map([
   ["IMAGE_BROKEN", "Uma imagem está estragada, e só se leu uma parte do que ela diz"],
   ["IMAGE_UNKNOWN", "Um ficheiro com nome de imagem não é uma imagem que se saiba ler"],
   ["FILE_UNREADABLE", "Um ficheiro não se conseguiu ler do cofre, e os outros leram-se. Verifique a integridade dele"],
+  ["DOCUMENT_CUT", "Um documento é grande de mais, e só se leu até ao limite. Os outros leram-se"],
+  ["DOCUMENT_DAMAGED", "Uma parte de um documento está estragada ou não se percebe. Mostra-se o que se leu"],
   ["FILE_TOO_LARGE", "O ficheiro é grande de mais para este leitor, e não se leu"],
   ["JSON_BROKEN", "Não é um ficheiro JSON, ou está estragado a partir de certo sítio. O que se mostra é o que se leu antes disso"],
   ["XML_BROKEN", "Não é um ficheiro XML, ou está estragado a partir de certo sítio. O que se mostra é o que se leu antes disso"],
@@ -1292,6 +1298,10 @@ export const messages = {
         name: "A identificar ficheiros",
         running: (percent) => `Há uma identificação de ficheiros a correr: ${String(percent)}%.`,
       },
+      DOCUMENTS: {
+        name: "A ler documentos",
+        running: (percent) => `Há uma leitura de documentos a correr: ${String(percent)}%.`,
+      },
     } satisfies Record<
       ActivityKind,
       { name: string; running: (percent: number) => string }
@@ -1419,6 +1429,153 @@ export const messages = {
       stop: "Parar a identificação",
       stopHint: "Pedir outra vez continua: só os últimos ficheiros podem ter de se ler de novo.",
     },
+    documents: {
+      title: "Texto dos documentos",
+      /** Só se lê o que já se identificou. */
+      unidentified: (count: number) =>
+        `${files(count)} desta importação ainda não ${count === 1 ? "se identificou" : "se identificaram"} pelo conteúdo, e pode haver documentos entre eles. Identifique-os primeiro.`,
+      nothing: "Entre os ficheiros já identificados não há documentos.",
+      read: "Lidos",
+      listed: "Arquivos ZIP listados",
+      listedHint: "Vê-se o que têm dentro. Nada se abre, nem um arquivo que esteja dentro de outro.",
+      pending: "Por ler",
+      count: (count: number) => number.format(count),
+      empty: "Sem texto nenhum",
+      emptyHint: "Podem ter só imagens, e o texto que está numa imagem não se lê.",
+      encrypted: "Com palavra-passe",
+      encryptedHint: "Não se leem, e não se tenta nenhuma palavra-passe.",
+      cut: "Lidos até ao limite",
+      cutHint: "São grandes de mais: falta uma parte do texto, ou da lista.",
+      damaged: "Com partes estragadas",
+      damagedHint: "Uma parte não se percebeu. O resto leu-se.",
+      unreadable: "Não se leram",
+      unreadableHint:
+        "O cofre não os deu. Contam em «Por ler», e voltam a tentar-se quando se pedir outra vez. Verifique a integridade.",
+      pdf: "PDF",
+      pdfHint: "Esta versão ainda não lê PDF.",
+      unsupported: "DOC, XLS, PPT, RTF e ODF",
+      unsupportedHint: "Não se leem.",
+      archives: "Outros arquivos e aplicações",
+      archivesHint: "Só se lista o que têm os ZIP.",
+      start: (count: number) => `Ler ${count === 1 ? "1 documento" : `${number.format(count)} documentos`}`,
+      startHint:
+        "Lê o texto e os dados de DOCX, XLSX, PPTX e texto simples, e a lista do que há nos ZIP. O texto fica guardado no caso, que cresce com isso.",
+      startLimits:
+        "Só corre um trabalho de cada vez: até acabar, não se pode importar, verificar nem analisar outra coisa. Pode parar quando quiser. Pedir outra vez continua: só os últimos ficheiros podem ter de se ler de novo.",
+      startWaits:
+        "Se a sessão se bloquear (10 minutos sem uso), a parte em curso acaba, e o resto espera que a mesma pessoa volte.",
+      elsewhere:
+        "Está a correr um trabalho noutro caso. Só depois de ele acabar se podem ler os documentos desta importação.",
+      stop: "Parar a leitura",
+      stopHint: "Pedir outra vez continua: só os últimos ficheiros podem ter de se ler de novo.",
+    },
+    /** Um só documento, no pormenor de um ficheiro. */
+    document: {
+      title: "Texto do ficheiro",
+      list: "O que há dentro",
+      states: {
+        NOT_IDENTIFIED:
+          "Ainda não se sabe o que este ficheiro é. Se for um documento, o texto só se lê depois de se identificarem os ficheiros da importação.",
+        PENDING: "Pode ler-se, e ainda não se leu. O botão que lê os documentos está na importação.",
+        READ: null,
+        ENCRYPTED: "Precisa de uma palavra-passe. Não se lê, e não se tenta nenhuma.",
+        UNREADABLE: "O cofre não deu este ficheiro. Verifique a integridade dele.",
+        PDF_NOT_READ: "É um PDF, e esta versão ainda não lê o texto dos PDF.",
+        UNSUPPORTED: "É um documento de um formato que não se lê: DOC, XLS, PPT, RTF ou ODF.",
+        ARCHIVE_NOT_LISTED: "É um arquivo ou uma aplicação. Só se lista o que têm os ZIP.",
+        NOT_A_DOCUMENT: null,
+      } satisfies Record<DocumentState, string | null>,
+      empty: "Não tem texto nenhum. Pode ter imagens, e o texto que está numa imagem não se lê.",
+      emptyArchive: "Não tem nada dentro.",
+      cut: "É grande de mais: leu-se até ao limite, e falta o resto.",
+      damaged: "Uma parte está estragada ou não se percebe. Mostra-se o que se leu.",
+      overlaps:
+        "Há ficheiros a ocupar o mesmo espaço dentro deste, o que os programas normais não fazem. Pode ter sido feito para enganar quem o abre.",
+      /** O que não se lê de cada formato, e o que se vê diferente do que o programa mostra. */
+      limits: new Map([
+        [
+          "DOCX",
+          "As páginas são as que o ficheiro marca, e podem não ser as que se veem no Word. Não se leem gráficos, desenhos, objetos incorporados nem o endereço das ligações.",
+        ],
+        [
+          "XLSX",
+          "Uma data aparece como o número que o ficheiro guarda. Não se leem fórmulas, gráficos nem objetos incorporados. Uma folha escondida lê-se como as outras.",
+        ],
+        [
+          "PPTX",
+          "Não se leem gráficos, desenhos nem objetos incorporados. Um diapositivo escondido lê-se como os outros.",
+        ],
+        [
+          "ZIP",
+          "Os nomes, os tamanhos e as datas são os que o arquivo declara. Uma data não diz o fuso. Nada se abre, nem um arquivo que esteja dentro de outro.",
+        ],
+      ]),
+      parts: new Map([
+        ["DOCX", "Páginas"],
+        ["XLSX", "Folhas"],
+        ["PPTX", "Diapositivos"],
+      ]),
+      entries: "Ficheiros listados",
+      noPages: "O documento não diz onde acabam as páginas.",
+      metadata: new Map([
+        ["TITLE", "Título"],
+        ["SUBJECT", "Assunto"],
+        ["CREATOR", "Autor"],
+        ["KEYWORDS", "Palavras-chave"],
+        ["DESCRIPTION", "Descrição"],
+        ["CATEGORY", "Categoria"],
+        ["LAST_MODIFIED_BY", "Modificado por"],
+        ["REVISION", "Revisão"],
+        ["CREATED", "Criado"],
+        ["MODIFIED", "Modificado"],
+        ["LAST_PRINTED", "Impresso"],
+        ["APPLICATION", "Programa"],
+        ["APPLICATION_VERSION", "Versão do programa"],
+        ["COMPANY", "Organização"],
+        ["MANAGER", "Responsável"],
+        ["TEMPLATE", "Modelo"],
+        ["PAGES", "Páginas, segundo o programa"],
+        ["EDITING_MINUTES", "Minutos de edição"],
+      ]),
+      metadataHint: "Escreveu-o o programa que fez o documento, e qualquer pessoa o pode mudar.",
+      /** De onde vem um pedaço de texto. */
+      place: ({ kind, part, name }: TextPieceView): string => {
+        const at = part === null ? "" : ` ${number.format(part)}`;
+        switch (kind) {
+          case "PAGE":
+            return part === null ? "Texto" : `Página${at}`;
+          case "SHEET":
+            return `Folha${at}${name === null ? "" : `, «${name}»`}`;
+          case "SLIDE":
+            return `Diapositivo${at}`;
+          case "SLIDE_NOTES":
+            return `Notas do diapositivo${at}`;
+          case "HEADER":
+            return "Cabeçalho";
+          case "FOOTER":
+            return "Rodapé";
+          case "NOTE":
+            return "Notas de rodapé e finais";
+          case "COMMENT":
+            return `Comentário${name === null ? "" : `, ${name}`}${part === null ? "" : ` (${number.format(part)})`}`;
+          case "DELETED":
+            return `Apagado ou movido, com o registo de alterações ligado${part === null ? "" : `, página${at}`}`;
+          default:
+            return `A partir da linha${at}`;
+        }
+      },
+      entry: ({ size, packed, modified, encrypted, guessed }: ArchiveEntryView): string =>
+        [
+          bytes(size),
+          `${bytes(packed)} no arquivo`,
+          modified,
+          encrypted && "com palavra-passe",
+          guessed && "nome com letras adivinhadas",
+        ]
+          .filter(Boolean)
+          .join("; "),
+      more: "Mostrar mais",
+    },
     status: "Estado",
     counts: (item: ImportView) =>
       [
@@ -1487,7 +1644,7 @@ export const messages = {
             ? { tone: "warn", label: "Com avisos" }
             : { tone: "ok", label: "Completa" },
     title: (job: JobView) =>
-      `${job.parser === "signature" ? `Identificação de ${files(job.files)}` : job.images > 1 ? `${number.format(job.images)} imagens` : (job.original ?? job.path)}, ${dateTime.format(new Date(job.startedAt))}`,
+      `${job.parser === "signature" ? `Identificação de ${files(job.files)}` : job.parser === "documents" ? `Texto de ${files(job.files)}` : job.images > 1 ? `${number.format(job.images)} imagens` : (job.original ?? job.path)}, ${dateTime.format(new Date(job.startedAt))}`,
     statusOf: (job: JobView) => {
       const by = `Começada por ${job.startedBy}.`;
       switch (job.status) {
