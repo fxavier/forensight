@@ -1,8 +1,7 @@
 //! A pesquisa em todas as mensagens, chamadas e contactos do caso. Sem nada para procurar, é a timeline.
 //!
-//! ponytail: lê tudo de cada vez, sem um índice, e com os comandos à espera. Meio milhão de mensagens são 2,5
-//! segundos no computador de desenvolvimento. Um índice de palavras não encontra pedaços delas nem emojis, e encarece
-//! cada análise; se numa máquina básica demorar demais, junta-se um.
+//! ponytail: lê tudo de cada vez, sem um índice, e com os comandos à espera; só a timeline vazia se lê de um índice. As
+//! medições, e o índice que se propõe para casos com milhões de mensagens, estão em docs/04-ERD.md, «Indexes».
 
 use std::collections::{HashMap, HashSet};
 
@@ -20,6 +19,9 @@ use crate::command::{
 
 /// Resultados de cada vez no ecrã.
 pub(super) const PAGE: usize = 50;
+
+/// Quantos se guardam, pelo menos, antes de deitar fora os que não chegam à página.
+const KEPT: usize = 10_000;
 
 /// Uma análise em que se procura.
 pub(super) struct Place {
@@ -117,25 +119,61 @@ fn number_key(address: &str) -> String {
     }
 }
 
-/// Como em `fold`, e sem o que só diz a cor de um símbolo.
-fn plain(text: &str) -> String {
-    let mut text = fold(text);
-    text.retain(|c| !matches!(c, '\u{fe0e}' | '\u{fe0f}'));
-    text
+/// Junta a `all` o texto como em `fold`, e sem o que só diz a cor de um símbolo.
+///
+/// O que é ASCII não passa pela normalização, que é o que mais demora: uma letra ASCII não se decompõe, e os acentos
+/// que venham a seguir a ela tiram-se.
+fn add_plain(all: &mut String, text: &str) {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (ascii, other) =
+            rest.split_at(rest.find(|c: char| !c.is_ascii()).unwrap_or(rest.len()));
+        let start = all.len();
+        all.push_str(ascii);
+        if let Some(added) = all.get_mut(start..) {
+            added.make_ascii_lowercase();
+        }
+        let (other, next) =
+            other.split_at(other.find(|c: char| c.is_ascii()).unwrap_or(other.len()));
+        if !other.is_empty() {
+            all.extend(
+                fold(other)
+                    .chars()
+                    .filter(|c| !matches!(c, '\u{fe0e}' | '\u{fe0f}')),
+            );
+        }
+        rest = next;
+    }
+}
+
+pub(super) fn plain(text: &str) -> String {
+    let mut all = String::new();
+    add_plain(&mut all, text);
+    all
 }
 
 fn words(text: &str) -> Vec<String> {
     plain(text).split_whitespace().map(str::to_owned).collect()
 }
 
+/// Junta um a `all`, e de vez em quando deita fora os que já não chegam aos `last` maiores: só se mostra uma página, e os
+/// outros não ficam na memória.
+fn keep<T: Ord>(all: &mut Vec<T>, one: T, last: usize) {
+    if all.len() >= last.saturating_mul(2).max(KEPT) {
+        all.sort_unstable_by(|one, other| other.cmp(one));
+        all.truncate(last);
+    }
+    all.push(one);
+}
+
 /// Se estes textos, juntos, têm todas as palavras. Sem nenhuma, não têm.
-fn has_all<'a>(words: &[String], texts: impl Iterator<Item = &'a str>) -> bool {
+pub(super) fn has_all<'a>(words: &[String], texts: impl Iterator<Item = &'a str>) -> bool {
     if words.is_empty() {
         return false;
     }
     let mut all = String::new();
     for text in texts {
-        all.push_str(&plain(text));
+        add_plain(&mut all, text);
         // Uma palavra não começa num texto e acaba noutro.
         all.push('\n');
     }
@@ -192,11 +230,24 @@ impl Core {
             let best = self::places(file, session, application, false, &mut 0)?;
             (view.partial, view.gaps) = what_is_missing(file, &best, input.kind, by_name, true)?;
         }
+        let skip = usize::try_from(input.skip).unwrap_or(usize::MAX);
+        let last = skip.saturating_add(PAGE);
         // A data, o `id` e a análise de cada um.
         let mut matched = Vec::new();
         for (index, place) in places.iter().enumerate() {
             let record = &place.record;
             if !place.wanted {
+                continue;
+            }
+            if everything && !input.marked {
+                let dates = (input.from_ms, input.until_ms);
+                let found = file.dated_artifacts(&record.id, kinds, dates, input.lost, last);
+                let found = found.map_err(change_error)?;
+                view.total += found.live;
+                view.lost_total += found.lost;
+                view.undated += found.undated;
+                let latest = found.latest.into_iter();
+                matched.extend(latest.map(|(time, id)| (time, id, index)));
                 continue;
             }
             if let Some(person) = &mut person {
@@ -234,7 +285,7 @@ impl Core {
                         view.total += 1;
                     }
                     if found.lost == input.lost {
-                        matched.push((found.time_ms, found.id, index));
+                        keep(&mut matched, (found.time_ms, found.id, index), last);
                     }
                 }
             };
@@ -242,7 +293,6 @@ impl Core {
             scan.map_err(change_error)?;
         }
         matched.sort_unstable_by(|one, other| other.cmp(one));
-        let skip = usize::try_from(input.skip).unwrap_or(usize::MAX);
         let page: Vec<_> = matched.into_iter().skip(skip).take(PAGE).collect();
         view.found = found_views(file, &places, &page)?;
         Ok(view)
@@ -575,6 +625,47 @@ mod tests {
         assert!(rank(&[], &live, true, false) < new);
         // Uma repetição que se cancelou tem o mesmo na base, e pode não ter o que foi apagado.
         assert!(rank(&[note("READ")], &live, false, false) < new);
+    }
+
+    #[test]
+    fn what_is_kept_has_the_whole_page() {
+        for last in [50, 7000] {
+            let mut kept = Vec::new();
+            // Todos os números até 60 000, fora de ordem.
+            let all = (0..60_000_u32).map(|one| one * 7919 % 60_000);
+            for one in all {
+                keep(&mut kept, one, last);
+                assert!(kept.len() <= KEPT.max(2 * last));
+            }
+            kept.sort_unstable_by(|one, other| other.cmp(one));
+            assert!((0..60_000).rev().take(last).eq(kept.into_iter().take(last)));
+        }
+    }
+
+    /// Normalizar por partes dá o mesmo do que normalizar tudo de uma vez.
+    #[test]
+    fn a_text_reads_the_same_in_parts() {
+        let whole = |text: &str| {
+            let mut text = fold(text);
+            text.retain(|c| !matches!(c, '\u{fe0e}' | '\u{fe0f}'));
+            text
+        };
+        let letters = [
+            'a', 'E', ' ', '\0', 'ç', 'Ã', 'É', '\u{301}', '\u{327}', '\u{323}', '\u{5b0}',
+            '\u{fe0f}', '\u{1e9b}', 'İ', 'Σ', '\u{ac01}', '\u{11a8}', '\u{212b}', '❤', '🚓', '🏾',
+            '\u{200d}', '\u{f77}', '7',
+        ];
+        let mut state = 7_u64;
+        for _ in 0..200_000 {
+            let mut text = String::new();
+            for _ in 0..8 {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1);
+                text.push(letters[usize::try_from(state >> 33).unwrap() % letters.len()]);
+            }
+            assert_eq!(plain(&text), whole(&text), "{text:?}");
+        }
     }
 
     #[test]

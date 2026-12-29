@@ -182,6 +182,17 @@ impl<'a> ScannedArtifact<'a> {
     }
 }
 
+/// Os registos de uma análise entre duas datas, sem olhar para mais nada.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct DatedArtifacts {
+    pub live: u64,
+    pub lost: u64,
+    /// Os sem data, que não se sabe se são de entre essas. Só se se pediram datas.
+    pub undated: u64,
+    /// A data e o `id` dos mais recentes; os sem data no fim.
+    pub latest: Vec<(Option<i64>, i64)>,
+}
+
 /// O que se sabe de uma conversa.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConversationRecord {
@@ -616,6 +627,68 @@ impl CaseDb {
         ))?;
         let found = found.query_map([serde_json::json!(ids).to_string()], artifact)?;
         self.with_files(found.collect::<Result<_, _>>()?)
+    }
+
+    /// Conta os registos destes tipos de uma análise, e diz os `limit` mais recentes. Com `dates`, só os que são de
+    /// entre elas: a primeira conta, e a segunda já não. Só lê o índice `artifact_time`.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn dated_artifacts(
+        &self,
+        id: &str,
+        kinds: &[&str],
+        dates: (Option<i64>, Option<i64>),
+        lost: bool,
+        limit: usize,
+    ) -> Result<DatedArtifacts, StorageError> {
+        let inside = match dates {
+            (None, None) => "1".to_owned(),
+            // Antes da primeira data de todas não há nenhuma.
+            (_, Some(i64::MIN)) => "0".to_owned(),
+            (from, until) => format!(
+                "time_ms BETWEEN {} AND {}",
+                from.unwrap_or(i64::MIN),
+                until.map_or(i64::MAX, |until| until.saturating_sub(1))
+            ),
+        };
+        let query = |columns, inside: &str| {
+            format!(
+                "SELECT {columns} FROM artifact
+                 WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind = ?2
+                   AND lost = ?3 AND {inside}"
+            )
+        };
+        let mut count = self.connection.prepare(&query("COUNT(*)", &inside))?;
+        let mut undated = self
+            .connection
+            .prepare(&query("COUNT(*)", "time_ms IS NULL"))?;
+        let order = "ORDER BY time_ms DESC, id DESC LIMIT ?4";
+        let page = query("time_ms, id", &format!("{inside} {order}"));
+        let mut page = self.connection.prepare(&page)?;
+        let mut found = DatedArtifacts::default();
+        for kind in kinds {
+            let mut counted = [0_u64; 2];
+            for (lost, counted) in [false, true].into_iter().zip(&mut counted) {
+                *counted = count.query_row(params![id, kind, lost], |row| row.get(0))?;
+                if dates != (None, None) {
+                    let more: u64 = undated.query_row(params![id, kind, lost], |row| row.get(0))?;
+                    found.undated += more;
+                }
+            }
+            let [live, gone] = counted;
+            found.live += live;
+            found.lost += gone;
+            let latest = page.query_map(params![id, kind, lost, limit], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+            for one in latest {
+                found.latest.push(one?);
+            }
+        }
+        found.latest.sort_unstable_by(|one, other| other.cmp(one));
+        found.latest.truncate(limit);
+        Ok(found)
     }
 
     /// Passa por todos os registos destes tipos de uma análise. Sem `contents`, só se sabe a data e se está vivo,
@@ -1534,6 +1607,84 @@ mod tests {
                 .take_while(|step| !step.starts_with("SCAN shown"));
             let sorted = choosing.any(|step| step.contains("TEMP B-TREE"));
             assert!(!sorted || query == conversations_query(), "{steps:#?}");
+        }
+    }
+
+    /// SEARCH-003: ler menos dá o mesmo do que ler tudo.
+    #[test]
+    fn reading_less_finds_the_same() {
+        let (_folder, mut db) = with_evidence();
+        started(&mut db, "j1", "6").unwrap();
+        db.add_parsed("j1", &batch()).unwrap();
+        let row = db.raw_rows("j1", 0, false, 0, 1).unwrap()[0].id;
+        let mut state = 7_u64;
+        let mut dice = |limit: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            usize::try_from((state >> 33) % limit).unwrap()
+        };
+        let mut new = Vec::new();
+        for _ in 0..2000 {
+            // Muitos com a mesma data, e alguns sem nenhuma.
+            let time = [None, Some(i64::MIN), Some(i64::MAX), Some(5)][dice(4)];
+            let time = if dice(4) == 0 {
+                time
+            } else {
+                Some(i64::try_from(dice(50)).unwrap())
+            };
+            new.push(NewArtifact {
+                kind: ["MESSAGE", "CALL", "MEMBER", "CONTACT"][dice(4)],
+                ..message(row, dice(3) == 0, time)
+            });
+        }
+        db.add_artifacts("j1", &new, &[]).unwrap();
+
+        let mut all: Vec<(Option<i64>, i64, bool)> = Vec::new();
+        let talk = ["MESSAGE", "CALL"];
+        let visit =
+            &mut |found: ScannedArtifact<'_>| all.push((found.time_ms, found.id, found.lost));
+        db.scan_artifacts("j1", &talk, true, true, visit).unwrap();
+        all.sort_unstable_by(|one, other| other.cmp(one));
+        let edges = [
+            None,
+            Some(i64::MIN),
+            Some(0),
+            Some(5),
+            Some(20),
+            Some(i64::MAX),
+        ];
+        for (from, until) in edges
+            .iter()
+            .flat_map(|from| edges.map(|until| (*from, until)))
+        {
+            let bounded = (from, until) != (None, None);
+            let inside = |time: Option<i64>| match time {
+                Some(time) => {
+                    from.is_none_or(|from| time >= from) && until.is_none_or(|until| time < until)
+                }
+                None => !bounded,
+            };
+            for lost in [false, true] {
+                let found = db
+                    .dated_artifacts("j1", &talk, (from, until), lost, 60)
+                    .unwrap();
+                let count = |lost| {
+                    all.iter()
+                        .filter(|one| one.2 == lost && inside(one.0))
+                        .count() as u64
+                };
+                assert_eq!(
+                    (found.live, found.lost),
+                    (count(false), count(true)),
+                    "{from:?} {until:?}"
+                );
+                let undated = all.iter().filter(|one| bounded && one.0.is_none()).count();
+                assert_eq!(found.undated, undated as u64);
+                let page = all.iter().filter(|one| one.2 == lost && inside(one.0));
+                let page: Vec<_> = page.take(60).map(|one| (one.0, one.1)).collect();
+                assert_eq!(found.latest, page, "{from:?} {until:?}");
+            }
         }
     }
 
