@@ -96,6 +96,26 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
 - **Medido em 2026-12-29 com um telefone verdadeiro** (Galaxy A51, 26 987 ficheiros identificados), em `tauri dev`: cerca de 1 h 30. Não era o disco nem o parser: a decifração do cofre compilava-se no broker, que em desenvolvimento não é otimizado. Passou para funções concretas da crate `vault`, e 1 500 ficheiros sintéticos (974 MiB, 20% acima de 1 MiB) desceram de 130 s para 7 s, também em desenvolvimento. Falta repetir com os ficheiros do telefone, e medir a versão final com eles.
 - **Falta medir** num disco mecânico, em Windows, num computador básico como os do cliente, e com um backup de iPhone cifrado grande. Num disco mecânico, cada ficheiro obriga a cabeça do disco a mover-se, e pode levar muito mais.
 
+**Medido em 2026-12-29 (DF-017.2)**, a lista de ficheiros (`list_files`) com 500 000 ficheiros sintéticos numa `case.db` cifrada, em release, no mesmo Mac, com outros trabalhos a correr. Cada valor é o de abrir a base e ler a primeira página, com o total e quantos falta identificar. Em «pastas» há três importações com caminhos do telefone; em «backup», um backup cifrado de iPhone já aberto, com o nome de cada ficheiro noutra tabela.
+
+| Filtro | Pastas | Backup | Índice |
+|---|---|---|---|
+| Nenhum | 0,52 s | 0,33 s | `evidence_object_sealed` |
+| Importação | 0,32 s | 0,32 s | `evidence_object_sealed` |
+| Tipo (57% dos ficheiros) | 1,20 s | 1,01 s | `file_identity_job` |
+| Extensão diferente | 0,69 s | 0,60 s | `file_identity_job` |
+| Cifra | 0,58 s | 0,60 s | `file_identity_job` |
+| Cópias idênticas | 0,83 s | 0,94 s | `evidence_object_hash` |
+| Nome | 0,82 a 0,90 s | 2,87 a 2,96 s | `evidence_object_sealed`; num backup, lê também os nomes todos |
+| Tipo, cópias e nome juntos | 1,86 s | 3,80 s | os três |
+
+- A primeira página da lista fica abaixo de 1 s. Com filtros, **passam de 1 s o do tipo, quando apanha mais de metade dos ficheiros, e o do nome num backup de iPhone.** Com 200 000 ficheiros, uma versão quase igual ficou toda abaixo de 1,04 s.
+- Nenhum filtro lê a tabela dos objetos inteira: um teste compara o `EXPLAIN QUERY PLAN` de cada um. Os índices novos ocupam uns 100 MiB com 500 000 ficheiros de caminhos compridos.
+- **O disco conta muito.** Noutra passagem, com mais trabalhos a usá-lo, a primeira leitura depois de criar a base levou 2,6 s (pastas) e 3,8 s (backup), e a página seguinte 0,63 s e 0,45 s. O alvo de 1 s cumpriu-se só com a máquina mais livre.
+- A memória do SQLite não se aumentou: essa outra passagem tinha 8 MiB em vez dos 2 MiB de origem, e não se viu ganho.
+- **Falta medir** num computador como os do cliente, com disco mecânico.
+- Contar as imagens de uma importação já identificada, que `list_evidence` faz sempre, leva 0,5 a 0,6 s com 100 000 ficheiros.
+
 **Recomendação:** correr sozinha depois de uma extração, a seguir à análise de contactos, SMS e chamadas, e podendo parar-se. O tempo é pequeno ao lado do da extração. **Antes de a ligar, medir num computador como os do cliente,** porque enquanto corre não se pode importar nem analisar outra coisa. A decisão é do Xavier; por agora só corre a pedido.
 
 **Alternativa rejeitada:** identificar durante a selagem, no broker, quando os bytes já passam por ele. Seria quase grátis, mas punha o processo das chaves a interpretar bytes hostis (ADR-011, ADR-022). Reabre-se se a medição for inaceitável no hardware mínimo.
