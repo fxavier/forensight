@@ -589,6 +589,13 @@
             "null"
           ]
         },
+        "bareFolders": {
+          "description": "Pastas de um telefone que se abriram e vieram sem nada: vazias, ou que ele não conseguiu ler. Não são\nitens nem falhas. O número, também o das extrações sem ficheiros, está na custódia.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "clearance": {
           "description": "`CONFIRMED`: por quem importou, e não por outra pessoa.",
           "type": "string"

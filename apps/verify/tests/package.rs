@@ -109,6 +109,7 @@ fn report(events: Vec<ReportEvent>) -> Report {
         }],
         imports: vec![ReportImport {
             authorization_reference: None,
+            bare_folders: vec![text("/vazia/")],
             clearance: text("CONFIRMED"),
             counts: Counts {
                 acquired: 2,

@@ -1141,12 +1141,21 @@ pub struct DeviceView {
     pub workstation_clock_ms: Option<i64>,
     /// Utilizadores ou perfis de um Android além do principal, que não se leem. `null` se não se sabe.
     pub other_users: Option<u32>,
-    /// Pastas de um Android que vieram sem nada: vazias, ou que ele não conseguiu ler. `null` se não se sabe.
-    #[cfg_attr(test, ts(type = "number | null"))]
-    pub bare_folders: Option<u64>,
+    pub bare_folders: Option<BareFoldersView>,
     pub areas: Vec<DeviceAreaView>,
     /// Só de um iPhone, que não tem versão de Android nem partes: extrai-se o backup inteiro.
     pub iphone: Option<IphoneView>,
+}
+
+/// As pastas de um Android que vieram sem nada: vazias, ou que ele não conseguiu ler.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct BareFoldersView {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub count: u64,
+    /// As primeiras. Nenhuma, se só se escolheram as mensagens, as chamadas e os contactos.
+    pub paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -1247,6 +1256,9 @@ pub struct ImportView {
     pub problems: Vec<ProblemView>,
     /// Os primeiros itens: antes de todos, os que não foram adquiridos.
     pub items: Vec<ImportItemView>,
+    /// `null` se não veio nenhuma, se a extração é de antes de se registarem, ou se não se escolheu nenhuma parte
+    /// com ficheiros: aí só fica o número, na custódia.
+    pub bare_folders: Option<BareFoldersView>,
     /// Os backups de iPhone que vieram nela. Nenhum, se foi anulada.
     pub backups: Vec<BackupSource>,
     /// As bases em cópias cifradas do WhatsApp, e os ficheiros que podem ser a chave delas.

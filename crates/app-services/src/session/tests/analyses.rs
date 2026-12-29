@@ -1005,6 +1005,7 @@ pub(super) fn answering(app: &App, id: &str) -> protocol::ImportPlan {
             size_bytes: 0,
             modified_at_ms: None,
             rejected: None,
+            bare: false,
         };
         lines.push(serde_json::to_string(&item).unwrap());
     }

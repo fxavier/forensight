@@ -64,7 +64,8 @@ pub struct DeviceInfo {
     )]
     pub other_users: Option<u32>,
     /// Quantas pastas de um Android se abriram e vieram sem nada, nem `.` nem `..`. O telefone responde assim a
-    /// uma vazia, mas também a uma que não conseguiu ler: não são itens, e o número fica dito.
+    /// uma vazia, mas também a uma que não conseguiu ler: não são itens, e o número fica dito. Quais são está
+    /// em [`DevicePlan::bare_folder_paths`].
     #[serde(
         default,
         deserialize_with = "crate::values::not_null",
@@ -172,6 +173,9 @@ pub struct FoundItem {
     pub size_bytes: u64,
     pub modified_at_ms: Option<i64>,
     pub rejected: Option<ReasonCode>,
+    /// Não é um item: é uma pasta que se abriu e veio sem nada. Ver [`DeviceInfo::bare_folders`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bare: bool,
 }
 
 /// Se este caminho é uma pergunta ao sistema do telefone e não um ficheiro.
@@ -219,8 +223,6 @@ pub struct ScanPart {
     pub done: bool,
     /// Só com `done`: o texto recebido não serve.
     pub failure: Option<DeviceFailure>,
-    /// Só com `done`, e de um Android: ver [`DeviceInfo::bare_folders`].
-    pub bare_folders: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -249,8 +251,6 @@ pub struct DeviceOpened {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DeviceListed {
     pub failure: Option<DeviceFailure>,
-    /// Só de um Android: ver [`DeviceInfo::bare_folders`].
-    pub bare_folders: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -354,6 +354,10 @@ pub struct DevicePlan {
     /// Quem extrai aceitou pôr no iPhone, só durante o backup, uma palavra-passe gerada pelo programa.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub temporary_password: bool,
+    /// As pastas de [`DeviceInfo::bare_folders`], se se escolheu alguma parte com ficheiros. A custódia só leva o
+    /// número: elas estão no plano, e o hash dele prende-as.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bare_folder_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

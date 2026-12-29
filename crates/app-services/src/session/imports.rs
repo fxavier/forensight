@@ -552,7 +552,11 @@ impl Core {
             "authorizationReference": plan.authorization_reference,
         });
         if let Some(device) = &plan.device {
-            detail["device"] = json!(device);
+            // Podem ser milhares: ficam no plano, que o hash prende, e aqui só o número.
+            detail["device"] = json!(protocol::DevicePlan {
+                bare_folder_paths: Vec::new(),
+                ..device.clone()
+            });
         }
         let change = ImportChange::Confirmed(NewImport {
             session_id: &String::from(plan.session_id),
@@ -1253,6 +1257,7 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
             .map(|(reason_code, count)| ProblemView { reason_code, count })
             .collect(),
         items: import.items.into_iter().map(item_view).collect(),
+        bare_folders: device::bare_folders(import.bare_folders.len() as u64, &import.bare_folders),
         backups: sources(import.backups),
         copies: sources(import.copies),
         key_files: sources(import.key_files),

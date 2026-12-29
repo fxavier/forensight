@@ -381,8 +381,12 @@ impl Core {
             let items = items
                 .into_iter()
                 .map(|item| full_item(item, &mut incidents));
+            let bare = file
+                .bare_folders(&import.session_id)
+                .map_err(change_error)?;
             included.push(ReportImport {
                 items: items.collect(),
+                bare_folders: bare,
                 ..included_import(import, status)
             });
         }
@@ -575,6 +579,7 @@ fn excluded_import(import: ImportRecord, reason: ExclusionReason) -> ExcludedImp
 fn included_import(import: ImportRecord, status: SessionStatus) -> ReportImport {
     ReportImport {
         authorization_reference: import.authorization_reference,
+        bare_folders: Vec::new(),
         clearance: import.clearance,
         counts: Counts {
             acquired: import.counts.acquired,

@@ -584,6 +584,13 @@ const files = (count: number, one = "", many = "") =>
 
 /** Texto da interface em português (pt-MZ), num só lugar. */
 export const messages = {
+  bareFolders: {
+    hint: (count: number) =>
+      `${count === 1 ? "1 pasta do telefone veio" : `${number.format(count)} pastas do telefone vieram`} sem nada. O mais provável é ${count === 1 ? "estar vazia" : "estarem vazias"}, mas o telefone responde da mesma forma quando não consegue ler uma. Fica registado.`,
+    which: "Ver quais são",
+    more: (count: number) => `E mais ${number.format(count)}, que saem no relatório, se ele incluir esta importação.`,
+    notKept: "Como não se escolheu nenhuma parte com ficheiros, só fica o número, e não quais são.",
+  },
   ui: {
     resize: (panel: string) => `Largura do painel: ${panel}`,
     fold: (panel: string) => `Esconder: ${panel}`,
@@ -1169,8 +1176,6 @@ export const messages = {
       count === null
         ? "O telefone não disse se tem outros utilizadores ou perfis além do principal. Se tiver, o que lá está não sai."
         : `Este telefone tem mais ${count === 1 ? "1 utilizador ou perfil" : `${number.format(count)} utilizadores ou perfis`} além do principal. O programa só lê o principal: o que está ${count === 1 ? "no outro" : "nos outros"} não sai, e não se sabe o que é. Fica registado.`,
-    bareFolders: (count: number) =>
-      `${count === 1 ? "1 pasta do telefone veio" : `${number.format(count)} pastas do telefone vieram`} sem nada. O mais provável é ${count === 1 ? "estar vazia" : "estarem vazias"}, mas o telefone responde da mesma forma quando não consegue ler uma. Fica registado.`,
     areas: "O que se extrai",
     areaOf: ({ area, files: count, sizeBytes, rejected }: DeviceAreaView) =>
       area === "RECORDS"

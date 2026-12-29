@@ -15,6 +15,7 @@ use crate::{
 const SMS: &str = "content://sms";
 const PHOTO: &str = "/storage/emulated/0/DCIM/1.jpg";
 const CHAT: &str = "/storage/emulated/0/WhatsApp/Databases/msgstore.db.crypt14";
+const BARE: &str = "/storage/emulated/0/Movies/";
 const CLOSED: &str = "/storage/emulated/0/Android/data/";
 
 pub(super) fn info() -> DeviceInfo {
@@ -40,9 +41,18 @@ fn phone() -> String {
             size_bytes,
             modified_at_ms: None,
             rejected: (path == CLOSED).then_some(ReasonCode::PermissionDenied),
+            bare: false,
         };
         lines.push(serde_json::to_string(&item).unwrap());
     }
+    let bare = FoundItem {
+        path: BARE.to_owned(),
+        size_bytes: 0,
+        modified_at_ms: None,
+        rejected: None,
+        bare: true,
+    };
+    lines.push(serde_json::to_string(&bare).unwrap());
     lines.join("\n")
 }
 
@@ -80,7 +90,9 @@ fn a_phone_is_extracted_by_the_parts_that_were_chosen() {
     let seen = source.device.clone().unwrap();
     assert_eq!((&*seen.model, &*seen.serial), ("SM-A515F", "R58"));
     assert!(seen.workstation_clock_ms.is_some());
-    assert_eq!((seen.other_users, seen.bare_folders), (Some(1), Some(3)));
+    assert_eq!(seen.other_users, Some(1));
+    let bare = seen.bare_folders.unwrap();
+    assert_eq!((bare.count, bare.paths), (1, vec![BARE.to_owned()]));
     let counts: Vec<_> = seen.areas.iter().map(|area| area.files).collect();
     assert_eq!(counts, [1, 1, 1, 0]);
     // O que o telefone não deixa ler também se vê.
@@ -109,10 +121,11 @@ fn a_phone_is_extracted_by_the_parts_that_were_chosen() {
     assert_eq!(paths, [SMS, CHAT, CLOSED]);
     let device = plan.device.clone().unwrap();
     let seen_info = DeviceInfo {
-        bare_folders: Some(3),
+        bare_folders: Some(1),
         ..info()
     };
     assert_eq!(device.device, seen_info);
+    assert_eq!(device.bare_folder_paths, [BARE]);
     let left = OmittedArea {
         area: DeviceArea::Media,
         files: 1,
@@ -146,6 +159,7 @@ fn iphone() -> String {
         size_bytes: 0,
         modified_at_ms: None,
         rejected: None,
+        bare: false,
     };
     let info = DeviceInfo {
         android_version: String::new(),
@@ -396,7 +410,7 @@ fn a_password_left_in_the_phone_can_be_removed_later() {
 /// O que não se escolheu conta-se todo, mesmo o que o telefone não deixou ler.
 #[test]
 fn what_stays_in_the_phone_includes_what_it_refused() {
-    let source = crate::session::device::source(&phone(), Some(5), None).unwrap();
+    let source = crate::session::device::source(&phone(), Some(5)).unwrap();
     let device = source.device.unwrap();
     let choose = |areas: &[DeviceArea]| {
         let (items, plan) = crate::session::device::choose(&device, &source.items, areas);
@@ -455,4 +469,22 @@ fn a_scan_that_makes_no_sense_or_outlives_the_session_is_dropped() {
         let locked = Err(CommandErrorCode::SessionLocked);
         assert_eq!(waiting.join().unwrap(), locked);
     });
+}
+
+/// Sem nenhuma parte com ficheiros, fica o número de pastas sem nada, mas não quais são.
+#[test]
+fn folders_with_nothing_are_named_only_when_files_are_chosen() {
+    let source = crate::session::device::source(&phone(), Some(5)).unwrap();
+    let device = source.device.unwrap();
+    for (areas, paths) in [
+        (&[DeviceArea::Records][..], &[][..]),
+        (&[DeviceArea::Records, DeviceArea::Media], &[BARE]),
+    ] {
+        let (_, plan) = crate::session::device::choose(&device, &source.items, areas);
+        assert_eq!(plan.device.bare_folders, Some(1));
+        assert_eq!(plan.bare_folder_paths, paths);
+        let seen = crate::session::device::view(&device, &source.items, areas);
+        let seen = seen.bare_folders.unwrap();
+        assert_eq!((seen.count, seen.paths.len()), (1, paths.len()));
+    }
 }

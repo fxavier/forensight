@@ -26,30 +26,24 @@ use super::{
 };
 use crate::{
     command::{
-        Command, CommandError, CommandErrorCode, DeviceAreaView, DeviceView, ImportInput,
-        IphoneView,
+        BareFoldersView, Command, CommandError, CommandErrorCode, DeviceAreaView, DeviceView,
+        ImportInput, IphoneView,
     },
     keys::ask,
 };
 
 /// De quanto em quanto se pergunta por mais.
 const POLL: Duration = Duration::from_millis(200);
+/// Pastas sem nada que o ecrã mostra. Todas ficam no plano e saem no relatório.
+const PATHS_SHOWN: usize = 500;
 
 #[derive(Clone)]
 pub(super) struct Device {
     pub info: DeviceInfo,
     /// O relógio deste computador, quando se viu o do telefone.
     pub workstation_clock_ms: Option<i64>,
-}
-
-/// O que veio de um telefone.
-struct Looked {
-    /// Quem o pediu.
-    user_id: String,
-    text: String,
-    /// O relógio deste computador, quando começou a vir.
-    workstation_clock_ms: Option<i64>,
-    bare_folders: Option<u64>,
+    /// As pastas de um Android que se abriram e vieram sem nada.
+    pub bare: Vec<String>,
 }
 
 /// O que o iPhone respondeu, a quem o pediu. Enquanto existir, ninguém mais fala com um telefone.
@@ -75,13 +69,8 @@ impl Core {
         self.check(&Command::SelectDevice)?;
         // Outra procura acabava com o que está a ser tirado.
         drop(self.phone()?);
-        let looked = self.look(&Command::SelectDevice, None)?;
-        let source = source(
-            &looked.text,
-            looked.workstation_clock_ms,
-            looked.bare_folders,
-        )?;
-        Ok((looked.user_id, source))
+        let (user_id, text, workstation_clock_ms) = self.look(&Command::SelectDevice, None)?;
+        Ok((user_id, source(&text, workstation_clock_ms)?))
     }
 
     /// Volta a tirar do iPhone a palavra-passe temporária de uma importação. Espera por quem escreve o código no ecrã
@@ -117,7 +106,7 @@ impl Core {
             }
         };
         let looked = self.look(command, Some(remove));
-        let Looked { user_id, text, .. } = looked.map_err(|error| match error.code {
+        let (user_id, text, _) = looked.map_err(|error| match error.code {
             CommandErrorCode::DeviceNotFound => CommandErrorCode::IphoneNotFound.into(),
             _ => error,
         })?;
@@ -169,12 +158,12 @@ impl Core {
         Ok(())
     }
 
-    /// Fala com o telefone e espera pelo fim.
+    /// Fala com o telefone e espera pelo fim: quem pediu, o que veio e quando começou a vir.
     fn look(
         &self,
         command: &Command,
         remove: Option<RemovePassword>,
-    ) -> Result<Looked, CommandError> {
+    ) -> Result<(String, String, Option<i64>), CommandError> {
         self.check(command)?;
         let user_id = self.session()?.user_id;
         let scan_id = Id::random();
@@ -182,7 +171,7 @@ impl Core {
         let _: Payload = ask(&*self.broker, DEVICE_SCAN, &request)?;
         let mut text = String::new();
         let mut workstation_clock_ms = None;
-        let bare_folders = loop {
+        loop {
             // Quem pediu pode ter saído ou bloqueado a sessão.
             self.check(command)?;
             if self.session()?.user_id != user_id {
@@ -202,18 +191,13 @@ impl Core {
                 return Err(CommandErrorCode::TooManyFiles.into());
             }
             if part.done {
-                break part.bare_folders;
+                break;
             }
             if part.text.is_empty() {
                 thread::sleep(POLL);
             }
-        };
-        Ok(Looked {
-            user_id,
-            text,
-            workstation_clock_ms,
-            bare_folders,
-        })
+        }
+        Ok((user_id, text, workstation_clock_ms))
     }
 }
 
@@ -235,17 +219,18 @@ const fn refusal(failure: DeviceFailure) -> CommandErrorCode {
 pub(super) fn source(
     text: &str,
     workstation_clock_ms: Option<i64>,
-    bare_folders: Option<u64>,
 ) -> Result<Source, CommandError> {
     let lost = CommandErrorCode::DeviceLost;
     let mut lines = text.lines();
     let info = lines.next().ok_or(lost)?;
     let mut info: DeviceInfo = serde_json::from_str(info).map_err(|_| lost)?;
-    // Só se sabe no fim, e a descrição do telefone vem primeiro.
-    info.bare_folders = bare_folders;
-    let mut items = Vec::new();
+    let (mut items, mut bare) = (Vec::new(), Vec::new());
     for line in lines {
         let found: FoundItem = serde_json::from_str(line).map_err(|_| lost)?;
+        if found.bare {
+            bare.push(found.path);
+            continue;
+        }
         items.push(PlanItem {
             plan_item_id: new_id()?,
             path: found.path,
@@ -256,6 +241,7 @@ pub(super) fn source(
         });
     }
     group(&mut items)?;
+    info.bare_folders = info.iphone.is_none().then_some(bare.len() as u64);
     let name = format!("{} {}", info.manufacturer, info.model);
     let path = match &info.iphone {
         Some(iphone) => iphone.path(""),
@@ -268,6 +254,7 @@ pub(super) fn source(
         device: Some(Device {
             info,
             workstation_clock_ms,
+            bare,
         }),
     })
 }
@@ -276,9 +263,19 @@ pub(super) fn source(
 /// alguma parte com ficheiros.
 fn is_chosen(item: &PlanItem, areas: &[DeviceArea]) -> bool {
     areas.contains(&DeviceArea::of(&item.path))
-        || item.rejected.is_some()
-            && item.path.ends_with('/')
-            && areas.iter().any(|area| *area != DeviceArea::Records)
+        || item.rejected.is_some() && item.path.ends_with('/') && has_files(areas)
+}
+
+fn has_files(areas: &[DeviceArea]) -> bool {
+    areas.iter().any(|area| *area != DeviceArea::Records)
+}
+
+/// As pastas sem nada, para o ecrã: só as primeiras. `None` se não há nenhuma.
+pub(super) fn bare_folders(count: u64, paths: &[String]) -> Option<BareFoldersView> {
+    (count > 0).then(|| BareFoldersView {
+        count,
+        paths: paths.iter().take(PATHS_SHOWN).cloned().collect(),
+    })
 }
 
 /// O que se escolheu, e o que fica no telefone.
@@ -306,6 +303,12 @@ pub(super) fn choose(
         workstation_clock_ms: device.workstation_clock_ms,
         omitted: omitted.collect(),
         temporary_password: false,
+        // Também uma destas podia ter de tudo.
+        bare_folder_paths: if has_files(areas) {
+            device.bare.clone()
+        } else {
+            Vec::new()
+        },
     };
     (chosen.into_iter().cloned().collect(), plan)
 }
@@ -353,7 +356,10 @@ pub(super) fn view(device: &Device, items: &[PlanItem], areas: &[DeviceArea]) ->
         clock_ms: info.clock_ms,
         workstation_clock_ms: device.workstation_clock_ms,
         other_users: info.other_users,
-        bare_folders: info.bare_folders,
+        bare_folders: bare_folders(
+            info.bare_folders.unwrap_or_default(),
+            if has_files(areas) { &device.bare } else { &[] },
+        ),
         areas: totals
             .map(|(area, found)| DeviceAreaView {
                 area,
