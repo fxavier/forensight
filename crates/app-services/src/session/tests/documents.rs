@@ -173,6 +173,7 @@ fn the_documents_of_an_import_are_read_batch_after_batch() {
         is("XLSX"),
         is("RAR"),
         is("PPTX"),
+        ("UNKNOWN", "NOT_SEEN", "", None, "READ"),
     ];
     let (app, id, session, objects) = identified(&formats);
     let mut expected = DocumentTotalsView {
@@ -181,6 +182,7 @@ fn the_documents_of_an_import_are_read_batch_after_batch() {
         encrypted: 1,
         unsupported: 1,
         archives: 1,
+        unrecognised: 1,
         ..DocumentTotalsView::default()
     };
     assert_eq!(app.documents(&id), expected);
@@ -227,7 +229,7 @@ fn the_documents_of_an_import_are_read_batch_after_batch() {
     };
     assert_eq!(app.documents(&id), expected);
     // Identificar não volta a contar: os outros números não mudaram.
-    assert_eq!(app.evidence(&id)[0].files.as_ref().unwrap().identified, 10);
+    assert_eq!(app.evidence(&id)[0].files.as_ref().unwrap().identified, 11);
     let job = app.jobs(&id).remove(1);
     assert_eq!((&*job.parser, job.files), ("documents", 4));
     let started = app.details(&id, "ANALYSIS_STARTED").pop().unwrap();
@@ -267,7 +269,8 @@ fn the_documents_of_an_import_are_read_batch_after_batch() {
     );
 
     use DocumentState::{
-        ArchiveNotListed, Encrypted, NotADocument, PdfNotRead, Read, Unreadable, Unsupported,
+        ArchiveNotListed, Encrypted, NotADocument, PdfNotRead, Read, Unreadable, Unrecognised,
+        Unsupported,
     };
     for (at, state) in [
         (1, NotADocument),
@@ -278,6 +281,7 @@ fn the_documents_of_an_import_are_read_batch_after_batch() {
         (7, Encrypted),
         (8, ArchiveNotListed),
         (9, Unreadable),
+        (10, Unrecognised),
     ] {
         let document = app.document(&id, objects[at], 0);
         assert_eq!((document.state, document.empty), (state, at == 4), "{at}");

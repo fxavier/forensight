@@ -132,6 +132,7 @@ pub(super) const fn totals(totals: DocumentTotals) -> DocumentTotalsView {
         pdf: totals.pdf,
         unsupported: totals.unsupported,
         archives: totals.archives,
+        unrecognised: totals.unrecognised,
     }
 }
 
@@ -210,6 +211,7 @@ fn state(record: &DocumentRecord) -> DocumentState {
         Some("OLE") if record.encrypted => DocumentState::Encrypted,
         Some("OLE" | "RTF" | "ODF") => DocumentState::Unsupported,
         Some("7Z" | "RAR" | "GZIP" | "TAR" | "APK") => DocumentState::ArchiveNotListed,
+        Some("UNKNOWN") => DocumentState::Unrecognised,
         Some(_) => DocumentState::NotADocument,
     }
 }

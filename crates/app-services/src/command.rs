@@ -1331,6 +1331,9 @@ pub struct DocumentTotalsView {
     /// Arquivos que não são ZIP, e aplicações: não se lista o que têm.
     #[cfg_attr(test, ts(type = "number"))]
     pub archives: u64,
+    /// Não se reconheceram: podem ser texto numa codificação que não se lê, como Windows-1252.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unrecognised: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1364,6 +1367,8 @@ pub enum DocumentState {
     Unsupported,
     /// Um arquivo que não é um ZIP.
     ArchiveNotListed,
+    /// Não se reconheceu o formato: pode ser texto numa codificação que não se lê.
+    Unrecognised,
     NotADocument,
 }
 

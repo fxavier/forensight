@@ -33,7 +33,15 @@ export function Documents(props: {
   count(totals.read, found.read);
   tell(totals.empty, "info", found.empty, totals.emptyHint);
   tell(totals.listed, "info", found.listed, totals.listedHint);
-  count(totals.pending, found.pending);
+  // Os ilegíveis têm a sua própria linha. A meio, faltar algum é o normal.
+  if (batch.activity?.kind !== "DOCUMENTS" && found.pending > found.unreadable) {
+    facts.push([
+      totals.pending,
+      <>
+        {totals.count(found.pending)} <small>{messages.evidence.identify.pendingHint}</small>
+      </>,
+    ]);
+  } else count(totals.pending, found.pending);
   tell(totals.encrypted, "info", found.encrypted, totals.encryptedHint);
   tell(totals.cut, "warn", found.cut, totals.cutHint);
   tell(totals.damaged, "warn", found.damaged, totals.damagedHint);
@@ -41,6 +49,7 @@ export function Documents(props: {
   tell(totals.pdf, "info", found.pdf, totals.pdfHint);
   tell(totals.unsupported, "info", found.unsupported, totals.unsupportedHint);
   tell(totals.archives, "info", found.archives, totals.archivesHint);
+  tell(totals.unrecognised, "info", found.unrecognised, totals.unrecognisedHint);
   return (
     <BatchSection {...batch} kind="DOCUMENTS" pending={found.pending} text={totals}>
       {unidentified > 0 && (

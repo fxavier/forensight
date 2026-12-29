@@ -10,7 +10,8 @@ CREATE TABLE document (
   -- `ENCRYPTED`: precisa de uma palavra-passe, e nenhuma se tenta. `UNREADABLE`: não se conseguiu ler do cofre, e
   -- volta a pedir-se.
   state      TEXT NOT NULL CHECK (state IN ('READ', 'ENCRYPTED', 'UNREADABLE')),
-  format     TEXT CHECK (format IN ('DOCX', 'XLSX', 'PPTX', 'ZIP', 'TEXT')),
+  -- O PDF ainda não se lê. Já cabe aqui para não se ter de refazer a tabela por ele.
+  format     TEXT CHECK (format IN ('DOCX', 'XLSX', 'PPTX', 'PDF', 'ZIP', 'TEXT')),
   -- Chegou-se a um limite; uma parte não se percebeu; há entradas do ZIP nos mesmos bytes.
   cut        INTEGER NOT NULL CHECK (cut IN (0, 1)),
   damaged    INTEGER NOT NULL CHECK (damaged IN (0, 1)),

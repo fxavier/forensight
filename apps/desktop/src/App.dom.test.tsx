@@ -3957,6 +3957,7 @@ const read = (changes: Partial<DocumentTotalsView> = {}): DocumentTotalsView => 
   pdf: 0,
   unsupported: 0,
   archives: 0,
+  unrecognised: 0,
   ...changes,
 });
 
@@ -3964,7 +3965,7 @@ it("reads the documents of an import, and says what stays unread", async () => {
   const some = {
     ...sealed(),
     files: totals({ identified: 20, pending: 3 }),
-    documents: read({ pending: 6, pdf: 4, unsupported: 2, archives: 1 }),
+    documents: read({ pending: 6, pdf: 4, unsupported: 2, archives: 1, unrecognised: 7 }),
   };
   imports = [some];
   const start = "Ler 6 documentos";
@@ -3974,6 +3975,9 @@ it("reads the documents of an import, and says what stays unread", async () => {
   expect(facts().get("PDF")).toBe("4 ficheiros Esta versão ainda não lê PDF.");
   expect(facts().get("DOC, XLS, PPT, RTF e ODF")).toContain("2 ficheiros");
   expect(facts().get("Outros arquivos e aplicações")).toContain("1 ficheiro");
+  expect(facts().get("Não reconhecidos")).toContain("7 ficheiros Não se sabe o que são. Podem ser texto noutra codificação, como Windows-1252");
+  // O que falha sempre fica aqui, mesmo que não se tenha lido mais nenhum.
+  expect(facts().get("Por ler")).toContain("o leitor falhou com eles");
   expect(seen()).toContain("3 ficheiros desta importação ainda não se identificaram pelo conteúdo");
   await openCase("EXAMINER");
   await press("Evidência");
@@ -3984,6 +3988,7 @@ it("reads the documents of an import, and says what stays unread", async () => {
   expect(invoke).toHaveBeenCalledWith("read_documents", { input: { caseId: "c1", sessionId: "i1" } });
   expect(document.activeElement?.textContent).toBe("Texto dos documentos");
   expect(seen()).toContain("Há uma leitura de documentos a correr: 20%");
+  expect(facts().get("Por ler")).toBe("6");
   // Não é a identificação que corre.
   expect(seen()).not.toContain("Parar a identificação");
   expect(button("Parar a leitura")).toBeTruthy();
@@ -4078,6 +4083,8 @@ it("lists what a ZIP has, and says why a file has no text", async () => {
     ["PDF_NOT_READ", "É um PDF, e esta versão ainda não lê"],
     ["ENCRYPTED", "Precisa de uma palavra-passe"],
     ["UNSUPPORTED", "DOC, XLS, PPT, RTF ou ODF"],
+    ["PENDING", "o leitor falhou com este ficheiro"],
+    ["UNRECOGNISED", "Pode ser texto noutra codificação, como Windows-1252"],
   ] as const) {
     documents = [{ ...unread, state }];
     await openCase("REVIEWER");

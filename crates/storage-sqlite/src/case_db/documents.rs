@@ -60,6 +60,8 @@ pub struct DocumentTotals {
     pub pdf: u64,
     pub unsupported: u64,
     pub archives: u64,
+    /// Os que não se reconheceram: podem ser texto numa codificação que não se lê.
+    pub unrecognised: u64,
 }
 
 /// Os documentos identificados que ainda não se leram: primeiro só os identificadores, até `most`, para não juntar
@@ -184,6 +186,7 @@ impl CaseDb {
                 "OLE" if group.encryption == "ENCRYPTED" => &mut totals.encrypted,
                 "OLE" | "RTF" | "ODF" => &mut totals.unsupported,
                 "7Z" | "RAR" | "GZIP" | "TAR" | "APK" => &mut totals.archives,
+                "UNKNOWN" => &mut totals.unrecognised,
                 _ => continue,
             };
             *to += group.count;
@@ -351,7 +354,7 @@ mod tests {
 
     #[test]
     fn documents_come_in_order_and_only_until_they_are_read() {
-        let (_folder, mut db) = reading(&["TEXT", "JPEG", "ZIP", "PDF", "DOCX"]);
+        let (_folder, mut db) = reading(&["TEXT", "JPEG", "ZIP", "PDF", "DOCX", "UNKNOWN"]);
         assert_eq!(next(&db, None, 99), ["a", "c", "e"]);
         assert_eq!(next(&db, None, 2), ["a", "c"]);
         assert_eq!(next(&db, Some("a"), 1), ["c"]);
@@ -380,6 +383,7 @@ mod tests {
             pending: 2,
             unreadable: 1,
             pdf: 1,
+            unrecognised: 1,
             ..DocumentTotals::default()
         };
         assert_eq!(totals(&db), expected);
