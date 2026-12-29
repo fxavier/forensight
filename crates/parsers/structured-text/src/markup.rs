@@ -197,6 +197,21 @@ fn element<'a>(
     }
 }
 
+/// Os atributos de uma etiqueta que já se tem inteira, a partir do nome dela. Acaba no primeiro que não se perceber.
+pub fn attributes(inside: &[u8]) -> impl Iterator<Item = (&[u8], Cow<'_, [u8]>)> {
+    let mut reader = Reader {
+        data: inside,
+        at: 0,
+    };
+    std::iter::from_fn(move || {
+        blank(&mut reader);
+        let (name, raw) = attribute(&mut reader)?;
+        let mut value = Cow::Borrowed(&[][..]);
+        let _ = unescape(raw, &mut value, false);
+        Some((name, value))
+    })
+}
+
 /// Salta os espaços, e diz se havia algum.
 fn blank(reader: &mut Reader<'_>) -> bool {
     let count = reader.rest().iter();

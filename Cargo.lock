@@ -3305,6 +3305,16 @@ name = "parser-api"
 version = "0.1.0"
 
 [[package]]
+name = "parser-documents"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "parser-api",
+ "parser-sqlite",
+ "parser-structured-text",
+]
+
+[[package]]
 name = "parser-exif"
 version = "0.1.0"
 dependencies = [

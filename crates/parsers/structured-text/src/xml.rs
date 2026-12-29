@@ -123,7 +123,7 @@ impl<'a> Reader<'a> {
 
 /// Junta `raw` a `text`, com as entidades trocadas pelo que valem. `None` numa que não se conhece, se
 /// `strict`; senão, fica como está escrita.
-pub(crate) fn unescape<'a>(raw: &'a [u8], text: &mut Cow<'a, [u8]>, strict: bool) -> Option<()> {
+pub fn unescape<'a>(raw: &'a [u8], text: &mut Cow<'a, [u8]>, strict: bool) -> Option<()> {
     if text.is_empty() && !raw.contains(&b'&') {
         *text = Cow::Borrowed(raw);
         return Some(());

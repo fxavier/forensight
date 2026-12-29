@@ -1,0 +1,435 @@
+//! DOC-002: bombas, entradas sobrepostas, nomes que fogem da pasta, e tudo o que não acaba.
+
+use std::time::{Duration, Instant};
+
+use super::*;
+
+const SMALL: Limits = Limits {
+    text: 10_000,
+    work: 1 << 20,
+    entries: 50,
+};
+
+/// Conta o que lhe pedem.
+struct Counted<'a>(&'a [u8], std::cell::Cell<u64>);
+
+impl ReadAt for Counted<'_> {
+    fn size(&self) -> u64 {
+        self.0.len() as u64
+    }
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> Result<(), ReadError> {
+        self.1.set(self.1.get() + buf.len() as u64);
+        self.0.read_at(off, buf)
+    }
+}
+
+/// O ficheiro no meio de outros dois: ele diz que ficou cortado ou estragado, e os outros ficam iguais.
+fn between(hostile: &[u8], limits: Limits) -> Doc {
+    let good = zip(&word(&paragraph("bom")));
+    let alone = one(&good);
+    let (mut docs, _) = read([&*good, hostile, &*good], limits);
+    assert_eq!((&docs[0], &docs[2]), (&alone, &alone));
+    docs.remove(1)
+}
+
+/// O tamanho que conta é o que sai, e não o que o arquivo declara.
+#[test]
+fn a_bomb_is_cut_whatever_size_it_declares() {
+    let blank = " ".repeat(8 << 20);
+    let mut parts = word(&format!(
+        "{}<!--{blank}-->{}{blank}",
+        paragraph("antes"),
+        paragraph("meio")
+    ));
+    let bomb = parts.last_mut().unwrap();
+    bomb.size = 40;
+    let bytes = zip(&parts);
+    assert!(bytes.len() < 40_000);
+    let doc = between(&bytes, SMALL);
+    assert!(doc.damaged || doc.cut, "{doc:?}");
+    // O texto antes da bomba não se perde.
+    assert_eq!(doc.of("PAGE"), "antes\n");
+
+    // Com sentido, mas sem texto: só o que se descomprime o pode parar.
+    let empty = "<w:p/>".repeat(SMALL.work / 4);
+    let doc = between(
+        &zip(&word(&format!("{}{empty}", paragraph("antes")))),
+        SMALL,
+    );
+    assert!(doc.cut && !doc.damaged && doc.of("PAGE") == "antes\n");
+
+    // Texto a mais corta-se no limite, e os metadados já lá estão.
+    let mut parts = word(&paragraph(&"ção ".repeat(1 << 20)));
+    parts.push(entry(
+        "docProps/core.xml",
+        "<c><dc:creator>Rui</dc:creator></c>",
+    ));
+    let doc = between(&zip(&parts), SMALL);
+    assert!(doc.cut && !doc.damaged);
+    let length = doc.of("PAGE").len();
+    assert!(
+        (SMALL.text - 100..=SMALL.text).contains(&length),
+        "{length}"
+    );
+    assert_eq!(doc.metadata, ["CREATOR=Rui"]);
+
+    let long = "ção\n".repeat(1 << 16);
+    let doc = between(long.as_bytes(), SMALL);
+    assert!(doc.cut && long.starts_with(&doc.of("LINE")));
+}
+
+/// Muitas entradas nos mesmos bytes (a «bomba de zip» sem arquivos dentro de arquivos) dizem-se, e o que se
+/// descomprime conta de cada vez.
+#[test]
+fn overlapping_entries_are_told_and_counted_each_time() {
+    let mut entries = vec![entry("a", "x".repeat(50_000))];
+    let honest = one(&zip(&[entries[0].clone(), entry("b", "y")]));
+    assert!(honest.whole());
+    for number in 0..20 {
+        let mut copy = entries[0].clone();
+        (copy.name, copy.at) = (format!("copia{number}").into_bytes(), Some(0));
+        entries.push(copy);
+    }
+    let doc = between(&zip(&entries), SMALL);
+    assert!(doc.overlaps && !doc.cut && doc.entries.len() == 21);
+
+    // Um só diapositivo, mostrado milhares de vezes.
+    let ids: String = (0..15_000).map(|_| r#"<p:sldId r:id="a"/>"#).collect();
+    let show = package(
+        "ppt/presentation.xml",
+        &format!("<p:presentation>{ids}</p:presentation>"),
+        &[("a", "slide", "slides/a.xml")],
+        &[(
+            "ppt/slides/a.xml",
+            &format!("<p:sld><!--{}--></p:sld>", " ".repeat(50_000)),
+        )],
+    );
+    let doc = between(&zip(&show), SMALL);
+    assert!(doc.cut);
+}
+
+/// Um nome é só texto: sai como está, e nada se escreve em lado nenhum.
+#[test]
+fn a_name_that_leaves_the_folder_is_only_text() {
+    let names = [
+        "../../etc/passwd",
+        "/tmp/x",
+        "C:\\Windows\\x",
+        "a\0b",
+        "gpj.\u{202e}exe",
+        "",
+    ];
+    let doc = between(&zip(&names.map(|name| entry(name, "x"))), SMALL);
+    assert!(doc.whole());
+    let found: Vec<_> = doc.entries.iter().map(|entry| &*entry.name).collect();
+    assert_eq!(found, names);
+    // Uma relação também não sai do ZIP: aponta para uma parte que não há.
+    let mut parts = word("");
+    parts[1] = entry(
+        "_rels/.rels",
+        build::relations(&[("a", "officeDocument", "../../../etc/passwd")]),
+    );
+    assert!(between(&zip(&parts), SMALL).damaged);
+}
+
+#[test]
+fn too_many_entries_or_too_long_names_are_cut() {
+    let many: Vec<_> = (0..200)
+        .map(|number| entry(&number.to_string(), ""))
+        .collect();
+    let doc = between(&zip(&many), SMALL);
+    assert_eq!((doc.cut, doc.entries.len()), (true, SMALL.entries));
+    let long: Vec<_> = (0..40).map(|_| entry(&"n".repeat(1_000), "")).collect();
+    let doc = between(&zip(&long), SMALL);
+    assert_eq!((doc.cut, doc.entries.len()), (true, 10));
+}
+
+/// Sem entidades próprias, de dentro ou de fora: não se expandem, e o documento diz-se estragado.
+#[test]
+fn entities_are_never_expanded() {
+    let laughs = r#"<!DOCTYPE d [<!ENTITY a "ha"><!ENTITY b "&a;&a;&a;"><!ENTITY f SYSTEM "file:///etc/passwd">]>"#;
+    let mut parts = word("");
+    let body = format!("{laughs}<w:document>{}</w:document>", paragraph("&b;&f;"));
+    *parts.last_mut().unwrap() = entry("word/document.xml", body);
+    let doc = between(&zip(&parts), SMALL);
+    assert!(doc.damaged && doc.text.is_empty());
+    // Uma que não se conhece fica escrita como está.
+    let doc = one(&zip(&word(&paragraph("&b;"))));
+    assert_eq!(doc.of("PAGE"), "&b;\n");
+}
+
+/// Relações em círculo, texto sem fim numa célula, elementos sem fim e etiquetas enormes.
+#[test]
+fn nothing_goes_round_forever() {
+    // O documento diz que ele próprio é o seu cabeçalho e os seus comentários.
+    let content = format!("<w:document>{}</w:document>", paragraph("eu"));
+    let own = [
+        ("a", "header", "document.xml"),
+        ("b", "comments", "/word/document.xml"),
+        ("c", "footer", "../word/./document.xml"),
+    ];
+    let doc = between(
+        &zip(&package("word/document.xml", &content, &own, &[])),
+        SMALL,
+    );
+    assert_eq!(doc.text.len(), 2);
+
+    let deep = "<w:p>".repeat(100_000);
+    let doc = between(
+        &zip(&word(&deep)),
+        Limits {
+            work: 64 << 20,
+            ..SMALL
+        },
+    );
+    assert!(doc.damaged && doc.text.is_empty());
+
+    let tag = format!("<w:p a=\"{}\"/>", "x".repeat(600_000));
+    assert!(between(&zip(&word(&tag)), Limits::default()).damaged);
+
+    // Uma célula repetida aponta muitas vezes para o mesmo texto grande.
+    let shared = format!("<si><t>{}</t></si>", "s".repeat(5_000));
+    let cells = format!("<row>{}</row>", r#"<c t="s"><v>0</v></c>"#.repeat(10_000));
+    let doc = between(&zip(&sheet(&shared, &cells)), SMALL);
+    assert!(doc.cut && doc.of("SHEET").len() <= SMALL.text);
+}
+
+/// Um conteúdo mudado depois de guardado não passa por bom.
+#[test]
+fn a_part_that_does_not_match_its_sum_is_damaged() {
+    let mut parts = word(&paragraph("total 1000"));
+    let last = parts.last_mut().unwrap();
+    *last = last.clone().stored();
+    let mut bytes = zip(&parts);
+    assert!(one(&bytes).whole());
+    let at = bytes.windows(4).position(|four| four == b"1000").unwrap();
+    bytes[at] = b'9';
+    assert!(one(&bytes).damaged);
+    // Dois documentos principais: cada programa mostrava o seu.
+    let mut parts = word(&paragraph("um"));
+    parts.push(entry("word/document.xml", "<w:document/>"));
+    assert!(one(&zip(&parts)).damaged);
+}
+
+/// Cortado em qualquer sítio, acaba e nunca diz que está inteiro.
+#[test]
+fn a_file_cut_anywhere_is_never_whole() {
+    let mut body = paragraph("um texto");
+    body.push_str(r#"<w:p><w:r><w:br w:type="page"/></w:r></w:p>"#);
+    for bytes in [zip(&word(&body)), zip(&[entry("a", "x"), entry("b", "y")])] {
+        assert!(one(&bytes).whole());
+        for end in 5..bytes.len() {
+            let doc = one(&bytes[..end]);
+            assert!(doc.damaged && doc.format == "ZIP", "{end}: {doc:?}");
+        }
+    }
+}
+
+struct Random(u64);
+
+impl Random {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, end: usize) -> usize {
+        (self.next() >> 8) as usize % end
+    }
+}
+
+/// Muda bytes dentro das partes, antes de as comprimir, ou no ficheiro já feito. `read` confirma o que é sempre
+/// verdade: os limites, as contas e a ordem do que sai.
+#[test]
+fn a_damaged_file_never_stops_the_others() {
+    let count = std::env::var("FUZZ_DOCUMENTS").ok();
+    let count = count.map_or(4_000, |count| count.parse().unwrap());
+    let body = [
+        &paragraph("ção &amp; 🚓"),
+        r#"<w:p><w:r><w:br w:type="page"/><w:tab/></w:r></w:p>"#,
+        &paragraph("dois"),
+    ]
+    .concat();
+    let slide = "<p:sld><a:p><a:r><a:t>um</a:t></a:r></a:p></p:sld>";
+    let seeds: [Vec<build::Entry>; 4] = [
+        word(&body),
+        sheet(
+            "<si><t>um</t></si><si><t>dois</t></si>",
+            r#"<row><c t="s"><v>1</v></c><c><v>3</v></c></row>"#,
+        ),
+        package(
+            "ppt/presentation.xml",
+            r#"<p:presentation><p:sldId id="1" r:id="a"/></p:presentation>"#,
+            &[("a", "slide", "slides/a.xml")],
+            &[("ppt/slides/a.xml", slide)],
+        ),
+        vec![entry("a.txt", "x"), entry("ç/b.zip", "PK").stored()],
+    ];
+    let text: Vec<u8> = "\u{feff}linha\nção 🚓\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let limits = Limits {
+        text: 2_000,
+        work: 200_000,
+        entries: 20,
+    };
+    let pieces: [&[u8]; 14] = [
+        b"<",
+        b">",
+        b"</",
+        b"/>",
+        b"&",
+        b"\"",
+        b"<!--",
+        b"<![CDATA[",
+        b"\xff\xff\xff\xff",
+        b"\0\0",
+        b"PK\x01\x02",
+        b"<w:t>",
+        b"</w:p>",
+        b"r:id",
+    ];
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let started = Instant::now();
+    let (mut whole, mut partial) = (0, 0);
+    for case in 0..count {
+        let mut damage = |bytes: &mut Vec<u8>| {
+            for _ in 0..=random.below(4) {
+                if bytes.is_empty() {
+                    return;
+                }
+                let at = random.below(bytes.len());
+                match random.below(5) {
+                    0 => bytes[at] = random.next() as u8,
+                    1 => bytes[at] ^= 1 << random.below(8),
+                    2 => bytes.truncate(at),
+                    3 => {
+                        let end = (at + random.below(30)).min(bytes.len());
+                        bytes.drain(at..end);
+                    }
+                    _ => {
+                        let piece = pieces[random.below(pieces.len())];
+                        bytes.splice(at..at, piece.iter().copied());
+                    }
+                }
+            }
+        };
+        let bytes = match case % 9 {
+            8 => {
+                let mut bytes = text.clone();
+                damage(&mut bytes);
+                bytes
+            }
+            kind if kind < 4 => {
+                let mut bytes = zip(&seeds[kind]);
+                damage(&mut bytes);
+                bytes
+            }
+            kind => {
+                let mut parts = seeds[kind - 4].clone();
+                let index = case / 9 % parts.len();
+                let mut content = parts[index].content.clone();
+                damage(&mut content);
+                let name = String::from_utf8(parts[index].name.clone()).unwrap();
+                parts[index] = entry(&name, content);
+                zip(&parts)
+            }
+        };
+        let good = b"bom";
+        let (docs, _) = read([&bytes[..], &good[..]], limits);
+        assert_eq!(docs.len(), 2);
+        assert_eq!(docs[1].of("LINE"), "bom", "{case}");
+        if docs[0].whole() {
+            whole += 1;
+        } else {
+            partial += 1;
+        }
+    }
+    println!(
+        "{count} casos em {:?}: {whole} inteiros, {partial} com avisos",
+        started.elapsed()
+    );
+    // Se quase nada passasse dos primeiros bytes, isto não experimentava nada.
+    assert!(whole > count / 50 && partial > count / 4);
+}
+
+/// O pior que se fez para isto acaba depressa, e não lê muito mais do que o limite.
+#[test]
+fn the_worst_files_are_bounded() {
+    let limits = Limits::default();
+    for (name, bytes) in worst() {
+        let counted = Counted(&bytes, std::cell::Cell::new(0));
+        let started = Instant::now();
+        let (_, totals) = read([&counted], limits);
+        let (took, asked) = (started.elapsed(), counted.1.get());
+        println!(
+            "{name}: {took:?}, {} de trabalho, {asked} lidos de {}",
+            totals.work,
+            bytes.len()
+        );
+        assert!(
+            asked <= 2 * limits.work as u64 && took < Duration::from_secs(60),
+            "{name}"
+        );
+    }
+}
+
+/// Também para medir no Wasmtime: `write_the_worst_files`.
+pub fn worst() -> Vec<(&'static str, Vec<u8>)> {
+    let much = 70 << 20;
+    let cells = r#"<c t="s"><v>0</v></c>"#;
+    let shared: String = "<si><t>abcdefg</t></si>".repeat((1 << 20) - 8);
+    vec![
+        ("vazios.docx", zip(&word(&"<w:p/>".repeat(much / 6)))),
+        (
+            "atributos.docx",
+            zip(&word(&"<w:br a='' b=\"\" c='' type=''/>".repeat(much / 32))),
+        ),
+        (
+            "entidades.docx",
+            zip(&word(&format!("<w:t>{}</w:t>", "&#9;".repeat(much / 4)))),
+        ),
+        (
+            "comentario.docx",
+            zip(&word(&format!("<!--{}", "-".repeat(much)))),
+        ),
+        (
+            "etiquetas.docx",
+            zip(&word(
+                &format!("<w:p a='{}'/>", "x".repeat(250_000)).repeat(much / 250_000),
+            )),
+        ),
+        (
+            "celulas.xlsx",
+            zip(&sheet(
+                "<si><t/></si>",
+                &format!("<row>{}</row>", cells.repeat(much / 21)),
+            )),
+        ),
+        (
+            "partilhado.xlsx",
+            zip(&sheet(
+                &shared,
+                &format!("<row>{}</row>", cells.repeat(100)),
+            )),
+        ),
+        ("texto.txt", "ç\n".repeat(10 << 20).into_bytes()),
+        (
+            "nomes.zip",
+            zip(&(0..60_000)
+                .map(|number| entry(&format!("{number:0>300}"), "").stored())
+                .collect::<Vec<_>>()),
+        ),
+    ]
+}
+
+#[test]
+#[ignore = "escreve em FORENSIGHT_DOCUMENTS os piores ficheiros, para medir no Wasmtime"]
+fn write_the_worst_files() {
+    let folder = std::path::PathBuf::from(std::env::var_os("FORENSIGHT_DOCUMENTS").unwrap());
+    for (name, bytes) in worst() {
+        std::fs::write(folder.join(name), bytes).unwrap();
+    }
+}

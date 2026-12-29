@@ -1,0 +1,18 @@
+[package]
+name = "parser-documents"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Só a descompressão, sem memória própria. Já vinha com outras; é toda sem `unsafe`.
+miniz_oxide = { version = "0.9.1", default-features = false }
+parser-api = { path = "../parser-api" }
+# O formato de saída e os avisos são os mesmos: quem os guarda não distingue os leitores.
+parser-sqlite = { path = "../sqlite" }
+# Os atributos e as entidades do XML.
+parser-structured-text = { path = "../structured-text" }
+
+[dev-dependencies]
+# Para os ZIP feitos pelos testes.
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
