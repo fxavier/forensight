@@ -58,8 +58,8 @@ Case actions also require case membership. Commands for later releases are added
 | `restore_case_member` | ✓ | ✓ | ✓ | ✓ | – |
 | `select_import_source`, `select_device`, `prepare_import`, `start_import`, `cancel_import`, `remove_backup_password` | ✓ | – | ✓ | – | – |
 | `void_import`, `restore_voided_import` | – | – | ✓ | – | – |
-| `get_case`, `list_evidence`, `list_import_items`, `list_files`, `get_evidence`, `verify_evidence`, `cancel_verification`, `list_jobs`, `get_job`, `list_job_rows`, `list_artifacts`, `compare_artifacts`, `list_conversations`, `search_artifacts`, `list_links`, `get_conversation`, `list_images`, `list_similar_images`, `preview_media`, `open_media`, `read_media`, `list_backup_files`, `list_custody`, `verify_custody` | ✓ | ✓ | ✓ | ✓ | – |
-| `start_processing`, `analyse_answers`, `read_images`, `identify_files`, `compare_images`, `cancel_job`, `bookmark` | – | ✓ | ✓ | – | – |
+| `get_case`, `list_evidence`, `list_import_items`, `list_files`, `get_evidence`, `verify_evidence`, `cancel_verification`, `list_jobs`, `get_job`, `list_job_rows`, `list_artifacts`, `compare_artifacts`, `list_conversations`, `search_artifacts`, `list_links`, `get_conversation`, `get_document`, `list_images`, `list_similar_images`, `preview_media`, `open_media`, `read_media`, `list_backup_files`, `list_custody`, `verify_custody` | ✓ | ✓ | ✓ | ✓ | – |
+| `start_processing`, `analyse_answers`, `read_images`, `identify_files`, `read_documents`, `compare_images`, `cancel_job`, `bookmark`, `bookmark_file` | – | ✓ | ✓ | – | – |
 | `create_checkpoint`, `anchor_checkpoint`, `save_checkpoint` | ✓ | ✓ | ✓ | – | – |
 | `preview_export`, `export_package` (`REPORT`) | ✓ | ✓ | ✓ | – | – |
 | `preview_export`, `export_package` (`EVIDENCE_PACKAGE`), `cancel_export` | – | ✓ | ✓ | – | – |

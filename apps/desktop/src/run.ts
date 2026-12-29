@@ -11,6 +11,7 @@ import type {
   BackupFilesView,
   ArtifactView,
   AnchorCheckpointInput,
+  BookmarkFileInput,
   BookmarkInput,
   BookmarkView,
   BootstrapInput,
@@ -59,6 +60,8 @@ import type {
   ReadImagesInput,
   ReauthenticateInput,
   RecoveryKeyCreated,
+  DocumentInput,
+  DocumentView,
   RecoveryKeyStatus,
   RecoverCaseInput,
   RecoverableCases,
@@ -123,6 +126,7 @@ export interface Commands {
   analyse_answers: [CaseInput, null];
   read_images: [ReadImagesInput, null];
   identify_files: [ImportInput, null];
+  read_documents: [ImportInput, null];
   compare_images: [CaseInput, null];
   cancel_job: [CaseInput, null];
   list_jobs: [CaseInput, JobView[]];
@@ -133,9 +137,11 @@ export interface Commands {
   search_artifacts: [SearchInput, SearchView];
   list_links: [LinksInput, LinksView];
   bookmark: [BookmarkInput, BookmarkView | null];
+  bookmark_file: [BookmarkFileInput, BookmarkView | null];
   get_conversation: [ConversationInput, ArtifactView[]];
   compare_artifacts: [CompareInput, ComparisonView];
   list_images: [ImagesInput, ImageView[]];
+  get_document: [DocumentInput, DocumentView];
   list_similar_images: [SimilarInput, SimilarView];
   preview_media: [MediaInput, PreviewView];
   open_media: [MediaInput, OpenedMedia];

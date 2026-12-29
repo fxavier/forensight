@@ -1585,6 +1585,7 @@ name = "forensight-verify"
 version = "0.1.0"
 dependencies = [
  "domain-custody",
+ "domain-processing",
  "package-format",
  "serde",
  "serde_json",
@@ -3303,6 +3304,16 @@ dependencies = [
 [[package]]
 name = "parser-api"
 version = "0.1.0"
+
+[[package]]
+name = "parser-documents"
+version = "0.1.0"
+dependencies = [
+ "miniz_oxide 0.9.1",
+ "parser-api",
+ "parser-sqlite",
+ "parser-structured-text",
+]
 
 [[package]]
 name = "parser-exif"
@@ -5575,6 +5586,7 @@ dependencies = [
 name = "wasm-host"
 version = "0.1.0"
 dependencies = [
+ "miniz_oxide 0.9.1",
  "wasmtime",
  "wat",
 ]

@@ -14,16 +14,16 @@ use std::{
 };
 
 use app_services::{
-    AnchorCheckpointInput, ArtifactsInput, BackupFilesInput, BookmarkInput, BootstrapInput, Broker,
-    CaseInput, CheckpointInput, Command, CommandError, CommandErrorCode, CompareInput,
-    ConversationInput, ConversationsInput, CreateCaseInput, CreateUserInput, CustodyInput,
-    Dispatcher, ExportPackageInput, FilesInput, ImagesInput, ImportInput, ImportItemsInput,
-    JobInput, LinksInput, LoginInput, MediaInput, PrepareImportInput, PreviewExportInput,
-    ReadImagesInput, ReauthenticateInput, RecoverCaseInput, ReopenCaseInput, Reply,
-    RestoreCaseMemberInput, RowsInput, SearchInput, SelectSourceInput, SetCaseMemberInput,
-    SetPasswordInput, SetUserRoleInput, SimilarInput, StartImportInput, StartProcessingInput,
-    TestRecoveryKeyInput, Timeouts, UserInput, VerifyEvidenceInput, VerifyUserKeyInput,
-    VoidImportInput,
+    AnchorCheckpointInput, ArtifactsInput, BackupFilesInput, BookmarkFileInput, BookmarkInput,
+    BootstrapInput, Broker, CaseInput, CheckpointInput, Command, CommandError, CommandErrorCode,
+    CompareInput, ConversationInput, ConversationsInput, CreateCaseInput, CreateUserInput,
+    CustodyInput, Dispatcher, DocumentInput, ExportPackageInput, FilesInput, ImagesInput,
+    ImportInput, ImportItemsInput, JobInput, LinksInput, LoginInput, MediaInput,
+    PrepareImportInput, PreviewExportInput, ReadImagesInput, ReauthenticateInput, RecoverCaseInput,
+    ReopenCaseInput, Reply, RestoreCaseMemberInput, RowsInput, SearchInput, SelectSourceInput,
+    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, SimilarInput, StartImportInput,
+    StartProcessingInput, TestRecoveryKeyInput, Timeouts, UserInput, VerifyEvidenceInput,
+    VerifyUserKeyInput, VoidImportInput,
 };
 use components::{Refusal, confirm};
 use tauri::{Manager, RunEvent, State, WebviewWindow};
@@ -298,8 +298,18 @@ fn identify_files(dispatcher: State<'_, Dispatcher>, input: ImportInput) -> Answ
 }
 
 #[tauri::command(async)]
+fn read_documents(dispatcher: State<'_, Dispatcher>, input: ImportInput) -> Answer {
+    dispatcher.dispatch(Command::ReadDocuments(input))
+}
+
+#[tauri::command(async)]
 fn compare_images(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
     dispatcher.dispatch(Command::CompareImages(input))
+}
+
+#[tauri::command(async)]
+fn get_document(dispatcher: State<'_, Dispatcher>, input: DocumentInput) -> Answer {
+    dispatcher.dispatch(Command::GetDocument(input))
 }
 
 #[tauri::command(async)]
@@ -335,6 +345,11 @@ fn list_conversations(dispatcher: State<'_, Dispatcher>, input: ConversationsInp
 #[tauri::command(async)]
 fn bookmark(dispatcher: State<'_, Dispatcher>, input: BookmarkInput) -> Answer {
     dispatcher.dispatch(Command::Bookmark(input))
+}
+
+#[tauri::command(async)]
+fn bookmark_file(dispatcher: State<'_, Dispatcher>, input: BookmarkFileInput) -> Answer {
+    dispatcher.dispatch(Command::BookmarkFile(input))
 }
 
 #[tauri::command(async)]
@@ -542,6 +557,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             analyse_answers,
             read_images,
             identify_files,
+            read_documents,
             compare_images,
             cancel_job,
             list_jobs,
@@ -553,8 +569,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             search_artifacts,
             list_links,
             bookmark,
+            bookmark_file,
             compare_artifacts,
             list_images,
+            get_document,
             list_similar_images,
             preview_media,
             open_media,
@@ -667,6 +685,7 @@ mod tests {
                 "allow-analyse-answers",
                 "allow-read-images",
                 "allow-identify-files",
+                "allow-read-documents",
                 "allow-cancel-job",
                 "allow-list-jobs",
                 "allow-get-job",
@@ -676,9 +695,11 @@ mod tests {
                 "allow-search-artifacts",
                 "allow-list-links",
                 "allow-bookmark",
+                "allow-bookmark-file",
                 "allow-get-conversation",
                 "allow-compare-artifacts",
                 "allow-list-images",
+                "allow-get-document",
                 "allow-preview-media",
                 "allow-open-media",
                 "allow-list-backup-files",

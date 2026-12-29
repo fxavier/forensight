@@ -37,6 +37,8 @@ pub const EXIF: &[u8] = include_bytes!(env!("PARSER_EXIF"));
 pub const IMAGE: &[u8] = include_bytes!(env!("PARSER_IMAGE"));
 /// O que diz o formato de cada ficheiro.
 pub const SIGNATURE: &[u8] = include_bytes!(env!("PARSER_SIGNATURE"));
+/// O leitor do texto dos documentos, e da lista de um ZIP.
+pub const DOCUMENTS: &[u8] = include_bytes!(env!("PARSER_DOCUMENTS"));
 
 const TICK: Duration = Duration::from_millis(10);
 /// Mais do que qualquer parser usa. Só serve para que um módulo não peça tabelas sem fim.
@@ -106,6 +108,22 @@ impl Limits {
                 .saturating_add(10_000_000_000),
             time: Duration::from_secs(600_u64.saturating_add(count)),
             output: count.saturating_mul(1 << 10).saturating_add(1 << 20),
+        }
+    }
+
+    /// Ler o texto de muitos documentos. O parser gasta de cada um só até um limite, por maior que seja, e di-lo:
+    /// conta quantos são. O pior que se fez para isto gasta 14 mil milhões de instruções, 9 s numa máquina
+    /// ocupada, 18 MiB de memória e 4,6 MiB de saída; um normal, uns milhões, 2 ms e 2 MiB. Aqui há três vezes
+    /// as instruções e a memória, e quase o dobro da saída.
+    #[must_use]
+    pub const fn for_documents(count: u64) -> Self {
+        Self {
+            memory: 64 << 20,
+            instructions: count
+                .saturating_mul(50_000_000_000)
+                .saturating_add(10_000_000_000),
+            time: Duration::from_secs(600_u64.saturating_add(count.saturating_mul(30))),
+            output: count.saturating_mul(8 << 20).saturating_add(1 << 20),
         }
     }
 
@@ -384,6 +402,12 @@ fn slice(data: &mut [u8], pointer: u32, length: u32) -> Option<&mut [u8]> {
     data.get_mut(start..end)
 }
 
+/// Os documentos com que se experimenta o parser deles.
+#[cfg(test)]
+#[path = "../../parsers/documents/tests/documents/build.rs"]
+#[allow(dead_code)]
+mod build;
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -578,7 +602,7 @@ mod tests {
 
     #[test]
     fn the_product_modules_import_only_the_three_functions() {
-        for module in [SQLITE, STRUCTURED_TEXT, EXIF, IMAGE, SIGNATURE] {
+        for module in [SQLITE, STRUCTURED_TEXT, EXIF, IMAGE, SIGNATURE, DOCUMENTS] {
             let module = Module::new(&Engine::default(), module).unwrap();
             let mut imports: Vec<_> = module
                 .imports()
@@ -655,13 +679,52 @@ mod tests {
         assert!(spent > 0 && spent * 4 < share, "{spent} de {share}");
     }
 
+    /// Células sem nada, e mais do que o parser lê: para ele antes de o Wasmtime o parar, e diz que cortou.
+    #[test]
+    fn the_worst_document_fits_its_share_of_the_limits() {
+        let module = Compiled::new(DOCUMENTS).unwrap();
+        let limits = Limits::for_documents(1);
+        let two = Limits::for_documents(2);
+        let share = two.instructions - limits.instructions;
+        for (name, bytes) in crate::build::worst() {
+            let sources: Sources = vec![Some(Box::new(Bytes(bytes.leak())))];
+            let (started, mut left) = (std::time::Instant::now(), 0);
+            let written = Arc::new(Mutex::new(0));
+            let copy = Arc::clone(&written);
+            let output = move |block: &[u8]| {
+                *copy.lock().unwrap() += block.len() as u64;
+                true
+            };
+            let result = counted(&module, sources, limits, Box::new(output), &mut left);
+            assert_eq!(result, Ok(()), "{name}");
+            let (spent, written) = (limits.instructions - left, *written.lock().unwrap());
+            println!(
+                "{name}: {spent} instruções, saem {written} bytes, {:?}",
+                started.elapsed()
+            );
+            assert!(spent > 0 && spent * 3 < share, "{name}: {spent} de {share}");
+            assert!(written < two.output - limits.output, "{name}: {written}");
+        }
+    }
+
     /// Medição, e não verificação: `FORENSIGHT_FILES` é uma pasta com ficheiros por identificar. Cada um vai
     /// sozinho, para se saber quanto gasta o pior; o que se gasta sem nenhum desconta-se.
     #[test]
     #[ignore = "precisa de ficheiros"]
     fn measure_files() {
-        let module = Compiled::new(SIGNATURE).unwrap();
-        let limits = Limits::for_files(1);
+        measure(SIGNATURE, Limits::for_files(1));
+    }
+
+    /// O mesmo, para o texto dos documentos.
+    #[test]
+    #[ignore = "precisa de ficheiros"]
+    fn measure_documents() {
+        println!("{} bytes de módulo", DOCUMENTS.len());
+        measure(DOCUMENTS, Limits::for_documents(1));
+    }
+
+    fn measure(module: &[u8], limits: Limits) {
+        let module = Compiled::new(module).unwrap();
         let spent = |sources: Sources| {
             let written = Arc::new(Mutex::new(0));
             let copy = Arc::clone(&written);
@@ -680,6 +743,18 @@ mod tests {
         println!("sem ficheiros: {alone} instruções, saem {header} bytes");
         let folder = std::env::var_os("FORENSIGHT_FILES").unwrap();
         let mut found = Vec::new();
+        // A menor memória, em MiB, com que chega ao fim.
+        let memory = |path: &std::path::Path| {
+            let bytes: &'static [u8] = std::fs::read(path).unwrap().leak();
+            (1..=limits.memory >> 20).find(|size| {
+                let limits = Limits {
+                    memory: size << 20,
+                    ..limits
+                };
+                let sources: Sources = vec![Some(Box::new(Bytes(bytes)))];
+                module.run(sources, limits, Box::new(|_| true)).is_ok()
+            })
+        };
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
             let bytes: &'static [u8] = std::fs::read(&path).unwrap().leak();
@@ -691,7 +766,10 @@ mod tests {
         println!("em média, {} instruções", whole / found.len() as u64);
         for (instructions, written, took, path) in found.iter().rev().take(20) {
             let name = path.file_name().unwrap().display();
-            println!("{name}: {instructions} instruções, {took:?}, saem {written} bytes");
+            println!(
+                "{name}: {instructions} instruções, {took:?}, saem {written} bytes, {:?} MiB",
+                memory(path)
+            );
         }
     }
 

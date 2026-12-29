@@ -12,12 +12,15 @@ use std::{
 use domain_acquisition::SessionStatus;
 use domain_custody::{BreakKind, Link, withhold};
 use package_format::{
-    BrokenAt, Counts, ExcludedImport, Exclusion, ImportMethod, Incident, Limitation, Report,
-    ReportAnchor, ReportAnchoring, ReportCase, ReportCustody, ReportEvent, ReportImport,
-    ReportItem, ReportObject, ReportVerification, ReportVersion, ReportVoid, Software,
+    BrokenAt, Counts, ExcludedImport, Exclusion, Identification, ImportMethod, Incident,
+    Limitation, Report, ReportAnchor, ReportAnchoring, ReportCase, ReportCustody, ReportEvent,
+    ReportImport, ReportItem, ReportMark, ReportMarkedFile, ReportObject, ReportVerification,
+    ReportVersion, ReportVoid, Software,
 };
 use serde_json::{Value, json};
-use storage_sqlite::{CaseDb, CaseFileChange, FullItemRecord, ImportRecord, MarkedArtifact};
+use storage_sqlite::{
+    CaseDb, CaseFileChange, FullItemRecord, ImportRecord, MarkedArtifact, MarkedFile,
+};
 
 use super::{
     Core, Work, action,
@@ -45,7 +48,7 @@ const LIMITATIONS: [(&str, &str); 5] = [
     ),
     (
         "CONTENT_NOT_DESCRIBED",
-        "Do conteúdo dos ficheiros só se diz o que alguém marcou, em \"records\". O relatório não diz o que mais há neles, nem o que ficou por analisar. As subpastas vazias não deixaram registo.",
+        "Do conteúdo dos ficheiros só se diz o que alguém marcou, em \"records\" e em \"markedFiles\". O relatório não diz o que mais há neles, nem o que ficou por analisar. As subpastas vazias não deixaram registo.",
     ),
     (
         "CUSTODY_UP_TO_LAST_ANCHOR",
@@ -63,6 +66,10 @@ const EXCLUDED: (&str, &str) = (
 const AS_STORED: (&str, &str) = (
     "RECORDS_AS_STORED",
     "Os registos são o que as bases de dados do telefone dizem. As datas, os números e os nomes podem estar errados, ou ter sido alterados no telefone antes de ele ser examinado. As notas são de quem examinou, e não fazem parte da evidência.",
+);
+const FILES_BY_CONTENT: (&str, &str) = (
+    "FILES_BY_CONTENT",
+    "O que se diz dos ficheiros marcados vem de uma parte dos seus bytes, no princípio e no fim. O formato é o que se reconheceu neles: não prova que o ficheiro está inteiro, nem o que ele mostra. Uma extensão que não condiz não prova que alguém o escondeu. \"NOT_SEEN\" em \"encryption\" quer dizer que não se viram sinais de cifra, e não que não está cifrado. Com \"identification\" a \"UNREADABLE\" tentou-se ler o ficheiro para saber o que é, e não se conseguiu; a \"PENDING\" não há registo de se ter tentado. Num backup cifrado de iPhone, o hash e o tamanho são os do ficheiro cifrado, tal como foi selado. As notas são de quem examinou, e não fazem parte da evidência.",
 );
 const RECOVERED: (&str, &str) = (
     "RECORDS_RECOVERED",
@@ -124,6 +131,7 @@ pub(super) struct Selection {
     imports: Vec<(ImportRecord, SessionStatus, Option<ExclusionReason>)>,
     /// Também os das importações que ficam de fora.
     marked: Vec<MarkedArtifact>,
+    marked_files: Vec<MarkedFile>,
     marks: i64,
 }
 
@@ -132,7 +140,7 @@ impl Selection {
         self.events.last().map_or(0, |event| event.seq)
     }
 
-    /// A última mudança de uma marca.
+    /// Quantas vezes se mudou uma marca.
     pub(super) const fn marks(&self) -> i64 {
         self.marks
     }
@@ -161,7 +169,10 @@ impl Core {
                 let own = found.marked.iter();
                 let own = own.filter(|one| one.session_id == import.session_id);
                 let (lost, live): (Vec<_>, Vec<_>) = own.partition(|one| one.lost);
+                let files = found.marked_files.iter();
+                let files = files.filter(|one| one.session_id == import.session_id);
                 ExportImport {
+                    marked_files: count(files.count()),
                     marked: count(live.len() + lost.len()),
                     marked_lost: count(lost.len()),
                     session_id: import.session_id.clone(),
@@ -278,7 +289,7 @@ impl Core {
         let users = db.users()?;
         let user = users.iter().find(|user| user.id == user_id);
         let user = user.ok_or(CommandErrorCode::AccountChanged)?;
-        if case.file.marked().map_err(change_error)?.1 != marks {
+        if case.file.marks().map_err(change_error)? != marks {
             return Err(CommandErrorCode::CaseChanged.into());
         }
         let event = self.event(None, action::REPORT_EXPORTED, None, Value::Null)?;
@@ -313,7 +324,9 @@ impl Core {
         if !session_ids.iter().all(known) {
             return Err(CommandErrorCode::CaseChanged.into());
         }
-        let (marked, marks) = case.file.marked().map_err(change_error)?;
+        let marked = case.file.marked().map_err(change_error)?;
+        let marked_files = case.file.marked_files().map_err(change_error)?;
+        let marks = case.file.marks().map_err(change_error)?;
         let imports = imports.into_iter().map(|import| {
             let running = current.as_ref() == Some(&import.session_id);
             let status = status(&import.status, running)?;
@@ -333,6 +346,7 @@ impl Core {
             case,
             events,
             marked,
+            marked_files,
             marks,
             unrecorded,
             broken: intact.err().map(|found| BrokenAt {
@@ -405,11 +419,18 @@ impl Core {
         };
         let mut marked = found.marked;
         marked.retain(|one| shown.sessions.contains(&*one.session_id));
+        // De uma importação que ficou de fora, nem quantos são.
+        let marked_files = found.marked_files.into_iter();
+        let marked_files: Vec<_> = marked_files
+            .filter(|one| shown.sessions.contains(&*one.session_id))
+            .map(marked_file)
+            .collect();
         let sessions = included.iter().map(|import| import.session_id.clone());
         let sessions: Vec<_> = sessions.collect();
         let (analyses, records) = records::records(file, &marked, &sessions)?;
         for (applies, limitation) in [
             (!records.is_empty(), AS_STORED),
+            (!marked_files.is_empty(), FILES_BY_CONTENT),
             (records.iter().any(|record| !record.live), RECOVERED),
             (analyses.iter().any(|one| !one.complete), NOT_COMPLETE),
             (found.unrecorded, UNRECORDED),
@@ -453,8 +474,9 @@ impl Core {
                     text: text.to_owned(),
                 })
                 .collect(),
+            marked_files: Some(marked_files),
             records,
-            report_version: ReportVersion::V1_1,
+            report_version: ReportVersion::V1_2,
             software: Software {
                 product: "ForenSight".to_owned(),
                 version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -601,6 +623,41 @@ fn included_import(import: ImportRecord, status: SessionStatus) -> ReportImport 
         source_description: import.source_description,
         status: status.as_str().to_owned(),
     }
+}
+
+fn marked_file(file: MarkedFile) -> ReportMarkedFile {
+    let mut marked = ReportMarkedFile {
+        encryption: None,
+        format: None,
+        identification: if file.unreadable {
+            Identification::Unreadable
+        } else {
+            Identification::Pending
+        },
+        mark: ReportMark {
+            at: file.bookmark.at,
+            by: file.bookmark.by_name,
+            note: file.bookmark.note,
+        },
+        name_match: None,
+        object_id: file.object_id,
+        original_path: file.original,
+        partial: None,
+        path: file.path,
+        proof: None,
+        session_id: file.session_id,
+        sha256: file.sha256,
+        size_bytes: file.size_bytes,
+    };
+    if let Some(identity) = file.identity {
+        marked.identification = Identification::Read;
+        marked.encryption = Some(identity.encryption);
+        marked.format = Some(identity.format);
+        marked.name_match = Some(identity.name_match);
+        marked.partial = Some(identity.partial);
+        marked.proof = identity.proof;
+    }
+    marked
 }
 
 fn full_item(item: FullItemRecord, incidents: &mut HashMap<String, Vec<Incident>>) -> ReportItem {

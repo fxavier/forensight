@@ -2,10 +2,12 @@ import { Fragment, type KeyboardEvent, type ReactNode, useEffect, useRef } from 
 import { flushSync } from "react-dom";
 
 import { BareFolders } from "./bare-folders";
+import { Bookmark, Flag } from "./bookmark";
 import { CatalogueFilters, Copies, everything, Kind, originOf, useCatalogue, type Wanted } from "./catalogue";
+import { DocumentText, Documents } from "./document";
 import { ChoiceField, CredentialsForm, TextField } from "./form";
 import type { Activity, BackupSource, CaseView, FileIdentityView, ImportItemView, ImportView } from "./generated";
-import { type Identification, Identify, isIdentifying } from "./identify";
+import { type Batches, Identify, isInBatches } from "./identify";
 import { Picture, PicturesSwitch } from "./media";
 import { messages } from "./messages";
 import { Progress } from "./progress";
@@ -259,6 +261,12 @@ const isSealed = (
 ): file is ImportItemView & { evidence: NonNullable<ImportItemView["evidence"]> } =>
   file.evidence !== null && !file.evidence.quarantined;
 
+/** O que se marca de um ficheiro é o objeto no cofre. */
+const markable = ({ objectId, bookmark }: NonNullable<ImportItemView["evidence"]>) => ({
+  id: objectId,
+  bookmark,
+});
+
 /** Se se oferece ver como imagem: pelo conteúdo, se já se sabe o que é, e senão pelo nome. */
 function isPicture(file: ImportItemView): boolean {
   const identity = file.evidence?.identity;
@@ -341,6 +349,7 @@ function FileTable(props: {
             >
               <th scope="row" className="free">
                 {text.nameOf(path)}
+                {isSealed(file) && !item.voided && <Flag item={markable(file.evidence)} />}
                 {props.origin && <small>{text.title(item.sourceDescription, item.createdAt)}</small>}
               </th>
               <td title={path}>{path}</td>
@@ -454,6 +463,12 @@ function FileDetail(props: {
       )}
       <Facts facts={facts} />
       {isSealed(file) && !item.voided && (
+        <section aria-label={messages.bookmarks.heading}>
+          <h6>{messages.bookmarks.heading}</h6>
+          <Bookmark key={file.evidence.objectId} item={markable(file.evidence)} />
+        </section>
+      )}
+      {isSealed(file) && !item.voided && (
         <Copies
           key={file.evidence.objectId}
           caseId={props.caseId}
@@ -486,6 +501,15 @@ function FileDetail(props: {
           )}
         </div>
       )}
+      {evidence !== null && !evidence.quarantined && !item.voided && (
+        // Um trabalho que acaba pode ter lido este ficheiro.
+        <DocumentText
+          key={`${evidence.objectId} ${String(props.active)}`}
+          caseId={props.caseId}
+          objectId={evidence.objectId}
+          run={props.run}
+        />
+      )}
     </div>
   );
 }
@@ -506,7 +530,10 @@ interface EvidenceActions {
   /** Ler o EXIF das imagens de uma importação. Só com `onAnalyse`. */
   onReadImages: (sessionId: string) => void;
   /** Identificar os ficheiros pelo conteúdo. Só começa e para com `onAnalyse`. */
-  identification: Identification;
+  identification: Batches;
+  /** Ler o texto dos documentos e o que há nos ZIP. O mesmo. */
+  reading: Batches;
+  run: Run;
   /** Tirar a palavra-passe que ficou no iPhone. Devolve o erro, ou `null`. `null` se esta pessoa não extrai. */
   onRemovePassword: ((sessionId: string) => Promise<string | null>) | null;
   /** Só para o responsável, que é quem pode anular. */
@@ -598,6 +625,17 @@ function ImportDetail(
           activity={activity}
           onStart={props.onAnalyse && identification.onStart}
           onStop={identification.onStop}
+        />
+      )}
+      {item.files && item.documents && (
+        <Documents
+          sessionId={item.sessionId}
+          files={item.files}
+          documents={item.documents}
+          caseId={props.caseId}
+          activity={activity}
+          onStart={props.onAnalyse && props.reading.onStart}
+          onStop={props.reading.onStop}
         />
       )}
       {!active &&
@@ -708,9 +746,9 @@ export function EvidenceBench(
     was.current = kind;
   }, [kind, onSettled]);
 
-  // A identificação tem muitas partes, e os totais mudam com cada uma. Ler tudo a cada consulta seria pesado num
+  // Um trabalho destes tem muitas partes, e os totais mudam com cada uma. Ler tudo a cada consulta seria pesado num
   // caso grande: lê-se a cada 10%, e nunca duas vezes ao mesmo tempo.
-  const step = isIdentifying(props.caseId, activity) ? Math.floor(activity.percent / 10) : null;
+  const step = isInBatches(props.caseId, activity) ? Math.floor(activity.percent / 10) : null;
   const seen = useRef(step);
   const reading = useRef(false);
   useEffect(() => {

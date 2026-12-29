@@ -1,7 +1,7 @@
 # Análise de ficheiros com o IPED como referência
 
 **Data:** 2026-12-28
-**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). A DF-017.1 e a DF-017.2 estão implementadas; o resto da DF-017 está por implementar
+**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). A DF-017.1, a DF-017.2 e a DF-017.3 estão implementadas, e a DF-017.4 também, menos o PDF; o resto da DF-017 está por implementar
 **Origem:** documento «Descrição detalhada», de 2026-12-28, que propõe um «Forensight Native Analysis Engine»
 
 Este documento corrige essa proposta à luz do código e dos ADRs que já existem. Os critérios de aceitação estão em `backlog/README.md` (DF-017 e DF-018) e os prompts em `backlog/PROMPTS-DF-017.md`.
@@ -22,7 +22,7 @@ O que falta é outra coisa: **o produto lê bases de dados e imagens, mas não c
 | ADR no estado *Accepted* | Só o Xavier aceita um ADR (`docs/agents/domain.md`) | Proposto, e aceite por ele em 2026-12-28 |
 | Oito crates em `analysis/` e três em `analysis-support/` | Duplica `parsers`, `domain/processing` e `app-services` | Um parser novo por família de formatos; as regras ficam em `domain/processing` |
 | Resultados derivados no cofre | O contrato diz o contrário (`06`, secção 9): duplicava o disco, e podem refazer-se | Ficam na `case.db` cifrada |
-| Indexação de texto como P1, com motor a escolher | O FTS5 já foi medido e posto de lado (`04`, *Indexes*) | Medir primeiro com 5 milhões de registos (DF-017.6) |
+| Indexação de texto como P1, com motor a escolher | O FTS5 já foi medido e posto de lado (`04`, *Indexes*) | Medido com 5 milhões de registos (DF-017.6): é preciso, e faz-se depois da DF-017.5 |
 | Tesseract | É código nativo; os parsers correm em WebAssembly sem WASI (ADR-011) | Spike 003 antes de escolher |
 | Reaproveitar o Exhume | Licença GPL (secção 5) | Rejeitado |
 | Carving em P2 | Nenhum método do produto traz espaço livre do telefone; a recuperação dentro do SQLite já existe | Fora, com condição de reabertura (secção 6) |
@@ -37,17 +37,17 @@ O que falta é outra coisa: **o produto lê bases de dados e imagens, mas não c
 | Tipo real do ficheiro | Todos os ficheiros, pelos bytes, a pedido (`identify_files`) | Nada: também escolhe o leitor | DF-017.1, DF-017.2 |
 | Deteção de cifra | Backups de iPhone, cópias do WhatsApp, ZIP, 7z, RAR, PDF, Office e ODF, com prova; «possível» nos desconhecidos | 7z com cabeçalhos comprimidos | DF-017.1 |
 | Duplicados | As cópias idênticas de cada ficheiro, com a origem (`list_files`) | Nada | DF-017.2 |
-| Metadados | EXIF, com GPS e câmara | Documentos | DF-017.4 |
-| Arquivos ZIP | Nada | Lista do conteúdo | DF-017.4 |
-| Texto de documentos | JSON, XML e plist | PDF, Office e texto simples | DF-017.4 |
+| Metadados | EXIF, com GPS e câmara; DOCX, XLSX e PPTX | PDF | DF-017.4 |
+| Arquivos ZIP | Lista do conteúdo, a pedido (`read_documents`) | Nada | DF-017.4 |
+| Texto de documentos | JSON, XML e plist; DOCX, XLSX, PPTX e texto simples, a pedido (`read_documents`) | PDF | DF-017.4 |
 | Pesquisa | Mensagens, chamadas e contactos, com filtros | Ficheiros e documentos | DF-017.5 |
 | Timeline | Mensagens e chamadas (a pesquisa sem texto) | Imagens e ficheiros | DF-017.5 |
 | Miniaturas | Cópia segura de cada imagem (ADR-025) | HEIC, já conhecido | — |
-| OCR | Nada | Depende do spike 003 | DF-017.7 |
+| OCR | Nada | O spike 003 reprovou os dois candidatos (ADR-028, `Proposed`) | DF-017.7 |
 | Grafo de comunicação | Ligações e frequência, com `list_links` (#100) | Nada | DF-018.1, feita |
 | Imagens semelhantes | As parecidas com uma imagem em todo o caso, a pedido (`compare_images`, `list_similar_images`) | HEIC, já conhecido | DF-018.2, feita |
 | Hashes conhecidos | Nada. **A proposta não o refere** | Comparar com uma lista | DF-018.3 |
-| Marcar ficheiros e levá-los ao relatório | Só registos (`BOOKMARK.artifact_id`). **A proposta não o refere** | Sem isto, um documento encontrado não chega ao relatório | DF-017.3 |
+| Marcar ficheiros e levá-los ao relatório | Registos e ficheiros, com nota, no `.json` e no PDF (`bookmark`, `bookmark_file`). **A proposta não o refere** | Nada | DF-017.3 |
 
 ## 4. Desenho
 
@@ -68,7 +68,7 @@ O caminho é o de `read_images`, que já lê milhares de ficheiros num só traba
 5. O início e o fim de cada trabalho ficam na custódia. Ver não fica.
 6. Uma importação anulada desaparece de todos os ecrãs novos.
 
-**Crates novas:** `crates/parsers/signature` (DF-017.1) e `crates/parsers/documents` (DF-017.4). A do OCR só depois do spike 003.
+**Crates novas:** `crates/parsers/signature` (DF-017.1) e `crates/parsers/documents` (DF-017.4). A do OCR não se faz: o spike 003 reprovou os dois candidatos.
 
 ### Limites que o ecrã tem de dizer
 
@@ -127,6 +127,25 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
   O que se identificou conta-se pelo conteúdo, e só se percorrem os ficheiros da importação se faltar identificar algum. **Um backup cifrado grande por identificar continua lento, como já era:** o nome de cada ficheiro procura-se noutra tabela.
 - O índice novo dos selados está pela ordem do caminho, que num backup é um hash. Quem lê as linhas todas de uma importação vai pela ordem em que entraram: por ele, os totais de um backup por abrir com 100 000 ficheiros levavam 12 s, e assim levam 0,6 s.
 
+**Medido em 2026-12-29 (DF-017.4)**, com 1 000 documentos sintéticos (400 DOCX, 200 XLSX, 100 PPTX, 200 de texto e 100 ZIP; 36 MiB, com 26 MiB de texto), em release, no mesmo Mac, com muito mais trabalho a correr nele:
+
+| O quê | Resultado |
+|---|---|
+| Tempo total | 16 a 22 s, em 5 lotes |
+| Memória máxima | broker 10 a 74 MiB, worker 28 MiB |
+| `case.db` | mais 30 MiB: cerca de 1,2 vezes o texto, e 31 KiB por documento |
+| Um documento normal, no Wasmtime | uns milhões de instruções, 1 a 2 ms, 2 MiB |
+| O pior que se fez | 14 mil milhões de instruções, 8,5 s, 18 MiB; o limite é de 50 mil milhões e 30 s por ficheiro, e 64 MiB |
+| Módulo | 155 kB |
+
+- **O texto guarda-se uma só vez,** nas linhas do parser, e nunca mais de 4 MiB por ficheiro. Contam o texto, os nomes e cada linha, para que milhões de linhas quase vazias também acabem no limite.
+- **O que se descomprime conta ao sair e ao entrar,** e cada bloco do DEFLATE também: fazer as tabelas de um bloco vazio, de 10 bits, leva umas 80 mil instruções.
+- **Falta medir** com documentos de um telefone verdadeiro, em Windows e num computador básico.
+
+**O que a leitura de documentos ainda não faz (DF-017.4), e o ecrã diz:**
+- Texto simples fora de UTF-8 e de UTF-16 com marca. Em Windows-1252 fica «não reconhecido», contado à parte, porque adivinhar a codificação trocaria letras.
+- As caixas de texto e os cabeçalhos e rodapés de impressão de um XLSX.
+- Um símbolo de uma fonte como a Wingdings (`w:sym`): fica «�» no lugar dele, porque o ficheiro não diz que letra é.
 **Medido em 2026-12-29 (DF-018.2)**, as imagens parecidas. **Tudo com imagens geradas no computador, nenhuma verdadeira:** 1 000 «cenas» (manchas, como uma fotografia desfocada), 1 000 «conversas» (balões de mensagens) e 1 000 «folhas» (linhas de texto), cada uma com 15 mudanças. O resumo é um dHash de 64 bits, e a distância são os bits diferentes. Com o limite escolhido, 10:
 
 | Mudança | Cenas | Conversas | Folhas |
@@ -188,8 +207,8 @@ Consultado em 2026-12-28. Confirmar versão e licença ao adicionar; o `cargo de
 | [lopdf](https://github.com/J-F-Liu/lopdf) | MIT, só Rust; abre sozinho os PDF cifrados com palavra-passe vazia | Candidato para o PDF, dentro do WebAssembly |
 | `miniz_oxide` | Já está no `Cargo.lock` | Para o ZIP |
 | [forensic-rs](https://docs.rs/crate/forensic-rs/latest) | MIT; uma estrutura para ferramentas de análise, com outro modelo | Não adotar: duplica `parser-api` |
-| [ocrs](https://github.com/robertknight/ocrs) | MIT/Apache-2.0; o projeto diz que está em pré-lançamento. O alfabeto por omissão do modelo, [segundo outra crate que o usa](https://docs.rs/crate/rlx-ocr/0.2.4/source/src/config.rs), não tem letras acentuadas | Motor a testar; o modelo por omissão não serve para português |
-| [PP-OCRv5 latin](https://paddlepaddle.github.io/PaddleOCR/main/en/version3.x/algorithm/PP-OCRv5/PP-OCRv5_multi_languages.html) | Inclui português; 84,7% de exatidão nos testes do autor; o PaddleOCR é Apache-2.0 | Modelo a testar com o motor em Rust do `ocrs` |
+| [ocrs](https://github.com/robertknight/ocrs) | MIT/Apache-2.0; o projeto diz que está em pré-lançamento. O alfabeto por omissão do modelo, [segundo outra crate que o usa](https://docs.rs/crate/rlx-ocr/0.2.4/source/src/config.rs), não tem letras acentuadas | **Reprovado no spike 003:** confirmou-se, e nenhuma letra acentuada se leu |
+| [PP-OCRv5 latin](https://paddlepaddle.github.io/PaddleOCR/main/en/version3.x/algorithm/PP-OCRv5/PP-OCRv5_multi_languages.html) | Inclui português; 84,7% de exatidão nos testes do autor; o PaddleOCR é Apache-2.0 | **Reprovado no spike 003**, com o motor `rten`: lê bem o português, mas demora demais e os dados de treino não estão declarados |
 | Tantivy | Motor de pesquisa com ficheiros próprios no disco | Não adotar: esses ficheiros teriam de ser cifrados (`07`, secção 7) |
 | [FTS5 trigram](https://sqlite.org/fts5.html) | Encontra pedaços de palavras, com um mínimo de 3 caracteres; fica dentro da `case.db` cifrada | Primeiro candidato, se a medição o exigir |
 
@@ -227,7 +246,7 @@ Depois:
 | 3 | DF-017.3 Marcar ficheiros e levá-los ao relatório | M | 017.2 |
 | 4 | DF-017.4 Texto de documentos e lista de arquivos | L | 017.1 |
 | 5 | DF-017.5 Ficheiros na pesquisa e na timeline | L | 017.3, 017.4 |
-| 6 | DF-017.6 Pesquisa com 5 milhões de registos | S a M | Nenhuma: a medição pode ser feita já |
+| 6 | DF-017.6 Pesquisa com 5 milhões de registos | S a M | A medição está feita; o índice, 017.5 |
 | 7 | DF-000.3 Spike 003 e DF-017.7 OCR | M + M | Critérios congelados pelo Xavier |
 | 8 | DF-018.2 Semelhantes; DF-018.3 Hashes | M cada | 017.2 |
 
@@ -239,7 +258,7 @@ As histórias 1 a 6 cabem na 0.4, **antes do pentest externo**: cada parser novo
 |---|---|
 | Identificar 100 000 ficheiros demora demais | Medido (secção 4): minutos num SSD; falta um disco mecânico. Pode parar-se e continuar |
 | Bombas de descompressão, PDF feitos para bloquear | Limites do Wasmtime, orçamento próprio por ficheiro, fuzzing de 1 milhão de casos por release |
-| A `case.db` cresce com o texto dos documentos | Limite por ficheiro, dito no ecrã; medir na DF-017.4 |
+| A `case.db` cresce com o texto dos documentos | Limite por ficheiro, dito no ecrã; medido (secção 4): 1,2 vezes o texto |
 | Dizer «cifrado» ou «extensão falsa» sem razão | Só com prova estrutural; os casos comuns (`.jpg` que é WebP) são testes |
 | Aumento do âmbito antes do piloto | Nada daqui bloqueia a 0.3 |
 
@@ -251,5 +270,5 @@ Tomadas pelo Xavier em 2026-12-28:
 3. O SHA-256 mantém-se como único hash. Listas em MD5 ou SHA-1 são recusadas, com a razão.
 
 Por tomar:
-- Congelar os critérios do spike 003, se o OCR interessar ao cliente.
+- Confirmar os critérios do spike 003, congelados por delegação, e decidir o ADR-028 (`spikes/003-ocr/RESULTADOS.md`): deixar o OCR de fora, ou aceitar mais tempo por imagem e um modelo com dados de treino por declarar.
 - Saber se o cliente tem listas de hashes em SHA-256. Sem elas, a DF-018.3 não tem uso.

@@ -9,6 +9,8 @@ mod backup;
 mod common;
 #[path = "import/copy.rs"]
 mod copy;
+#[path = "import/documents.rs"]
+mod documents;
 #[path = "import/files.rs"]
 mod files;
 #[path = "import/images.rs"]

@@ -10,7 +10,9 @@ export function Progress({ activity }: { activity: Activity }) {
     <p>
       <progress max={100} value={activity.percent} aria-label={name} />{" "}
       {running(activity.percent)}{" "}
-      {activity.kind === "IDENTIFICATION" || activity.kind === "COMPARISON" ? text.identify.waits : text.keepOpen}
+      {activity.kind === "IDENTIFICATION" || activity.kind === "DOCUMENTS" || activity.kind === "COMPARISON"
+        ? text.identify.waits
+        : text.keepOpen}
     </p>
   );
 }

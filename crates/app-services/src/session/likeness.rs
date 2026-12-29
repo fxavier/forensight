@@ -10,15 +10,8 @@ use super::{
     Core, Work,
     artifacts::{content, each_batch},
     cases::change_error,
-    files::Goal,
 };
-use crate::command::{
-    CaseInput, CommandError, CommandErrorCode, SimilarImageView, SimilarInput, SimilarView,
-};
-
-/// Imagens num lote. São muito mais lentas de ler do que os ficheiros por identificar, e se a aplicação for morta
-/// perde-se o lote.
-pub(super) const BATCH: usize = if cfg!(test) { 4 } else { 1_000 };
+use crate::command::{CommandError, CommandErrorCode, SimilarImageView, SimilarInput, SimilarView};
 
 /// Imagens de cada vez no ecrã.
 const PAGE: usize = 50;
@@ -35,16 +28,6 @@ const STATES: [&str; 7] = [
 ];
 
 impl Core {
-    /// Começa a resumir as imagens do caso que ainda não têm resumo.
-    pub(super) fn compare_images(
-        &self,
-        work: &mut Work,
-        input: CaseInput,
-    ) -> Result<(), CommandError> {
-        let goal = Goal::Compare(input.case_id.clone());
-        self.follow_files(work, input.case_id, goal)
-    }
-
     /// Uma página das imagens parecidas com uma, e quantas do caso não se compararam.
     pub(super) fn similar_images(
         &self,

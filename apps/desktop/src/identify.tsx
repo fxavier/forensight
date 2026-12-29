@@ -8,21 +8,29 @@ import { Badge, Facts, Icon, type Tone } from "./ui";
 
 const text = messages.evidence.identify;
 
-/** O que está a correr é a identificação deste caso, e não a de outro. */
-export const isIdentifying = (
+/** Os trabalhos que leem muitos ficheiros de uma importação, ou do caso, por partes. */
+type BatchKind = "IDENTIFICATION" | "DOCUMENTS" | "COMPARISON";
+
+/** O que está a correr lê os ficheiros deste caso, por partes, e não os de outro. */
+export const isInBatches = (
   caseId: string,
   activity: Activity | null,
-): activity is Activity & { kind: "IDENTIFICATION" } =>
-  activity?.kind === "IDENTIFICATION" && activity.caseId === caseId;
+): activity is Activity & { kind: BatchKind } =>
+  (activity?.kind === "IDENTIFICATION" || activity?.kind === "DOCUMENTS" || activity?.kind === "COMPARISON") &&
+  activity.caseId === caseId;
+
+/** Uma análise de muitos ficheiros: o que ela diz está na Evidência, ou nas Imagens. */
+export const readsMany = (parser: string) =>
+  parser === "signature" || parser === "documents" || parser === "likeness";
 
 /** O que se pede. Cada um devolve o erro, ou `null`. */
-export interface Identification {
+export interface Batches {
   onStart: (sessionId: string) => Promise<string | null>;
   onStop: () => Promise<string | null>;
 }
 
 /** Quantos, e o que isso quer dizer. */
-const told = (tone: Tone, count: number, hint: string): ReactNode => (
+export const told = (tone: Tone, count: number, hint: string): ReactNode => (
   <>
     <Badge tone={tone}>{text.files(count)}</Badge> <small>{hint}</small>
   </>
@@ -87,21 +95,33 @@ function Totals({ files, running }: { files: FileTotalsView; running: boolean })
   );
 }
 
-/** O que os ficheiros de uma importação são, pelo conteúdo, e o botão que os identifica. */
-export function Identify(props: {
+interface BatchProps {
   caseId: string;
   sessionId: string;
-  files: FileTotalsView;
   activity: Activity | null;
   /** `null` se esta pessoa não o pode fazer neste caso. */
-  onStart: Identification["onStart"] | null;
-  onStop: Identification["onStop"];
-}) {
-  const { caseId, files, activity, onStart } = props;
+  onStart: Batches["onStart"] | null;
+  onStop: Batches["onStop"];
+}
+
+/** Um trabalho por partes: o botão que o começa, o que o para, quanto falta e, em `children`, o que já se sabe. */
+export function BatchSection(
+  props: BatchProps & {
+    kind: BatchKind;
+    /** Quantos ficheiros se podem pedir agora. */
+    pending: number;
+    text: Record<
+      "title" | "stop" | "stopHint" | "startHint" | "startLimits" | "startWaits" | "elsewhere",
+      string
+    > & { start: (count: number) => string };
+    children: ReactNode;
+  },
+) {
+  const { caseId, activity, onStart, pending, text } = props;
   const title = useRef<HTMLHeadingElement>(null);
   const free = activity === null;
-  const running = isIdentifying(caseId, activity);
-  const offered = free && files.pending > 0;
+  const running = isInBatches(caseId, activity) && activity.kind === props.kind;
+  const offered = free && pending > 0;
   // O botão que se carregou desaparece: o foco passa para o título, a não ser que já esteja noutro sítio.
   const acted = useRef(false);
   useEffect(() => {
@@ -114,7 +134,6 @@ export function Identify(props: {
     if (failure !== null) acted.current = false;
     return failure;
   };
-  if (files.identified + files.pending + files.notOpened + files.noKey === 0) return null;
   return (
     <>
       <h6 ref={title} tabIndex={-1}>
@@ -133,14 +152,14 @@ export function Identify(props: {
       {offered && onStart && (
         <CredentialsForm
           untitled
-          title={text.start(files.pending)}
-          submit={text.start(files.pending)}
+          title={text.start(pending)}
+          submit={text.start(pending)}
           onValues={() => act(() => onStart(props.sessionId))}
         />
       )}
-      <Totals files={files} running={running} />
+      {props.children}
       {running && onStart && <p>{text.stopHint}</p>}
-      {!free && activity.caseId !== caseId && onStart && files.pending > 0 && <p>{text.elsewhere}</p>}
+      {!free && activity.caseId !== caseId && onStart && pending > 0 && <p>{text.elsewhere}</p>}
       {offered && onStart && (
         <>
           <p>{text.startHint}</p>
@@ -149,5 +168,17 @@ export function Identify(props: {
         </>
       )}
     </>
+  );
+}
+
+/** O que os ficheiros de uma importação são, pelo conteúdo, e o botão que os identifica. */
+export function Identify({ files, ...props }: BatchProps & { files: FileTotalsView }) {
+  if (files.identified + files.pending + files.notOpened + files.noKey === 0) return null;
+  const { caseId, activity } = props;
+  const running = isInBatches(caseId, activity) && activity.kind === "IDENTIFICATION";
+  return (
+    <BatchSection {...props} kind="IDENTIFICATION" pending={files.pending} text={text}>
+      <Totals files={files} running={running} />
+    </BatchSection>
   );
 }

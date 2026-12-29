@@ -18,6 +18,28 @@
   white-space: pre-wrap;
 }
 
+/* O texto de um documento: tal como lá está, mas sem sair do painel. */
+.passage pre {
+  max-height: 32rem;
+  margin: var(--s1) 0 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.entries {
+  padding: 0;
+  list-style: none;
+}
+
+.entries li {
+  margin-block: var(--s1);
+  overflow-wrap: anywhere;
+}
+
+.entries small {
+  display: block;
+}
+
 .line {
   overflow: hidden;
   text-overflow: ellipsis;

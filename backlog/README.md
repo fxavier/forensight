@@ -57,6 +57,8 @@ A interface de cada épico é entregue com ele. Não há épico de UI separado. 
 ### DF-000.3 Texto em imagens (spike 003)
 Só se o cliente quiser OCR. Antes do código, o Xavier congela os critérios em `spikes/003-ocr/CRITERIOS.md`.
 
+- Estado: **medido em 2026-12-29; nenhum candidato passou.** Os critérios foram congelados por delegação do Xavier, e falta ele confirmá-los. Resultados em `spikes/003-ocr/RESULTADOS.md`; decisão proposta no ADR-028, à espera dele.
+
 **Aceitação**
 - Critérios escritos e com hash registado antes do código: erro por carácter em português, com acentos, em capturas de ecrã, recibos fotografados e documentos; tempo e memória por imagem.
 - Motor em Rust dentro do Wasmtime, sem WASI, com pelo menos um modelo que conheça os acentos do português. O Tesseract mede-se só como comparação.
@@ -320,6 +322,8 @@ Decidida em 2026-12-28 (ADR-027), para a 0.4 e antes do pentest. Desenho, limite
 - Uma marca mudada depois da pré-visualização pára a exportação (`BOOK-002`).
 
 ### DF-017.4 Texto de documentos e lista de arquivos
+**Estado:** feita a primeira entrega (DOCX, XLSX, PPTX, texto simples e lista dos ZIP). Falta o PDF, e o ecrã di-lo.
+
 **Aceitação**
 - Texto e metadados de PDF, DOCX, XLSX, PPTX e texto simples, com a página, a folha ou o diapositivo de cada pedaço.
 - Lista do conteúdo de um ZIP: nome, tamanho, data em bruto, se está cifrado. Nada se escreve no disco com esses nomes, e um arquivo dentro de outro lista-se mas não se abre.
@@ -343,8 +347,10 @@ Decidida em 2026-12-28 (ADR-027), para a 0.4 e antes do pentest. Desenho, limite
 - Se não cumprir, um índice dentro da `case.db`, feito depois da análise e sem a atrasar. Dá exatamente os mesmos resultados do que ler tudo, provado por comparação, incluindo palavras de 1 e 2 letras e emojis.
 - Enquanto o índice não está completo, lê-se tudo: nunca faltam resultados sem se dizer.
 
+Feita em 2026-12-29 a medição, na máquina de desenvolvimento, e o que se ganhava sem um índice (`docs/04-ERD.md`, *Search with 5 million artifacts*). A timeline vazia cumpre a meta; as palavras e as pessoas não. Faltam o índice, proposto com números no mesmo sítio e que espera pela DF-017.5, e medir no hardware mínimo.
+
 ### DF-017.7 Texto em imagens
-Só começa com o spike 003 aprovado e um ADR próprio.
+Só começa com o spike 003 aprovado e um ADR próprio. **O spike não aprovou nenhum candidato:** não começa sem uma decisão do Xavier sobre o ADR-028. O que se faria está em `spikes/003-ocr/PLANO-DF-017.7.md`.
 
 **Aceitação**
 - Corre a pedido, sobre as imagens escolhidas, sem rede e sem descarregar modelos.

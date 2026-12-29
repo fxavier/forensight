@@ -1,6 +1,6 @@
 import { Fragment, type KeyboardEvent, memo, type ReactNode } from "react";
 
-import { useMark } from "./bookmark";
+import { Flag } from "./bookmark";
 import type { ArtifactKind, ArtifactView, FoundView, MediaView } from "./generated";
 import { messages } from "./messages";
 import { Badge, Icon, type IconName } from "./ui";
@@ -86,7 +86,6 @@ export function WhoLine({ item }: { item: ArtifactView }) {
 
 /** Se tem um ficheiro que se pode abrir, e se alguém o marcou. */
 export function FileAndMark({ item }: { item: ArtifactView }) {
-  const marked = useMark(item) !== null;
   const file = filesOf(item).find(({ objectId }) => objectId !== null);
   return (
     <>
@@ -95,11 +94,7 @@ export function FileAndMark({ item }: { item: ArtifactView }) {
           <Icon name={isPicture(file) ? "image" : "clip"} />
         </span>
       )}
-      {marked && (
-        <span role="img" className="flagged" aria-label={messages.search.marked} title={messages.search.marked}>
-          <Icon name="flag" />
-        </span>
-      )}
+      <Flag item={item} />
     </>
   );
 }

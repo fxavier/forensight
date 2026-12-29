@@ -27,7 +27,8 @@ use super::{
     Core, Work, action, artifacts,
     backups::{self, Opening},
     cases::{change_error, person},
-    files::{self, Files, Goal, Span},
+    documents,
+    files::{self, Files, Span, Task},
     images,
     imports::{Job, Running, Shown, new_id, parse_id},
     likeness, report,
@@ -109,13 +110,17 @@ impl Follow {
         let case_id = self.case_id.clone();
         match &self.next {
             Next::Answers { .. } => Command::AnalyseAnswers(CaseInput { case_id }),
-            Next::Files(files) => match &files.goal {
-                Goal::Identify(session_id) => Command::IdentifyFiles(ImportInput {
+            Next::Files(files) => {
+                let input = |case_id| ImportInput {
                     case_id,
-                    session_id: session_id.clone(),
-                }),
-                Goal::Compare(_) => Command::CompareImages(CaseInput { case_id }),
-            },
+                    session_id: files.scope.clone(),
+                };
+                match files.task {
+                    Task::Identify => Command::IdentifyFiles(input(case_id)),
+                    Task::Read => Command::ReadDocuments(input(case_id)),
+                    Task::Compare => Command::CompareImages(CaseInput { case_id }),
+                }
+            }
         }
     }
 }
@@ -160,8 +165,8 @@ pub(super) struct Analysis {
     backup: Option<Opening>,
     /// A base que estava numa cópia do WhatsApp.
     copy: Option<OpenedCopy>,
-    /// Só a que se pediu em lotes: que parte é do que se pediu.
-    pub(super) files: Option<Span>,
+    /// Só a que lê muitos ficheiros: o que lhes faz, e que parte é do que se pediu.
+    pub(super) files: Option<(Task, Span)>,
 }
 
 impl Analysis {
@@ -306,7 +311,7 @@ impl Core {
         };
         let own = work.follow.iter().enumerate();
         let own = own.filter(|(_, follow)| follow.user_id == session.user_id);
-        // As mensagens primeiro: identificar os ficheiros pode demorar horas.
+        // As mensagens primeiro: identificar ou ler os ficheiros pode demorar horas.
         let first = own.min_by_key(|(_, follow)| matches!(follow.next, Next::Files(_)));
         let Some((index, _)) = first else {
             return;
@@ -382,7 +387,7 @@ impl Core {
         };
         let role = match parser {
             Parser::Exif => InputRole::Image,
-            Parser::Signature | Parser::Likeness => InputRole::File,
+            Parser::Signature | Parser::Documents | Parser::Likeness => InputRole::File,
             _ => InputRole::Database,
         };
         let keyless = source.manifest.is_none() && !is_copy;
@@ -598,7 +603,7 @@ impl Core {
         let layouts = std::mem::take(&mut analysis.decoder.tables);
         let read = analysis.finished && analysis.stop != Some("NOT_STORED");
         let backup = analysis.backup.take();
-        let in_batches = analysis.files.is_some();
+        let task = analysis.files.map(|(task, _)| task);
         let id = String::from(running.session_id);
         // As linhas ficam primeiro: é delas que se tiram as mensagens, e sem elas não há nenhuma.
         let stored = running.file.add_parsed(&id, &batch).map_err(change_error);
@@ -617,9 +622,11 @@ impl Core {
                     };
                     let derived = notes.and_then(|notes| {
                         images::derive(file, &id, &layouts)?;
-                        if in_batches {
-                            files::derive(file, &id, &layouts)?;
-                            likeness::derive(file, &id, &layouts)?;
+                        match task {
+                            Some(Task::Identify) => files::derive(file, &id, &layouts)?,
+                            Some(Task::Read) => documents::derive(file, &id, &layouts)?,
+                            Some(Task::Compare) => likeness::derive(file, &id, &layouts)?,
+                            None => {}
                         }
                         artifacts::derive(file, &id, &layouts, notes)
                     });

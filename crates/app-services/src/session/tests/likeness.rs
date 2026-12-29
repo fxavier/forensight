@@ -69,15 +69,11 @@ impl App {
 
     /// As imagens do último lote que se enviou.
     fn images(&self) -> Vec<Id> {
-        let broker = lock(&self.broker);
-        let sent = broker.parses.last().unwrap();
-        assert_eq!(sent.parser, Parser::Likeness);
-        let sources = sent.sources.iter();
-        sources.map(|one| one.as_ref().unwrap().object_id).collect()
+        self.batch_for(Parser::Likeness)
     }
 
     /// O worker disse isto das primeiras do lote, e acabou assim.
-    fn says(&self, images: &[Said], stop: Option<ParseStop>) {
+    fn hashes(&self, images: &[Said], stop: Option<ParseStop>) {
         self.output(self.parsing(), &output(images));
         self.finish(self.parsing(), stop);
     }
@@ -107,11 +103,11 @@ fn the_images_of_a_case_are_compared_batch_after_batch() {
     };
     assert_eq!(app.core.status().activity, Some(shown));
     let first = [read(7), ("UNSUPPORTED", None), read(6), ("FLAT", None)];
-    app.says(&first, None);
+    app.hashes(&first, None);
     assert_eq!(app.percent(), Some(80));
     assert_eq!(app.analysing(), 2);
     assert_eq!(app.images(), pictures[4..]);
-    app.says(&[read(u64::MAX)], None);
+    app.hashes(&[read(u64::MAX)], None);
     assert_eq!(app.analysing(), 2);
     assert_eq!(app.percent(), None);
 
@@ -143,7 +139,7 @@ fn a_stopped_comparison_goes_on_from_where_it_was() {
     let (app, id, objects) = photos(6);
     assert_eq!(app.compare_images(&id), None);
     assert_eq!(app.code(Command::CancelJob(case(&id))), None);
-    app.says(&[read(1), ("FAILED", None)], Some(ParseStop::Cancelled));
+    app.hashes(&[read(1), ("FAILED", None)], Some(ParseStop::Cancelled));
     assert_eq!(app.analysing(), 1, "nothing follows");
     let found = app.like(&id, objects[0]);
     assert_eq!((found.compared, found.failed, found.pending), (1, 1, 4));
@@ -154,7 +150,7 @@ fn a_stopped_comparison_goes_on_from_where_it_was() {
     assert_eq!(app.compare_images(&id), None);
     assert_eq!(app.images(), objects[2..]);
     let rest = [read(1), ("UNREADABLE", None), read(1), ("DAMAGED", None)];
-    app.says(&rest, None);
+    app.hashes(&rest, None);
     let found = app.like(&id, objects[0]);
     assert_eq!((found.pending, found.unreadable, found.failed), (1, 1, 2));
     assert_eq!(app.compare_images(&id), None);
@@ -166,7 +162,7 @@ fn a_stopped_comparison_goes_on_from_where_it_was() {
 fn only_who_analyses_compares_and_the_administrator_sees_nothing() {
     let (app, id, objects) = photos(2);
     assert_eq!(app.compare_images(&id), None);
-    app.says(&[read(1), read(1)], None);
+    app.hashes(&[read(1), read(1)], None);
     let look = || similar(&id, objects[0], 0);
     for (role, compares, sees) in [
         (Role::Examiner, true, true),
@@ -196,7 +192,7 @@ fn a_voided_import_is_never_compared() {
     let nothing = Some(CommandErrorCode::NothingToAnalyse);
     assert_eq!(app.code(similar(&id, Id::random(), 0)), nothing);
     assert_eq!(app.compare_images(&id), None);
-    app.says(&[read(1), read(1)], None);
+    app.hashes(&[read(1), read(1)], None);
     let session = app.evidence(&id).remove(0).session_id;
     assert_eq!(app.code(void(&id, &session, "engano")), None);
     assert_eq!(app.code(similar(&id, objects[0], 0)), nothing);
@@ -209,7 +205,7 @@ fn what_a_worker_cannot_say_is_not_kept() {
     let (app, id, objects) = photos(4);
     assert_eq!(app.compare_images(&id), None);
     let said = [read(1), ("SAME", None), ("FLAT", Some(3)), read(1)];
-    app.says(&said, None);
+    app.hashes(&said, None);
     let found = app.like(&id, objects[0]);
     assert_eq!((found.compared, found.flat, found.pending), (2, 0, 2));
 }

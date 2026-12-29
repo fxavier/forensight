@@ -1,0 +1,8 @@
+== SHEET 1 Pagamentos & ação
+Nome	Valor	Data	Pago
+Zé Mário	1500.5	46095	TRUE
+Ana	0.1	FALSE
+== COMMENT 1 Pagamentos & ação
+Ver o recibo
+== SHEET 2 Segunda
+sozinha & só

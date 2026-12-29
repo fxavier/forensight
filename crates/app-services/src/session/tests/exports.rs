@@ -11,8 +11,8 @@ use super::{
     *,
 };
 use crate::command::{
-    ExclusionReason, ExportKind, ExportPackageInput, ExportPreview, Exported, PreviewExportInput,
-    SignedStanding,
+    BookmarkFileInput, ExclusionReason, ExportKind, ExportPackageInput, ExportPreview, Exported,
+    PreviewExportInput, SignedStanding,
 };
 
 fn preview(case_id: &str, sessions: &[&str]) -> Command {
@@ -45,11 +45,34 @@ impl App {
 
     /// Exporta o que se acabou de ver.
     pub(super) fn export(&self, case_id: &str, sessions: &[&str], folder: &Path) -> Exported {
-        let seq = self.preview(case_id, sessions).custody_seq;
-        match self.core.dispatch(export(case_id, sessions, seq, folder)) {
-            Ok(Reply::Exported(done)) => done,
+        let seen = self.preview(case_id, sessions);
+        self.export_seen(case_id, sessions, &seen, folder).unwrap()
+    }
+
+    fn export_seen(
+        &self,
+        case_id: &str,
+        sessions: &[&str],
+        seen: &ExportPreview,
+        folder: &Path,
+    ) -> Result<Exported, CommandErrorCode> {
+        let mut command = export(case_id, sessions, seen.custody_seq, folder);
+        if let Command::ExportPackage(input, _) = &mut command {
+            input.marks = seen.marks;
+        }
+        match self.core.dispatch(command) {
+            Ok(Reply::Exported(done)) => Ok(done),
+            Err(error) => Err(error.code),
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    /// O objeto do único ficheiro desta importação.
+    fn object_of(&self, case_id: &str, session_id: &str) -> String {
+        let mut imports = self.evidence(case_id).into_iter();
+        let import = imports.find(|import| import.session_id == session_id);
+        let evidence = import.unwrap().items.remove(0).evidence;
+        evidence.unwrap().object_id
     }
 
     /// Uma importação de um ficheiro, já acabada. O hash do conteúdo é só de `byte`.
@@ -69,10 +92,145 @@ impl App {
     }
 }
 
-fn read(folder: &Path, done: &Exported) -> (String, Report) {
+pub(super) fn read(folder: &Path, done: &Exported) -> (String, Report) {
     let text = fs::read_to_string(folder.join(&done.file)).unwrap();
-    let report = serde_json::from_str(&text).unwrap();
+    let report = Report::from_json(&text).unwrap();
     (text, report)
+}
+
+pub(super) fn mark(case_id: &str, object_id: &str, marked: bool, note: &str) -> Command {
+    Command::BookmarkFile(BookmarkFileInput {
+        case_id: case_id.to_owned(),
+        object_id: object_id.to_owned(),
+        marked,
+        note: note.to_owned(),
+    })
+}
+
+/// BOOK-003: um ficheiro marcado chega ao relatório com a origem, o hash e a nota, e nada do que ficou de fora.
+#[test]
+fn marked_files_reach_the_report_and_nothing_of_what_was_left_out() {
+    let (app, id) = App::with_case();
+    let sessions = [1, 2, 3].map(|byte| app.imported(&id, byte));
+    let [first, left, voided] = &sessions;
+    let objects = sessions.each_ref().map(|own| app.object_of(&id, own));
+    let events = app.custody(&id).unwrap().total;
+    let notes = ["é este", "SEGREDO DE FORA", "SEGREDO ANULADO"];
+    for (object, note) in objects.iter().zip(notes) {
+        assert_eq!(app.code(mark(&id, object, true, note)), None);
+    }
+    // Marcar não é da custódia, e a lista mostra-o.
+    assert_eq!(app.custody(&id).unwrap().total, events);
+    let evidence = app.evidence(&id);
+    let shown = evidence.iter().map(|import| {
+        let evidence = import.items[0].evidence.as_ref().unwrap();
+        evidence.bookmark.as_ref().unwrap().note.as_deref()
+    });
+    // Da mais recente para a mais antiga.
+    let mut newest = notes.map(Some);
+    newest.reverse();
+    assert_eq!(shown.collect::<Vec<_>>(), newest);
+
+    assert_eq!(app.code(void(&id, voided, "Engano")), None);
+    let refused = Some(CommandErrorCode::CaseChanged);
+    assert_eq!(app.code(mark(&id, &objects[2], true, "x")), refused);
+    let chosen = [&**first, &**voided];
+    let seen = app.preview(&id, &chosen);
+    let counts = |imports: &[crate::command::ExportImport]| -> Vec<_> {
+        imports.iter().map(|one| one.marked_files).collect()
+    };
+    assert_eq!(counts(&seen.included), [1]);
+    // Quem exporta vê o que deixa de fora; da anulada, nem isso.
+    assert_eq!(counts(&seen.excluded), [1, 0]);
+
+    let outside = tempfile::tempdir().unwrap();
+    let done = app
+        .export_seen(&id, &chosen, &seen, outside.path())
+        .unwrap();
+    let (text, report) = read(outside.path(), &done);
+    let [file] = report.marked_files.as_deref().unwrap() else {
+        panic!("{report:?}");
+    };
+    let item = &report.imports[0].items[0];
+    let object = item.object.as_ref().unwrap();
+    assert_eq!(
+        (&file.object_id, &file.session_id, &file.path),
+        (&objects[0], first, &item.path)
+    );
+    assert_eq!(Some(&file.sha256), object.sha256.as_ref());
+    assert_eq!(Some(file.size_bytes), object.size_bytes);
+    assert_eq!(file.mark.note.as_deref(), Some("é este"));
+    assert!(file.mark.by.ends_with("(rui)"));
+    // Não se identificou: não se inventa o que é, nem se diz que não está cifrado.
+    let value: Value = serde_json::from_str(&text).unwrap();
+    let written = &value["markedFiles"][0];
+    for unknown in ["format", "encryption", "nameMatch", "partial", "proof"] {
+        assert_eq!(written.get(unknown), Some(&Value::Null), "{unknown}");
+    }
+    assert_eq!(written["identification"], "PENDING");
+    assert!(codes(&report).contains(&"FILES_BY_CONTENT"));
+    for hidden in [
+        "SEGREDO",
+        &objects[1],
+        &objects[2],
+        &"02".repeat(32),
+        &"03".repeat(32),
+    ] {
+        assert!(!text.contains(hidden), "{hidden}");
+    }
+    assert!(report.excluded.iter().any(|one| one.session_id == *left));
+}
+
+/// BOOK-002, também com ficheiros: o que se viu e o que sai são a mesma coisa, até ao fim da escrita.
+#[test]
+fn a_file_marked_after_the_preview_stops_the_export() {
+    let (app, id) = App::with_case();
+    let session = app.imported(&id, 1);
+    let object = app.object_of(&id, &session);
+    let outside = tempfile::tempdir().unwrap();
+    let files = || fs::read_dir(outside.path()).unwrap().count();
+    // Pôr, mudar só a nota e tirar: cada uma conta.
+    for (marked, note) in [(true, ""), (true, "nova"), (false, "")] {
+        let seen = app.preview(&id, &[&session]);
+        assert_eq!(app.code(mark(&id, &object, marked, note)), None);
+        let refused = app.export_seen(&id, &[&session], &seen, outside.path());
+        assert_eq!(refused.unwrap_err(), CommandErrorCode::CaseChanged);
+
+        // A mesma mudança, depois de se escrever e antes de se registar.
+        let user = app.id_of("rui");
+        let mut work = lock(&app.core.work);
+        let numbers = (seen.custody_seq, seen.marks);
+        let late = app
+            .core
+            .record_export(&mut work, &user, &id, numbers, json!({}));
+        assert_eq!(late.unwrap_err().code, CommandErrorCode::CaseChanged);
+    }
+    assert_eq!(files(), 0);
+    let done = app.export(&id, &[&session], outside.path());
+    let (_, report) = read(outside.path(), &done);
+    assert_eq!(report.marked_files.as_deref(), Some(&[][..]));
+    assert!(!codes(&report).contains(&"FILES_BY_CONTENT"));
+}
+
+/// Só marca quem analisa, e só num caso aberto, como nos registos.
+#[test]
+fn only_who_examines_marks_a_file() {
+    let (app, id) = App::with_case();
+    let session = app.imported(&id, 1);
+    let object = app.object_of(&id, &session);
+    let long = "x".repeat(2001);
+    let refused = Some(CommandErrorCode::InvalidNote);
+    assert_eq!(app.code(mark(&id, &object, true, &long)), refused);
+    assert_eq!(app.code(Command::CloseCase(case(&id))), None);
+    assert!(app.code(mark(&id, &object, true, "")).is_some());
+    let seen = app.preview(&id, &[&session]);
+    assert_eq!((seen.marks, seen.included[0].marked_files), (0, 0));
+    for role in [Role::Reviewer, Role::Operator, Role::Admin] {
+        let other = App::with_users(&[("eva", role)]);
+        other.enter("eva", PASSWORD);
+        let refused = Some(CommandErrorCode::Forbidden);
+        assert_eq!(other.code(mark("x", "x", true, "")), refused, "{role:?}");
+    }
 }
 
 /// REPORT-001, EXPORT-001 e a parte de IMP-002 que é do relatório.
@@ -192,6 +350,8 @@ fn a_report_says_what_it_has_and_what_was_left_out() {
 fn the_same_case_gives_the_same_bytes() {
     let (app, id) = App::with_case();
     let session = app.imported(&id, 1);
+    let object = app.object_of(&id, &session);
+    assert_eq!(app.code(mark(&id, &object, true, "é este")), None);
     let outside = tempfile::tempdir().unwrap();
     let build = |app: &App| {
         let mut work = lock(&app.core.work);

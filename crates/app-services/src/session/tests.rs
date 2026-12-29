@@ -23,19 +23,20 @@ use time::OffsetDateTime;
 
 use super::*;
 use crate::command::{
-    AnchorCheckpointInput, ArtifactKind, ArtifactsInput, BackupFilesInput, BookmarkInput,
-    CaseCreated, CaseInput, CheckpointInput, CompareInput, ConversationInput, ConversationsInput,
-    CreateCaseInput, CustodyInput, ExportKind, ExportPackageInput, FilesInput, ImagesInput,
-    ImportInput, ImportItemsInput, JobInput, LinksInput, MediaInput, PrepareImportInput,
-    PreviewExportInput, ReadImagesInput, RecoverCaseInput, ReopenCaseInput, RestoreCaseMemberInput,
-    RowsInput, SearchInput, SetCaseMemberInput, SimilarInput, StartImportInput,
-    StartProcessingInput, VerifyEvidenceInput,
+    AnchorCheckpointInput, ArtifactKind, ArtifactsInput, BackupFilesInput, BookmarkFileInput,
+    BookmarkInput, CaseCreated, CaseInput, CheckpointInput, CompareInput, ConversationInput,
+    ConversationsInput, CreateCaseInput, CustodyInput, DocumentInput, ExportKind,
+    ExportPackageInput, FilesInput, ImagesInput, ImportInput, ImportItemsInput, JobInput,
+    LinksInput, MediaInput, PrepareImportInput, PreviewExportInput, ReadImagesInput,
+    RecoverCaseInput, ReopenCaseInput, RestoreCaseMemberInput, RowsInput, SearchInput,
+    SetCaseMemberInput, SimilarInput, StartImportInput, StartProcessingInput, VerifyEvidenceInput,
 };
 
 mod analyses;
 mod cases;
 mod checkpoints;
 mod device;
+mod documents;
 mod exports;
 mod files;
 mod imports;
@@ -43,6 +44,7 @@ mod licence;
 mod likeness;
 mod packages;
 mod recovery;
+mod search;
 mod verifications;
 
 const PASSWORD: &str = "uma frase bem comprida";
@@ -852,7 +854,11 @@ fn every_command() -> Vec<Command> {
             case_id: "x".to_owned(),
             session_id: "x".to_owned(),
         })),
-        Command::IdentifyFiles(_) => Some(Command::CompareImages(case("x"))),
+        Command::IdentifyFiles(_) => Some(Command::ReadDocuments(ImportInput {
+            case_id: "x".to_owned(),
+            session_id: "x".to_owned(),
+        })),
+        Command::ReadDocuments(_) => Some(Command::CompareImages(case("x"))),
         Command::CompareImages(_) => Some(Command::CancelJob(case("x"))),
         Command::CancelJob(_) => Some(Command::ListJobs(case("x"))),
         Command::ListJobs(_) => Some(Command::GetJob(JobInput {
@@ -913,7 +919,13 @@ fn every_command() -> Vec<Command> {
             marked: true,
             note: String::new(),
         })),
-        Command::Bookmark(_) => Some(Command::GetConversation(ConversationInput {
+        Command::Bookmark(_) => Some(Command::BookmarkFile(BookmarkFileInput {
+            case_id: "x".to_owned(),
+            object_id: "x".to_owned(),
+            marked: true,
+            note: String::new(),
+        })),
+        Command::BookmarkFile(_) => Some(Command::GetConversation(ConversationInput {
             case_id: "x".to_owned(),
             job_id: "x".to_owned(),
             key: None,
@@ -932,7 +944,12 @@ fn every_command() -> Vec<Command> {
             job_id: "x".to_owned(),
             skip: 0,
         })),
-        Command::ListImages(_) => Some(Command::ListSimilarImages(SimilarInput {
+        Command::ListImages(_) => Some(Command::GetDocument(DocumentInput {
+            case_id: "x".to_owned(),
+            object_id: "x".to_owned(),
+            after: 0,
+        })),
+        Command::GetDocument(_) => Some(Command::ListSimilarImages(SimilarInput {
             case_id: "x".to_owned(),
             object_id: "x".to_owned(),
             skip: 0,
@@ -1034,8 +1051,8 @@ fn each_state_only_runs_its_commands() {
     // create_recovery_key, test_recovery_key, list_cases, create_case, get_case, list_custody,
     // set_case_member, close_case, reopen_case, archive_case, reset_user, restore_case_member,
     // select_import_source, select_device, prepare_import, start_import, list_evidence, list_import_items, list_files,
-    // cancel_import, remove_backup_password, verify_evidence, cancel_verification, start_processing, analyse_answers, read_images, identify_files, compare_images, cancel_job, list_jobs,
-    // get_job, list_job_rows, list_artifacts, compare_artifacts, list_conversations, search_artifacts, list_links, bookmark, get_conversation, list_backup_files, list_images, list_similar_images, preview_media, open_media, read_media, create_checkpoint, anchor_checkpoint, save_checkpoint, verify_custody, void_import, restore_voided_import,
+    // cancel_import, remove_backup_password, verify_evidence, cancel_verification, start_processing, analyse_answers, read_images, identify_files, read_documents, compare_images, cancel_job, list_jobs,
+    // get_job, list_job_rows, list_artifacts, compare_artifacts, list_conversations, search_artifacts, list_links, bookmark, bookmark_file, get_conversation, list_backup_files, list_images, get_document, list_similar_images, preview_media, open_media, read_media, create_checkpoint, anchor_checkpoint, save_checkpoint, verify_custody, void_import, restore_voided_import,
     // list_recoverable_cases, recover_case_access, preview_export, export_package, cancel_export, install_licence.
     let no = Some(NotAuthenticated);
     assert_eq!(run(App::new)[1..2], [None]);
@@ -1045,6 +1062,9 @@ fn each_state_only_runs_its_commands() {
             None,
             Some(CommandErrorCode::AlreadyInitialised),
             None,
+            no,
+            no,
+            no,
             no,
             no,
             no,
@@ -1121,7 +1141,7 @@ fn each_state_only_runs_its_commands() {
             None, no, None, None, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no
         ]
     );
     let no = Some(SessionActive);
@@ -1155,6 +1175,9 @@ fn each_state_only_runs_its_commands() {
             never,
             never,
             missing,
+            never,
+            never,
+            never,
             never,
             never,
             never,
@@ -1269,6 +1292,9 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             absent,
+            absent,
+            absent,
+            absent,
             Some(CommandErrorCode::InvalidCheckpoint),
             never,
             never,
@@ -1342,6 +1368,9 @@ fn each_state_only_runs_its_commands() {
             absent,
             absent,
             absent,
+            absent,
+            absent,
+            absent,
             Some(CommandErrorCode::InvalidCheckpoint),
             absent,
             absent,
@@ -1360,7 +1389,7 @@ fn each_state_only_runs_its_commands() {
             None, no, no, None, no, no, None, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
             no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no, no,
-            no, no, no, no, no, no
+            no, no, no, no, no, no, no, no, no
         ]
     );
 }

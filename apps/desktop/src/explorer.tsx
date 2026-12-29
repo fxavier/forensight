@@ -1,7 +1,6 @@
 import { useState } from "react";
 
 import { AnalysisPanel } from "./analysis";
-import { Bookmarking } from "./bookmark";
 import { ConversationsPanel } from "./conversations";
 import { Gallery } from "./gallery";
 import type { Activity, ImportView, JobView } from "./generated";
@@ -36,7 +35,7 @@ export function Explorer(props: {
   const [talks, setTalks] = useState<string | null>(null);
   const [images, setImages] = useState<string | null>(null);
   return (
-    <Bookmarking caseId={caseId} allowed={allowed} run={run}>
+    <>
       <Screen place="search">
         {jobs.some((job) => hasRecords(job.parser) && job.status !== "RUNNING") ? (
           <SearchPanel caseId={caseId} imports={props.imports} jobs={jobs} run={run} />
@@ -88,6 +87,6 @@ export function Explorer(props: {
           }}
         />
       </Screen>
-    </Bookmarking>
+    </>
   );
 }

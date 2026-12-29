@@ -229,7 +229,7 @@ impl CaseDb {
     /// # Errors
     /// Se a leitura falhar.
     pub fn likeness_done(&self, id: &str) -> Result<Option<(usize, String)>, StorageError> {
-        self.done("image_likeness", id)
+        self.done(id, "image_likeness")
     }
 
     /// As imagens do caso que diferem desta em `limit` bits ou menos, das mais parecidas para as menos. `None` se não
