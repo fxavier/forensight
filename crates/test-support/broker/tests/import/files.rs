@@ -41,7 +41,7 @@ impl Lab {
         let session_id = self.evidence().remove(0).session_id;
         let before = self.identifications().len();
         self.identify(&session_id).unwrap();
-        self.settled(before);
+        self.settled("signature", before);
         self.totals()
     }
 
@@ -59,12 +59,12 @@ impl Lab {
     }
 
     /// Entre dois lotes há um instante em que nada corre: só acabou se nada começa durante mais tempo.
-    fn settled(&self, before: usize) {
+    pub(super) fn settled(&self, parser: &str, before: usize) {
         let (mut quiet, mut last) = (0, Instant::now());
         let mut progress = (0, false);
         while quiet < 40 {
             // Esta espera se um lote estiver a começar, e então a seguir vê-se que ele corre.
-            let now = (self.identifications().len(), self.importing());
+            let now = (self.batches(parser).len(), self.importing());
             if now != progress {
                 (progress, last) = (now, Instant::now());
             }
@@ -80,8 +80,12 @@ impl Lab {
 
     /// Os lotes, do último para o primeiro.
     fn identifications(&self) -> Vec<JobView> {
+        self.batches("signature")
+    }
+
+    pub(super) fn batches(&self, parser: &str) -> Vec<JobView> {
         let jobs = self.jobs().into_iter();
-        jobs.filter(|job| job.parser == "signature").collect()
+        jobs.filter(|job| job.parser == parser).collect()
     }
 
     /// Formato, cifra, prova e estado de cada ficheiro de um lote, pela ordem por que o parser os recebeu.
@@ -580,7 +584,7 @@ fn cancelling_an_identification_keeps_what_was_read() {
     // O parser entrega de uma vez o que já disse de umas centenas.
     wait_until("a part of the files", || percent() >= 65);
     lab.run(Command::CancelJob(lab.input())).unwrap();
-    lab.settled(0);
+    lab.settled("signature", 0);
     let jobs = lab.identifications();
     assert_eq!(jobs.len(), 1, "{jobs:?}");
     assert_eq!(jobs[0].status, JobStatus::Incomplete);
