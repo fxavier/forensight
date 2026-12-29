@@ -17,6 +17,8 @@ mod files;
 mod images;
 #[path = "import/iphone.rs"]
 mod iphone;
+#[path = "import/likeness.rs"]
+mod likeness;
 #[path = "import/phone.rs"]
 mod phone;
 

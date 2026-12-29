@@ -11,6 +11,7 @@ mod device;
 mod identity;
 mod ingest;
 mod iphone;
+mod likeness;
 mod package;
 mod parse;
 mod preview;

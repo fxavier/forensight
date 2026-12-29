@@ -1,11 +1,15 @@
-//! O que é cada ficheiro da evidência, pelos bytes e não pelo nome; e a fila de lotes, que também serve aos documentos.
+//! O que é cada ficheiro da evidência, pelos bytes e não pelo nome; e a fila de lotes, que também serve aos documentos e às
+//! imagens que se comparam.
 //!
 //! Podem ser centenas de milhares: vão em lotes, um a seguir ao outro, até não faltar nenhum ou até alguém parar.
 //! Um ficheiro que faça falhar o parser não impede os outros.
 
 use std::collections::BTreeMap;
 
-use domain_processing::files::{self as rules, Category, NameMatch};
+use domain_processing::{
+    files::{self as rules, Category, NameMatch},
+    likeness::ALGORITHM,
+};
 use parser_sqlite::wire::{Layout, Owned};
 use protocol::Parser;
 use storage_sqlite::{
@@ -25,7 +29,7 @@ use super::{
 };
 use crate::command::{
     ActivityKind, CommandError, EvidenceView, FileCategoryView, FileIdentityView, FileTotalsView,
-    FileView, FilesInput, FilesView, ImportInput, ImportItemView, Incomparable, ListedInView,
+    FileView, FilesInput, FilesView, ImportItemView, Incomparable, ListedInView,
 };
 
 /// Bytes que cabem num pedido ao broker, com folga para o resto da mensagem.
@@ -50,13 +54,15 @@ const MOST: u32 = if cfg!(test) { 55 } else { 1_000 };
 /// Ficheiros seguidos que fazem falhar o parser sozinhos, até se desistir: o problema já não é deles.
 const GIVE_UP: u8 = 8;
 
-/// O que se faz a muitos ficheiros de uma importação, em lotes.
+/// O que se faz a muitos ficheiros de uma importação, ou do caso todo, em lotes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Task {
     /// Dizer o que são.
     Identify,
     /// Ler o texto dos documentos já identificados, e a lista do que há nos ZIP.
     Read,
+    /// Resumir as imagens do caso, para as comparar.
+    Compare,
 }
 
 impl Task {
@@ -64,6 +70,7 @@ impl Task {
         match self {
             Self::Identify => Parser::Signature,
             Self::Read => Parser::Documents,
+            Self::Compare => Parser::Likeness,
         }
     }
 
@@ -74,6 +81,8 @@ impl Task {
             _ if cfg!(test) => 4,
             Self::Identify => 5_000,
             Self::Read => 200,
+            // São muito mais lentas de ler do que os ficheiros por identificar.
+            Self::Compare => 1_000,
         }
     }
 
@@ -81,6 +90,7 @@ impl Task {
         match self {
             Self::Identify => ActivityKind::Identification,
             Self::Read => ActivityKind::Documents,
+            Self::Compare => ActivityKind::Comparison,
         }
     }
 }
@@ -104,10 +114,11 @@ impl Span {
     }
 }
 
-/// Os ficheiros de uma importação que alguém pediu para identificar ou ler, e até onde já se chegou.
+/// Os ficheiros que alguém pediu para identificar, ler ou comparar, e até onde já se chegou.
 pub(super) struct Files {
     pub(super) task: Task,
-    pub(super) session_id: String,
+    /// A importação, ou o caso se são as imagens dele todo.
+    pub(super) scope: String,
     /// O último a que já se chegou, pelo identificador: cada um só se tenta uma vez em cada pedido.
     after: Option<String>,
     /// Quantos já passaram, e quantos eram.
@@ -128,10 +139,10 @@ struct Sent {
 }
 
 impl Files {
-    const fn new(task: Task, session_id: String) -> Self {
+    const fn new(task: Task, scope: String) -> Self {
         Self {
             task,
-            session_id,
+            scope,
             after: None,
             done: 0,
             whole: 0,
@@ -200,28 +211,29 @@ impl Core {
         &self,
         work: &mut Work,
         task: Task,
-        input: ImportInput,
+        case_id: String,
+        scope: String,
     ) -> Result<(), CommandError> {
         let user_id = self.session()?.user_id;
-        let mut files = Files::new(task, input.session_id);
-        let key = (files.session_id.clone(), task);
+        let mut files = Files::new(task, scope);
+        let key = (files.scope.clone(), task);
         // Depois dos que fizeram desistir: se voltassem a ser os primeiros, nunca se chegava aos outros.
         files.after = work.gave_up.get(&key).cloned();
-        let mut started = self.next_files(work, &input.case_id, &mut files);
+        let mut started = self.next_files(work, &case_id, &mut files);
         let ended = |error: &CommandError| error.code == crate::CommandErrorCode::NothingToAnalyse;
         if files.after.is_some() && started.as_ref().is_err_and(ended) {
-            files = Files::new(task, files.session_id);
-            started = self.next_files(work, &input.case_id, &mut files);
+            files = Files::new(task, files.scope);
+            started = self.next_files(work, &case_id, &mut files);
         }
         started?;
         work.gave_up.remove(&key);
         // Um pedido novo toma o lugar do que esperava: também volta aos que falharam.
         work.follow.retain(|follow| {
             follow.user_id != user_id
-                || !matches!(&follow.next, Next::Files(old) if (&old.session_id, old.task) == (&key.0, task))
+                || !matches!(&follow.next, Next::Files(old) if (&old.scope, old.task) == (&key.0, task))
         });
         work.follow.push(Follow {
-            case_id: input.case_id,
+            case_id,
             user_id,
             next: Next::Files(files),
         });
@@ -243,10 +255,13 @@ impl Core {
         let mut chosen = None;
         self.start_analysis(work, case_id, &asked, |file| {
             if files.whole == 0 {
-                let totals = file.file_totals(&files.session_id)?;
                 files.whole = match files.task {
-                    Task::Identify => totals.pending,
-                    Task::Read => file.document_totals(&files.session_id, &totals)?.pending,
+                    Task::Identify => file.file_totals(&files.scope)?.pending,
+                    Task::Read => {
+                        let totals = file.file_totals(&files.scope)?;
+                        file.document_totals(&files.scope, &totals)?.pending
+                    }
+                    Task::Compare => file.likeness_pending(ALGORITHM)?,
                 };
             }
             // Sem procurar no fim da lista o que já se sabe que não há.
@@ -257,8 +272,9 @@ impl Core {
             }
             let after = files.after.as_deref();
             let found = match files.task {
-                Task::Identify => file.file_source(&files.session_id, after, most, REQUEST),
-                Task::Read => file.document_source(&files.session_id, after, most, REQUEST),
+                Task::Identify => file.file_source(&files.scope, after, most, REQUEST),
+                Task::Read => file.document_source(&files.scope, after, most, REQUEST),
+                Task::Compare => file.likeness_source(ALGORITHM, after, most, REQUEST),
             }?;
             chosen = found.as_ref().map(|source| {
                 let last = source.more.last().unwrap_or(&source.object);
@@ -305,19 +321,20 @@ pub(super) fn batch_ended(work: &mut Work, running: &Running, stop: Option<&str>
     let done = match files.task {
         Task::Identify => running.file.files_done(&id),
         Task::Read => running.file.documents_done(&id),
+        Task::Compare => running.file.likeness_done(&id),
     };
     let done = done.map_err(|error| report("read files not counted", &change_error(error)));
     if !done.is_ok_and(|done| files.goes_on(stop, done)) {
         let ended = work.follow.remove(index);
         if let Next::Files(Files {
             task,
-            session_id,
+            scope,
             after: Some(after),
             failed_alone: GIVE_UP,
             ..
         }) = ended.next
         {
-            work.gave_up.insert((session_id, task), after);
+            work.gave_up.insert((scope, task), after);
         }
     }
 }

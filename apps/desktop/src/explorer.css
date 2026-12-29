@@ -758,3 +758,12 @@ button.tile[aria-pressed="true"] {
     outline-offset: -2px;
   }
 }
+
+/* As imagens parecidas com a escolhida, no pormenor dela. */
+.similar {
+  display: grid;
+  gap: var(--s3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}

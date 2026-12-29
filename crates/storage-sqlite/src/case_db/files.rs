@@ -135,21 +135,26 @@ fn unlisted_query(scan: Scan) -> String {
     )
 }
 
-/// Quantos estão na lista de um backup cifrado e não têm chave. São poucos: procuram-se numa só passagem pela lista,
-/// pela ordem do disco (o `+`), porque ir buscar a linha de cada ficheiro demora dez vezes mais.
+/// Se o ficheiro `id` está na lista de um backup cifrado e não tem chave. São poucos: procuram-se numa só passagem pela
+/// lista, pela ordem do disco (o `+`), porque ir buscar a linha de cada ficheiro demora dez vezes mais. Um ficheiro
+/// vazio também não tem chave, e não precisa dela.
+pub(super) fn keyless(id: &str, size: &str) -> String {
+    format!(
+        "{size} > 0
+         AND {id} IN (SELECT f.object_id FROM backup_file AS f
+                      WHERE f.file_key IS NULL AND +f.object_id IS NOT NULL
+                        AND +f.job_number IN (SELECT job_number FROM backup WHERE keys IS NOT NULL))
+         AND ({})",
+        best_entry("b.keys IS NOT NULL AND f.file_key IS NULL", id)
+    )
+}
+
 fn keyless_query() -> String {
     unidentified(
         "COUNT(*)",
         Scan::ById,
         "",
-        &format!(
-            "AND e.size_bytes > 0
-             AND own.id IN (SELECT f.object_id FROM backup_file AS f
-                          WHERE f.file_key IS NULL AND +f.object_id IS NOT NULL
-                            AND +f.job_number IN (SELECT job_number FROM backup WHERE keys IS NOT NULL))
-             AND ({})",
-            best_entry("b.keys IS NOT NULL AND f.file_key IS NULL", "own.id")
-        ),
+        &format!("AND {}", keyless("own.id", "e.size_bytes")),
     )
 }
 
@@ -504,7 +509,7 @@ pub(super) mod tests {
     use super::{
         super::{
             AnalysisChange, AnalysisEnd, ArtifactNote, Batch, ImportChange, InputRole, MIGRATIONS,
-            NewAnalysis, NewBackupFile,
+            NewAnalysis, NewBackupFile, Untried,
             analyses::tests::{batch, end},
             tests::{database, event},
         },
@@ -784,6 +789,35 @@ pub(super) mod tests {
             stop(&mut db, "j1", STOPPED);
             assert_eq!(next(&db, None, 99), ordered(&sent), "{keys:?}");
             assert_eq!(counted(&db), counts, "{keys:?}");
+            // Também não se pede uma imagem de que se sabe que falta a chave: parecia que o cofre se tinha estragado.
+            let images = |source: Option<AnalysisSource>| {
+                let source = source.unwrap();
+                let all = std::iter::once(source.object).chain(source.more);
+                let mut ids: Vec<_> = all
+                    .map(|one| (one.object_id, one.cipher.is_some()))
+                    .collect();
+                ids.sort_unstable();
+                ids
+            };
+            let cipher = keys.is_some();
+            let mut expected = vec![(good.clone(), cipher), (empty.clone(), false)];
+            if keys.is_none() {
+                expected.push((keyless.clone(), false));
+            }
+            expected.push(("/x.jpg".to_owned(), false));
+            expected.sort_unstable();
+            assert_eq!(images(db.image_source("s0", 100_000).unwrap()), expected);
+            let source = db.likeness_source("x", None, 99, 100_000);
+            assert_eq!(images(source.unwrap()), expected);
+            let many = expected.len() as u64;
+            assert_eq!(db.import_images("s0"), Ok((many, many)));
+            let totals = db.likeness_totals("x", &keyless).unwrap();
+            let (left, chosen) = match keys {
+                Some(_) => (1, Untried::NoKey),
+                None => (0, Untried::Pending),
+            };
+            assert_eq!((totals.pending, totals.keyless), (many, left));
+            assert_eq!(totals.chosen, chosen);
 
             let source = db.file_source("s0", None, 99, 100_000).unwrap().unwrap();
             let objects: Vec<_> = std::iter::once(&source.object)

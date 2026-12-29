@@ -32,7 +32,7 @@ passwordRequired: boolean,
  */
 key: KeyStatus | null, };
 
-export type ActivityKind = "IMPORT" | "RECOVERY" | "VERIFICATION" | "EXPORT" | "ANALYSIS" | "IDENTIFICATION" | "DOCUMENTS";
+export type ActivityKind = "IMPORT" | "RECOVERY" | "VERIFICATION" | "EXPORT" | "ANALYSIS" | "IDENTIFICATION" | "DOCUMENTS" | "COMPARISON";
 
 export type LicenceStatus = { 
 /**
@@ -1672,6 +1672,87 @@ export type ImagesInput = { caseId: string, jobId: string,
  * Quantas já se têm.
  */
 skip: number, };
+
+export type SimilarInput = { caseId: string, objectId: string, 
+/**
+ * Quantas já se têm.
+ */
+skip: number, };
+
+export type NotComparedView = { 
+/**
+ * Quase todas da mesma cor, ou com pouca coisa sobre um fundo liso: pareciam-se umas com as outras.
+ */
+flat: number, 
+/**
+ * De um formato que não se sabe abrir, como o HEIC.
+ */
+unsupported: number, 
+/**
+ * Estragadas, grandes demais, ou que fizeram falhar quem as lê.
+ */
+failed: number, 
+/**
+ * As que se podem pedir agora, com as `unreadable`.
+ */
+pending: number, 
+/**
+ * Já se tentaram, e o cofre não as deu.
+ */
+unreadable: number, 
+/**
+ * De um backup cifrado de iPhone que não tem a chave delas.
+ */
+noKey: number, 
+/**
+ * Ficheiros do caso por identificar: podem ser imagens com outro nome.
+ */
+unidentified: number, };
+
+export type SimilarImageView = { objectId: string, path: string, 
+/**
+ * O domínio e o caminho que tinha no telefone, se é de um backup já aberto.
+ */
+original: string | null, sessionId: string, 
+/**
+ * A descrição e a data da importação.
+ */
+source: string, importedAt: string, 
+/**
+ * Bits diferentes, de 64.
+ */
+distance: number, 
+/**
+ * O mesmo SHA-256 e o mesmo tamanho. Só isto diz que é a mesma.
+ */
+identical: boolean, };
+
+export type SimilarView = { 
+/**
+ * O que se percebeu da escolhida: `READ`, ou porque não se compara (`FLAT`, `UNSUPPORTED`, `DAMAGED`,
+ * `TOO_LARGE`, `FAILED`, `UNREADABLE`, `NO_KEY`, `NOT_AN_IMAGE`). `null` se ainda não se tentou.
+ */
+state: string | null, 
+/**
+ * Imagens do caso que se podem comparar, com a escolhida. Se mudar entre duas páginas, a lista já é outra.
+ */
+compared: number, 
+/**
+ * As que não se compararam. Só com a primeira página, porque contá-las demora: `null` nas outras.
+ */
+missing: NotComparedView | null, 
+/**
+ * Bits diferentes, no máximo, entre duas que se dizem parecidas.
+ */
+limit: number, 
+/**
+ * Quantas são parecidas ao todo.
+ */
+total: number, 
+/**
+ * Das mais parecidas para as menos.
+ */
+images: Array<SimilarImageView>, };
 
 export type MediaInput = { caseId: string, objectId: string, };
 

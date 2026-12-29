@@ -8,18 +8,20 @@ import { Badge, Facts, Icon, type Tone } from "./ui";
 
 const text = messages.evidence.identify;
 
-/** Os trabalhos que leem muitos ficheiros de uma importação, por partes. */
-type BatchKind = "IDENTIFICATION" | "DOCUMENTS";
+/** Os trabalhos que leem muitos ficheiros de uma importação, ou do caso, por partes. */
+type BatchKind = "IDENTIFICATION" | "DOCUMENTS" | "COMPARISON";
 
 /** O que está a correr lê os ficheiros deste caso, por partes, e não os de outro. */
 export const isInBatches = (
   caseId: string,
   activity: Activity | null,
 ): activity is Activity & { kind: BatchKind } =>
-  (activity?.kind === "IDENTIFICATION" || activity?.kind === "DOCUMENTS") && activity.caseId === caseId;
+  (activity?.kind === "IDENTIFICATION" || activity?.kind === "DOCUMENTS" || activity?.kind === "COMPARISON") &&
+  activity.caseId === caseId;
 
-/** Uma análise de muitos ficheiros: o que ela diz está na Evidência. */
-export const readsMany = (parser: string) => parser === "signature" || parser === "documents";
+/** Uma análise de muitos ficheiros: o que ela diz está na Evidência, ou nas Imagens. */
+export const readsMany = (parser: string) =>
+  parser === "signature" || parser === "documents" || parser === "likeness";
 
 /** O que se pede. Cada um devolve o erro, ou `null`. */
 export interface Batches {

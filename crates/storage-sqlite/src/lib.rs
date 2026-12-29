@@ -20,11 +20,12 @@ pub use case_db::{
     EvidenceRecord, FileData, FileFilter, FileGroup, FileIdentity, FilePage, FileRecord,
     FileTotals, FullItemRecord, HashListRecord, ImageCounts, ImageData, ImageRecord, ImportChange,
     ImportCounts, ImportItemRecord, ImportRecord, IncidentRecord, Incomparable, InputRole,
-    ListedIn, MarkedArtifact, MarkedFile, MediaFile, MissingArtifacts, NAMES, NewAnalysis,
-    NewArtifact, NewBackupFile, NewCaseFile, NewCheckpoint, NewEvidence, NewHashList, NewImport,
-    NewRow, NewTable, NewVerification, NewWarning, ObjectCipher, ObjectDetails, ObjectRecord,
-    READABLE, RawRow, RowRecord, ScannedArtifact, SealedRecord, SourceObject, TableRecord,
-    UnsettledImport, VerificationChange, VerificationRecord, WarningRecord, is_image,
-    is_image_format, recovery_files,
+    Likeness, LikenessTotals, ListedIn, MarkedArtifact, MarkedFile, MediaFile, MissingArtifacts,
+    NAMES, NewAnalysis, NewArtifact, NewBackupFile, NewCaseFile, NewCheckpoint, NewEvidence,
+    NewHashList, NewImport, NewRow, NewTable, NewVerification, NewWarning, ObjectCipher,
+    ObjectDetails, ObjectRecord, READABLE, RawRow, RowRecord, ScannedArtifact, SealedRecord,
+    SimilarImage, SimilarPage, SourceObject, TableRecord, UnsettledImport, Untried,
+    VerificationChange, VerificationRecord, WarningRecord, is_image, is_image_format,
+    recovery_files,
 };
 pub use connection::StorageError;

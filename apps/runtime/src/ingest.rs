@@ -939,7 +939,10 @@ fn is_known(request: &StartParseRequest) -> bool {
 
 /// Se o parser lê muitos ficheiros de uma vez, e um que não se consiga ler não pára os outros.
 const fn reads_many(parser: Parser) -> bool {
-    matches!(parser, Parser::Exif | Parser::Signature | Parser::Documents)
+    matches!(
+        parser,
+        Parser::Exif | Parser::Signature | Parser::Documents | Parser::Likeness
+    )
 }
 
 /// Dá muitos ficheiros a um parser. Abre-se um de cada vez, porque podem ser milhares; o que não se
@@ -1385,7 +1388,12 @@ mod tests {
     #[test]
     fn many_files_come_without_gaps_and_without_anything_to_open() {
         let some = || Some(source(None));
-        for parser in [Parser::Exif, Parser::Signature, Parser::Documents] {
+        for parser in [
+            Parser::Exif,
+            Parser::Signature,
+            Parser::Documents,
+            Parser::Likeness,
+        ] {
             let known = |sources| is_known(&parse_request(parser, sources));
             assert!(known(vec![some()]) && known(vec![some(), some(), some()]));
             assert!(!known(vec![]) && !known(vec![None]));

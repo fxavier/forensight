@@ -773,6 +773,14 @@ export function CasesPanel({
                   onAnalyse={(objectId) => {
                     void begin("start_processing", opened.view.id, objectId);
                   }}
+                  onCompare={() => {
+                    const caseId = opened.view.id;
+                    return thenUpdate(caseId, run("compare_images", { caseId }));
+                  }}
+                  onStop={() => {
+                    const caseId = opened.view.id;
+                    return thenUpdate(caseId, run("cancel_job", { caseId }));
+                  }}
                   onCancelled={() => update(opened.view.id)}
                 />
                 {CREATORS.includes(session.role) &&
