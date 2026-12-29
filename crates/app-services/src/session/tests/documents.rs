@@ -346,11 +346,28 @@ fn a_document_that_breaks_the_parser_does_not_stop_the_others() {
     app.finish(app.parsing(), Some(ParseStop::Instructions));
     app.core.tick();
     assert_eq!(app.batch_for(Parser::Documents), [objects[2]]);
-    app.says(vec![ended(1, ("DOCX", "READ", false, 0))], None);
+    // Cortado antes de haver texto: não se sabe se o tinha, e não se diz que não.
+    app.says(vec![ended(1, ("DOCX", "READ", true, 0))], None);
     app.core.tick();
     let totals = app.documents(&id);
     assert_eq!((totals.read, totals.pending), (2, 1));
+    assert_eq!((totals.cut, totals.empty), (1, 0));
+    assert!(!app.document(&id, objects[2], 0).empty);
     assert!(lock(&app.core.work).follow.is_empty());
+}
+
+/// Pedir os documentos entre dois lotes da identificação não a faz parar a meio.
+#[test]
+fn reading_documents_does_not_take_the_place_of_the_identification() {
+    let (app, id, session, objects) = many(5);
+    assert_eq!(app.code(identify(&id, &session)), None);
+    app.output(app.parsing(), &output(&[(1, is("DOCX"))], true));
+    app.finish(app.parsing(), None);
+    assert_eq!(app.code(read(&id, &session)), None);
+    assert_eq!(app.batch_for(Parser::Documents), [objects[0]]);
+    app.says(vec![ended(1, ("DOCX", "READ", false, 0))], None);
+    app.core.tick();
+    assert_eq!(app.batch_for(Parser::Signature), [objects[4]]);
 }
 
 /// O que o parser não pode dizer não se guarda, e o documento fica por ler.
@@ -373,15 +390,18 @@ fn what_no_parser_says_is_not_stored() {
         with(7, text("3")),
         with(8, Cell::Int(1 << 40)),
     ] {
-        let (app, id, session, objects) = identified(&[is("DOCX")]);
+        let (app, id, session, objects) = identified(&[is("DOCX"); 2]);
         assert_eq!(app.code(read(&id, &session)), None);
-        app.says(vec![page(1, 1, "x"), row.clone()], None);
+        // O seguinte não perde nada com isso.
+        let next = ended(2, ("DOCX", "READ", false, 2));
+        app.says(vec![page(1, 1, "x"), row.clone(), next], None);
         assert_eq!(
             app.document(&id, objects[0], 0).state,
             DocumentState::Pending,
             "{row:?}"
         );
-        assert_eq!(app.documents(&id).pending, 1);
+        let totals = app.documents(&id);
+        assert_eq!((totals.read, totals.pending), (1, 1), "{row:?}");
     }
     // Duas vezes o mesmo ficheiro: conta a primeira.
     let (app, id, session, objects) = identified(&[is("DOCX")]);
