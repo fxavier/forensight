@@ -164,6 +164,7 @@ fn every_document_says_its_text_and_a_hostile_one_takes_nothing_from_the_others(
         unsupported: 1,
         archives: 0,
         unrecognised: 1,
+        structured: 0,
     };
     assert_eq!(totals, expected);
     let jobs = lab.batches("documents");
