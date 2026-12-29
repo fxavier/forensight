@@ -1,8 +1,9 @@
 """Faz os PDF de DOC-001 com programas que não são os nossos, e o que o PDFium lê em cada um.
 
 Só num macOS, por causa do Quartz e do Chrome:
-    uv run --no-project --with reportlab==5.0.0 --with fpdf2==2.8.7 --with pikepdf==10.5.1 --with pypdf==6.14.0 \
-      --with matplotlib==3.11.0 --with pypdfium2==5.12.0 --with pyobjc-framework-CoreText python -W ignore make_pdf.py
+    uv run --no-project --no-build --with reportlab==5.2.0 --with fpdf2==2.9.0 --with pikepdf==10.13.0.post1 \
+      --with pypdf==7.4.2 --with matplotlib==3.11.2 --with pypdfium2==5.16.1 --with pillow==13.0.0 \
+      --with pyobjc-framework-CoreText==13.1 --with pyobjc-framework-Quartz==13.1 python -W ignore make_pdf.py
 
 Tudo o que aqui está é inventado, e as letras são as do relatório (OFL). Cada `x.pdf.txt` é o que se espera de
 `x.pdf`, no formato de `make.py`.
@@ -25,7 +26,6 @@ from Foundation import NSURL, NSAttributedString
 from reportlab import rl_config
 from reportlab.lib.pagesizes import A5
 from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 
@@ -98,7 +98,7 @@ def by_fpdf():
     page.multi_cell(0, 6, "\n".join(LINES), align="J")
     page.add_page()
     # Uma tabela: as células estão afastadas, e não há espaços entre elas.
-    with page.table() as table:
+    with page.table(headings_style=fpdf.FontFace()) as table:
         for row in [("Nome", "Número"), ("Zé", "+258 84 000 0000")]:
             cells = table.row()
             for cell in row:

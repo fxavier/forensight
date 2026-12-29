@@ -2,9 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use super::*;
+use super::{
+    build::{PLAIN, pdf, sheet_of_paper, stream},
+    *,
+};
 
-const SMALL: Limits = Limits {
+pub const SMALL: Limits = Limits {
     text: 10_000,
     work: 1 << 20,
     entries: 50,
@@ -24,7 +27,7 @@ impl ReadAt for Counted<'_> {
 }
 
 /// O ficheiro no meio de outros dois: ele diz que ficou cortado ou estragado, e os outros ficam iguais.
-fn between(hostile: &[u8], limits: Limits) -> Doc {
+pub fn between(hostile: &[u8], limits: Limits) -> Doc {
     let good = zip(&word(&paragraph("bom")));
     let alone = one(&good);
     let (mut docs, _) = read([&*good, hostile, &*good], limits);
@@ -346,7 +349,25 @@ fn a_damaged_file_never_stops_the_others() {
         work: 200_000,
         entries: 20,
     };
-    let pieces: [&[u8]; 14] = [
+    // Um PDF por comprimir, com um mapa e larguras; e um verdadeiro, com os objetos dentro de fluxos.
+    let mut paper = sheet_of_paper(
+        stream(
+            "",
+            b"BT/F 9 Tf 1 0 0 1 9 90 Tm[<00010002>-300<0003>]TJ/G 9 Tf 0 -12 Td(ola)Tj ET/X Do",
+        ),
+        "<</Type/Font/Subtype/Type0/Encoding/Identity-H/ToUnicode 8 0 R/DescendantFonts[<</W[1[500 500]3 9 700]>>]>>",
+        &[
+            stream("/Subtype/Form/Matrix[1 0 0 1 9 9]", b"BT/F 9 Tf<0002>Tj ET"),
+            PLAIN.into(),
+            stream("", b"1 begincodespacerange<0000><ffff>endcodespacerange<0001><0002><00e7>endbfrange<0003><d83dde93>endbfchar"),
+        ],
+    );
+    paper[1] =
+        b"<</Type/Pages/Kids[3 0 R]/Resources<</Font<</F 5 0 R/G 7 0 R>>/XObject<</X 6 0 R>>>>>>"
+            .to_vec();
+    assert_eq!(one(&pdf(&paper)).of("PAGE"), "çè 🚓\nola\nè");
+    let real = include_bytes!("../fixtures/qpdf-fluxos.pdf");
+    let pieces: [&[u8]; 22] = [
         b"<",
         b">",
         b"</",
@@ -361,6 +382,14 @@ fn a_damaged_file_never_stops_the_others() {
         b"<w:t>",
         b"</w:p>",
         b"r:id",
+        b"<<",
+        b"[",
+        b"(",
+        b" 3 0 R ",
+        b" 99999999999 ",
+        b"stream\n",
+        b"endobj",
+        b" -1 ",
     ];
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
     let started = Instant::now();
@@ -387,7 +416,22 @@ fn a_damaged_file_never_stops_the_others() {
                 }
             }
         };
-        let bytes = match case % 9 {
+        let bytes = match case % 12 {
+            9 => {
+                let mut bytes = pdf(&paper);
+                damage(&mut bytes);
+                bytes
+            }
+            10 => {
+                let mut bytes = real.to_vec();
+                damage(&mut bytes);
+                bytes
+            }
+            11 => {
+                let mut objects = paper.clone();
+                damage(&mut objects[case / 12 % paper.len()]);
+                pdf(&objects)
+            }
             8 => {
                 let mut bytes = text.clone();
                 damage(&mut bytes);
@@ -400,7 +444,7 @@ fn a_damaged_file_never_stops_the_others() {
             }
             kind => {
                 let mut parts = seeds[kind - 4].clone();
-                let index = case / 9 % parts.len();
+                let index = case / 12 % parts.len();
                 let mut content = parts[index].content.clone();
                 damage(&mut content);
                 let name = String::from_utf8(parts[index].name.clone()).unwrap();

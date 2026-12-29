@@ -1,0 +1,592 @@
+//! PDF feitos à mão: o que um programa verdadeiro não escreve, ou raras vezes.
+
+use std::fmt::Write as _;
+
+use super::{
+    build::{PLAIN, deflated, pdf, sheet_of_paper, stream},
+    hostile::{SMALL, between},
+    *,
+};
+
+/// Uma página com este conteúdo e esta fonte.
+fn with_font(content: &str, font: &str, more: &[Vec<u8>]) -> Doc {
+    one(&pdf(&sheet_of_paper(
+        stream("", content.as_bytes()),
+        font,
+        more,
+    )))
+}
+
+fn page(content: &str) -> Doc {
+    with_font(content, PLAIN, &[])
+}
+
+/// Um PDF pode não ter um único espaço: diz só onde está cada letra.
+#[test]
+fn spaces_and_lines_come_from_the_places() {
+    for (content, expected) in [
+        ("BT/F 10 Tf(ola)Tj(mundo)Tj ET", "olamundo"),
+        // As larguras da Helvetica: «ola» ocupa 13,34.
+        ("BT/F 10 Tf(ola)Tj 13.4 0 Td(s)Tj ET", "olas"),
+        ("BT/F 10 Tf(ola)Tj 17 0 Td(mundo)Tj ET", "ola mundo"),
+        ("BT/F 10 Tf(ola )Tj 17 0 Td(mundo)Tj ET", "ola mundo"),
+        ("BT/F 10 Tf(ola)Tj 0 -12 Td(mundo)Tj ET", "ola\nmundo"),
+        ("BT/F 10 Tf(ola)Tj -200 0 Td(mundo)Tj ET", "ola\nmundo"),
+        ("BT/F 10 Tf[(o)-30(la)-250(mundo)]TJ ET", "ola mundo"),
+        // Mais juntas do que o normal não são duas linhas.
+        ("BT/F 10 Tf[(ola)90(mundo)]TJ ET", "olamundo"),
+        (
+            "BT/F 10 Tf 12 TL(ola)Tj T*(mundo)Tj(!)' ET",
+            "ola\nmundo\n!",
+        ),
+        ("BT/F 10 Tf 12 TL(a)Tj 5 0(b c)\" ET", "a\nb c"),
+        ("BT/F 10 Tf 0 -12 TD(a)Tj T*(b)Tj ET", "a\nb"),
+        // Um expoente está na mesma linha.
+        ("BT/F 10 Tf(m)Tj 4 Ts(2)Tj 0 Ts(a)Tj ET", "m2a"),
+        // A escala está na matriz, e não no tamanho da letra.
+        (
+            "q 10 0 0 10 50 50 cm BT/F 1 Tf(ola)Tj 1.7 0 Td(mundo)Tj ET Q",
+            "ola mundo",
+        ),
+        (
+            "BT/F 1 Tf 10 0 0 10 50 50 Tm(ola)Tj 10 0 0 10 50 20 Tm(mundo)Tj ET",
+            "ola\nmundo",
+        ),
+        // De pé: uma linha é uma linha em qualquer direção.
+        (
+            "BT/F 10 Tf 0 1 -1 0 9 9 Tm(ola)Tj 0 1 -1 0 9 26 Tm(mundo)Tj 0 1 -1 0 21 9 Tm(x)Tj ET",
+            "ola mundo\nx",
+        ),
+        // Muito afastadas de propósito, letra a letra.
+        ("BT/F 10 Tf 5 Tc(ola)Tj ET", "ola"),
+        ("BT/F 10 Tf 200 Tz(ola)Tj 27 0 Td(s)Tj ET", "olas"),
+        // Uma imagem no meio do conteúdo não é texto.
+        (
+            "BT/F 10 Tf(a)Tj ET BI/W 1/H 1 ID (x)Tj\u{1} EI BT/F 10 Tf 0 -12 Td(b)Tj ET",
+            "a\nb",
+        ),
+    ] {
+        let doc = page(content);
+        assert!(doc.whole(), "{content}: {doc:?}");
+        assert_eq!(doc.text, [piece("PAGE", 1, "", expected)], "{content}");
+    }
+}
+
+/// O texto entre parênteses e em hexadecimal (7.3.4).
+#[test]
+fn every_way_to_write_a_string_is_read() {
+    let doc = page(
+        r"BT/F 9 Tf(a\(b\)(c)\101\1012\\\
+d)Tj<4 1 42 4>Tj%(nada)Tj
+(\351)Tj ET",
+    );
+    assert_eq!(doc.of("PAGE"), "a(b)(c)AA2\\dAB@é");
+}
+
+/// Uma letra que o ficheiro não diz qual é diz-se que não se sabe. Não se inventa.
+#[test]
+fn a_letter_nobody_knows_is_never_guessed() {
+    let show = |text: &str| format!("BT/F 9 Tf({text})Tj ET");
+    let flags = "/FontDescriptor<</Flags 4>>";
+    for (font, text, expected) in [
+        // Os nomes das letras (Adobe Glyph List Specification, 2).
+        (
+            "/Type1/Encoding<</Differences[65/eacute/uni00E3/u1F693/f_i/T_h.liga 97/fi]>>",
+            "ABCDEa",
+            "éã🚓fiThfi",
+        ),
+        (
+            "/Type1/Encoding<</Differences[65/g12/.notdef]>>",
+            "AB-",
+            "\u{fffd}-",
+        ),
+        (
+            "/Type1/Encoding<</BaseEncoding/MacRomanEncoding/Differences[65/ccedilla]>>",
+            r"A\216",
+            "çé",
+        ),
+        ("/Type1", "a'", "a\u{2019}"),
+        // Os símbolos não dizem que letras são.
+        (&format!("/TrueType{flags}"), "abc", "\u{fffd}"),
+        (
+            &format!("/TrueType{flags}/Encoding/WinAnsiEncoding"),
+            "abc",
+            "abc",
+        ),
+        ("/Type1/BaseFont/ZapfDingbats", "abc", "\u{fffd}"),
+        ("/Type1/BaseFont/Symbol", "abc", "αβχ"),
+        (
+            "/Type1/BaseFont/AAAAAA+Symbol/FontDescriptor<</Flags 4>>",
+            "abc",
+            "\u{fffd}",
+        ),
+        (
+            "/Type3/FontMatrix[.001 0 0 .001 0 0]/Encoding<</Differences[97/a/agrave/g9]>>",
+            "abc",
+            "aà\u{fffd}",
+        ),
+        (
+            "/Type0/Encoding/Identity-H/DescendantFonts[<<>>]",
+            "abcd",
+            "\u{fffd}",
+        ),
+        (
+            "/Type0/Encoding/UniJIS-UCS2-H/DescendantFonts[<<>>]",
+            r"\000a\000\347",
+            "aç",
+        ),
+        (
+            "/Type0/Encoding/90ms-RKSJ-H/DescendantFonts[<<>>]",
+            "abcd",
+            "\u{fffd}",
+        ),
+    ] {
+        let doc = with_font(&show(text), &format!("<</Type/Font/Subtype{font}>>"), &[]);
+        assert_eq!(doc.of("PAGE"), expected, "{font}");
+        assert_eq!(doc.damaged, expected.contains('\u{fffd}'), "{font}");
+    }
+    // Sem fonte nenhuma, também não.
+    let doc = page("BT/G 9 Tf(abc)Tj ET");
+    assert_eq!((doc.damaged, &*doc.of("PAGE")), (true, "\u{fffd}"));
+}
+
+/// O mapa da fonte (9.10.3) vale mais do que os nomes.
+#[test]
+fn the_map_of_a_font_says_its_letters() {
+    let font = "<</Type/Font/Subtype/Type0/Encoding/Identity-H/ToUnicode 6 0 R/DescendantFonts[<</DW 500>>]>>";
+    let map = "1 begincodespacerange<0000><ffff>endcodespacerange
+        2 beginbfchar<0001><00e7><0002><D83DDE93>endbfchar
+        3 beginbfrange<0010><0012><0061><0020><0021>[<00660069><E000>]<0030><0031><00410042>endbfrange";
+    let shown = "BT/F 9 Tf<00010002001000110012002000210030003100ff>Tj ET";
+    for map in [stream("", map.as_bytes()), deflated("", map.as_bytes())] {
+        let doc = with_font(shown, font, &[map]);
+        // Um código de uso privado não diz que letra é; e o último não está no mapa.
+        assert_eq!(doc.of("PAGE"), "ç🚓abcfi\u{fffd}ABAC\u{fffd}");
+        assert!(doc.damaged);
+    }
+    // Só o nome do mapa que não muda nada: cada código já é a letra.
+    let named = font.replace("6 0 R", "/Identity-H");
+    let doc = with_font("BT/F 9 Tf<004100e7d83dde93>Tj ET", &named, &[]);
+    assert_eq!((doc.whole(), &*doc.of("PAGE")), (true, "Aç🚓"));
+    // Um byte ou dois, conforme o mapa da codificação.
+    let font = "<</Type/Font/Subtype/Type0/Encoding 7 0 R/ToUnicode 6 0 R/DescendantFonts[<<>>]>>";
+    let map = "beginbfchar<41><0061><8142><0062>endbfchar";
+    let codes = "begincodespacerange<00><7f><8100><9fff>endcodespacerange";
+    let more = [stream("", map.as_bytes()), stream("", codes.as_bytes())];
+    let doc = with_font("BT/F 9 Tf<41814241>Tj ET", font, &more);
+    assert_eq!((doc.whole(), &*doc.of("PAGE")), (true, "aba"));
+    // Numa fonte simples, o que falta no mapa está na codificação.
+    let font = format!("{}/ToUnicode 6 0 R>>", PLAIN.trim_end_matches(">>"));
+    let doc = with_font(
+        "BT/F 9 Tf(AB)Tj ET",
+        &font,
+        &[stream("", b"beginbfchar<41><0078>endbfchar")],
+    );
+    assert_eq!((doc.whole(), &*doc.of("PAGE")), (true, "xB"));
+}
+
+/// O LZW da norma (7.4.4.2).
+fn lzw(data: &[u8], early: usize) -> Vec<u8> {
+    let mut table = std::collections::HashMap::new();
+    let (mut bits, mut last) = (String::new(), Vec::new());
+    let mut width = 9;
+    write!(bits, "{:09b}", 256).unwrap();
+    let code = |table: &std::collections::HashMap<Vec<u8>, usize>, text: &[u8]| match text {
+        [byte] => usize::from(*byte),
+        text => table[text],
+    };
+    for byte in data {
+        let mut next: Vec<u8> = last.clone();
+        next.push(*byte);
+        if next.len() == 1 || table.contains_key(&next) {
+            last = next;
+            continue;
+        }
+        write!(bits, "{:0width$b}", code(&table, &last)).unwrap();
+        table.insert(next, 258 + table.len());
+        last = vec![*byte];
+        // Quem escreve vai uma entrada à frente de quem lê.
+        let count = 257 + table.len() + early;
+        width = [9, 10, 11]
+            .into_iter()
+            .find(|bits| count < 1 << bits)
+            .unwrap_or(12);
+        if table.len() == 4094 - 258 {
+            write!(bits, "{:012b}", 256).unwrap();
+            table.clear();
+            width = 9;
+        }
+    }
+    write!(bits, "{:0width$b}", code(&table, &last)).unwrap();
+    write!(bits, "{:0width$b}", 257).unwrap();
+    let bytes = bits.as_bytes().chunks(8);
+    bytes
+        .map(|byte| {
+            (0..)
+                .zip(byte)
+                .map(|(at, bit)| (bit - b'0') << (7 - at))
+                .sum()
+        })
+        .collect()
+}
+
+/// Cada filtro (7.4), sozinho e depois de outro.
+#[test]
+fn every_filter_of_text_is_undone() {
+    let content = b"BT/F 9 Tf(ola)Tj ET";
+    let hex: String = content.iter().map(|byte| format!("{byte:02x} ")).collect();
+    let hex = format!("{hex}>");
+    let mut runs = vec![content.len() as u8 - 1];
+    runs.extend(content);
+    runs.extend([255, b' ', 128]);
+    let mut rows = Vec::new();
+    // Cada linha com a sua previsão (PNG, 9.2), e o resultado tem de ser o mesmo.
+    let (width, mut above) = (6, vec![0_u8; 6]);
+    let padded = [&content[..], &b" ".repeat(40)].concat();
+    for (kind, row) in (0..5).zip(padded.chunks(width)) {
+        rows.push(kind);
+        for at in 0..width {
+            let get = |from: &[u8]| at.checked_sub(1).map_or(0, |at| from[at]);
+            let (left, up, corner) = (get(row), above[at], get(&above));
+            let guess = match kind {
+                0 => 0,
+                1 => left,
+                2 => up,
+                3 => ((u16::from(left) + u16::from(up)) / 2) as u8,
+                _ => {
+                    let guess = i16::from(left) + i16::from(up) - i16::from(corner);
+                    let away = |byte: u8| (guess - i16::from(byte)).abs();
+                    *[left, up, corner]
+                        .iter()
+                        .min_by_key(|byte| away(**byte))
+                        .unwrap()
+                }
+            };
+            rows.push(row[at].wrapping_sub(guess));
+        }
+        above = row.to_vec();
+    }
+    for (name, dict, data) in [
+        ("nenhum", "", content.to_vec()),
+        (
+            "hexadecimal",
+            "/Filter/ASCIIHexDecode",
+            hex.clone().into_bytes(),
+        ),
+        ("repetições", "/Filter[/RunLengthDecode]", runs),
+        (
+            "PNG",
+            "/Filter/FlateDecode/DecodeParms<</Predictor 15/Columns 6>>",
+            { miniz_oxide::deflate::compress_to_vec_zlib(&rows, 6) },
+        ),
+        ("dois", "/Filter[/AHx/Fl]/DecodeParms[null null]", {
+            let packed = miniz_oxide::deflate::compress_to_vec_zlib(content, 6);
+            let mut text = String::new();
+            packed
+                .iter()
+                .for_each(|byte| write!(text, "{byte:02X}").unwrap());
+            text.into_bytes()
+        }),
+        // Feito com o `base64.a85encode` do Python.
+        (
+            "85",
+            "/Filter/ASCII85Decode",
+            br#"6<#U-+?:QDAghS6@4>/j+@T6~>"#.to_vec(),
+        ),
+    ] {
+        let doc = one(&pdf(&sheet_of_paper(stream(dict, &data), PLAIN, &[])));
+        assert!(doc.whole(), "{name}: {doc:?}");
+        assert_eq!(doc.of("PAGE"), "ola", "{name}");
+    }
+    // Grande que chegue para os códigos passarem de 9 a 12 bits, e com as duas maneiras de contar.
+    let words: String = (0..6_000).map(|word| format!("{word} ")).collect();
+    let long = format!("BT/F 9 Tf({words})Tj ET");
+    for (early, options) in [(1, ""), (0, "/DecodeParms<</EarlyChange 0>>")] {
+        let packed = lzw(long.as_bytes(), early);
+        let dict = format!("/Filter/LZWDecode{options}");
+        let doc = one(&pdf(&sheet_of_paper(stream(&dict, &packed), PLAIN, &[])));
+        assert!(doc.whole(), "{early}");
+        assert_eq!(doc.of("PAGE"), words);
+    }
+    // O exemplo da norma (7.4.4.2).
+    assert_eq!(
+        lzw(b"-----A---B", 1),
+        b"\x80\x0b\x60\x50\x22\x0c\x0c\x85\x01"
+    );
+    // Um filtro de imagens não dá texto, e o que lá estava não se leu.
+    let doc = one(&pdf(&sheet_of_paper(
+        stream("/Filter/DCTDecode", content),
+        PLAIN,
+        &[],
+    )));
+    assert!(doc.damaged && doc.text.is_empty());
+}
+
+/// Uma digitalização diz-se inteira e sem texto. Uma página que não se conseguiu ler, não.
+#[test]
+fn only_a_document_read_whole_has_no_text() {
+    let image = stream(
+        "/Subtype/Image/Filter/DCTDecode/Width 1/Height 1",
+        b"\xff\xd8\xff",
+    );
+    let doc = with_font("q 9 0 0 9 0 0 cm/X Do Q", PLAIN, &[image]);
+    assert!(doc.whole() && doc.text.is_empty() && doc.parts == Some(1));
+    let mut objects = sheet_of_paper(stream("", b""), PLAIN, &[]);
+    objects[2] = b"<</Type/Page>>".to_vec();
+    assert!(one(&pdf(&objects)).whole());
+    for broken in [
+        b"<</Type/Page/Contents 5 0 R>>".to_vec(),
+        b"<</Type/Page/Contents[5 0 R]>>".to_vec(),
+    ] {
+        objects[2] = broken;
+        assert!(one(&pdf(&objects)).damaged);
+    }
+    assert!(page("BT/F 9 Tf(").damaged);
+    objects[1] = b"<</Type/Pages/Kids[]>>".to_vec();
+    assert!(one(&pdf(&objects)).damaged);
+}
+
+/// As notas de quem leu, com o nome delas, e o que se escreveu num campo.
+#[test]
+fn notes_and_filled_fields_are_read() {
+    let mut objects = sheet_of_paper(stream("", b"BT/F 9 Tf(corpo)Tj ET"), PLAIN, &[]);
+    objects[2] = b"<</Type/Page/Contents 4 0 R/Annots[6 0 R 7 0 R 8 0 R]>>".to_vec();
+    objects.extend([
+        b"<</Subtype/Text/Contents<FEFF006E00E3006F>/T(Z\\351)>>".to_vec(),
+        b"<</Subtype/Widget/Contents(ajuda)/AP<</N 9 0 R>>>>".to_vec(),
+        b"<</Subtype/Highlight/Contents(sem nome\\200)>>".to_vec(),
+        stream(
+            "/Subtype/Form/Resources<</Font<</F 5 0 R>>>>",
+            b"BT/F 9 Tf 0 -99 Td(escrito)Tj ET",
+        ),
+    ]);
+    objects[5] = b"<</Subtype/Text/Contents<FEFF006E00E3006F>/T(Z\\351)>>".to_vec();
+    let doc = one(&pdf(&objects));
+    assert!(doc.whole(), "{doc:?}");
+    let expected = [
+        piece("PAGE", 1, "", "corpo\nescrito"),
+        piece("COMMENT", 1, "Zé", "não"),
+        piece("COMMENT", 1, "", "sem nome•"),
+    ];
+    assert_eq!(doc.text, expected);
+}
+
+/// O que está dentro de um desenho usa os recursos dele, ou os da página.
+#[test]
+fn a_drawing_inside_a_page_is_read() {
+    let form = stream(
+        "/Subtype/Form/Matrix[2 0 0 2 0 0]",
+        b"BT/F 10 Tf(ola)Tj 17 0 Td(mundo)Tj ET",
+    );
+    let doc = with_font("/X Do", PLAIN, &[form]);
+    assert_eq!((doc.whole(), &*doc.of("PAGE")), (true, "ola mundo"));
+}
+
+fn replaced(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
+    let at = bytes
+        .windows(from.len())
+        .position(|part| part == from.as_bytes());
+    let at = at.unwrap_or_else(|| panic!("{from}"));
+    [&bytes[..at], to.as_bytes(), &bytes[at + from.len()..]].concat()
+}
+
+/// Com as tabelas estragadas procuram-se os objetos no ficheiro, e diz-se.
+#[test]
+fn a_broken_table_is_rebuilt_and_told() {
+    let good = pdf(&sheet_of_paper(
+        stream("", b"BT/F 9 Tf(ola)Tj ET"),
+        PLAIN,
+        &[],
+    ));
+    assert!(one(&good).whole());
+    let shifted = [b"lixo antes\n", &good[..]].concat();
+    let doc = one(&shifted);
+    assert!(doc.whole(), "os sítios contam-se do %PDF: {doc:?}");
+    let table = good
+        .windows(6)
+        .position(|part| part == b"\nxref\n")
+        .unwrap();
+    for (name, bytes) in [
+        (
+            "sítio da tabela",
+            replaced(&good, "startxref\n", "startxref\n9"),
+        ),
+        (
+            "sítio de um objeto",
+            replaced(&good, "%PDF-1.7\n", "%PDF-1.7\n%desviado\n"),
+        ),
+        ("sem tabela", good[..table].to_vec()),
+        (
+            "tamanho de um fluxo",
+            replaced(&good, "/Length 19", "/Length 7"),
+        ),
+        (
+            "tamanho enorme",
+            replaced(&good, "/Length 19", "/Length 99999999999"),
+        ),
+        (
+            "tamanho negativo",
+            replaced(&good, "/Length 19", "/Length -1"),
+        ),
+    ] {
+        let doc = between(&bytes, Limits::default());
+        assert!(doc.damaged && !doc.cut, "{name}: {doc:?}");
+        assert_eq!(doc.of("PAGE"), "ola", "{name}");
+    }
+    // Um texto que fala de PDF é um texto.
+    let doc = one(b"o ficheiro comeca por %PDF-1.7");
+    assert_eq!((&*doc.format, doc.whole()), ("TEXT", true));
+}
+
+/// Uma versão nova acrescenta-se ao fim: vale a última, e o que se apagou não volta.
+#[test]
+fn the_newest_version_of_an_object_is_the_one() {
+    let old = pdf(&sheet_of_paper(
+        stream("", b"BT/F 9 Tf(velho)Tj ET"),
+        PLAIN,
+        &[],
+    ));
+    let table = old.windows(5).position(|part| part == b"xref\n").unwrap();
+    let at = old.len();
+    let object = stream("", b"BT/F 9 Tf(novo)Tj ET");
+    let mut new = [&old[..], b"4 0 obj\n", &object, b"\nendobj\n"].concat();
+    let start = new.len();
+    let end = format!(
+        "xref\n4 1\n{at:010} 00000 n \ntrailer\n<</Root 1 0 R/Prev {table}>>\nstartxref\n{start}\n%%EOF"
+    );
+    new.extend(end.as_bytes());
+    let doc = one(&new);
+    assert_eq!((doc.whole(), &*doc.of("PAGE")), (true, "novo"));
+    // Apagado: a página já não tem conteúdo, e o antigo não se mostra.
+    let gone = replaced(
+        &new,
+        &format!("{at:010} 00000 n"),
+        &format!("{at:010} 00001 f"),
+    );
+    let doc = one(&gone);
+    assert!(doc.text.is_empty() && doc.parts == Some(1));
+    // Uma tabela que aponta para si própria.
+    let loops = replaced(&new, &format!("/Prev {table}"), &format!("/Prev {start}"));
+    assert!(between(&loops, SMALL).damaged);
+}
+
+/// Nada de um cifrado se lê nem se tenta, seja qual for a palavra-passe.
+#[test]
+fn an_encrypted_file_is_never_opened() {
+    let good = pdf(&sheet_of_paper(
+        stream("", b"BT/F 9 Tf(ola)Tj ET"),
+        PLAIN,
+        &[],
+    ));
+    let locked = replaced(
+        &good,
+        "/Root 1 0 R",
+        "/Root 1 0 R/Encrypt<</Filter/Standard/V 1>>",
+    );
+    // Também se as tabelas não servirem.
+    for bytes in [
+        locked.clone(),
+        replaced(&locked, "startxref\n", "startxref\n9"),
+    ] {
+        let doc = between(&bytes, SMALL);
+        assert_eq!((&*doc.format, &*doc.state), ("PDF", "ENCRYPTED"));
+        assert!(doc.text.is_empty() && doc.metadata.is_empty() && !doc.cut);
+    }
+}
+
+/// O que não acaba, ou não cabe, não tira nada aos outros.
+#[test]
+fn nothing_in_a_pdf_goes_round_forever() {
+    let objects = |more: &[(usize, &str)]| {
+        let mut all = sheet_of_paper(stream("", b"BT/F 9 Tf(ola)Tj ET"), PLAIN, &[]);
+        all.resize(9, b"null".to_vec());
+        for (at, object) in more {
+            all[at - 1] = object.as_bytes().to_vec();
+        }
+        pdf(&all)
+    };
+    for (name, bytes) in [
+        (
+            "páginas em círculo",
+            objects(&[(2, "<</Kids[3 0 R 2 0 R]/Resources<</Font<</F 5 0 R>>>>>>")]),
+        ),
+        (
+            "página repetida",
+            objects(&[(2, "<</Kids[3 0 R 3 0 R]/Resources<</Font<</F 5 0 R>>>>>>")]),
+        ),
+        (
+            "referência em círculo",
+            objects(&[(6, "7 0 R"), (7, "6 0 R"), (5, "6 0 R")]),
+        ),
+        (
+            "tamanho que é o próprio",
+            objects(&[(4, "<</Length 4 0 R>>stream\nx\nendstream")]),
+        ),
+        (
+            "listas dentro de listas",
+            objects(&[(5, &"[".repeat(100_000))]),
+        ),
+        (
+            "dicionários dentro deles",
+            objects(&[(5, &"<</a".repeat(100_000))]),
+        ),
+        (
+            "filtros a mais",
+            objects(&[(
+                4,
+                &format!(
+                    "<</Length 1/Filter[{}]>>stream\nx\nendstream",
+                    "/Fl ".repeat(50)
+                ),
+            )]),
+        ),
+        ("valores a mais", page_of(&"0 ".repeat(300_000))),
+    ] {
+        let doc = between(&bytes, Limits::default());
+        assert!(doc.damaged || name == "valores a mais", "{name}: {doc:?}");
+    }
+    let round = |x: &str, y: &str| {
+        let form = |content: &str| stream("/Subtype/Form", content.as_bytes());
+        pdf(&sheet_of_paper(
+            stream("", b"BT/F 9 Tf(ola)Tj ET/X Do"),
+            PLAIN,
+            &[form(x), form(y)],
+        ))
+    };
+    let doc = between(&round("/X Do", ""), SMALL);
+    assert!(doc.damaged && doc.of("PAGE") == "ola");
+    let doc = between(&round("/X Do/Y Do", "/X Do/Y Do"), SMALL);
+    assert!((doc.damaged || doc.cut) && doc.of("PAGE") == "ola");
+    // Uma bomba: o texto antes dela não se perde.
+    let content = format!("BT/F 9 Tf(antes)Tj ET{}", " ".repeat(20 << 20));
+    let bomb = pdf(&sheet_of_paper(
+        deflated("", content.as_bytes()),
+        PLAIN,
+        &[],
+    ));
+    let doc = between(&bomb, Limits::default());
+    assert!(bomb.len() < 100_000 && doc.cut && doc.of("PAGE") == "antes");
+    let doc = between(&bomb, SMALL);
+    assert!(doc.cut || doc.damaged);
+    let long = page_of(&format!("BT/F 9 Tf({})Tj ET", "a".repeat(60_000)));
+    let doc = between(&long, SMALL);
+    assert!(doc.cut && doc.of("PAGE").len() == SMALL.text - ROW);
+}
+
+fn page_of(content: &str) -> Vec<u8> {
+    pdf(&sheet_of_paper(stream("", content.as_bytes()), PLAIN, &[]))
+}
+
+/// Cortado em qualquer sítio, acaba e nunca diz que está inteiro.
+#[test]
+fn a_pdf_cut_anywhere_is_never_whole() {
+    let bytes = page_of("BT/F 9 Tf(ola)Tj ET");
+    let start = bytes
+        .windows(9)
+        .position(|part| part == b"startxref")
+        .unwrap();
+    for end in 8..start + 10 {
+        let doc = one(&bytes[..end]);
+        assert!(doc.damaged && doc.format == "PDF", "{end}: {doc:?}");
+    }
+}

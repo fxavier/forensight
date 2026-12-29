@@ -5,6 +5,7 @@
 
 mod build;
 mod hostile;
+mod pdf;
 mod versus;
 
 use build::{entry, package, paragraph, sheet, word, zip};

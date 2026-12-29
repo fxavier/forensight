@@ -4,6 +4,9 @@ use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use super::{Doc, one};
 
+/// A fonte dele não diz que letras são.
+const NO_MAP: &str = "sem-mapa.pdf";
+
 fn fixtures() -> PathBuf {
     [env!("CARGO_MANIFEST_DIR"), "tests", "fixtures"]
         .iter()
@@ -92,14 +95,28 @@ fn every_document_says_what_another_program_reads() {
     // Se um deles desaparecesse, isto deixava de o comparar sem ninguém dar por isso.
     let names: Vec<_> = corpus.keys().map(String::as_str).collect();
     let known = [
+        ("chrome.pdf", "PDF"),
+        ("cifrado-sem-pedir.pdf", "PDF"),
+        ("cifrado.pdf", "PDF"),
+        ("digitalizado.pdf", "PDF"),
         ("ditto.zip", "ZIP"),
+        ("fpdf2.pdf", "PDF"),
         ("infozip-cifrado.zip", "ZIP"),
         ("infozip.zip", "ZIP"),
         ("libarchive.zip", "ZIP"),
+        ("matplotlib.pdf", "PDF"),
         ("openpyxl.xlsx", "XLSX"),
+        ("pypdf-acrescentado.pdf", "PDF"),
         ("python.docx", "DOCX"),
         ("python.pptx", "PPTX"),
         ("python.zip", "ZIP"),
+        ("qpdf-fluxos.pdf", "PDF"),
+        ("qpdf-linear.pdf", "PDF"),
+        ("quartz.pdf", "PDF"),
+        ("reportlab-macroman.pdf", "PDF"),
+        ("reportlab-winansi.pdf", "PDF"),
+        ("reportlab.pdf", "PDF"),
+        ("sem-mapa.pdf", "PDF"),
         ("textutil.docx", "DOCX"),
         ("xlsxwriter.xlsx", "XLSX"),
     ];
@@ -107,14 +124,27 @@ fn every_document_says_what_another_program_reads() {
     for (name, format) in known {
         let (bytes, text) = &corpus[name];
         let doc = one(bytes);
-        assert_eq!((&*doc.format, &*doc.state), (format, "READ"), "{name}");
+        // Um PDF que se abre sem perguntar nada também está cifrado.
+        let state = if name.starts_with("cifrado") {
+            "ENCRYPTED"
+        } else {
+            "READ"
+        };
+        assert_eq!((&*doc.format, &*doc.state), (format, state), "{name}");
         assert_eq!(
             (doc.cut, doc.damaged, doc.overlaps),
-            (false, false, false),
+            (false, name == NO_MAP, false),
             "{name}"
         );
         if format == "ZIP" {
             assert_eq!(listed(&doc), text.lines().collect::<Vec<_>>(), "{name}");
+        } else if name == NO_MAP {
+            // Os outros inventam: o PDFium dá letras que não são as que se veem.
+            assert!(!doc.text.is_empty());
+            for piece in &doc.text {
+                let unknown = |letter: char| letter.is_whitespace() || letter == '\u{fffd}';
+                assert!(piece.text.chars().all(unknown), "{piece:?}");
+            }
         } else {
             assert_eq!(told(&doc), expected(text), "{name}");
         }
@@ -126,6 +156,9 @@ fn every_document_says_what_another_program_reads() {
 fn the_comparison_notices_every_difference() {
     let (mut compared, mut parts) = (0, 0);
     for (name, (bytes, text)) in corpus() {
+        if name == NO_MAP {
+            continue;
+        }
         let doc = one(&bytes);
         assert!(same(&doc, &text), "{name}");
         for (at, letter) in text
@@ -162,6 +195,14 @@ fn metadata_is_what_the_program_wrote() {
             "xlsxwriter.xlsx",
             ["TITLE=Contas", "CREATOR=Rui", "APPLICATION=Microsoft Excel"],
         ),
+        (
+            "reportlab.pdf",
+            [
+                "TITLE=Situação — março",
+                "CREATOR=Zé da Silva",
+                "PRODUCER=ReportLab PDF Library - (opensource)",
+            ],
+        ),
     ] {
         let doc = one(&corpus[name].0);
         for one in expected {
@@ -171,6 +212,36 @@ fn metadata_is_what_the_program_wrote() {
                 doc.metadata
             );
         }
+    }
+}
+
+/// Medição, e não verificação: o que se lê em cada ficheiro da pasta `FORENSIGHT_DOCUMENTS`, no formato do corpus,
+/// para o ficheiro com o mesmo nome mais `.lido`.
+#[test]
+#[ignore = "precisa de uma pasta com documentos"]
+fn tell_every_document() {
+    let folder = PathBuf::from(std::env::var_os("FORENSIGHT_DOCUMENTS").unwrap());
+    for file in fs::read_dir(folder).unwrap() {
+        let path = file.unwrap().path();
+        if path
+            .extension()
+            .is_none_or(|kind| kind == "lido" || kind == "txt")
+        {
+            continue;
+        }
+        let doc = one(&fs::read(&path).unwrap());
+        let (cut, damaged) = (doc.cut, doc.damaged);
+        let mut told = format!(
+            "{} {} cortado {cut} estragado {damaged} partes {:?} {:?}\n",
+            doc.format, doc.state, doc.parts, doc.metadata
+        );
+        for piece in &doc.text {
+            let part = piece.part.unwrap_or(0);
+            told += &format!("== {} {part} {}\n{}\n", piece.kind, piece.name, piece.text);
+        }
+        let mut name = path.into_os_string();
+        name.push(".lido");
+        fs::write(name, told).unwrap();
     }
 }
 

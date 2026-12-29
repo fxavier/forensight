@@ -203,7 +203,7 @@ pub fn worst() -> Vec<(&'static str, Vec<u8>)> {
     let much = 70 << 20;
     let cells = r#"<c t="s"><v>0</v></c>"#;
     let shared: String = "<si><t>abcdefg</t></si>".repeat((1 << 20) - 8);
-    vec![
+    let mut all = vec![
         ("vazios.docx", zip(&word(&"<w:p/>".repeat(much / 6)))),
         (
             "atributos.docx",
@@ -321,5 +321,165 @@ pub fn worst() -> Vec<(&'static str, Vec<u8>)> {
                 .map(|number| entry(&format!("{number:0>300}"), "").stored())
                 .collect::<Vec<_>>()),
         ),
+    ];
+    all.extend(worst_pdf());
+    all
+}
+
+/// Um PDF com estes objetos, numerados a partir de 1. O primeiro é o catálogo.
+pub fn pdf(objects: &[Vec<u8>]) -> Vec<u8> {
+    let (mut file, mut table) = (b"%PDF-1.7\n".to_vec(), String::new());
+    for (number, object) in (1..).zip(objects) {
+        table += &format!("{:010} 00000 n \n", file.len());
+        file.extend(format!("{number} 0 obj\n").as_bytes());
+        file.extend(object);
+        file.extend(b"\nendobj\n");
+    }
+    let (start, size) = (file.len(), objects.len() + 1);
+    let end = format!(
+        "xref\n0 {size}\n0000000000 65535 f \n{table}trailer\n<</Size {size}/Root 1 0 R>>\nstartxref\n{start}\n%%EOF\n"
+    );
+    file.extend(end.as_bytes());
+    file
+}
+
+/// Um fluxo com isto no dicionário, além do tamanho.
+pub fn stream(dict: &str, data: &[u8]) -> Vec<u8> {
+    let head = format!("<<{dict}/Length {}>>stream\n", data.len());
+    [head.as_bytes(), data, b"\nendstream"].concat()
+}
+
+pub fn deflated(dict: &str, data: &[u8]) -> Vec<u8> {
+    stream(
+        &format!("{dict}/Filter/FlateDecode"),
+        &compress_to_vec(data, 6),
+    )
+}
+
+/// Os objetos de um PDF com uma página: o catálogo, a lista, a página, o conteúdo, a fonte `F` e os outros.
+pub fn sheet_of_paper(content: Vec<u8>, font: &str, more: &[Vec<u8>]) -> Vec<Vec<u8>> {
+    let mut all = vec![
+        b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+        b"<</Type/Pages/Count 1/Kids[3 0 R]/Resources<</Font<</F 5 0 R>>/XObject<</X 6 0 R/Y 7 0 R>>>>>>"
+            .to_vec(),
+        b"<</Type/Page/Parent 2 0 R/Contents 4 0 R>>".to_vec(),
+        content,
+        font.as_bytes().to_vec(),
+    ];
+    all.extend(more.iter().cloned());
+    all
+}
+
+pub const PLAIN: &str = "<</Type/Font/Subtype/Type1/BaseFont/Helvetica/Encoding/WinAnsiEncoding>>";
+
+/// Os piores PDF.
+fn worst_pdf() -> Vec<(&'static str, Vec<u8>)> {
+    let much = 9 << 20;
+    let page = |content: &str| {
+        pdf(&sheet_of_paper(
+            deflated("", content.as_bytes()),
+            PLAIN,
+            &[],
+        ))
+    };
+    // O mesmo conteúdo em muitas páginas.
+    let pages = |content: &str, font: &str, more: &[Vec<u8>]| {
+        let mut all = sheet_of_paper(deflated("", content.as_bytes()), font, more);
+        let first = all.len() + 1;
+        let kids: String = (first..first + 200)
+            .map(|page| format!("{page} 0 R "))
+            .collect();
+        all[1] = format!(
+            "<</Type/Pages/Kids[{kids}]/Resources<</Font<</F 5 0 R>>/XObject<</X 6 0 R/Y 7 0 R>>>>>>"
+        )
+        .into_bytes();
+        all.extend(vec![b"<</Type/Page/Contents 4 0 R>>".to_vec(); 200]);
+        pdf(&all)
+    };
+    let form = |content: &str| deflated("/Subtype/Form", content.as_bytes());
+    let map = |body: &str| deflated("", body.as_bytes());
+    let wide = "<</Type/Font/Subtype/Type0/Encoding/Identity-H/ToUnicode 6 0 R/DescendantFonts[<</W[0 65535 500]>>]>>";
+    let letters: String = (0..20_000)
+        .map(|code| format!("<{code:04x}><{code:04x}><0041>\n"))
+        .collect();
+    vec![
+        (
+            "letras.pdf",
+            pages(
+                &format!("BT/F 9 Tf({})Tj", "a".repeat(much / 2)),
+                PLAIN,
+                &[],
+            ),
+        ),
+        (
+            "espacos.pdf",
+            pages(
+                &format!("BT/F 9 Tf({})Tj", " ".repeat(much / 2)),
+                PLAIN,
+                &[],
+            ),
+        ),
+        (
+            "letra-a-letra.pdf",
+            pages(&"(\t)Tj ".repeat(much / 7), PLAIN, &[]),
+        ),
+        (
+            "matrizes.pdf",
+            pages(&"1 0 0 1 0 0 cm ".repeat(much / 16), PLAIN, &[]),
+        ),
+        ("numeros.pdf", pages(&"0 ".repeat(much / 2), PLAIN, &[])),
+        (
+            "fontes.pdf",
+            pages(&"/F 9 Tf ".repeat(much / 8), PLAIN, &[]),
+        ),
+        ("estados.pdf", pages(&"q Q ".repeat(much / 4), PLAIN, &[])),
+        ("listas.pdf", pages(&"[]TJ ".repeat(much / 5), PLAIN, &[])),
+        ("nomes.pdf", pages(&"/a ".repeat(much / 3), PLAIN, &[])),
+        ("textos.pdf", pages(&"()".repeat(much / 2), PLAIN, &[])),
+        (
+            "fundo.pdf",
+            pages(
+                &format!("{}{}", "[".repeat(60), "0 ".repeat(150_000)),
+                PLAIN,
+                &[],
+            ),
+        ),
+        (
+            "mapa.pdf",
+            pages(
+                &format!("BT/F 9 Tf<{}>Tj", "4142".repeat(much / 4)),
+                wide,
+                &[map(&format!("{letters}endbfrange"))],
+            ),
+        ),
+        ("mapas.pdf", page(&"BT/F 9 Tf<41>Tj ".repeat(much / 16))),
+        // Um desenho que se desenha a si próprio, por dois caminhos.
+        (
+            "desenhos.pdf",
+            pages(
+                "/X Do/Y Do",
+                PLAIN,
+                &[form("/X Do/Y Do "), form("/Y Do/X Do ")],
+            ),
+        ),
+        ("objetos.pdf", pdf(&vec![b"<<>>".to_vec(); 300_000])),
+        // Sem tabela: tem de se procurar no ficheiro todo.
+        (
+            "procurar.pdf",
+            [&b"%PDF-1.7\n"[..], &b"1 0 obj ".repeat(much), b"startxref"].concat(),
+        ),
+        (
+            "procurar-nada.pdf",
+            [&b"%PDF-1.7\n"[..], &b"obj".repeat(much)].concat(),
+        ),
+        ("notas.pdf", {
+            let mut all = sheet_of_paper(stream("", b""), PLAIN, &[]);
+            all[2] = b"<</Type/Page/Annots 6 0 R>>".to_vec();
+            all.push(format!("[{}]", "7 0 R ".repeat(20_000)).into_bytes());
+            all.push(
+                format!("<</Subtype/Text/Contents(a)/T({})>>", "n".repeat(500_000)).into_bytes(),
+            );
+            pdf(&all)
+        }),
     ]
 }

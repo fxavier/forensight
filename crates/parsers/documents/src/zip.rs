@@ -2,16 +2,12 @@
 
 use std::borrow::Cow;
 
-use miniz_oxide::inflate::{
-    TINFLStatus,
-    core::{
-        DecompressorOxide, decompress,
-        inflate_flags::{TINFL_FLAG_HAS_MORE_INPUT, TINFL_FLAG_STOP_ON_BLOCK_BOUNDARY},
-    },
-};
 use parser_api::ReadAt;
 
-use crate::out::{Out, Stop};
+use crate::{
+    inflate::Inflate,
+    out::{Out, Stop},
+};
 
 const LOCAL: &[u8] = b"PK\x03\x04";
 const ENTRY: &[u8] = b"PK\x01\x02";
@@ -24,13 +20,8 @@ const FIXED: usize = 46;
 const HEADER: usize = 30;
 /// O que se lê de cada vez.
 const CHUNK: usize = 64 << 10;
-/// A janela do DEFLATE (RFC 1951, 2).
-const WINDOW: usize = 32 << 10;
 /// Abrir uma entrada também é trabalho, mesmo que esteja vazia.
 const OPENING: usize = 4 << 10;
-/// E começar um bloco do DEFLATE (RFC 1951, 3.2.3): fazer as tabelas dele leva umas 80 mil instruções, mesmo que não
-/// traga nada.
-const BLOCK: usize = 512;
 
 fn array<const N: usize>(data: &[u8], at: usize) -> Option<[u8; N]> {
     data.get(at..)?.first_chunk().copied()
@@ -305,9 +296,7 @@ impl Spans {
 pub(crate) struct Content<'f> {
     stream: Stream<'f>,
     /// `None` se está guardada sem compressão.
-    inflate: Option<Box<DecompressorOxide>>,
-    window: Vec<u8>,
-    at: usize,
+    inflate: Option<Inflate>,
     ended: bool,
     crc: u32,
     expected: u32,
@@ -333,14 +322,12 @@ impl<'f> Content<'f> {
         }
         let inflate = match entry.method {
             0 => None,
-            8 => Some(Box::default()),
+            8 => Some(Inflate::default()),
             _ => return Err(Stop::Broken),
         };
         Ok(Self {
             stream: Stream::new(file, start, entry.packed),
             inflate,
-            window: vec![0; WINDOW],
-            at: 0,
             ended: false,
             crc: u32::MAX,
             expected: entry.crc,
@@ -365,26 +352,10 @@ impl<'f> Content<'f> {
                     if self.stream.ready().is_empty() {
                         self.stream.more(out)?;
                     }
-                    let mut flags = TINFL_FLAG_STOP_ON_BLOCK_BOUNDARY;
-                    if self.stream.left > 0 {
-                        flags |= TINFL_FLAG_HAS_MORE_INPUT;
-                    }
-                    let input = self.stream.ready();
-                    let window = &mut self.window;
-                    let (status, read, written) =
-                        decompress(inflate, input, window, self.at, flags);
-                    let new = self.window.get(self.at..self.at + written);
-                    to.extend_from_slice(new.ok_or(Stop::Broken)?);
-                    self.stream.used += read;
-                    self.at = (self.at + written) % WINDOW;
-                    out.work(written)?;
-                    match status {
-                        TINFLStatus::Done => self.ended = true,
-                        TINFLStatus::BlockBoundary => out.work(BLOCK)?,
-                        TINFLStatus::HasMoreOutput => {}
-                        TINFLStatus::NeedsMoreInput if self.stream.left > 0 => {}
-                        _ => return Err(Stop::Broken),
-                    }
+                    let more = self.stream.left > 0;
+                    let (used, done) = inflate.step(self.stream.ready(), more, to, out)?;
+                    self.stream.used += used;
+                    self.ended = done;
                 }
             }
         }

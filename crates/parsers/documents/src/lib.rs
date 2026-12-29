@@ -12,8 +12,10 @@
     clippy::panic
 )]
 
+mod inflate;
 mod office;
 mod out;
+mod pdf;
 mod plain;
 mod xml;
 mod zip;
@@ -101,8 +103,11 @@ fn read(file: &dyn ReadAt, out: &mut Out<'_>) -> (Option<&'static str>, Result<(
         return (None, Err(Stop::Unreadable));
     }
     if matches!(&head, b"PK\x03\x04" | b"PK\x05\x06") {
-        office::read(file, out)
-    } else {
-        (Some("TEXT"), plain::read(file, out))
+        return office::read(file, out);
+    }
+    match pdf::find(file) {
+        Err(stop) => (None, Err(stop)),
+        Ok(Some(start)) => (Some("PDF"), pdf::read(file, start, out)),
+        Ok(None) => (Some("TEXT"), plain::read(file, out)),
     }
 }
