@@ -12,15 +12,16 @@ mod session;
 pub use broker::{Broker, BrokerState, Timeouts};
 pub use command::{
     Activity, ActivityKind, AnchorCheckpointInput, AnchorView, AnchoringView, AppStatus,
-    ArtifactCounts, ArtifactKind, ArtifactNoteView, ArtifactView, ArtifactsInput, BackupFileView,
-    BackupFilesInput, BackupFilesView, BackupPasswordState, BackupPasswordView, BackupSource,
-    BackupView, BesideState, BookmarkFileInput, BookmarkInput, BookmarkView, BootstrapInput,
-    BreakKind, CaseCreated, CaseHeader, CaseInput, CaseMember, CaseSummary, CaseView, CellKind,
-    CellView, CheckpointInput, CheckpointView, Command, CommandError, CommandErrorCode,
-    CompareInput, ComparisonResult, ComparisonView, ConversationInput, ConversationView,
-    ConversationsInput, ConversationsView, CountsView, Coverage, CreateCaseInput, CreateUserInput,
-    CustodyBreak, CustodyComparison, CustodyEntry, CustodyInput, CustodyView, DayView,
-    DeviceAreaView, DeviceView, EvidenceView, ExclusionReason, ExportImport, ExportKind,
+    ArchiveEntryView, ArtifactCounts, ArtifactKind, ArtifactNoteView, ArtifactView, ArtifactsInput,
+    BackupFileView, BackupFilesInput, BackupFilesView, BackupPasswordState, BackupPasswordView,
+    BackupSource, BackupView, BesideState, BookmarkFileInput, BookmarkInput, BookmarkView,
+    BootstrapInput, BreakKind, CaseCreated, CaseHeader, CaseInput, CaseMember, CaseSummary,
+    CaseView, CellKind, CellView, CheckpointInput, CheckpointView, Command, CommandError,
+    CommandErrorCode, CompareInput, ComparisonResult, ComparisonView, ConversationInput,
+    ConversationView, ConversationsInput, ConversationsView, CountsView, Coverage, CreateCaseInput,
+    CreateUserInput, CustodyBreak, CustodyComparison, CustodyEntry, CustodyInput, CustodyView,
+    DayView, DeviceAreaView, DeviceView, DocumentInput, DocumentMetadataView, DocumentState,
+    DocumentTotalsView, DocumentView, EvidenceView, ExclusionReason, ExportImport, ExportKind,
     ExportPackageInput, ExportPreview, Exported, ExportedPdf, FileCategoryView, FileIdentityView,
     FileTotalsView, FileView, FilesInput, FilesView, FoundView, ImageCountsView, ImageView,
     ImagesInput, ImportInput, ImportItemView, ImportItemsInput, ImportPlanView, ImportSource,
@@ -33,9 +34,9 @@ pub use command::{
     ReopenCaseInput, Reply, RestoreCaseMemberInput, RowView, RowsInput, SavedCheckpoint,
     SearchInput, SearchView, SelectSourceInput, SessionStatus, SetCaseMemberInput,
     SetPasswordInput, SetUserRoleInput, SignedStanding, StartImportInput, StartProcessingInput,
-    StorageState, TableView, TestRecoveryKeyInput, TimePrecision, UserDisabled, UserInput,
-    UserSummary, VerificationResult, VerificationView, VerifyEvidenceInput, VerifyUserKeyInput,
-    VersionView, VoidImportInput, VoidView, WarningView,
+    StorageState, TableView, TestRecoveryKeyInput, TextPieceView, TimePrecision, UserDisabled,
+    UserInput, UserSummary, VerificationResult, VerificationView, VerifyEvidenceInput,
+    VerifyUserKeyInput, VersionView, VoidImportInput, VoidView, WarningView,
 };
 pub use dispatcher::Dispatcher;
 pub use domain_identity::Role;

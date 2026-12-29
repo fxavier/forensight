@@ -57,6 +57,9 @@ pub enum Command {
     ReadImages(ReadImagesInput),
     /// Diz o que é cada ficheiro de uma importação, pelos bytes, até não faltar nenhum.
     IdentifyFiles(ImportInput),
+    /// Lê o texto dos documentos já identificados de uma importação, e a lista do que há nos ZIP, até não faltar
+    /// nenhum.
+    ReadDocuments(ImportInput),
     CancelJob(CaseInput),
     ListJobs(CaseInput),
     GetJob(JobInput),
@@ -71,6 +74,8 @@ pub enum Command {
     GetConversation(ConversationInput),
     ListBackupFiles(BackupFilesInput),
     ListImages(ImagesInput),
+    /// O texto de um documento, ou a lista de um ZIP, aos poucos.
+    GetDocument(DocumentInput),
     PreviewMedia(MediaInput),
     OpenMedia(MediaInput),
     /// Um pedaço do ficheiro, a partir deste byte. Só o pede o host, para o que a janela está a tocar.
@@ -471,6 +476,7 @@ impl Command {
             | Self::AnalyseAnswers(_)
             | Self::ReadImages(_)
             | Self::IdentifyFiles(_)
+            | Self::ReadDocuments(_)
             | Self::Bookmark(_)
             | Self::BookmarkFile(_)
             | Self::CancelJob(_) => only(&[Role::Examiner, Role::LabManager])?,
@@ -493,6 +499,7 @@ impl Command {
             | Self::GetConversation(_)
             | Self::ListBackupFiles(_)
             | Self::ListImages(_)
+            | Self::GetDocument(_)
             | Self::PreviewMedia(_)
             | Self::OpenMedia(_)
             | Self::ReadMedia(..)
@@ -548,6 +555,7 @@ pub enum Reply {
     Comparison(ComparisonView),
     BackupFiles(BackupFilesView),
     Images(Vec<ImageView>),
+    Document(Box<DocumentView>),
     Preview(PreviewView),
     OpenedMedia(OpenedMedia),
     MediaPart(MediaPart),
@@ -616,6 +624,8 @@ pub enum ActivityKind {
     Analysis,
     /// Ver o que são os ficheiros de uma importação. A percentagem é do pedido todo.
     Identification,
+    /// Ler os documentos de uma importação. O mesmo.
+    Documents,
 }
 
 /// Estado da `app.db`.
@@ -1281,11 +1291,166 @@ pub struct ImportView {
     pub unread_images: u64,
     /// O que são os ficheiros, pelo conteúdo. `None` se foi anulada.
     pub files: Option<FileTotalsView>,
+    /// O que se leu dos documentos. `None` se foi anulada.
+    pub documents: Option<DocumentTotalsView>,
     /// Foi anulada: o conteúdo não se abre nem sai do caso. O estado continua a ser o do que
     /// aconteceu.
     pub voided: Option<VoidView>,
     /// Só se se aceitou pôr uma no iPhone.
     pub backup_password: Option<BackupPasswordView>,
+}
+
+/// O que se sabe dos documentos de uma importação, com `ReadDocuments`. Só conta os ficheiros já identificados.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DocumentTotalsView {
+    /// De que se leu o texto, com os `empty`.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub read: u64,
+    /// Os ZIP de que se fez a lista.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub listed: u64,
+    /// Leram-se por inteiro, e não têm texto nenhum.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub empty: u64,
+    /// Precisam de uma palavra-passe, que nunca se tenta.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub encrypted: u64,
+    /// Chegou-se a um limite, e falta o resto.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub cut: u64,
+    /// Uma parte não se percebeu.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub damaged: u64,
+    /// Os que se podem pedir agora, com os `unreadable`.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub pending: u64,
+    /// Já se tentaram, e o cofre não os deu.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unreadable: u64,
+    /// Ainda não se leem.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub pdf: u64,
+    /// DOC, XLS, PPT, RTF e ODF, que não se leem.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unsupported: u64,
+    /// Arquivos que não são ZIP, e aplicações: não se lista o que têm.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub archives: u64,
+    /// Não se reconheceram: podem ser texto numa codificação que não se lê, como Windows-1252.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unrecognised: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DocumentInput {
+    pub case_id: String,
+    pub object_id: String,
+    /// O `more` da página anterior, ou zero.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub after: i64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum DocumentState {
+    /// Ainda não se sabe o que é.
+    #[default]
+    NotIdentified,
+    /// Pode ler-se, e ainda não se leu.
+    Pending,
+    Read,
+    /// Precisa de uma palavra-passe.
+    Encrypted,
+    /// O cofre não o deu.
+    Unreadable,
+    /// É um PDF, que ainda não se lê.
+    PdfNotRead,
+    /// Um documento de um formato que não se lê.
+    Unsupported,
+    /// Um arquivo que não é um ZIP.
+    ArchiveNotListed,
+    /// Não se reconheceu o formato: pode ser texto numa codificação que não se lê.
+    Unrecognised,
+    NotADocument,
+}
+
+/// Um ficheiro como documento, e uma página do que se leu dele.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DocumentView {
+    pub state: DocumentState,
+    /// O que os bytes dizem que é.
+    pub format: Option<String>,
+    /// A análise de onde veio isto.
+    pub job_id: Option<String>,
+    pub cut: bool,
+    pub damaged: bool,
+    /// Há entradas do ZIP a ocupar os mesmos bytes, o que nenhum programa faz.
+    pub overlaps: bool,
+    /// Leu-se por inteiro, e não tem texto nenhum.
+    pub empty: bool,
+    /// Páginas, folhas ou diapositivos. `None` se não os há, ou se o documento não diz onde as páginas acabam.
+    pub parts: Option<u32>,
+    /// Quantas entradas de um ZIP se listaram.
+    pub entries: u32,
+    /// Só na primeira página.
+    pub metadata: Vec<DocumentMetadataView>,
+    pub text: Vec<TextPieceView>,
+    pub listed: Vec<ArchiveEntryView>,
+    /// Para pedir a página seguinte. `None` se não há mais.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub more: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DocumentMetadataView {
+    /// Um código do parser, como `TITLE`.
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct TextPieceView {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub id: i64,
+    /// `PAGE`, `SHEET`, `SLIDE`, `SLIDE_NOTES`, `HEADER`, `FOOTER`, `NOTE`, `COMMENT`, `DELETED` ou `LINE`.
+    pub kind: String,
+    /// O número da página, da folha, do diapositivo ou da primeira linha.
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub part: Option<u64>,
+    /// O nome da folha, ou de quem comentou.
+    pub name: Option<String>,
+    /// Tal como está no documento.
+    pub text: String,
+}
+
+/// O que um ZIP diz de um ficheiro que tem dentro. No nome, o que não se vê fica à vista, como `[U+202E]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ArchiveEntryView {
+    #[cfg_attr(test, ts(type = "number"))]
+    pub id: i64,
+    pub name: String,
+    /// O ZIP não diz em que codificação está o nome.
+    pub guessed: bool,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub size: u64,
+    #[cfg_attr(test, ts(type = "number"))]
+    pub packed: u64,
+    /// Como lá está, sem fuso.
+    pub modified: String,
+    pub encrypted: bool,
 }
 
 /// O que se sabe dos ficheiros selados de uma importação, com `IdentifyFiles`.

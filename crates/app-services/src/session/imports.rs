@@ -31,7 +31,7 @@ use super::{
     analyses::{Analysis, Follow},
     bookmarks,
     cases::{change_error, custody_event, person},
-    device,
+    device, documents,
     files::{self, Span},
     lock,
     packages::Outgoing,
@@ -110,7 +110,7 @@ impl Shown {
     /// O próximo lote de `files`, que quem o pediu ainda espera.
     pub(super) fn waiting(case_id: &str, user_id: &str, files: &files::Files) -> Self {
         Self {
-            kind: ActivityKind::Identification,
+            kind: files.task.activity(),
             percent: files.percent(),
             case_id: case_id.to_owned(),
             members: vec![user_id.to_owned()],
@@ -162,7 +162,7 @@ impl Running {
     /// Que parte é do que se pediu, se se pediu mais do que cabe num trabalho.
     fn span(&self) -> Option<Span> {
         match &self.job {
-            Job::Analysis(analysis) => analysis.files,
+            Job::Analysis(analysis) => analysis.files.map(|(_, span)| span),
             _ => None,
         }
     }
@@ -1266,6 +1266,7 @@ fn view(import: ImportRecord, is_current: bool) -> Result<ImportView, CommandErr
         images: import.images,
         unread_images: import.unread_images,
         files: import.files.map(files::view),
+        documents: import.documents.map(documents::totals),
         voided: import.voided.map(|mark| VoidView {
             by: mark.voided_by,
             at: mark.voided_at,

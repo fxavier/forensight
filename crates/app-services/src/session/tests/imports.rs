@@ -218,6 +218,8 @@ fn a_mistaken_import_is_voided_and_restored() {
     // Os totais dos ficheiros não se dizem de uma importação anulada.
     assert_eq!(after[0].files, None);
     after[0].files.clone_from(&before[0].files);
+    assert_eq!(after[0].documents, None);
+    after[0].documents.clone_from(&before[0].documents);
     assert_eq!(after, before);
 
     // Quem importou vê a marca, mas não a tira.

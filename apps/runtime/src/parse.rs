@@ -31,10 +31,10 @@ use crate::{
 };
 
 /// Segmentos que o worker guarda: uma base até 64 MiB lê-se uma só vez. De muitos ficheiros só se lê o
-/// princípio e o fim, e de cada um por sua vez: guardar os anteriores só gastava memória.
+/// princípio e o fim, ou uma parte a seguir à outra, e de cada um por sua vez: guardar os anteriores só gastava memória.
 const fn cached(parser: Parser) -> usize {
     match parser {
-        Parser::Signature => 4,
+        Parser::Signature | Parser::Documents => 4,
         _ => 64,
     }
 }
@@ -50,6 +50,7 @@ const fn module(parser: Parser) -> &'static [u8] {
         Parser::Exif => wasm_host::EXIF,
         Parser::Image => wasm_host::IMAGE,
         Parser::Signature => wasm_host::SIGNATURE,
+        Parser::Documents => wasm_host::DOCUMENTS,
     }
 }
 
@@ -62,6 +63,7 @@ fn limits(parser: Parser, sizes: &[Option<u64>]) -> Limits {
     match parser {
         Parser::Image => Limits::for_image(),
         Parser::Signature => Limits::for_files(sizes.len() as u64),
+        Parser::Documents => Limits::for_documents(sizes.len() as u64),
         _ => Limits::for_input(sizes.iter().flatten().copied().fold(0, u64::saturating_add)),
     }
 }
@@ -211,7 +213,12 @@ fn serve(
         Parser::Json => 1,
         Parser::Xml => 2,
         Parser::Content => 3,
-        Parser::Sqlite | Parser::Plist | Parser::Exif | Parser::Image | Parser::Signature => 0,
+        Parser::Sqlite
+        | Parser::Plist
+        | Parser::Exif
+        | Parser::Image
+        | Parser::Signature
+        | Parser::Documents => 0,
     };
     let given = run.sizes.iter().enumerate().map(|(source, size)| {
         size.map(|size| -> Box<dyn Source + Send> {
@@ -557,6 +564,9 @@ mod tests {
         assert_eq!(of(0), of(500 << 30));
         assert_eq!(of(0), Limits::for_files(3));
         assert_ne!(Limits::for_files(3), Limits::for_files(4));
+        let of = |size| limits(Parser::Documents, &[Some(size); 3]);
+        assert_eq!(of(0), of(500 << 30));
+        assert_eq!(of(0), Limits::for_documents(3));
     }
 
     /// De milhares de ficheiros grandes, o worker só guarda os segmentos do que está a ler.

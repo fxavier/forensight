@@ -182,6 +182,10 @@ pub enum Warn {
     ContentIncomplete,
     /// Não se conseguiu ler este ficheiro do cofre. A página é o número dele.
     FileUnreadable,
+    /// Um documento de que não se leu tudo, por ter chegado ao seu limite. A página é o número dele.
+    DocumentCut,
+    /// Um documento, ou um ZIP, estragado numa parte ou que se contradiz.
+    DocumentDamaged,
 }
 
 /// O que falta, quando há um aviso.
@@ -241,6 +245,8 @@ const WARNINGS: &[(Warn, &str)] = &[
     (Warn::ContentAmbiguous, "CONTENT_AMBIGUOUS"),
     (Warn::ContentIncomplete, "CONTENT_INCOMPLETE"),
     (Warn::FileUnreadable, "FILE_UNREADABLE"),
+    (Warn::DocumentCut, "DOCUMENT_CUT"),
+    (Warn::DocumentDamaged, "DOCUMENT_DAMAGED"),
 ];
 
 impl Warn {
@@ -458,7 +464,7 @@ mod tests {
         assert_eq!(Warn::from_number(WARNINGS.len() as u8 + 1), None);
         assert_eq!(
             WARNINGS.last().map(|last| last.0),
-            Some(Warn::FileUnreadable)
+            Some(Warn::DocumentDamaged)
         );
     }
 }

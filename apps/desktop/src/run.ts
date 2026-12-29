@@ -60,6 +60,8 @@ import type {
   ReadImagesInput,
   ReauthenticateInput,
   RecoveryKeyCreated,
+  DocumentInput,
+  DocumentView,
   RecoveryKeyStatus,
   RecoverCaseInput,
   RecoverableCases,
@@ -122,6 +124,7 @@ export interface Commands {
   analyse_answers: [CaseInput, null];
   read_images: [ReadImagesInput, null];
   identify_files: [ImportInput, null];
+  read_documents: [ImportInput, null];
   cancel_job: [CaseInput, null];
   list_jobs: [CaseInput, JobView[]];
   get_job: [JobInput, ParsedView];
@@ -135,6 +138,7 @@ export interface Commands {
   get_conversation: [ConversationInput, ArtifactView[]];
   compare_artifacts: [CompareInput, ComparisonView];
   list_images: [ImagesInput, ImageView[]];
+  get_document: [DocumentInput, DocumentView];
   preview_media: [MediaInput, PreviewView];
   open_media: [MediaInput, OpenedMedia];
   list_backup_files: [BackupFilesInput, BackupFilesView];

@@ -17,11 +17,11 @@ use app_services::{
     AnchorCheckpointInput, ArtifactsInput, BackupFilesInput, BookmarkFileInput, BookmarkInput,
     BootstrapInput, Broker, CaseInput, CheckpointInput, Command, CommandError, CommandErrorCode,
     CompareInput, ConversationInput, ConversationsInput, CreateCaseInput, CreateUserInput,
-    CustodyInput, Dispatcher, ExportPackageInput, FilesInput, ImagesInput, ImportInput,
-    ImportItemsInput, JobInput, LinksInput, LoginInput, MediaInput, PrepareImportInput,
-    PreviewExportInput, ReadImagesInput, ReauthenticateInput, RecoverCaseInput, ReopenCaseInput,
-    Reply, RestoreCaseMemberInput, RowsInput, SearchInput, SelectSourceInput, SetCaseMemberInput,
-    SetPasswordInput, SetUserRoleInput, StartImportInput, StartProcessingInput,
+    CustodyInput, Dispatcher, DocumentInput, ExportPackageInput, FilesInput, ImagesInput,
+    ImportInput, ImportItemsInput, JobInput, LinksInput, LoginInput, MediaInput,
+    PrepareImportInput, PreviewExportInput, ReadImagesInput, ReauthenticateInput, RecoverCaseInput,
+    ReopenCaseInput, Reply, RestoreCaseMemberInput, RowsInput, SearchInput, SelectSourceInput,
+    SetCaseMemberInput, SetPasswordInput, SetUserRoleInput, StartImportInput, StartProcessingInput,
     TestRecoveryKeyInput, Timeouts, UserInput, VerifyEvidenceInput, VerifyUserKeyInput,
     VoidImportInput,
 };
@@ -298,6 +298,16 @@ fn identify_files(dispatcher: State<'_, Dispatcher>, input: ImportInput) -> Answ
 }
 
 #[tauri::command(async)]
+fn read_documents(dispatcher: State<'_, Dispatcher>, input: ImportInput) -> Answer {
+    dispatcher.dispatch(Command::ReadDocuments(input))
+}
+
+#[tauri::command(async)]
+fn get_document(dispatcher: State<'_, Dispatcher>, input: DocumentInput) -> Answer {
+    dispatcher.dispatch(Command::GetDocument(input))
+}
+
+#[tauri::command(async)]
 fn cancel_job(dispatcher: State<'_, Dispatcher>, input: CaseInput) -> Answer {
     dispatcher.dispatch(Command::CancelJob(input))
 }
@@ -537,6 +547,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             analyse_answers,
             read_images,
             identify_files,
+            read_documents,
             cancel_job,
             list_jobs,
             get_job,
@@ -550,6 +561,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             bookmark_file,
             compare_artifacts,
             list_images,
+            get_document,
             preview_media,
             open_media,
             list_backup_files,
@@ -661,6 +673,7 @@ mod tests {
                 "allow-analyse-answers",
                 "allow-read-images",
                 "allow-identify-files",
+                "allow-read-documents",
                 "allow-cancel-job",
                 "allow-list-jobs",
                 "allow-get-job",
@@ -674,6 +687,7 @@ mod tests {
                 "allow-get-conversation",
                 "allow-compare-artifacts",
                 "allow-list-images",
+                "allow-get-document",
                 "allow-preview-media",
                 "allow-open-media",
                 "allow-list-backup-files",

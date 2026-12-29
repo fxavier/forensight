@@ -1,7 +1,7 @@
 # Análise de ficheiros com o IPED como referência
 
 **Data:** 2026-12-28
-**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). A DF-017.1, a DF-017.2 e a DF-017.3 estão implementadas; o resto da DF-017 está por implementar
+**Estado:** aprovado por Xavier em 2026-12-28 (ADR-027). A DF-017.1, a DF-017.2 e a DF-017.3 estão implementadas, e a DF-017.4 também, menos o PDF; o resto da DF-017 está por implementar
 **Origem:** documento «Descrição detalhada», de 2026-12-28, que propõe um «Forensight Native Analysis Engine»
 
 Este documento corrige essa proposta à luz do código e dos ADRs que já existem. Os critérios de aceitação estão em `backlog/README.md` (DF-017 e DF-018) e os prompts em `backlog/PROMPTS-DF-017.md`.
@@ -37,9 +37,9 @@ O que falta é outra coisa: **o produto lê bases de dados e imagens, mas não c
 | Tipo real do ficheiro | Todos os ficheiros, pelos bytes, a pedido (`identify_files`) | Nada: também escolhe o leitor | DF-017.1, DF-017.2 |
 | Deteção de cifra | Backups de iPhone, cópias do WhatsApp, ZIP, 7z, RAR, PDF, Office e ODF, com prova; «possível» nos desconhecidos | 7z com cabeçalhos comprimidos | DF-017.1 |
 | Duplicados | As cópias idênticas de cada ficheiro, com a origem (`list_files`) | Nada | DF-017.2 |
-| Metadados | EXIF, com GPS e câmara | Documentos | DF-017.4 |
-| Arquivos ZIP | Nada | Lista do conteúdo | DF-017.4 |
-| Texto de documentos | JSON, XML e plist | PDF, Office e texto simples | DF-017.4 |
+| Metadados | EXIF, com GPS e câmara; DOCX, XLSX e PPTX | PDF | DF-017.4 |
+| Arquivos ZIP | Lista do conteúdo, a pedido (`read_documents`) | Nada | DF-017.4 |
+| Texto de documentos | JSON, XML e plist; DOCX, XLSX, PPTX e texto simples, a pedido (`read_documents`) | PDF | DF-017.4 |
 | Pesquisa | Mensagens, chamadas e contactos, com filtros | Ficheiros e documentos | DF-017.5 |
 | Timeline | Mensagens e chamadas (a pesquisa sem texto) | Imagens e ficheiros | DF-017.5 |
 | Miniaturas | Cópia segura de cada imagem (ADR-025) | HEIC, já conhecido | — |
@@ -127,6 +127,26 @@ O cofre autentica segmentos inteiros. Ler o princípio de um ficheiro custa até
   O que se identificou conta-se pelo conteúdo, e só se percorrem os ficheiros da importação se faltar identificar algum. **Um backup cifrado grande por identificar continua lento, como já era:** o nome de cada ficheiro procura-se noutra tabela.
 - O índice novo dos selados está pela ordem do caminho, que num backup é um hash. Quem lê as linhas todas de uma importação vai pela ordem em que entraram: por ele, os totais de um backup por abrir com 100 000 ficheiros levavam 12 s, e assim levam 0,6 s.
 
+**Medido em 2026-12-29 (DF-017.4)**, com 1 000 documentos sintéticos (400 DOCX, 200 XLSX, 100 PPTX, 200 de texto e 100 ZIP; 36 MiB, com 26 MiB de texto), em release, no mesmo Mac, com muito mais trabalho a correr nele:
+
+| O quê | Resultado |
+|---|---|
+| Tempo total | 16 a 22 s, em 5 lotes |
+| Memória máxima | broker 10 a 74 MiB, worker 28 MiB |
+| `case.db` | mais 30 MiB: cerca de 1,2 vezes o texto, e 31 KiB por documento |
+| Um documento normal, no Wasmtime | uns milhões de instruções, 1 a 2 ms, 2 MiB |
+| O pior que se fez | 14 mil milhões de instruções, 8,5 s, 18 MiB; o limite é de 50 mil milhões e 30 s por ficheiro, e 64 MiB |
+| Módulo | 155 kB |
+
+- **O texto guarda-se uma só vez,** nas linhas do parser, e nunca mais de 4 MiB por ficheiro. Contam o texto, os nomes e cada linha, para que milhões de linhas quase vazias também acabem no limite.
+- **O que se descomprime conta ao sair e ao entrar,** e cada bloco do DEFLATE também: fazer as tabelas de um bloco vazio, de 10 bits, leva umas 80 mil instruções.
+- **Falta medir** com documentos de um telefone verdadeiro, em Windows e num computador básico.
+
+**O que a leitura de documentos ainda não faz (DF-017.4), e o ecrã diz:**
+- Texto simples fora de UTF-8 e de UTF-16 com marca. Em Windows-1252 fica «não reconhecido», contado à parte, porque adivinhar a codificação trocaria letras.
+- As caixas de texto e os cabeçalhos e rodapés de impressão de um XLSX.
+- Um símbolo de uma fonte como a Wingdings (`w:sym`): fica «�» no lugar dele, porque o ficheiro não diz que letra é.
+
 **Recomendação:** correr sozinha depois de uma extração, a seguir à análise de contactos, SMS e chamadas, e podendo parar-se. O tempo é pequeno ao lado do da extração. **Antes de a ligar, medir num computador como os do cliente,** porque enquanto corre não se pode importar nem analisar outra coisa. A decisão é do Xavier; por agora só corre a pedido.
 
 **Alternativa rejeitada:** identificar durante a selagem, no broker, quando os bytes já passam por ele. Seria quase grátis, mas punha o processo das chaves a interpretar bytes hostis (ADR-011, ADR-022). Reabre-se se a medição for inaceitável no hardware mínimo.
@@ -196,7 +216,7 @@ As histórias 1 a 6 cabem na 0.4, **antes do pentest externo**: cada parser novo
 |---|---|
 | Identificar 100 000 ficheiros demora demais | Medido (secção 4): minutos num SSD; falta um disco mecânico. Pode parar-se e continuar |
 | Bombas de descompressão, PDF feitos para bloquear | Limites do Wasmtime, orçamento próprio por ficheiro, fuzzing de 1 milhão de casos por release |
-| A `case.db` cresce com o texto dos documentos | Limite por ficheiro, dito no ecrã; medir na DF-017.4 |
+| A `case.db` cresce com o texto dos documentos | Limite por ficheiro, dito no ecrã; medido (secção 4): 1,2 vezes o texto |
 | Dizer «cifrado» ou «extensão falsa» sem razão | Só com prova estrutural; os casos comuns (`.jpg` que é WebP) são testes |
 | Aumento do âmbito antes do piloto | Nada daqui bloqueia a 0.3 |
 

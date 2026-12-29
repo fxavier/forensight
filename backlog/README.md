@@ -322,6 +322,8 @@ Decidida em 2026-12-28 (ADR-027), para a 0.4 e antes do pentest. Desenho, limite
 - Uma marca mudada depois da pré-visualização pára a exportação (`BOOK-002`).
 
 ### DF-017.4 Texto de documentos e lista de arquivos
+**Estado:** feita a primeira entrega (DOCX, XLSX, PPTX, texto simples e lista dos ZIP). Falta o PDF, e o ecrã di-lo.
+
 **Aceitação**
 - Texto e metadados de PDF, DOCX, XLSX, PPTX e texto simples, com a página, a folha ou o diapositivo de cada pedaço.
 - Lista do conteúdo de um ZIP: nome, tamanho, data em bruto, se está cifrado. Nada se escreve no disco com esses nomes, e um arquivo dentro de outro lista-se mas não se abre.
