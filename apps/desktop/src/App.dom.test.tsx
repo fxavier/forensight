@@ -105,6 +105,7 @@ const nothing: SearchView = {
   gaps: [],
   repeated: 0,
   files: null,
+  revision: null,
   found: [],
 };
 let searched = nothing;
@@ -3256,6 +3257,7 @@ it("searches the whole case and says when, from where and what it left out", asy
     gaps: ["/origem/outra.db"],
     repeated: 1,
     files: null,
+    revision: null,
     found: [found({ id: 1 }), found({ id: 2, kind: "CALL", duration: 61, text: null }, true)],
   };
   await openCase("REVIEWER");
@@ -3999,6 +4001,7 @@ const read = (changes: Partial<DocumentTotalsView> = {}): DocumentTotalsView => 
   unsupported: 0,
   archives: 0,
   unrecognised: 0,
+  structured: 0,
   ...changes,
 });
 
@@ -5619,7 +5622,9 @@ const noFiles = {
   withoutZone: 0,
   withoutDate: 0,
   imagesUnread: 0,
+  imagesUnsupported: 0,
   unidentified: 0,
+  unreadable: 0,
   documents: null,
 };
 
@@ -5641,7 +5646,16 @@ it("joins images and files to the timeline only when asked, and says what each d
   const ms = snapped.takenMs ?? 0;
   searched = {
     ...searched,
-    files: { ...noFiles, total: 4, withoutZone: 2, withoutDate: 1, imagesUnread: 3 },
+    files: {
+      ...noFiles,
+      total: 4,
+      withoutZone: 2,
+      withoutDate: 1,
+      imagesUnread: 3,
+      imagesUnsupported: 5,
+      unidentified: 6,
+      unreadable: 7,
+    },
     found: [
       { type: "FILE", file: stored(8, "/b/00ab", "HomeDomain/nota.txt"), timeMs: ms + 1 },
       // Os três têm o mesmo número: são coisas diferentes.
@@ -5659,6 +5673,9 @@ it("joins images and files to the timeline only when asked, and says what each d
   expect(visible()).toContain("2 imagens têm uma hora sem fuso");
   expect(visible()).toContain("1 imagem lida não diz quando foi tirada");
   expect(visible()).toContain("3 imagens estão por ler");
+  expect(visible()).toContain("5 imagens são de um formato de que não se lê a data");
+  expect(visible()).toContain("6 ficheiros estão por identificar, e pode haver imagens");
+  expect(visible()).toContain("Não se conseguiram ler 7 ficheiros");
 
   const cells = () => records().map((row) => [...row.children].slice(2, 4).map((cell) => cell.textContent));
   expect(cells().slice(0, 3)).toEqual([
@@ -5719,21 +5736,22 @@ it("shows where the words are in a document, and which text was not searched", a
 
   const totals: DocumentTotalsView = {
     read: 5,
-    listed: 0,
+    listed: 7,
     empty: 1,
     encrypted: 2,
     cut: 3,
     damaged: 0,
     pending: 4,
-    unreadable: 0,
+    unreadable: 1,
     pdf: 6,
     unsupported: 0,
     archives: 0,
     unrecognised: 0,
+    structured: 8,
   };
   searched = {
     ...nothing,
-    files: { ...noFiles, total: 1, unidentified: 9, documents: totals },
+    files: { ...noFiles, total: 1, unidentified: 9, unreadable: 2, documents: totals },
     found: [
       {
         type: "DOCUMENT",
@@ -5750,11 +5768,14 @@ it("shows where the words are in a document, and which text was not searched", a
   const missing = [...document.querySelectorAll("main .caution dl > div")].map((one) => one.textContent);
   expect(missing).toEqual([
     "Por identificar9",
-    "Por ler4",
+    "Não se conseguiram ler3",
+    "Por ler3",
     "Sem texto nenhum1",
     "Com palavra-passe2",
     "Lidos até ao limite3",
     "PDF6",
+    "JSON, XML, listas de propriedades (plist) e bases SQLite: não se procurou no que têm dentro8",
+    "ZIP: só se procurou nos nomes do que têm dentro7",
   ]);
   // O texto todo só se pede quando se quer.
   expect(calls("get_document")).toBe(0);
@@ -5766,6 +5787,66 @@ it("shows where the words are in a document, and which text was not searched", a
   searched = nothing;
   await press("Procurar");
   expect(visible()).toContain("não se sabe de que pessoa são");
+  expect(document.querySelector("main .found h6")?.textContent).toBe(
+    "Não se procurou em imagens nem em ficheiros",
+  );
+  expect(visible()).not.toContain("Imagens e ficheiros: 0");
+  expect(visible()).toContain("Tire a pessoa e a aplicação dos filtros");
+  expect(visible()).not.toContain("Nada com estes filtros");
+  expect(visible()).not.toContain("escreva-o em «Pessoa»");
+
+  // Procurou-se, e não há: agora o zero é verdade, e não se fala de registos.
+  fill("Procurar", "person", "");
+  searched = { ...nothing, undated: 2, files: noFiles, revision: "1" };
+  await press("Procurar");
+  expect(visible()).toContain("Imagens e ficheiros: 0");
+  expect(visible()).toContain("Nenhuma imagem e nenhum ficheiro com estes filtros");
+  expect(visible()).toContain("2 resultados sem data certa ficaram de fora");
+  expect(visible()).not.toContain("na base ou apagadas");
+  expect(visible()).not.toContain("escreva-o em «Pessoa»");
+});
+
+it("does not join a page of files whose order or total changed meanwhile", async () => {
+  jobs = [analysis()];
+  imports = [sealed()];
+  searched = { ...nothing, total: 1, found: [found({ id: 1 })] };
+  await openCase("REVIEWER");
+  await press("Artefactos e pesquisa");
+  const files = (total: number, revision: string, id: number): SearchView => ({
+    ...nothing,
+    files: { ...noFiles, total },
+    revision,
+    found: [{ type: "FILE", file: stored(id, `/origem/${String(id)}`), timeMs: id }],
+  });
+  searched = files(3, "a", 3);
+  await pressIn("Categorias", "Nomes e documentos");
+  // Mais ficheiros, ou os mesmos por outra ordem.
+  for (const other of [files(4, "a", 2), files(3, "b", 2)]) {
+    searched = other;
+    await press("Mostrar mais (faltam 2)");
+    expect(visible()).toContain("mudaram entretanto");
+    expect(records()).toHaveLength(1);
+  }
+  searched = files(3, "a", 2);
+  await press("Mostrar mais (faltam 2)");
+  expect(visible()).not.toContain("mudaram entretanto");
+  expect(records()).toHaveLength(2);
+});
+
+it("shows the raw time of the camera when the satellites give the place in the order", async () => {
+  jobs = [analysis()];
+  imports = [sealed()];
+  const ms = 1_741_364_464_000;
+  const image = { ...snapped, takenOffset: null, takenMs: null, gpsMs: ms };
+  searched = {
+    ...nothing,
+    files: { ...noFiles, total: 1 },
+    found: [{ type: "IMAGE", file: stored(7, "/origem/praia.jpg"), timeMs: ms, image }],
+  };
+  await openCase("REVIEWER");
+  await press("Artefactos e pesquisa");
+  expect(records()[0]?.textContent).toContain("Hora da câmara, sem fuso: 2025:03:07 18:21:05");
+  expect(records()[0]?.textContent).toContain("Satélites");
 });
 
 it("tells a file that could not be read from one that was not tried", async () => {

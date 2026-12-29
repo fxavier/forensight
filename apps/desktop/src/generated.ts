@@ -734,7 +734,11 @@ archives: number,
 /**
  * Não se reconheceram: podem ser texto numa codificação que não se lê, como Windows-1252.
  */
-unrecognised: number, };
+unrecognised: number, 
+/**
+ * JSON, XML, listas de propriedades e bases SQLite: têm texto, e não se leem como documentos.
+ */
+structured: number, };
 
 export type DocumentInput = { caseId: string, objectId: string, 
 /**
@@ -1335,7 +1339,8 @@ export type SearchedFilesView = {
  */
 total: number, 
 /**
- * As imagens que servem e têm uma hora sem fuso. As três seguintes são zero se não se pediram imagens.
+ * As imagens que servem, com uma hora sem fuso e sem a dos satélites. As quatro primeiras são zero se não se pediram
+ * imagens.
  */
 withoutZone: number, 
 /**
@@ -1347,9 +1352,18 @@ withoutDate: number,
  */
 imagesUnread: number, 
 /**
- * Os ficheiros por identificar: podem ser documentos. Só se conta quando se procura no texto deles.
+ * As que não têm uma data que se saiba ler: GIF, BMP, e as que o leitor não reconheceu.
+ */
+imagesUnsupported: number, 
+/**
+ * Os ficheiros que ainda não se tentaram identificar: podem ser documentos ou imagens. Este e o seguinte só se
+ * contam quando se procura no texto deles, ou se pedem imagens.
  */
 unidentified: number, 
+/**
+ * Os que já se tentaram identificar, e o cofre não deu.
+ */
+unreadable: number, 
 /**
  * O que se leu e o que não se leu dos documentos. `null` se não se procurou no texto deles.
  */
@@ -1387,7 +1401,12 @@ repeated: number,
 /**
  * `null` se não se pediram, ou se se pediu uma pessoa ou uma aplicação, que os ficheiros não têm.
  */
-files: SearchedFilesView | null, found: Array<FoundView>, };
+files: SearchedFilesView | null, 
+/**
+ * Uma marca do que já se analisou e do que está anulado. Se mudar entre duas páginas, a ordem dos ficheiros já pode
+ * ser outra, mesmo com os mesmos totais: volta-se a pedir do princípio. `null` se `files` o for.
+ */
+revision: string | null, found: Array<FoundView>, };
 
 export type LinkRef = { sessionId: string, 
 /**

@@ -2399,9 +2399,25 @@ export const messages = {
         `${number.format(count)} ${count === 1 ? "imagem lida não diz" : "imagens lidas não dizem"} quando ${count === 1 ? "foi tirada" : "foram tiradas"}.`,
       unread: (count: number) =>
         `${number.format(count)} ${count === 1 ? "imagem está por ler" : "imagens estão por ler"}: não se sabe quando ${count === 1 ? "foi tirada" : "foram tiradas"}. Leia-as em «Evidência».`,
+      unsupportedImages: (count: number) =>
+        `${number.format(count)} ${count === 1 ? "imagem é" : "imagens são"} de um formato de que não se lê a data (GIF ou BMP), ou não se ${count === 1 ? "reconheceu" : "reconheceram"} ao ler. Não ${count === 1 ? "aparece" : "aparecem"} aqui.`,
+      maybeImages: (count: number) =>
+        `${number.format(count)} ${count === 1 ? "ficheiro está" : "ficheiros estão"} por identificar, e pode haver imagens entre eles. Identifique-os em «Evidência».`,
+      maybeImagesUnreadable: (count: number) =>
+        `Não se ${count === 1 ? "conseguiu ler 1 ficheiro" : `conseguiram ler ${number.format(count)} ficheiros`} para saber o que ${count === 1 ? "é" : "são"}. Pode haver imagens entre eles.`,
+      cameraWithoutZone: (raw: string) => `Hora da câmara, sem fuso: ${raw}`,
+      notSearched: "Não se procurou em imagens nem em ficheiros",
+      removeFilters: "Tire a pessoa e a aplicação dos filtros para procurar em imagens e em ficheiros.",
+      none: "Nenhuma imagem e nenhum ficheiro com estes filtros.",
+      /** Também serve quando há registos à mistura. */
+      undated: (count: number) =>
+        `${number.format(count)} ${count === 1 ? "resultado sem data certa ficou" : "resultados sem data certa ficaram"} de fora. Procure sem datas para ${count === 1 ? "o" : "os"} ver, no fim.`,
       missing: "Não se procurou em todo o texto. Em alguns ficheiros só se procurou no nome:",
       why: "Ver o que faltou",
       unidentified: "Por identificar",
+      unreadable: "Não se conseguiram ler",
+      structured: "JSON, XML, listas de propriedades (plist) e bases SQLite: não se procurou no que têm dentro",
+      listed: "ZIP: só se procurou nos nomes do que têm dentro",
     },
     aboutCounts: "O que contam estes números",
     counts:

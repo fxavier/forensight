@@ -1351,6 +1351,9 @@ pub struct DocumentTotalsView {
     /// Não se reconheceram: podem ser texto numa codificação que não se lê, como Windows-1252.
     #[cfg_attr(test, ts(type = "number"))]
     pub unrecognised: u64,
+    /// JSON, XML, listas de propriedades e bases SQLite: têm texto, e não se leem como documentos.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub structured: u64,
 }
 
 impl DocumentTotalsView {
@@ -1370,6 +1373,7 @@ impl DocumentTotalsView {
             unsupported,
             archives,
             unrecognised,
+            structured,
         } = other;
         self.read += *read;
         self.listed += *listed;
@@ -1383,6 +1387,7 @@ impl DocumentTotalsView {
         self.unsupported += *unsupported;
         self.archives += *archives;
         self.unrecognised += *unrecognised;
+        self.structured += *structured;
     }
 }
 
@@ -1896,7 +1901,7 @@ pub enum Included {
     Records,
     /// As imagens já lidas em que se sabe quando foram tiradas, ou a hora dos satélites.
     Images,
-    /// As que têm uma hora sem fuso: não se sabe onde ficam na ordem, e vêm no fim.
+    /// As que têm uma hora sem fuso, e não têm a dos satélites: não se sabe onde ficam na ordem, e vêm no fim.
     ImagesWithoutZone,
     /// Os ficheiros selados, pela data de modificação. Com palavras, pelo nome e pelo texto dos documentos.
     Files,
@@ -2498,7 +2503,8 @@ pub struct FoundRecordView {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub enum FoundView {
     Record(Box<FoundRecordView>),
-    /// Quando foi tirada, segundo ela própria: a hora da câmara, ou a dos satélites. `image` tem as duas.
+    /// Quando foi tirada, segundo ela própria: a hora da câmara, se diz o fuso, ou a dos satélites. `image` tem as duas:
+    /// uma hora da câmara sem fuso só está em `takenRaw`, e tem de se mostrar.
     Image {
         file: FileView,
         #[cfg_attr(test, ts(type = "number | null"))]
@@ -2562,7 +2568,8 @@ pub struct SearchedFilesView {
     /// Quantos se encontraram, sem os registos.
     #[cfg_attr(test, ts(type = "number"))]
     pub total: u64,
-    /// As imagens que servem e têm uma hora sem fuso. As três seguintes são zero se não se pediram imagens.
+    /// As imagens que servem, com uma hora sem fuso e sem a dos satélites. As quatro primeiras são zero se não se pediram
+    /// imagens.
     #[cfg_attr(test, ts(type = "number"))]
     pub without_zone: u64,
     /// As que servem, e não dizem quando foram tiradas.
@@ -2571,9 +2578,16 @@ pub struct SearchedFilesView {
     /// As que ainda não se leram.
     #[cfg_attr(test, ts(type = "number"))]
     pub images_unread: u64,
-    /// Os ficheiros por identificar: podem ser documentos. Só se conta quando se procura no texto deles.
+    /// As que não têm uma data que se saiba ler: GIF, BMP, e as que o leitor não reconheceu.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub images_unsupported: u64,
+    /// Os ficheiros que ainda não se tentaram identificar: podem ser documentos ou imagens. Este e o seguinte só se
+    /// contam quando se procura no texto deles, ou se pedem imagens.
     #[cfg_attr(test, ts(type = "number"))]
     pub unidentified: u64,
+    /// Os que já se tentaram identificar, e o cofre não deu.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unreadable: u64,
     /// O que se leu e o que não se leu dos documentos. `null` se não se procurou no texto deles.
     pub documents: Option<DocumentTotalsView>,
 }
@@ -2605,6 +2619,9 @@ pub struct SearchView {
     pub repeated: u32,
     /// `null` se não se pediram, ou se se pediu uma pessoa ou uma aplicação, que os ficheiros não têm.
     pub files: Option<SearchedFilesView>,
+    /// Uma marca do que já se analisou e do que está anulado. Se mudar entre duas páginas, a ordem dos ficheiros já pode
+    /// ser outra, mesmo com os mesmos totais: volta-se a pedir do princípio. `null` se `files` o for.
+    pub revision: Option<String>,
     pub found: Vec<FoundView>,
 }
 

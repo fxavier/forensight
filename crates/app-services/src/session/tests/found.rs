@@ -3,7 +3,7 @@
 use std::{collections::HashMap, fs, path::Path, time::SystemTime};
 
 use parser_sqlite::{Meta, Origin, Sink as _, Summary, Table, Value as Cell, wire::Encoder};
-use protocol::Parser;
+use protocol::{OpenedBackup, PARSE_FINISHED, ParseFinished, Parser};
 
 use super::{
     analyses::{analyse, sms},
@@ -31,7 +31,10 @@ struct Case {
 }
 
 /// O que uma fotografia diz: a hora da câmara, o fuso, e se tem a dos satélites, que é um segundo antes de [`TAKEN`].
+/// Com [`NOT_IMAGE`] no lugar do fuso, o leitor não a reconhece.
 type Photo = (&'static str, Option<&'static str>, &'static str, bool);
+
+const NOT_IMAGE: &str = "?";
 
 impl Case {
     /// Com estes ficheiros selados, modificados nestas datas.
@@ -41,6 +44,7 @@ impl Case {
             let folder = app.folder.path().join("origem");
             fs::create_dir(&folder).unwrap();
             for (name, modified) in files {
+                fs::create_dir_all(folder.join(name).parent().unwrap()).unwrap();
                 fs::write(folder.join(name), "x").unwrap();
                 let time = Duration::from_millis(u64::try_from(*modified).unwrap());
                 let file = fs::File::options().write(true).open(folder.join(name));
@@ -247,6 +251,11 @@ fn exif(photos: &[(i64, Photo)]) -> Vec<u8> {
         if let Some(date) = date {
             tag("exif", 0x9003, text(date));
         }
+        if zone == NOT_IMAGE {
+            let end = [Cell::Int(number), text("UNKNOWN"), Cell::Int(0)];
+            row(0, [&end[..], &[text("UNKNOWN")]].concat());
+            continue;
+        }
         if !zone.is_empty() {
             tag("exif", 0x9011, text(zone));
         }
@@ -353,7 +362,8 @@ fn words_are_found_in_names_and_in_documents_and_what_was_not_searched_is_said()
     let found = case.search(&input("x", &[Included::Files]));
     let expected = SearchedFilesView {
         total: found.found.len() as u64,
-        unidentified: 1,
+        // Já se tentou identificar: não está por identificar.
+        unreadable: 1,
         documents: Some(DocumentTotalsView {
             read: 4,
             listed: 1,
@@ -439,6 +449,8 @@ fn images_and_files_join_the_timeline_only_when_asked_each_with_its_own_date() {
         without_zone: 1,
         without_date: 1,
         images_unread: 1,
+        // Pode haver imagens entre os que não se identificaram.
+        unidentified: 7,
         ..SearchedFilesView::default()
     };
     assert_eq!(with.files, Some(expected));
@@ -514,6 +526,172 @@ fn images_and_files_join_the_timeline_only_when_asked_each_with_its_own_date() {
     };
     let lines = case.lines(&marked);
     assert_eq!(lines, ["FILE certa.jpg", &*image("certa.jpg", TAKEN)]);
+}
+
+/// SEARCH-002. O que tem texto e não se leu, e as imagens sem data que se leia, contam-se: um zero não diz que não há.
+#[test]
+fn what_the_search_cannot_open_is_counted() {
+    let case = Case::new(&[
+        ("a.json", DAY),
+        ("b.xml", DAY),
+        ("c.plist", DAY),
+        ("d.db", DAY),
+        ("e.gif", DAY),
+        ("f.bmp", DAY),
+        ("g.jpg", DAY),
+        ("h.jpg", DAY),
+        ("i.mp4", DAY),
+        ("j", DAY),
+    ]);
+    let images = || {
+        let one = |include| case.search(&input("", &[include])).files.unwrap();
+        let found = one(Included::Images);
+        let unplaced = one(Included::ImagesWithoutZone);
+        assert_eq!(found.unidentified, unplaced.unidentified);
+        assert_eq!(found.images_unsupported, unplaced.images_unsupported);
+        found
+    };
+    // Sem se identificar nada, só se sabe que podem lá estar.
+    assert_eq!((images().total, images().unidentified), (0, 10));
+    // Sem palavras não se procura no texto, e não se diz nada.
+    let files = case.search(&input("", &[Included::Files])).files.unwrap();
+    assert_eq!((files.unidentified, files.documents), (0, None));
+
+    case.identify(&[
+        ("a.json", is("JSON")),
+        ("b.xml", is("XML")),
+        ("c.plist", is("PLIST")),
+        ("d.db", is("SQLITE")),
+        ("e.gif", is("GIF")),
+        ("f.bmp", is("BMP")),
+        ("i.mp4", is("MP4")),
+        ("j", ("", "NOT_SEEN", "", None, "UNREADABLE")),
+    ]);
+    let found = images();
+    let counted = (found.unidentified, found.unreadable);
+    assert_eq!(counted, (0, 1));
+    assert_eq!((found.images_unsupported, found.images_unread), (2, 2));
+    case.photos(&[
+        ("g.jpg", None, NOT_IMAGE, false),
+        ("h.jpg", Some("2025:03:07 18:21:05"), "+02:00", false),
+    ]);
+    let found = images();
+    assert_eq!((found.total, found.images_unsupported), (1, 3));
+
+    let texts = case.search(&input("x", &[Included::Files])).files.unwrap();
+    assert_eq!(texts.documents.unwrap().structured, 4);
+    assert_eq!(texts.images_unsupported, 0);
+}
+
+/// Abrir um backup entre duas páginas muda a data dos ficheiros, e a ordem, com o mesmo total. A marca di-lo.
+#[test]
+fn what_changes_the_order_between_two_pages_changes_the_revision() {
+    let name = |file: i64| format!("ab/ab{file:038x}");
+    let mut files = vec![("Manifest.db", DAY), ("Manifest.plist", DAY)];
+    files.extend((0..60).map(|file| -> (&'static str, i64) {
+        (Box::leak(name(file).into_boxed_str()), 9 * DAY + file)
+    }));
+    let case = Case::new(&files);
+    let page = |skip| {
+        let page = case.search(&SearchInput {
+            skip,
+            ..input("", &[Included::Files])
+        });
+        let names: Vec<_> = page.found.iter().map(|view| case.line(view)).collect();
+        (page.files.unwrap().total, names, page.revision.unwrap())
+    };
+    let (total, first, before) = page(0);
+    assert_eq!((total, first.len()), (62, 50));
+    let (_, rest, same) = page(50);
+    assert_eq!(same, before);
+    assert!(rest.iter().all(|one| !first.contains(one)));
+
+    let mut block = Vec::new();
+    let mut out = Encoder::new(|bytes: &[u8]| block.extend_from_slice(bytes));
+    let mut columns = ["fileID", "domain", "relativePath"].iter().copied();
+    out.table(Table {
+        name: "Files",
+        previous: false,
+        columns: Some(&mut columns),
+    });
+    for file in 0..60 {
+        let meta = Meta {
+            origin: Origin::Live,
+            table: Some(0),
+            rowid: Some(file),
+            page: 1,
+            offset: 0,
+            truncated: false,
+            version: None,
+        };
+        let text = |text: String| Cell::Text(text.into_bytes().into());
+        let id = text(name(file).split_off(3));
+        let cells = [id, text("Home".to_owned()), text(format!("{file}.txt"))];
+        out.row(&meta, &mut cells.into_iter());
+    }
+    out.end(&Summary {
+        rows: 60,
+        ..Summary::default()
+    });
+    let command = analyse(&case.id, case.objects["Manifest.db"]);
+    assert_eq!(case.app.code(command), None);
+    let job_id = case.app.parsing();
+    case.app.output(job_id, &block);
+    let finished = ParseFinished {
+        job_id,
+        stop: None,
+        backup: Some(OpenedBackup { keys: None }),
+        copy: None,
+    };
+    case.app.event(PARSE_FINISHED, &finished);
+    case.app.end(job_id);
+
+    // O mesmo total, e ficheiros que já estavam na primeira página: outros não apareceriam em nenhuma.
+    let (total, second, opened) = page(50);
+    assert_eq!(total, 62);
+    assert!(second.iter().any(|one| first.contains(one)));
+    assert_ne!(opened, before);
+    // Agora não têm data, e ficam de fora se se pedirem dias.
+    let bounded = case.search(&SearchInput {
+        from_ms: Some(0),
+        until_ms: Some(i64::MAX),
+        ..input("", &[Included::Files])
+    });
+    assert_eq!((bounded.undated, bounded.found.len()), (60, 2));
+    // Sem ficheiros não há marca.
+    assert_eq!(case.search(&input("", &[])).revision, None);
+}
+
+/// O resto do que muda o que se encontra: identificar, ler imagens e documentos, anular e repor.
+#[test]
+fn every_job_and_every_voiding_changes_the_revision() {
+    let case = Case::new(&[("a.jpg", DAY), ("b.txt", DAY)]);
+    let revision = || {
+        case.search(&input("", &[Included::Files]))
+            .revision
+            .unwrap()
+    };
+    let mut seen = vec![revision()];
+    let changed = |seen: &mut Vec<String>| {
+        let now = revision();
+        assert!(!seen.contains(&now), "{now} {seen:?}");
+        seen.push(now);
+    };
+    case.identify(&[("b.txt", is("TEXT"))]);
+    changed(&mut seen);
+    case.photos(&[("a.jpg", None, "", false)]);
+    changed(&mut seen);
+    case.read(|_, file| {
+        let end = ended(file, ("TEXT", "READ", false, 3));
+        vec![page(file, 1, "abc"), end]
+    });
+    changed(&mut seen);
+    let read = revision();
+    assert_eq!(case.app.code(void(&case.id, &case.session, "engano")), None);
+    changed(&mut seen);
+    let restore = restore_import(&case.id, &case.session);
+    assert_eq!(case.app.code(restore), None);
+    assert_eq!(revision(), read);
 }
 
 /// Dois tipos podem ter o mesmo número e a mesma data: nenhum se perde nem se repete de uma página para a outra.

@@ -133,6 +133,7 @@ pub(super) const fn totals(totals: DocumentTotals) -> DocumentTotalsView {
         unsupported: totals.unsupported,
         archives: totals.archives,
         unrecognised: totals.unrecognised,
+        structured: totals.structured,
     }
 }
 

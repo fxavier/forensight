@@ -330,7 +330,9 @@ function Unsearched({ files }: { files: SearchedFilesView }) {
   const reasons = (
     [
       [own.unidentified, files.unidentified],
-      [documents.pending, found.pending],
+      // As que já se tentaram também estão em `pending`.
+      [own.unreadable, files.unreadable + found.unreadable],
+      [documents.pending, found.pending - found.unreadable],
       [documents.empty, found.empty],
       [documents.encrypted, found.encrypted],
       [documents.cut, found.cut],
@@ -339,6 +341,8 @@ function Unsearched({ files }: { files: SearchedFilesView }) {
       [documents.unsupported, found.unsupported],
       [documents.archives, found.archives],
       [documents.unrecognised, found.unrecognised],
+      [own.structured, found.structured],
+      [own.listed, found.listed],
     ] as const
   ).filter(([, count]) => count > 0);
   if (reasons.length === 0) return null;
@@ -366,9 +370,17 @@ function FilesLeftOut({ asked, view, onList }: {
     return asked.text.trim() !== "" && asked.kind === null && !asked.lost && <p>{own.notHere}</p>;
   }
   const unplaced = files.withoutZone > 0 && !includes(asked, "IMAGES_WITHOUT_ZONE");
+  const images = includes(asked, "IMAGES") || includes(asked, "IMAGES_WITHOUT_ZONE");
+  const lines = [
+    files.withoutDate > 0 && own.noDates(files.withoutDate),
+    files.imagesUnread > 0 && own.unread(files.imagesUnread),
+    files.imagesUnsupported > 0 && own.unsupportedImages(files.imagesUnsupported),
+    images && files.unidentified > 0 && own.maybeImages(files.unidentified),
+    images && files.unreadable > 0 && own.maybeImagesUnreadable(files.unreadable),
+  ].filter((line) => line !== false);
   return (
     <>
-      {(unplaced || files.withoutDate > 0 || files.imagesUnread > 0) && (
+      {(unplaced || lines.length > 0) && (
         <div role="alert" className="caution">
           {unplaced && (
             <p>
@@ -384,8 +396,9 @@ function FilesLeftOut({ asked, view, onList }: {
               </button>
             </p>
           )}
-          {files.withoutDate > 0 && <p>{own.noDates(files.withoutDate)}</p>}
-          {files.imagesUnread > 0 && <p>{own.unread(files.imagesUnread)}</p>}
+          {lines.map((line) => (
+            <p key={line}>{line}</p>
+          ))}
         </div>
       )}
       <Unsearched files={files} />
@@ -399,7 +412,11 @@ function LeftOut({ view }: { view: SearchView }) {
     <>
       {view.anonymous > 0 && <p role="alert" className="caution">{text.anonymous(view.anonymous)}</p>}
       {view.unread > 0 && <p role="alert" className="caution">{text.unread(view.unread)}</p>}
-      {view.undated > 0 && <p role="alert" className="caution">{text.undated(view.undated)}</p>}
+      {view.undated > 0 && (
+        <p role="alert" className="caution">
+          {(view.files === null ? text : own).undated(view.undated)}
+        </p>
+      )}
     </>
   );
 }
@@ -427,12 +444,14 @@ export function SearchPanel({ caseId, imports, jobs, run }: {
       "search_artifacts",
       { ...asked, skip: before?.found.length ?? 0 },
       (view) => {
-        // Acabou uma análise entretanto: esta página já não é a que se segue às outras.
+        // Acabou uma análise entretanto: esta página já não é a que se segue às outras. Com os mesmos totais, a ordem
+        // dos ficheiros também pode ser outra.
         changed =
           before !== null &&
           (view.total !== before.total ||
             view.lostTotal !== before.lostTotal ||
-            view.files?.total !== before.files?.total);
+            view.files?.total !== before.files?.total ||
+            view.revision !== before.revision);
         if (changed) return;
         if (before === null) setChosen(view.found[0] ? itemOf(view.found[0]) : null);
         setShown((last) => ({
@@ -560,7 +579,7 @@ export function SearchPanel({ caseId, imports, jobs, run }: {
                       !shown.asked.lost && shown.view.files && own.found(shown.view.files.total),
                     ]
                       .filter(Boolean)
-                      .join("; ") || own.found(0)}
+                      .join("; ") || own.notSearched}
                   </span>
                 </h6>
                 <span className="free">
@@ -630,8 +649,8 @@ export function SearchPanel({ caseId, imports, jobs, run }: {
               />
             ) : (
               <Empty icon="search">
-                <p>{text.none}</p>
-                {shown.asked.text.trim() !== "" && <p>{text.tryPerson}</p>}
+                <p>{records ? text.none : shown.view.files ? own.none : own.removeFilters}</p>
+                {records && shown.asked.text.trim() !== "" && <p>{text.tryPerson}</p>}
               </Empty>
             )}
           </>

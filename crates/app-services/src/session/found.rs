@@ -5,7 +5,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use storage_sqlite::{CaseDb, DatedFile, ReadDocument};
+use domain_processing::files::{Category, category};
+use storage_sqlite::{CaseDb, DatedFile, ReadDocument, is_image_format};
 
 use super::{
     artifacts::content,
@@ -87,7 +88,10 @@ impl Search<'_> {
                     read.insert(document.entry);
                 }
             }
-            view.documents = Some(self.totals(&mut view.unidentified)?);
+            view.documents = Some(DocumentTotalsView::default());
+        }
+        if images || unplaced || view.documents.is_some() {
+            self.count(&mut view, images || unplaced)?;
         }
 
         let mut named = HashSet::new();
@@ -147,24 +151,37 @@ impl Search<'_> {
             }
         });
         scan.map_err(change_error)?;
-        for session in file.sessions(session).map_err(change_error)? {
-            let (_, unread) = file.import_images(&session).map_err(change_error)?;
-            view.images_unread += unread;
-        }
         Ok(Some(view))
     }
 
-    /// O que se sabe dos documentos de todas as importações em que se procurou.
-    fn totals(&self, unidentified: &mut u64) -> Result<DocumentTotalsView, CommandError> {
-        let mut all = DocumentTotalsView::default();
-        let session = self.input.session_id.as_deref();
-        for session in self.file.sessions(session).map_err(change_error)? {
-            let files = self.file.file_totals(&session).map_err(change_error)?;
-            *unidentified += files.pending + files.not_opened + files.no_key;
-            let own = self.file.document_totals(&session, &files);
-            all.add(&documents::totals(own.map_err(change_error)?));
+    /// O que não se pôde ver em todas as importações em que se procurou.
+    fn count(&self, view: &mut SearchedFilesView, images: bool) -> Result<(), CommandError> {
+        let (file, session) = (self.file, self.input.session_id.as_deref());
+        for session in file.sessions(session).map_err(change_error)? {
+            let files = file.file_totals(&session).map_err(change_error)?;
+            // Os que já se tentaram também estão em `pending`.
+            view.unidentified +=
+                files.pending.saturating_sub(files.unreadable) + files.not_opened + files.no_key;
+            view.unreadable += files.unreadable;
+            if let Some(all) = &mut view.documents {
+                let own = file.document_totals(&session, &files);
+                all.add(&documents::totals(own.map_err(change_error)?));
+            }
+            if images {
+                let (_, unread) = file.import_images(&session).map_err(change_error)?;
+                view.images_unread += unread;
+                let groups = files.groups.iter().filter(|group| {
+                    category(&group.format) == Some(Category::Image)
+                        && !is_image_format(&group.format)
+                });
+                view.images_unsupported += groups.map(|group| group.count).sum::<u64>();
+            }
         }
-        Ok(all)
+        if images {
+            let unknown = file.unrecognised_images(session);
+            view.images_unsupported += unknown.map_err(change_error)?;
+        }
+        Ok(())
     }
 
     /// O que se mostra destes, por lugar.
