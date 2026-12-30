@@ -271,6 +271,67 @@ jobs:
           path: ${{ runner.temp }}/janela.png
           retention-days: 7
 
+  # INST-001 em macOS e Linux, na própria máquina. As chaves também se deitam fora: não se distribui. O de macOS só em
+  # master ou a pedido, porque os minutos são os mais caros.
+  instalador-unix:
+    strategy:
+      fail-fast: false
+      matrix:
+        # O mais antigo que tem o WebKit de que o Tauri precisa: um .deb feito num sistema novo não corre nos antigos.
+        os: ${{ fromJSON((github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch') && '["ubuntu-22.04", "macos-latest"]' || '["ubuntu-22.04"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pacotes do Tauri, e o que o teste precisa
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev build-essential curl wget file \
+            libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev \
+            xvfb dbus-x11 gnome-keyring imagemagick lsof
+      - name: Rust de rust-toolchain.toml
+        run: rustup toolchain install --no-self-update
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo install cargo-cyclonedx --version 0.5.10 --locked
+      - run: npm ci
+      - name: Instalador, com chaves descartáveis
+        run: |
+          cargo run --release --locked -p components -- nova-chave "$RUNNER_TEMP/ci.key"
+          licence="$(cargo run --release --locked -p components -- nova-chave "$RUNNER_TEMP/licencas.key")"
+          FORENSIGHT_COMPONENT_KEY_FILE="$RUNNER_TEMP/ci.key" FORENSIGHT_LICENCE_KEY="$licence" \
+            node scripts/build-installer.mjs
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: instalador-descartavel-${{ runner.os }}
+          path: |
+            target/installer/*.dmg
+            target/installer/*.deb
+          retention-days: 1
+          if-no-files-found: error
+      - name: Instalar, adulterar, reparar e desinstalar
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            # O Secret Service verdadeiro, com um cofre desta sessão.
+            xvfb-run -a dbus-run-session -- bash -c \
+              'printf ci | gnome-keyring-daemon --unlock --components=secrets > /dev/null && scripts/test-installer.sh "$@"' \
+              - target/installer/*.deb "$RUNNER_TEMP/janela.png"
+          else
+            scripts/test-installer.sh target/installer/*.dmg "$RUNNER_TEMP/janela.png"
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: janela-${{ runner.os }}
+          path: ${{ runner.temp }}/janela.png
+          retention-days: 7
+
   # Conduz a aplicação instalada, com o cofre de chaves verdadeiro do Windows, só com o teclado.
   percurso:
     needs: instalador

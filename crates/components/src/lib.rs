@@ -143,19 +143,20 @@ impl Components {
     }
 }
 
-/// Confirma o ficheiro `name` de `folder` contra o manifesto que lá está. Devolve-o aberto: no
-/// Windows, ninguém o consegue trocar enquanto assim estiver.
+/// Confirma o ficheiro `name` de `folder` contra o manifesto que está em `resources`, que só no Windows é a mesma
+/// pasta. Devolve-o aberto: no Windows, ninguém o consegue trocar enquanto assim estiver.
 ///
 /// # Errors
 /// O motivo por que não é de confiança.
 pub fn confirm(
+    resources: &Path,
     folder: &Path,
     name: &str,
     public_key: &str,
     product_version: &str,
 ) -> Result<File, Refusal> {
     let mut text = String::new();
-    File::open(folder.join(COMPONENTS))?
+    File::open(resources.join(COMPONENTS))?
         .take(MAX_MANIFEST)
         .read_to_string(&mut text)?;
     let components: Components = serde_json::from_str(&text).map_err(|_| Refusal::Manifest)?;
@@ -245,7 +246,7 @@ mod tests {
         };
         let key = public_key(&SEED);
         let check = |name: &str, key: &str, version: &str| {
-            confirm(folder.path(), name, key, version).map(|_| ())
+            confirm(folder.path(), folder.path(), name, key, version).map(|_| ())
         };
         assert!(matches!(
             check("runtime", &key, "1.2.3"),

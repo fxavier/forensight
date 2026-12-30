@@ -1,0 +1,22 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["deb"],
+    "publisher": "ForenSight",
+    "category": "Utility",
+    "shortDescription": "Aquisição e análise forense de dispositivos móveis",
+    "icon": ["icons/icon.png"],
+    "resources": {
+      "../../../target/installer/files/*.json": ""
+    },
+    "linux": {
+      "deb": {
+        "recommends": ["gnome-keyring", "usbmuxd", "android-sdk-platform-tools-common"],
+        "files": {
+          "/usr/bin/forensight-runtime": "../../../target/installer/files/forensight-runtime",
+          "/usr/bin/forensight-verify": "../../../target/installer/files/forensight-verify"
+        }
+      }
+    }
+  }
+}

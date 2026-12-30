@@ -500,8 +500,9 @@ const COMPONENT_KEY: Option<&str> = option_env!("FORENSIGHT_COMPONENT_KEY");
 /// Chave pública de quem passa licenças, dada ao compilar. Sem ela, só há o período experimental.
 const LICENCE_KEY: Option<&str> = option_env!("FORENSIGHT_LICENCE_KEY");
 
-/// O broker está na pasta da aplicação, e só arranca se for o que o manifesto de componentes diz.
-fn start_broker(folder: &Path) -> io::Result<Broker> {
+/// O broker está na pasta da aplicação, e só arranca se for o que o manifesto de componentes diz. O manifesto está nos
+/// recursos: no macOS a assinatura não o deixa estar ao lado dos programas, e no Linux essa pasta é `/usr/bin`.
+fn start_broker(folder: &Path, resources: PathBuf) -> io::Result<Broker> {
     let name = format!("forensight-runtime{}", env::consts::EXE_SUFFIX);
     let program = env::current_exe()?.with_file_name(&name);
     let own = program.parent().unwrap_or(&program).to_owned();
@@ -512,7 +513,7 @@ fn start_broker(folder: &Path) -> io::Result<Broker> {
         move || match COMPONENT_KEY {
             None if cfg!(debug_assertions) => Ok(None),
             None => Err("this build has no component key".into()),
-            Some(key) => match confirm(&own, &name, key, env!("CARGO_PKG_VERSION")) {
+            Some(key) => match confirm(&resources, &own, &name, key, env!("CARGO_PKG_VERSION")) {
                 Ok(file) => Ok(Some(file)),
                 Err(Refusal::Io(error)) => Err(error.into()),
                 Err(refusal) => Err(refusal.into()),
@@ -627,7 +628,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .build(context())?;
     // Antes de `run`, que é quem abre a janela: nenhum comando chega sem o estado.
     let folder = app.path().app_local_data_dir()?;
-    let broker = start_broker(&folder)?;
+    let broker = start_broker(&folder, app.path().resource_dir()?)?;
     app.manage(Dispatcher::new(
         broker,
         folder,
