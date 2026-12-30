@@ -138,21 +138,29 @@ impl Case {
         self.app.finish(self.app.parsing(), None);
     }
 
-    fn search(&self, input: &SearchInput) -> SearchView {
+    fn search_once(&self, input: &SearchInput) -> SearchView {
         let input = SearchInput {
             case_id: self.id.clone(),
-            text: input.text.clone(),
-            person: input.person.clone(),
-            application: input.application.clone(),
-            session_id: input.session_id.clone(),
             kind: None,
-            include: input.include.clone(),
-            ..*input
+            ..input.clone()
         };
         match self.app.core.dispatch(Command::SearchArtifacts(input)) {
             Ok(Reply::Search(found)) => found,
             other => panic!("{other:?}"),
         }
+    }
+
+    /// SEARCH-003: a ler tudo, e o mesmo com o índice a meio e com ele inteiro.
+    fn search(&self, input: &SearchInput) -> SearchView {
+        let found = self.search_once(input);
+        for batches in [2, usize::MAX] {
+            self.app.index(&self.id, batches);
+            assert_eq!(self.search_once(input), found);
+        }
+        // A seguir volta a ler-se tudo.
+        self.app
+            .tamper(&self.id, "UPDATE search_index SET rule = 0");
+        found
     }
 
     /// O que se encontra em ficheiros com estas palavras: o que é, o nome, onde está e o que se mostra.
@@ -420,6 +428,68 @@ fn words_are_found_in_names_and_in_documents_and_what_was_not_searched_is_said()
     };
     let found = case.search(&input("a", &[Included::Files]));
     assert_eq!(found.files, Some(nothing));
+}
+
+/// SEARCH-003: um documento maior do que um lote do índice, com uma palavra partida entre cada dois pedaços.
+#[test]
+fn a_word_between_two_pieces_is_in_the_index_of_a_long_document() {
+    const PIECES: usize = 14;
+    let case = Case::new(&[("longo.docx", DAY), ("outro.docx", DAY)]);
+    let docx = [("longo.docx", is("DOCX")), ("outro.docx", is("DOCX"))];
+    case.identify(&docx);
+    // «Ligação0x», «Ligação1x»…: cada uma acaba no pedaço a seguir ao que a começa.
+    let body = |piece: usize| {
+        let end = if piece == 0 {
+            String::new()
+        } else {
+            format!("ção{}x", piece - 1)
+        };
+        let text = format!("{end} {}Liga", "Entrega no ARMAZÉM. ".repeat(700));
+        &*Box::leak(text.into_boxed_str())
+    };
+    case.read(|name, file| {
+        let mut rows = Vec::new();
+        for piece in (0..PIECES).filter(|_| name == "longo.docx") {
+            rows.push(page(file, 1, body(piece)));
+            rows.push(page(file, 0, "folha"));
+        }
+        rows.push(ended(file, ("DOCX", "READ", false, 9)));
+        rows
+    });
+    for piece in 0..PIECES - 1 {
+        let found = case.text(&format!("LIGACAO{piece}x"));
+        assert!(
+            found.len() == 1 && found[0].contains(&format!("Ligação{piece}x")),
+            "{found:?}"
+        );
+    }
+    assert_eq!(case.text("ligacao13x"), [""; 0]);
+}
+
+/// SEARCH-003: o texto de um tipo que ainda não se mostra já está no índice, também quando vem partido.
+#[test]
+fn the_index_does_not_depend_on_the_kinds_of_text_that_are_shown() {
+    let case = Case::new(&[("ficha.docx", DAY)]);
+    case.identify(&[("ficha.docx", is("DOCX"))]);
+    case.read(|_, file| {
+        let new = |body| {
+            let mut row = page(file, 1, body);
+            row.1[1] = Cell::Text("NOVO".as_bytes().into());
+            row
+        };
+        vec![
+            new("Calei"),
+            new("doscópio"),
+            ended(file, ("DOCX", "READ", false, 9)),
+        ]
+    });
+    assert_eq!(case.text("caleidoscopio"), [""; 0]);
+    // «ido» só existe entre os dois pedaços.
+    let all = case.app.indexed(&case.id);
+    let ido = all
+        .iter()
+        .filter(|seen| seen.contains("search_document69646F "));
+    assert_eq!(ido.count(), 1, "{all:?}");
 }
 
 /// TL-002.
@@ -799,26 +869,33 @@ fn measure_many_documents() {
         rows.push(ended(file, ("TEXT", "READ", false, 9)));
         rows
     });
-    for (what, text, include) in [
-        ("sem ficheiros", "caleidoscopio", Included::Records),
-        ("palavra que não há", "inexistente", Included::Files),
-        ("palavra de um em dez", "caleidoscopio", Included::Files),
-        ("palavra comum", "armazem", Included::Files),
-        ("só o nome", "doc00001", Included::Files),
-        ("sem palavras", "", Included::Files),
-    ] {
-        let input = input(text, &[include]);
-        let mut taken: Vec<_> = (0..5)
-            .map(|_| {
-                let started = std::time::Instant::now();
-                let found = case.search(&input).files.map_or(0, |files| files.total);
-                (started.elapsed(), found)
-            })
-            .collect();
-        taken.sort();
-        println!(
-            "{what}: {} em {:?}, a menor {:?}",
-            taken[0].1, taken[2].0, taken[0].0
-        );
+    for indexed in [false, true] {
+        if indexed {
+            let started = std::time::Instant::now();
+            let batches = case.app.index(&case.id, usize::MAX);
+            println!("índice em {:?}, {batches} lotes", started.elapsed());
+        }
+        for (what, text, include) in [
+            ("sem ficheiros", "caleidoscopio", Included::Records),
+            ("palavra que não há", "inexistente", Included::Files),
+            ("palavra de um em dez", "caleidoscopio", Included::Files),
+            ("palavra comum", "armazem", Included::Files),
+            ("só o nome", "doc00001", Included::Files),
+            ("sem palavras", "", Included::Files),
+        ] {
+            let input = input(text, &[include]);
+            let mut taken: Vec<_> = (0..5)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    let found = case.search_once(&input).files;
+                    (started.elapsed(), found.map_or(0, |files| files.total))
+                })
+                .collect();
+            taken.sort();
+            println!(
+                "{what}: {} em {:?}, a menor {:?}",
+                taken[0].1, taken[2].0, taken[0].0
+            );
+        }
     }
 }

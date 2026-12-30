@@ -141,6 +141,7 @@ mod found;
 mod hash_lists;
 mod images;
 mod imports;
+mod index;
 mod licence;
 mod likeness;
 mod links;
@@ -254,6 +255,8 @@ struct Work {
     running: Option<imports::Running>,
     /// O que se analisa sozinho a seguir ao que está a correr. O de uma pessoa não apaga o de outra.
     follow: Vec<analyses::Follow>,
+    /// O caso cujo índice de pesquisa falta fazer, ou ver se falta.
+    indexing: Option<index::Indexing>,
     /// De cada importação, o último ficheiro a que se chegou quando se desistiu de identificar ou de ler.
     // Só em memória: sem isto recomeça-se do princípio, e os maus voltam a contar.
     gave_up: HashMap<(String, files::Task), String>,
@@ -309,6 +312,7 @@ impl Core {
                 draft: None,
                 running: None,
                 follow: Vec::new(),
+                indexing: None,
                 gave_up: HashMap::new(),
                 attempted: HashSet::new(),
                 unrecorded: HashMap::new(),
@@ -422,7 +426,16 @@ impl Core {
                 return Ok(Reply::CaseCreated(self.create_case(&mut work, &input)?));
             }
             Command::GetCase(input) => {
-                return Ok(Reply::Case(self.case(&mut work, &input.case_id)?));
+                let case = self.case(&mut work, &input.case_id)?;
+                // O de outro caso continua quando ele se voltar a abrir.
+                if !work
+                    .indexing
+                    .as_ref()
+                    .is_some_and(|own| own.is_for(&input.case_id))
+                {
+                    work.indexing = Some(index::Indexing::new(input.case_id));
+                }
+                return Ok(Reply::Case(case));
             }
             Command::SetCaseMember(input) => self.set_case_member(&mut work, &input)?,
             Command::RestoreCaseMember(input) => self.restore_case_member(&mut work, &input)?,
@@ -610,8 +623,9 @@ impl Core {
         Ok(Reply::Done)
     }
 
-    /// Trabalho periódico: abre a `app.db` logo que possa e bloqueia por inatividade.
-    pub fn tick(&self) {
+    /// Trabalho periódico: abre a `app.db` logo que possa e bloqueia por inatividade. `true` se fez um pouco do índice
+    /// da pesquisa, e ainda pode haver mais.
+    pub fn tick(&self) -> bool {
         let storage = lock(&self.view).storage;
         if matches!(storage, StorageState::Starting | StorageState::InUse) {
             let mut work = lock(&self.work);
@@ -638,7 +652,9 @@ impl Core {
                 self.keep_time(&mut work, false);
             }
             self.follow(&mut work);
+            return self.index(&mut work);
         }
+        false
     }
 
     /// O broker morreu, e com ele as chaves. `false` se não ficou na auditoria.

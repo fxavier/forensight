@@ -8,7 +8,7 @@ use super::*;
 use crate::command::SearchView;
 
 /// Palavras de mensagens, das mais usadas para as menos usadas.
-const WORDS: &str = "de não que a o e é está bom dia para com já vou um tudo em eu te sim mas ok onde casa hoje amanhã \
+pub(super) const WORDS: &str = "de não que a o e é está bom dia para com já vou um tudo em eu te sim mas ok onde casa hoje amanhã \
     lá me se quando agora depois bem obrigado então minha mãe falar vem aqui só isso mais também dinheiro ligar \
     trabalho tarde noite irmão até fazer tenho mandar mensagem número chapa Maputo Matola estou chegar esperar comprar \
     crédito escola mercado amigo família coração pai filha saudade próxima semana sábado domingo reunião polícia carro \
@@ -43,7 +43,7 @@ const RARE: &str = "Caleidoscópio";
 const START_MS: i64 = 1_500_000_000_000;
 
 /// Números que se repetem de uma vez para a outra: a base é sempre a mesma.
-struct Dice(u64);
+pub(super) struct Dice(pub u64);
 
 impl Dice {
     const fn next(&mut self) -> u64 {
@@ -53,12 +53,12 @@ impl Dice {
         self.0
     }
 
-    fn below(&mut self, limit: usize) -> usize {
+    pub fn below(&mut self, limit: usize) -> usize {
         usize::try_from(self.next() % limit as u64).unwrap()
     }
 
     /// O primeiro sai muito mais vezes do que o último, como as palavras de uma língua e as pessoas de um telefone.
-    fn first_ones(&mut self, limit: usize) -> usize {
+    pub fn first_ones(&mut self, limit: usize) -> usize {
         self.below(limit)
             .min(self.below(limit))
             .min(self.below(limit))
@@ -85,17 +85,17 @@ impl Dice {
     }
 }
 
-fn phone(person: usize) -> String {
+pub(super) fn phone(person: usize) -> String {
     format!("25884{:07}", 1_234_567 + person * 7919)
 }
 
-fn name(person: usize) -> String {
+pub(super) fn name(person: usize) -> String {
     let (first, last) = (person % NAMES.len(), person / NAMES.len() % SURNAMES.len());
     format!("{} {} {}", NAMES[first], SURNAMES[last], person / 144)
 }
 
 /// O que o parser diz de uma base com `count` mensagens, a passar pelo caminho verdadeiro: linhas, mensagens e fim.
-fn fill(app: &App, case_id: &str, object_id: Id, count: usize, whatsapp: bool) {
+pub(super) fn fill(app: &App, case_id: &str, object_id: Id, count: usize, whatsapp: bool) {
     let code = app.code(Command::StartProcessing(StartProcessingInput {
         case_id: case_id.to_owned(),
         object_id: String::from(object_id),
@@ -325,46 +325,34 @@ fn load() -> String {
     String::from_utf8(told.stdout).unwrap().trim().to_owned()
 }
 
-/// `FORENSIGHT_MESSAGES` é quantas (5 milhões), e `FORENSIGHT_ROUNDS` quantas vezes se repete cada pesquisa (20, ou só
-/// 5 das que demoram muito). `FORENSIGHT_COLD_ROUNDS` é o mesmo a frio (5).
-/// `FORENSIGHT_COLD` é um programa que tira da memória do sistema o ficheiro que recebe; sem ele, só se mede a quente.
-#[test]
-#[ignore = "faz uma base de muitos gigabytes e demora"]
-fn measure_a_large_case() {
-    let (app, id, path) = large_case(number("FORENSIGHT_MESSAGES", 5_000_000));
-    let whole = phone(700);
-    let searches = [
-        ("timeline vazia", "", ""),
-        ("palavra rara", "caleidoscopio", ""),
-        ("palavra comum", "amanha", ""),
-        ("pessoa, por número", "", &*whole),
-        ("pessoa, por nome", "", "graca tembe 4"),
-        ("duas letras", "xi", ""),
-    ];
-    // Para comparar duas versões do programa: têm de encontrar o mesmo.
-    for (what, text, person) in searches {
-        let found = search(&app, &id, text, person);
-        let ids: Vec<_> = found
-            .found
-            .iter()
-            .map(|one| one.record().unwrap().artifact.id)
-            .collect();
-        println!(
-            "{what}: {} na base, {} recuperadas, {} por ler, {} sem se saber de quem, {ids:?}",
-            found.total, found.lost_total, found.unread, found.anonymous,
-        );
-    }
+/// O que se procura nas medições: o nome, as palavras e a pessoa.
+type Asked<'a> = (&'a str, &'a str, &'a str);
+
+/// Uma linha com o que se encontra, para comparar com o índice e sem ele, e duas versões do programa.
+fn told(app: &App, id: &str, (what, text, person): Asked<'_>) -> String {
+    let found = search(app, id, text, person);
+    let ids: Vec<_> = found
+        .found
+        .iter()
+        .map(|one| one.record().unwrap().artifact.id)
+        .collect();
+    format!(
+        "{what}: {} na base, {} recuperadas, {} por ler, {} sem se saber de quem, {ids:?}",
+        found.total, found.lost_total, found.unread, found.anonymous,
+    )
+}
+
+fn measure(app: &App, id: &str, path: &PathBuf, searches: &[Asked<'_>]) {
     let cold = std::env::var_os("FORENSIGHT_COLD");
-    let warm_rounds = number("FORENSIGHT_ROUNDS", 20);
     for (state, rounds) in [
         ("a frio", number("FORENSIGHT_COLD_ROUNDS", 5)),
-        ("a quente", warm_rounds),
+        ("a quente", number("FORENSIGHT_ROUNDS", 20)),
     ] {
         if rounds == 0 || state == "a frio" && cold.is_none() {
             continue;
         }
         println!("{state}: {}", load());
-        let mut taken = [const { Vec::new() }; 6];
+        let mut taken = vec![Vec::new(); searches.len()];
         // Às voltas, e não uma de cada vez: um pico de carga não cai todo na mesma.
         for _ in 0..rounds {
             for ((_, text, person), taken) in searches.iter().zip(&mut taken) {
@@ -376,16 +364,11 @@ fn measure_a_large_case() {
                 }
                 if state == "a frio" {
                     let program = cold.as_ref().unwrap();
-                    assert!(
-                        process::Command::new(program)
-                            .arg(&path)
-                            .status()
-                            .unwrap()
-                            .success()
-                    );
+                    let status = process::Command::new(program).arg(path).status();
+                    assert!(status.unwrap().success());
                 }
                 let (before, started) = (processor(), Instant::now());
-                let found = search(&app, &id, text, person);
+                let found = search(app, id, text, person);
                 let elapsed = started.elapsed().as_secs_f64();
                 taken.push((elapsed, processor() - before, found.total));
             }
@@ -398,7 +381,7 @@ fn measure_a_large_case() {
             let mut own: Vec<_> = taken.iter().map(|one| one.1).collect();
             own.sort_by(f64::total_cmp);
             println!(
-                "{state}, {what}: {} encontradas, {} vezes, p50 {:.2} s, p95 {:.2} s, menor {:.2} s, processador {:.2} s",
+                "{state}, {what}: {} encontradas, {} vezes, p50 {:.3} s, p95 {:.3} s, menor {:.3} s, processador {:.2} s",
                 taken[0].2,
                 taken.len(),
                 at(50),
@@ -410,168 +393,64 @@ fn measure_a_large_case() {
     }
 }
 
-/// O que custaria um índice de trigramas dentro da `case.db` (docs/04-ERD.md, «Indexes»): um protótipo, que não é o do
-/// produto. `FORENSIGHT_MESSAGES` é quantas mensagens (1 milhão).
+/// Mede as pesquisas sem o índice, depois faz o índice, e volta a medir.
+///
+/// `FORENSIGHT_MESSAGES` é quantas mensagens (5 milhões), e `FORENSIGHT_ROUNDS` quantas vezes se repete cada pesquisa
+/// (20, ou só 5 das que demoram muito). `FORENSIGHT_COLD_ROUNDS` é o mesmo a frio (5).
+/// `FORENSIGHT_COLD` é um programa que tira da memória do sistema o ficheiro que recebe; sem ele, só se mede a quente.
+/// Com `FORENSIGHT_BEFORE=0`, sem o índice só se vê o que se encontra.
 #[test]
-#[ignore = "faz uma base grande e demora"]
-fn measure_a_trigram_index() {
-    let (app, id, path) = large_case(number("FORENSIGHT_MESSAGES", 1_000_000));
-    let key = lock(&app.broker).cases[0].database_key.clone();
-    let mut db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch(&format!(
-        "PRAGMA key = \"x'{key}'\"; PRAGMA synchronous = FULL; PRAGMA temp_store = MEMORY;"
-    ))
-    .unwrap();
-    let told = |db: &rusqlite::Connection, query: &str| -> String {
-        db.query_row(query, [], |row| row.get(0)).unwrap()
-    };
-    println!(
-        "SQLite {}, SQLCipher {}, FTS5 {}",
-        told(&db, "SELECT sqlite_version()"),
-        told(&db, "PRAGMA cipher_version"),
-        told(&db, "SELECT sqlite_compileoption_used('ENABLE_FTS5')||''"),
-    );
-    let size = |db: &rusqlite::Connection| -> i64 {
-        db.query_row(
-            "SELECT (SELECT * FROM pragma_page_count) * (SELECT * FROM pragma_page_size)",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap()
-    };
-    let mib = |bytes: i64| bytes >> 20;
-
-    // Um número para cada registo, pela ordem do ecrã: a página mais recente sai do fim do índice, sem se ordenar.
-    let (before, started) = (size(&db), Instant::now());
-    db.execute_batch(
-        "CREATE TABLE searched (number INTEGER PRIMARY KEY, artifact_id INTEGER NOT NULL) STRICT;
-         INSERT INTO searched (artifact_id)
-         SELECT id FROM artifact WHERE kind IN ('MESSAGE', 'CALL') ORDER BY lost DESC, time_ms, id;",
-    )
-    .unwrap();
-    println!(
-        "ordem: {:?}, {} MiB",
-        started.elapsed(),
-        mib(size(&db) - before)
-    );
-
-    const TEXTS: &str =
-        "SELECT s.number, a.text, a.subject, a.name, a.chat_name, a.number, a.chat, a.recipients
-         FROM searched AS s CROSS JOIN artifact AS a ON a.id = s.artifact_id";
-    let texts = |row: &rusqlite::Row<'_>| -> Vec<String> {
-        let all = (1..8).map(|column| row.get::<_, Option<String>>(column).unwrap());
-        all.flatten().collect()
-    };
-    for detail in ["full", "none"] {
-        db.execute_batch(&format!(
-            "CREATE VIRTUAL TABLE trigrams_{detail} USING fts5(text, content = '', columnsize = 0,
-               detail = {detail}, tokenize = 'trigram case_sensitive 1')"
-        ))
-        .unwrap();
-        let (before, spent, started) = (size(&db), processor(), Instant::now());
-        let (mut last, mut longest) = (0_i64, Duration::ZERO);
-        loop {
-            let batch = Instant::now();
-            let transaction = db.transaction().unwrap();
-            let mut count = 0;
-            {
-                let query = format!("{TEXTS} WHERE s.number > ?1 ORDER BY s.number LIMIT 20000");
-                let mut read = transaction.prepare(&query).unwrap();
-                let insert = format!("INSERT INTO trigrams_{detail} (rowid, text) VALUES (?1, ?2)");
-                let mut insert = transaction.prepare(&insert).unwrap();
-                let mut rows = read.query([last]).unwrap();
-                while let Some(row) = rows.next().unwrap() {
-                    last = row.get(0).unwrap();
-                    let all: Vec<_> = texts(row)
-                        .iter()
-                        .map(|text| super::super::search::plain(text))
-                        .collect();
-                    insert
-                        .execute(rusqlite::params![last, all.join("\n")])
-                        .unwrap();
-                    count += 1;
-                }
-            }
-            transaction.commit().unwrap();
-            longest = longest.max(batch.elapsed());
-            if count == 0 {
-                break;
-            }
-        }
-        println!(
-            "trigramas, detail={detail}: {last} registos em {:?} ({:.0} s de processador), maior lote {longest:?}, {} MiB",
-            started.elapsed(),
-            processor() - spent,
-            mib(size(&db) - before),
-        );
+#[ignore = "faz uma base de muitos gigabytes e demora"]
+fn measure_a_large_case() {
+    let (app, id, path) = large_case(number("FORENSIGHT_MESSAGES", 5_000_000));
+    let whole = phone(700);
+    let searches = [
+        ("timeline vazia", "", ""),
+        ("palavra rara", "caleidoscopio", ""),
+        ("palavra pouco comum", "capulana", ""),
+        ("duas palavras", "capulana ciclone", ""),
+        ("palavra comum", "amanha", ""),
+        ("pessoa, por número", "", &*whole),
+        ("pessoa, por nome", "", "graca tembe 4"),
+        ("palavra comum de uma pessoa", "amanha", "graca tembe 4"),
+        ("duas letras", "xi", ""),
+    ];
+    let before = searches.map(|asked| told(&app, &id, asked));
+    println!("{}", before.join("\n"));
+    if number("FORENSIGHT_BEFORE", 1) > 0 {
+        println!("sem índice");
+        measure(&app, &id, &path, &searches);
     }
-    println!("com tudo: {} MiB; {}", mib(size(&db)), load());
 
-    for (what, text) in [
-        ("palavra rara", "caleidoscopio".to_owned()),
-        ("palavra comum", "amanha".to_owned()),
-        ("três letras", "sao".to_owned()),
-        ("número", phone(700)),
-    ] {
-        let found = search(&app, &id, &text, "");
-        for detail in ["full", "none"] {
-            let letters: Vec<_> = text.chars().collect();
-            let wanted = if detail == "full" {
-                format!("\"{text}\"")
-            } else {
-                // Sem as posições, só se sabe que estão lá todos os pedaços, e não que estão seguidos.
-                let parts = letters
-                    .windows(3)
-                    .map(|part| format!("\"{}\"", part.iter().collect::<String>()));
-                parts.collect::<Vec<_>>().join(" AND ")
-            };
-            let table = format!("trigrams_{detail}");
-            let mut counts = Vec::new();
-            let mut taken = [const { Vec::new() }; 3];
-            for _ in 0..5 {
-                let started = Instant::now();
-                let count = format!("SELECT COUNT(*) FROM {table} WHERE {table} MATCH ?1");
-                counts.push(
-                    db.query_row(&count, [&wanted], |row| row.get::<_, u64>(0))
-                        .unwrap(),
-                );
-                taken[0].push(started.elapsed());
-                let started = Instant::now();
-                let page = format!(
-                    "SELECT rowid FROM {table} WHERE {table} MATCH ?1 ORDER BY rowid DESC LIMIT 50"
-                );
-                let mut page = db.prepare(&page).unwrap();
-                assert!(
-                    page.query_map([&wanted], |row| row.get::<_, i64>(0))
-                        .unwrap()
-                        .count()
-                        <= 50
-                );
-                taken[1].push(started.elapsed());
-            }
-            // Ler cada candidato para o confirmar.
-            let started = Instant::now();
-            let query = format!(
-                "{TEXTS} WHERE s.number IN (SELECT rowid FROM {table} WHERE {table} MATCH ?1)"
-            );
-            let mut read = db.prepare(&query).unwrap();
-            let mut rows = read.query([&wanted]).unwrap();
-            let mut confirmed = 0_u64;
-            while let Some(row) = rows.next().unwrap() {
-                let all = texts(row);
-                confirmed += u64::from(super::super::search::has_all(
-                    std::slice::from_ref(&text),
-                    all.iter().map(String::as_str),
-                ));
-            }
-            taken[2].push(started.elapsed());
-            taken.iter_mut().for_each(|taken| taken.sort_unstable());
-            println!(
-                "{what}, detail={detail}: {} candidatos; contar {:?}, página {:?}, confirmar todos {:?}",
-                counts[0], taken[0][2], taken[1][2], taken[2][0],
-            );
-            // O mesmo que a leitura total.
-            assert_eq!(confirmed, found.total + found.lost_total, "{what}");
+    let size = || {
+        // O que ainda está no diário também conta.
+        fs::metadata(&path).unwrap().len() >> 20
+    };
+    app.code(Command::GetCase(case(&id)));
+    let (own, spent, started) = (size(), processor(), Instant::now());
+    let mut batches = Vec::new();
+    loop {
+        let batch = Instant::now();
+        if !app.core.tick() {
+            break;
         }
+        batches.push(batch.elapsed());
     }
+    let taken = started.elapsed();
+    batches.sort_unstable();
+    println!(
+        "índice: {taken:?} ({:.0} s de processador), {} lotes, mediana {:?}, p99 {:?}, maior {:?}, {own} -> {} MiB; {}",
+        processor() - spent,
+        batches.len(),
+        batches[batches.len() / 2],
+        batches[batches.len() * 99 / 100],
+        batches.last().unwrap(),
+        size(),
+        load(),
+    );
+    for (asked, before) in searches.into_iter().zip(before) {
+        assert_eq!(told(&app, &id, asked), before);
+    }
+    println!("com índice");
+    measure(&app, &id, &path, &searches);
 }

@@ -6,7 +6,10 @@ use std::{
     ops::RangeInclusive,
 };
 
-use rusqlite::{OptionalExtension as _, Row, params, types::ValueRef};
+use rusqlite::{
+    OptionalExtension as _, Row, params,
+    types::{Null, ValueRef},
+};
 
 use super::{
     CaseDb,
@@ -740,36 +743,33 @@ impl CaseDb {
                 found.query([id, kind])?
             };
             while let Some(row) = rows.next()? {
-                let mut scanned = ScannedArtifact {
-                    id: row.get(0)?,
-                    lost: row.get(1)?,
-                    time_ms: row.get(2)?,
-                    ..ScannedArtifact::default()
-                };
-                if contents {
-                    let text = |column| {
-                        Ok::<_, StorageError>(
-                            row.get_ref(column)?
-                                .as_str_or_null()
-                                .map_err(rusqlite::Error::from)?,
-                        )
-                    };
-                    scanned.incomplete = row.get(3)?;
-                    scanned.number = text(4)?;
-                    scanned.chat = text(5)?;
-                    scanned.recipients = text(6)?;
-                    scanned.name = text(7)?;
-                    scanned.chat_name = text(8)?;
-                    scanned.text = text(9)?;
-                    scanned.subject = text(10)?;
-                    scanned.files = text(11)?;
-                    scanned.outgoing = row.get(12)?;
-                    scanned.incoming = row.get(13)?;
-                    scanned.number_recovered = row.get(14)?;
-                    scanned.conversation = text(15)?;
-                    scanned.state = text(16)?;
+                visit(scanned(row, contents)?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Como [`Self::scan_artifacts`], com os textos, mas só passa por estes. Quem os pede tem de ter tirado cada `id` de
+    /// uma análise que se pode ver.
+    ///
+    /// # Errors
+    /// Se a leitura falhar.
+    pub fn scan_some(
+        &self,
+        ids: &[i64],
+        kinds: &[&str],
+        visit: &mut dyn FnMut(ScannedArtifact<'_>),
+    ) -> Result<(), StorageError> {
+        let mut found = self.connection.prepare(&format!(
+            "SELECT id, lost, time_ms {CONTENTS}, kind FROM artifact WHERE id = ?1"
+        ))?;
+        for id in ids {
+            let mut rows = found.query(params![id, Null, true])?;
+            while let Some(row) = rows.next()? {
+                let kind = row.get_ref(17)?.as_str().map_err(rusqlite::Error::from)?;
+                if kinds.contains(&kind) {
+                    visit(scanned(row, true)?);
                 }
-                visit(scanned);
             }
         }
         Ok(())
@@ -1027,20 +1027,57 @@ fn artifacts_query() -> String {
     )
 }
 
-fn scan_query(contents: bool) -> String {
-    let contents = if contents {
-        ", text_unreadable OR text_note IS NOT NULL AND text_note <> 'RECOVERED'
-            OR ?3 AND EXISTS (SELECT 1 FROM parsed_row AS r INDEXED BY parsed_row_truncated
-                              WHERE r.id = row_id AND r.truncated = 1),
-          number, chat, recipients, name, chat_name, text, subject,
-          CASE WHEN media_kind IS NOT NULL THEN
-            concat_ws(char(10), media_name, media_path, media_caption,
-              (SELECT group_concat(concat_ws(char(10), f.name, f.path, f.caption), char(10))
-               FROM artifact_file AS f WHERE f.artifact_id = artifact.id)) END,
-          direction IS 'OUTGOING', direction IS 'INCOMING', number_recovered, conversation, state"
-    } else {
-        ""
+/// O que se lê de um registo além da data, com `?3` a dizer se se quer saber se falta texto.
+pub(super) const CONTENTS: &str =
+    ", text_unreadable OR text_note IS NOT NULL AND text_note <> 'RECOVERED'
+        OR ?3 AND EXISTS (SELECT 1 FROM parsed_row AS r INDEXED BY parsed_row_truncated
+                          WHERE r.id = row_id AND r.truncated = 1),
+      number, chat, recipients, name, chat_name, text, subject,
+      CASE WHEN media_kind IS NOT NULL THEN
+        concat_ws(char(10), media_name, media_path, media_caption,
+          (SELECT group_concat(concat_ws(char(10), f.name, f.path, f.caption), char(10))
+           FROM artifact_file AS f WHERE f.artifact_id = artifact.id)) END,
+      direction IS 'OUTGOING', direction IS 'INCOMING', number_recovered, conversation, state";
+
+/// Um registo com a data, e, com `contents`, com [`CONTENTS`].
+pub(super) fn scanned<'a>(
+    row: &'a Row<'_>,
+    contents: bool,
+) -> Result<ScannedArtifact<'a>, rusqlite::Error> {
+    let dated = ScannedArtifact {
+        id: row.get(0)?,
+        lost: row.get(1)?,
+        time_ms: row.get(2)?,
+        ..ScannedArtifact::default()
     };
+    if !contents {
+        return Ok(dated);
+    }
+    let text = |column| {
+        let text = row.get_ref(column)?.as_str_or_null();
+        Ok::<_, rusqlite::Error>(text?)
+    };
+    Ok(ScannedArtifact {
+        incomplete: row.get(3)?,
+        number: text(4)?,
+        chat: text(5)?,
+        recipients: text(6)?,
+        name: text(7)?,
+        chat_name: text(8)?,
+        text: text(9)?,
+        subject: text(10)?,
+        files: text(11)?,
+        outgoing: row.get(12)?,
+        incoming: row.get(13)?,
+        number_recovered: row.get(14)?,
+        conversation: text(15)?,
+        state: text(16)?,
+        ..dated
+    })
+}
+
+fn scan_query(contents: bool) -> String {
+    let contents = if contents { CONTENTS } else { "" };
     format!(
         "SELECT id, lost, time_ms {contents} FROM artifact
          WHERE job_number = (SELECT j.number {VISIBLE} WHERE j.id = ?1) AND kind = ?2"

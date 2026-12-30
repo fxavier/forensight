@@ -21,6 +21,9 @@ use crate::{
 /// Intervalo do trabalho periódico. É a demora máxima a notar a inatividade.
 const TICK: Duration = Duration::from_millis(250);
 
+/// O mesmo enquanto se faz o índice da pesquisa: um intervalo para os comandos que estiverem à espera.
+const INDEXING: Duration = Duration::from_millis(25);
+
 /// Executa os comandos, sempre pela mesma verificação de sessão.
 pub struct Dispatcher {
     broker: Arc<Broker>,
@@ -79,8 +82,9 @@ impl Dispatcher {
             thread::Builder::new()
                 .name("session-timer".to_owned())
                 .spawn(move || {
-                    while stopped.recv_timeout(TICK) == Err(RecvTimeoutError::Timeout) {
-                        core.tick();
+                    let mut wait = TICK;
+                    while stopped.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
+                        wait = if core.tick() { INDEXING } else { TICK };
                     }
                 })?
         };

@@ -1989,7 +1989,7 @@ pub enum Included {
 /// O que se procura em todas as análises do caso. O que fica vazio não filtra.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-#[cfg_attr(test, derive(ts_rs::TS))]
+#[cfg_attr(test, derive(Clone, ts_rs::TS))]
 pub struct SearchInput {
     pub case_id: String,
     /// Palavras, ou partes delas, que têm de aparecer todas.

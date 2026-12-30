@@ -507,6 +507,8 @@ erDiagram
 
 `HASH_LIST(number, id, name, version, origin, sha256, size_bytes, hash_count, repeated_count, invalid_count, added_by, added_by_name, added_at, used)` is a list of SHA-256 brought from outside into this case (FR-046, migration `023`), and `HASH_LIST_ENTRY(list_number, hash)` its hashes, as 32 bytes, each once. `sha256` is that of the file of the list. The name and version are unique in the case. Nothing in either table changes or is deleted, except `used`, which says if the list still counts. The hashes, the row of the list and its custody event enter in one transaction; no hash enters after the row. Whether a file is in a list is not stored: it is looked up each time.
 
+`SEARCH_INDEX(job_number, rule, first_id, last_id, through, tails)`, `SEARCH_PARTY(id, job_number, kind, lost, outgoing, number, chat, recipients, name, chat_name)`, `SEARCH_RECORD(party_id, artifact_id, time_ms, incomplete)` and the FTS5 tables `SEARCH_ARTIFACT` and `SEARCH_DOCUMENT` (migration `025`) are the search index. It is not evidence, it is the only part of the case that may be deleted and made again, and *Search index* below says how it works.
+
 ## Ingest session states
 
 ```mermaid
@@ -600,18 +602,21 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - `BACKUP_FILE(job_number, lost, domain, path, id)`, `BACKUP_FILE(object_id)`.
 - `list_links` keeps no table: it counts again each time, in one pass over the messages and calls of the case.
 - `PARSED_ROW(id)` only where `truncated = 1`: to know whether an artifact was cut, a search no longer reads its row.
-- No index over artifact content: `search_artifacts` reads it all, except for the empty timeline, which comes from `ARTIFACT_TOTAL` and from the end of the first `ARTIFACT` index. A search with dates only, without words or a person, also reads only that index, but counts the range each time: it was not measured with 5 million. The measurements and the index that is proposed are below.
-- No index for the search in files either (DF-017.5): when it is asked for, names, dates and the text of the documents are read each time, in entry order, and joined in memory (tens of bytes for each file, until the end of the search). Every page does all of it again, because nothing is kept between two pages: the tenth page costs as much as the first.
+- `SEARCH_PARTY(job_number, number, chat, name, recipients, chat_name)`, with all that is compared, because a damaged database can give thousands of names to one number; `SEARCH_RECORD(artifact_id)` only where `incomplete = 1`.
+- The text of artifacts and documents is in the search index (migration `025`), described below. The empty timeline does not use it: it comes from `ARTIFACT_TOTAL` and from the end of the first `ARTIFACT` index. A search with dates only, without words or a person, also reads only that index, but counts the range each time: it was not measured with 5 million.
+- The names and dates of the files are read each time, in entry order, and joined in memory (tens of bytes for each file, until the end of the search). Every page does all of it again, because nothing is kept between two pages: the tenth page costs as much as the first.
 
 ### Search in files (DF-017.5, `SEARCH-002`, `TL-002`)
 
 Measured on 2026-12-29 on the machine described below, with synthetic data and other work running (load of 8 to 78 for 16 threads), so the seconds are an upper bound:
 
-- **1000 documents with 26 MiB of text,** whole command, hot: a word took 2.2 to 2.7 s in the median (1.6 to 2.2 s at best), and the timeline without words 27 ms. **This does not reach the target of 1 s of the PRD.**
+- **1000 documents with 26 MiB of text,** whole command, hot: a word took 2.2 to 2.7 s in the median (1.6 to 2.2 s at best), and the timeline without words 27 ms. **This does not reach the target of 1 s of the PRD** (without the index; with it, see below).
 - **300 000 files and 171 000 images already read,** only the names and dates, without documents: 0.7 s for the images, and 0.8 to 1.0 s for the files, or 1.2 to 2.2 s when they come from an iPhone backup. Asking for images also counts, on every page, what is not identified and not read: with the same 300 000 files, 0.7 s more in a folder and 2.7 s in an encrypted backup when the machine is free, and up to 7 s for the whole page in the review, with other work running.
 - **A search that does not ask for files costs the same as before.** With 1 million messages, cold, each search ran 29 to 34 thousand million instructions and read 270 MiB before and after, within 2 %, and found the same number of results.
 
 ### Search with 5 million artifacts (DF-017.6, `SEARCH-003`)
+
+This is without the search index, which is described after it.
 
 **Words and people do not reach the target of the PRD (p95 up to 1 s); the empty timeline does.** A word took between 137 and 242 s, and a person between 98 and 192 s, on a busy machine. The timeline went from about a minute to less than 0.1 s.
 
@@ -637,30 +642,56 @@ Hot is no faster than cold because the system did not have the memory to keep th
 
 Three changes gave this without an index over the content: totals kept when an analysis ends, the page of the timeline read from the end of an index, and the index of truncated rows. Text that is already ASCII is also no longer normalised, and only the page stays in memory. The results are the same: the first page and every count were compared with the version before with 300 000 messages, the number found with 5 million, and tests compare with the full scan. Opening for the first time a case of 5 million, to count its totals, took less than 45 s. What is left is reading and decrypting the table of artifacts, and that only an index avoids.
 
-### Proposed index (not implemented)
+### Search index (DF-017.6)
 
-An FTS5 `trigram` index inside `case.db`. It waits for DF-017.5, which decides what else is searched. The SQLCipher of the product (SQLite 3.54.1, SQLCipher 4.21.0) has FTS5 and `trigram`. A prototype, `measure_a_trigram_index`, measured it with 1 million messages in a `case.db` of 671 MiB, with a load around 100:
+An FTS5 `trigram` index inside the encrypted `case.db`. **It is not evidence, nor proof of anything:** everything in it comes from `ARTIFACT` and `PARSED_ROW`, it can be thrown away and made again, and no view, report or package shows what it says. It is not in the custody chain.
 
-| | `detail=full` | `detail=none` |
+- **It only chooses what to read.** Each artifact that is found or counted is compared with the words by the same code as in the full scan, over the text in `ARTIFACT`. So is each document, over its rows. For the person, that code compares the addresses and names of `SEARCH_PARTY`, and with no words the text is not read.
+- **`SEARCH_ARTIFACT` and `SEARCH_DOCUMENT`** hold where each three letters are, with positions (`detail=full`), and not the text. The first has the text, subject and files of an artifact, by its `id`; the second a piece of text of a document, or a name in a ZIP, by the `id` of its `PARSED_ROW`. A piece starts with the last 256 bytes of the one before it in the same place, so that a word cut in two is found. Text of any kind is indexed, also of those that the search does not show yet.
+- **`SEARCH_PARTY`** has each combination of addresses and names of an analysis once, and **`SEARCH_RECORD`** the artifacts of each, with the time and whether text is missing (`incomplete`): those are always read, because what is missing may be the word.
+- **`SEARCH_INDEX`** says how far each analysis goes (`through`), and is written in the same transaction as the batch. An interruption therefore neither repeats nor skips. `rule` is the way the text is written before it is indexed (no accents or case): with another rule in the program, the index is not used, and is deleted and made again. A test fails when that way changes.
+- **When.** For the case opened or analysed last, with the vault open and no job running or waiting to follow. Each batch has up to 1000 artifacts or 64 KiB of text; between two there is a pause of 25 ms for the commands. A batch that fails stops it until the case is opened again or a job ends. Older cases get it the same way, the first time that they are opened; opening does not wait. The status of the case does not matter: it is not a change to the case.
+- **What is indexed.** Of each database, the analysis that the search uses, and every analysis with documents. An analysis cut by the death of the application is never indexed, and is read in full.
+- **When everything is read, as before:** the index of that analysis is not complete; no word has three letters or more, up to 256 bytes and without a zero, and there are no dates or person to choose by; or more than one artifact in twenty may match, because reading them here and there costs more than reading all in order.
+
+Measured on 2026-12-29 on the machine above, with `measure_a_large_case` and 1 million messages, before and after in the same run, with a load of 4 to 13. The results (counts, first page, what is said to be missing) were the same.
+
+| Search | Without, cold p50 / p95 | With, cold p50 / p95 | Without, hot p50 | With, hot p50 |
+|---|---|---|---|---|
+| Rare word (5 found) | 11.4 / 14.6 s | 0.28 / 0.30 s | 4.2 s | 0.06 s |
+| Less common word (1139 found) | 12.3 / 14.5 s | 0.58 / 0.59 s | 4.6 s | 0.10 s |
+| Two words, never together | 15.0 / 18.0 s | 0.31 / 0.32 s | 4.4 s | 0.08 s |
+| Person, by number | 10.9 / 18.0 s | 0.12 / 0.14 s | 3.1 s | 0.04 s |
+| Person, by name | 12.8 / 13.6 s | 0.12 / 0.16 s | 3.7 s | 0.05 s |
+| Common word of one person | 12.0 / 12.8 s | 0.47 / 0.48 s | 4.0 s | 0.13 s |
+| **Common word (161 943 found)** | 14.6 / 19.1 s | **12.5 / 12.6 s** | 4.4 s | **4.2 s** |
+| **Two letters** | 12.8 / 14.5 s | **12.3 / 20.0 s** | 4.1 s | **4.0 s** |
+
+With 5 million messages, only with the index, 3 times each, on a machine with much other work (load of 5 to 47 when cold, 5 to 14 when hot). The same results as without it. The times without the index are in the section above, from another run.
+
+| Search | Cold p50 / p95 | Hot p50 |
 |---|---|---|
-| Size | 314 MiB (47 %) | 89 MiB (13 %) |
-| Time to build | 256 s, 135 s of processor | 143 s, 69 s of processor |
-| Longest batch of 20 000 | 9.0 s | 6.5 s |
-| Rare word (5 found): count, newest page | 3 ms, 5 ms | 3 ms, 6 ms |
-| Common word (161 943 found): count, newest page | 273 ms, 13 ms | 75 ms, 3 ms, with 25 that do not have it |
-| Whole number (412 found): count, newest page | 321 ms, 27 ms | 326 ms, 30 ms |
-| Reading every candidate of the common word to confirm it | not needed | 30 s |
+| Rare word (25 found) | 1.17 / 1.23 s | 0.09 s |
+| Less common word (5492 found) | **3.49 / 3.84 s** | 0.24 s |
+| Two words, never together | 1.42 / 1.60 s | 0.11 s |
+| Person, by number | 0.22 / 0.27 s | 0.04 s |
+| Person, by name | 0.22 / 0.25 s | 0.05 s |
+| Common word of one person | **2.10 / 2.51 s** | 0.39 s |
+| **Common word (810 021 found)** | **82 / 94 s** | **22.7 s** |
+| **Two letters** | **98 / 141 s** | **20.7 s** |
 
-The order of the screen, below, cost another 27 s and 11 MiB. With 5 million, in proportion and not measured, `detail=full` is about 1.6 GiB and 11 minutes of processor, and the count of a common word may pass 1 s on a busy machine.
+There `case.db` went from 3438 to 4617 MiB, 34 % more. The index took 32 minutes, 22 of processor, in 5540 batches: median 0.27 s, 99 % up to 1.5 s, and **the longest 13.4 s**, during which a command waits. The load reached 115 near the end. The cause of that batch was not established: in a separate test, 5500 batches of generated text in an FTS5 table with the same options never used more than 0.25 s of processor each, so it is probably waiting for the disk or the processor.
 
-- **`detail=full`.** Without positions the count is not exact until every candidate is read, and that is as slow as today. With them, the count of the prototype was the same as that of the full scan in all four searches.
-- **What it holds.** The text of `plain()` for every text that is searched today, joined with a line break, so that a word never starts in one text and ends in another. `case_sensitive 1`, because `plain()` already folds. Contentless, with `columnsize=0`: nothing is kept twice.
-- **Order.** A table gives each artifact a number in the order of the screen, which is the `rowid` of the index: the newest page comes from its end without sorting. Each analysis has its own range, because a later one does not renumber the others.
-- **When.** After the analysis, in short transactions that can be interrupted and go on later, and never in the transaction of the analysis. The batches must be smaller than 20 000, because the other commands wait for them.
-- **Half built.** An analysis is searched in the index only when its range is complete; until then it is read in full, as today. No result is missing without being said.
-- **Words of 1 and 2 letters** are not in a trigram index. If all the words are short, it reads everything, and stays far from 1 s; if one is longer, that one chooses the candidates and the others are confirmed. An emoji alone may have a single character, and is a short word.
-- **People** are not solved by it: a number has several spellings and a name comes from the contacts. They need a table of the addresses of each analysis, and from there the artifacts of each address. What cannot be read or attributed is still counted: the first with the index of truncated rows, the second with the same table.
-- **Proof.** `SEARCH-003`: the same results as the full scan for generated searches, with 1 and 2 letters, accents and emoji, and with the index half built.
+The other figures are those of 1 million:
+
+- **Size:** `case.db` went from 671 to 906 MiB, 35 % more.
+- **Time to build:** 135 s, 115 s of processor, without the pauses (with them, about 28 s more). 1115 batches: median 0.12 s, 99 % up to 0.23 s, the longest 0.48 s. A command that arrives during one waits for its end.
+- **Memory:** the test process stayed under 50 MiB, both while building and while searching.
+- **Documents:** 1000 documents with 26 MiB of text, whole command, hot, median. A word that none has went from 1.23 to 0.04 s; one that 100 have, from 1.28 to 0.53 s; one only in a name, from 1.23 to 0.05 s. **One that every document has did not gain: 0.91 and 1.07 s.** The index took 18 s. This text repeats few words, so its size on disk says nothing about real documents.
+
+**Common words and words of one or two letters do not reach the target of 1 s,** and stay as they were. For the second there is no trigram. For the first, the time is that of reading each candidate to confirm it. The prototype of 2026-12-29 (removed; same machine, same data) counted that word in the index alone in 0.27 s, and the number was that of the full scan. Trusting that count, and confirming only the page that is shown, would solve it, but the index would then decide what is counted. It was not done. If every candidate stays confirmed, `detail=none` would do with 13 % of the database instead of the 47 % of `detail=full` in that prototype, which also indexed names and addresses.
+
+**Not measured:** the minimum hardware, a hard disk that is not an SSD, and real data.
 
 ## Retention and deletion
 

@@ -250,14 +250,18 @@ fn number(value: &Owned) -> Option<u64> {
     }
 }
 
-pub(super) fn piece((id, values): &(i64, Vec<Owned>)) -> Option<TextPieceView> {
+pub(super) fn piece(row: &(i64, Vec<Owned>)) -> Option<TextPieceView> {
+    any_piece(row).filter(|piece| KINDS.contains(&&*piece.kind))
+}
+
+/// O mesmo, também dos tipos que ainda não se mostram: o índice da pesquisa não depende de quais são.
+pub(super) fn any_piece((id, values): &(i64, Vec<Owned>)) -> Option<TextPieceView> {
     let [_, kind, part, name, body] = &**values else {
         return None;
     };
-    let kind = text(kind)?;
     Some(TextPieceView {
         id: *id,
-        kind: KINDS.contains(&&*kind).then_some(kind)?,
+        kind: text(kind)?,
         part: number(part),
         name: shown(name),
         text: text(body)?,

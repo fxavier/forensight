@@ -644,7 +644,10 @@ impl Core {
                 if session_id == running.session_id
                     && let Some(running) = work.running.take()
                 {
+                    let case_id = String::from(running.case_id);
                     let ended = self.ended(work, running);
+                    // Pode haver mais mensagens ou documentos.
+                    work.indexing = Some(super::index::Indexing::new(case_id));
                     self.rest(work);
                     ended?;
                 }
