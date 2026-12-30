@@ -1,7 +1,7 @@
 import { type SubmitEvent, useEffect, useEffectEvent, useId, useRef, useState } from "react";
 
 import { takeValues } from "./form";
-import type { FileIdentityView, FilesInput, FilesView, FileView, HashListView, ImportView, ListedInView } from "./generated";
+import type { EvidenceView, FilesInput, FilesView, FileView, HashListView, ImportView, ListedInView } from "./generated";
 import { messages } from "./messages";
 import type { Run } from "./run";
 import { fieldsOf, Filter } from "./search";
@@ -227,15 +227,12 @@ export function useCatalogue(run: Run, caseId: string, wanted: Wanted | null, im
 }
 
 /** O que o conteúdo diz de um ficheiro, em poucas palavras. */
-export function Kind(props: {
-  identity: FileIdentityView | null;
-  copies?: number;
-  lists?: ListedInView[];
-}) {
-  const { identity, copies = 0, lists = [] } = props;
+export function Kind(props: { of: EvidenceView; copies?: number; lists?: ListedInView[] }) {
+  const { of, copies = 0, lists = [] } = props;
+  const { identity, unreadable } = of;
   return (
     <span className="kinds">
-      {identity ? text.format(identity.format) : <small>{text.unknown}</small>}
+      {identity ? text.format(identity.format) : <small>{unreadable ? text.unreadable : text.unknown}</small>}
       {identity?.nameMatch === "MISMATCH" && <Badge tone="info">{identify.mismatched}</Badge>}
       {identity?.encryption === "ENCRYPTED" && <Badge tone="info">{text.encrypted}</Badge>}
       {identity?.encryption === "POSSIBLE" && <Badge tone="info">{identify.possible}</Badge>}

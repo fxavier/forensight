@@ -17,6 +17,31 @@ export const hasImages = (job: JobView) => job.status !== "RUNNING" && job.image
 const nameOf = (image: ImageView) => image.original ?? image.path;
 const fileOf = (image: ImageView) => nameOf(image).split("/").at(-1) ?? nameOf(image);
 
+/** Quando uma imagem foi tirada: a hora da câmara, como lá está, e a dos satélites. Sem fuso não se converte. */
+export function ImageDates({ image }: { image: ImageView }) {
+  return (
+    <>
+      {image.takenMs !== null && (
+        <Facts
+          facts={[
+            [text.here, text.timeOf(image.takenMs)],
+            [text.inUtc, text.utc(image.takenMs)],
+          ]}
+        />
+      )}
+      <p className="free">{text.takenRaw(image)}</p>
+      {text.takenKind(image) !== null && <p>{text.takenKind(image)}</p>}
+      {image.gpsMs !== null && (
+        <p>
+          {text.gpsTime(image.gpsMs)}
+          <br />
+          <small>{text.utc(image.gpsMs)}</small>
+        </p>
+      )}
+    </>
+  );
+}
+
 /** O que uma imagem diz de si própria. */
 function Detail(props: { caseId: string; image: ImageView | null; comparing: Comparing; run: Run }) {
   const { image } = props;
@@ -26,9 +51,6 @@ function Detail(props: { caseId: string; image: ImageView | null; comparing: Com
         <p>{text.chooseImage}</p>
       </Empty>
     );
-  const dates: [string, ReactNode][] = [];
-  if (image.takenMs !== null)
-    dates.push([text.here, text.timeOf(image.takenMs)], [text.inUtc, text.utc(image.takenMs)]);
   const camera: [string, ReactNode][] = [[text.camera, text.cameraOf(image)]];
   const file: [string, ReactNode][] = [[text.file, image.original ?? image.path]];
   if (image.original !== null) file.push([text.storedAs, image.path]);
@@ -44,16 +66,7 @@ function Detail(props: { caseId: string; image: ImageView | null; comparing: Com
       <p role={image.state === "READ" ? undefined : "alert"}>{text.imageState(image)}</p>
       <Picture objectId={image.objectId} name={nameOf(image)} />
       <Card title={text.dates}>
-        {dates.length > 0 && <Facts facts={dates} />}
-        <p className="free">{text.takenRaw(image)}</p>
-        {text.takenKind(image) !== null && <p>{text.takenKind(image)}</p>}
-        {image.gpsMs !== null && (
-          <p>
-            {text.gpsTime(image.gpsMs)}
-            <br />
-            <small>{text.utc(image.gpsMs)}</small>
-          </p>
-        )}
+        <ImageDates image={image} />
       </Card>
       <Card title={text.imagePlace}>
         <p>{image.place === null ? text.noPlace : text.placeOf(image.place)}</p>

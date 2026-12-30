@@ -8,7 +8,7 @@ use super::{
     CaseDb,
     analyses::VISIBLE,
     backups::{ORIGINAL, best_entry},
-    catalog::{FileIdentity, IDENTITY, Incomparable, file_identity, latest_identity},
+    catalog::{FileIdentity, IDENTITY, Incomparable, UNREADABLE, file_identity, latest_identity},
     hash_lists::{LISTED_IN, listed_in},
     imports::one,
 };
@@ -150,7 +150,7 @@ impl CaseDb {
     pub fn marked_files(&self) -> Result<Vec<MarkedFile>, StorageError> {
         let mut found = self.connection.prepare(&format!(
             "SELECT e.id, e.session_id, e.source_path, {ORIGINAL}, e.hash_value, e.size_bytes, {MARK}, {IDENTITY},
-                    f.id IS NULL AND EXISTS (SELECT 1 FROM file_identity WHERE object_id = e.id), ({})
+                    {UNREADABLE}, ({})
              FROM file_bookmark AS m
              JOIN evidence_object AS e ON e.id = m.object_id AND e.state = 'SEALED'
              JOIN ingest_session AS s ON s.id = e.session_id AND s.voided_at IS NULL

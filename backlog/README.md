@@ -340,6 +340,8 @@ Decidida em 2026-12-28 (ADR-027), para a 0.4 e antes do pentest. Desenho, limite
 - Uma imagem com data e sem fuso não entra na ordem: conta-se à parte e pode ver-se, com a hora em bruto.
 - As mensagens e as chamadas dão os mesmos resultados de antes.
 
+Feito em 2026-12-29, no comando `search_artifacts` e no ecrã Artefactos e pesquisa. A Linha do tempo e as Ligações continuam só com mensagens e chamadas. O autor e o título dos documentos não se procuram, e o ecrã di-lo. Só se experimentou com dados sintéticos.
+
 ### DF-017.6 Pesquisa com 5 milhões de registos
 **Aceitação**
 - Medir a pesquisa atual com 5 milhões de artefactos no hardware mínimo, ou num equivalente descrito. Meta do PRD: p95 até 1 s.

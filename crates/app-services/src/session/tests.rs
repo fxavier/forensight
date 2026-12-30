@@ -40,6 +40,7 @@ mod device;
 mod documents;
 mod exports;
 mod files;
+mod found;
 mod hash_lists;
 mod imports;
 mod licence;
@@ -919,6 +920,7 @@ fn every_command() -> Vec<Command> {
             kind: None,
             lost: false,
             marked: false,
+            include: Vec::new(),
             skip: 0,
         })),
         Command::SearchArtifacts(_) => Some(Command::ListLinks(LinksInput {

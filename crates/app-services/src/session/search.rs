@@ -11,10 +11,10 @@ use domain_processing::{
 };
 use storage_sqlite::{AnalysisRecord, ArtifactCount, ArtifactNote, CaseDb, ScannedArtifact};
 
-use super::{Core, Work, analyses, artifacts, backups::fold, cases::change_error};
+use super::{Core, Work, analyses, artifacts, backups::fold, cases::change_error, found::Search};
 use crate::command::{
-    ArtifactKind, ArtifactView, CommandError, CommandErrorCode, FoundView, SearchInput, SearchView,
-    TimePrecision,
+    ArtifactKind, ArtifactView, CommandError, CommandErrorCode, FoundRecordView, FoundView,
+    Included, SearchInput, SearchView, TimePrecision,
 };
 
 /// Resultados de cada vez no ecrã.
@@ -22,6 +22,16 @@ pub(super) const PAGE: usize = 50;
 
 /// Quantos se guardam, pelo menos, antes de deitar fora os que não chegam à página.
 const KEPT: usize = 10_000;
+
+/// O que é um resultado. Dois tipos podem ter o mesmo número: só com isto se sabe qual é.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum Found {
+    /// De que análise é, pela posição em [`places`].
+    Record(usize),
+    Image,
+    File,
+    Document,
+}
 
 /// Uma análise em que se procura.
 pub(super) struct Place {
@@ -191,112 +201,154 @@ impl Core {
         let case = self.open_case(db, &input.case_id)?;
         let file = &case.file;
         let mut view = SearchView::default();
-        let (session, application) = (input.session_id.as_ref(), input.application.as_ref());
-        let places = places(file, session, application, input.marked, &mut view.repeated)?;
-
         let text = (!input.text.trim().is_empty()).then(|| words(&input.text));
-        let mut person =
-            (!input.person.trim().is_empty()).then(|| Person::new(input.person.trim()));
-        let kinds: &[&str] = match input.kind {
-            None if input.marked => &[
-                Kind::Message.as_str(),
-                Kind::Call.as_str(),
-                Kind::Member.as_str(),
-                Kind::Contact.as_str(),
-            ],
-            None => &[Kind::Message.as_str(), Kind::Call.as_str()],
-            Some(ref kind) => &[artifacts::kind(*kind)],
-        };
-        let bounded = input.from_ms.is_some() || input.until_ms.is_some();
-        let everything = text.is_none() && person.is_none();
-        let by_name = person
-            .as_ref()
-            .is_some_and(|person| !person.words.is_empty());
-        let named = match &person {
-            Some(person) if !person.words.is_empty() => named(file, &places, person)?,
-            _ => HashMap::new(),
-        };
-
-        let marked = if input.marked {
-            Some(file.bookmarks().map_err(change_error)?)
-        } else {
-            None
-        };
-        if !input.marked {
-            (view.partial, view.gaps) =
-                what_is_missing(file, &places, input.kind, by_name, person.is_some())?;
-        } else if person.is_some() {
-            // O que se marcou sabe-se todo, mas não de quem é.
-            let best = self::places(file, session, application, false, &mut 0)?;
-            (view.partial, view.gaps) = what_is_missing(file, &best, input.kind, by_name, true)?;
-        }
         let skip = usize::try_from(input.skip).unwrap_or(usize::MAX);
         let last = skip.saturating_add(PAGE);
-        // A data, o `id` e a análise de cada um.
+        // A data, o número e o que é cada um.
         let mut matched = Vec::new();
-        for (index, place) in places.iter().enumerate() {
-            let record = &place.record;
-            if !place.wanted {
-                continue;
+        let places = if input.include.is_empty() || input.include.contains(&Included::Records) {
+            search_records(file, input, text.as_deref(), last, &mut view, &mut matched)?
+        } else {
+            Vec::new()
+        };
+        let files = Search {
+            file,
+            input,
+            words: text.as_deref(),
+        };
+        view.files = files.find(&mut view.undated, &mut |time, entry, what| {
+            // Um ficheiro selado nunca é dos que já não estão na base.
+            if !input.lost {
+                keep(&mut matched, (time, entry, what), last);
             }
-            if everything && !input.marked {
-                let dates = (input.from_ms, input.until_ms);
-                let found = file.dated_artifacts(&record.id, kinds, dates, input.lost, last);
-                let found = found.map_err(change_error)?;
-                view.total += found.live;
-                view.lost_total += found.lost;
-                view.undated += found.undated;
-                let latest = found.latest.into_iter();
-                matched.extend(latest.map(|(time, id)| (time, id, index)));
-                continue;
-            }
-            if let Some(person) = &mut person {
-                let named = named.get(&*record.session_id);
-                person.named = named.cloned().unwrap_or_default();
-            }
-            let visit = &mut |found: ScannedArtifact<'_>| {
-                let inside = found.time_ms.is_none_or(|time| {
-                    input.from_ms.is_none_or(|from| time >= from)
-                        && input.until_ms.is_none_or(|until| time < until)
-                });
-                let marked = marked
-                    .as_ref()
-                    .is_none_or(|marked| marked.contains_key(&found.id));
-                if !inside || !marked {
-                    return;
-                }
-                let is_theirs = person.as_ref().is_none_or(|person| person.matches(&found));
-                if !is_theirs && !is_anonymous(&found, by_name) {
-                    return;
-                }
-                let says = text
-                    .as_ref()
-                    .is_none_or(|words| has_all(words, found.texts()));
-                if !is_theirs {
-                    view.anonymous += u64::from(says || found.incomplete);
-                } else if !says {
-                    view.unread += u64::from(found.incomplete);
-                } else if bounded && found.time_ms.is_none() {
-                    view.undated += 1;
-                } else {
-                    if found.lost {
-                        view.lost_total += 1;
-                    } else {
-                        view.total += 1;
-                    }
-                    if found.lost == input.lost {
-                        keep(&mut matched, (found.time_ms, found.id, index), last);
-                    }
-                }
-            };
-            let scan = file.scan_artifacts(&record.id, kinds, !everything, text.is_some(), visit);
-            scan.map_err(change_error)?;
+        })?;
+        if view.files.is_some() {
+            view.revision = Some(file.revision(text.is_some()).map_err(change_error)?);
         }
         matched.sort_unstable_by(|one, other| other.cmp(one));
         let page: Vec<_> = matched.into_iter().skip(skip).take(PAGE).collect();
-        view.found = found_views(file, &places, &page)?;
+        let records = page.iter().filter_map(|(time, id, what)| match what {
+            Found::Record(index) => Some((*time, *id, *index)),
+            _ => None,
+        });
+        let mut records = found_views(file, &places, &records.collect::<Vec<_>>())?.into_iter();
+        let mut others = files.views(&page)?;
+        let found = page.iter().filter_map(|(_, id, what)| match what {
+            Found::Record(_) => records.next().map(|one| FoundView::Record(Box::new(one))),
+            what => others.remove(&(*id, *what)),
+        });
+        view.found = found.collect();
         Ok(view)
     }
+}
+
+/// Junta a `matched` os registos que se encontram, e diz em que análises se procurou.
+fn search_records(
+    file: &CaseDb,
+    input: &SearchInput,
+    text: Option<&[String]>,
+    last: usize,
+    view: &mut SearchView,
+    matched: &mut Vec<(Option<i64>, i64, Found)>,
+) -> Result<Vec<Place>, CommandError> {
+    let (session, application) = (input.session_id.as_ref(), input.application.as_ref());
+    let places = places(file, session, application, input.marked, &mut view.repeated)?;
+
+    let mut person = (!input.person.trim().is_empty()).then(|| Person::new(input.person.trim()));
+    let kinds: &[&str] = match input.kind {
+        None if input.marked => &[
+            Kind::Message.as_str(),
+            Kind::Call.as_str(),
+            Kind::Member.as_str(),
+            Kind::Contact.as_str(),
+        ],
+        None => &[Kind::Message.as_str(), Kind::Call.as_str()],
+        Some(ref kind) => &[artifacts::kind(*kind)],
+    };
+    let bounded = input.from_ms.is_some() || input.until_ms.is_some();
+    let everything = text.is_none() && person.is_none();
+    let by_name = person
+        .as_ref()
+        .is_some_and(|person| !person.words.is_empty());
+    let named = match &person {
+        Some(person) if !person.words.is_empty() => named(file, &places, person)?,
+        _ => HashMap::new(),
+    };
+
+    let marked = if input.marked {
+        Some(file.bookmarks().map_err(change_error)?)
+    } else {
+        None
+    };
+    if !input.marked {
+        (view.partial, view.gaps) =
+            what_is_missing(file, &places, input.kind, by_name, person.is_some())?;
+    } else if person.is_some() {
+        // O que se marcou sabe-se todo, mas não de quem é.
+        let best = self::places(file, session, application, false, &mut 0)?;
+        (view.partial, view.gaps) = what_is_missing(file, &best, input.kind, by_name, true)?;
+    }
+    for (index, place) in places.iter().enumerate() {
+        let record = &place.record;
+        if !place.wanted {
+            continue;
+        }
+        if everything && !input.marked {
+            let dates = (input.from_ms, input.until_ms);
+            let found = file.dated_artifacts(&record.id, kinds, dates, input.lost, last);
+            let found = found.map_err(change_error)?;
+            view.total += found.live;
+            view.lost_total += found.lost;
+            view.undated += found.undated;
+            let latest = found.latest.into_iter();
+            matched.extend(latest.map(|(time, id)| (time, id, Found::Record(index))));
+            continue;
+        }
+        if let Some(person) = &mut person {
+            let named = named.get(&*record.session_id);
+            person.named = named.cloned().unwrap_or_default();
+        }
+        let visit = &mut |found: ScannedArtifact<'_>| {
+            let inside = found.time_ms.is_none_or(|time| {
+                input.from_ms.is_none_or(|from| time >= from)
+                    && input.until_ms.is_none_or(|until| time < until)
+            });
+            let marked = marked
+                .as_ref()
+                .is_none_or(|marked| marked.contains_key(&found.id));
+            if !inside || !marked {
+                return;
+            }
+            let is_theirs = person.as_ref().is_none_or(|person| person.matches(&found));
+            if !is_theirs && !is_anonymous(&found, by_name) {
+                return;
+            }
+            let says = text.is_none_or(|words| has_all(words, found.texts()));
+            if !is_theirs {
+                view.anonymous += u64::from(says || found.incomplete);
+            } else if !says {
+                view.unread += u64::from(found.incomplete);
+            } else if bounded && found.time_ms.is_none() {
+                view.undated += 1;
+            } else {
+                if found.lost {
+                    view.lost_total += 1;
+                } else {
+                    view.total += 1;
+                }
+                if found.lost == input.lost {
+                    keep(
+                        matched,
+                        (found.time_ms, found.id, Found::Record(index)),
+                        last,
+                    );
+                }
+            }
+        };
+        let scan = file.scan_artifacts(&record.id, kinds, !everything, text.is_some(), visit);
+        scan.map_err(change_error)?;
+    }
+    Ok(places)
 }
 
 /// Os números a que os contactos de cada importação dão este nome. De outra não: pode ser outro telefone.
@@ -486,7 +538,7 @@ pub(super) fn found_views(
     file: &CaseDb,
     places: &[Place],
     page: &[(Option<i64>, i64, usize)],
-) -> Result<Vec<FoundView>, CommandError> {
+) -> Result<Vec<FoundRecordView>, CommandError> {
     let mut found = HashMap::new();
     for (index, place) in places.iter().enumerate() {
         let ids = page.iter().filter(|(_, _, of)| *of == index);
@@ -496,7 +548,7 @@ pub(super) fn found_views(
         }
         let records = file.artifacts_by_id(&ids).map_err(change_error)?;
         for artifact in artifacts::views(file, &place.record.id, records)? {
-            let view = FoundView {
+            let view = FoundRecordView {
                 path: shown_path(&place.record),
                 application: place.application.map(str::to_owned),
                 time_precision: precision(&artifact),

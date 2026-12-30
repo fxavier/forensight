@@ -373,7 +373,7 @@ impl Core {
     }
 }
 
-fn file_view(file: FileRecord) -> FileView {
+pub(super) fn file_view(file: FileRecord) -> FileView {
     FileView {
         entry: file.entry,
         session_id: file.session_id,
@@ -390,6 +390,7 @@ fn file_view(file: FileRecord) -> FileView {
                 acquired_at: file.acquired_at,
                 incident: file.incident.map(incident_view),
                 identity: file.identity.map(identity),
+                unreadable: file.unreadable,
                 bookmark: file.mark.map(bookmarks::view),
             }),
         },

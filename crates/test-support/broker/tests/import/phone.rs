@@ -149,6 +149,7 @@ fn a_phone_is_extracted_analysed_and_exported() {
         kind: None,
         lost: false,
         marked: false,
+        include: Vec::new(),
         skip: 0,
     });
     let Ok(Reply::Search(found)) = lab.app.dispatch(search) else {

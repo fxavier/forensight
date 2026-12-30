@@ -23,7 +23,7 @@ interface Marked {
 interface Bookmarks {
   /** O que mudou desde que se leu cada registo: o mesmo pode estar à vista em vários sítios. */
   changed: Map<Markable["id"], BookmarkView | null>;
-  /** Sobe quando se marca ou desmarca um registo, e não quando só muda a nota nem com um ficheiro. */
+  /** Sobe quando se marca ou desmarca, e não quando só muda a nota. */
   version: number;
   /** As notas por guardar: escolher outro registo não apaga o que se estava a escrever. */
   drafts: Map<Markable["id"], string>;
@@ -52,13 +52,11 @@ export function Bookmarking(props: {
   const change = ({ id, marked: before }: Marked, marked: boolean, note: string) => {
     const keep = (mark: BookmarkView | null) => {
       setChanged((last) => new Map(last).set(id, mark));
+      if (marked !== before) setVersion((last) => last + 1);
     };
     if (typeof id === "string")
       return run("bookmark_file", { caseId, objectId: id, marked, note }, keep);
-    return run("bookmark", { caseId, artifactId: id, marked, note }, (mark) => {
-      keep(mark);
-      if (marked !== before) setVersion((last) => last + 1);
-    });
+    return run("bookmark", { caseId, artifactId: id, marked, note }, keep);
   };
   return (
     <Context value={{ changed, version, drafts, change: props.allowed ? change : null }}>
@@ -67,7 +65,7 @@ export function Bookmarking(props: {
   );
 }
 
-/** Muda sempre que se marca ou desmarca um registo. */
+/** Muda sempre que se marca ou desmarca um registo ou um ficheiro. */
 export const useMarks = () => use(Context).version;
 
 /** A marca que um registo ou um ficheiro tem agora. */

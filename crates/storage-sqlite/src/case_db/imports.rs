@@ -6,7 +6,7 @@ use super::{
     CaseDb, CustodyEvent, DocumentTotals, FileIdentity, FileTotals, IncidentRecord,
     backups::ORIGINAL,
     bookmarks::{Bookmark, MARK, MARKS, file_mark},
-    catalog::{IDENTITY, file_identity, latest_identity},
+    catalog::{IDENTITY, UNREADABLE, file_identity, latest_identity},
 };
 use crate::connection::StorageError;
 
@@ -222,8 +222,10 @@ pub struct EvidenceRecord {
     pub acquired_at: String,
     /// O último.
     pub incident: Option<IncidentRecord>,
-    /// `None` se ainda não se identificou.
+    /// `None` se ainda não se identificou, ou se não se conseguiu ler.
     pub identity: Option<FileIdentity>,
+    /// Tentou-se identificar, e nunca se conseguiu ler.
+    pub unreadable: bool,
     pub mark: Option<Bookmark>,
 }
 
@@ -534,7 +536,7 @@ impl CaseDb {
                     -- Recusado ao planear, e parou-se antes de o dizer.
                     COALESCE(plan_item.reason_code, json_extract(descriptor_json, '$.rejected')),
                     e.id, e.state, e.hash_value, e.acquired_at,
-                    i.reason_code, detected_by_name, detected_at, {ORIGINAL}, {IDENTITY}, {MARK}
+                    i.reason_code, detected_by_name, detected_at, {ORIGINAL}, {IDENTITY}, {MARK}, {UNREADABLE}
              FROM page JOIN plan_item ON plan_item.id = item_id
              LEFT JOIN evidence_object AS e ON e.plan_item_id = plan_item.id
              LEFT JOIN integrity_incident AS i ON i.id =
@@ -561,6 +563,7 @@ impl CaseDb {
                         None => None,
                     },
                     identity: file_identity(row, 12)?,
+                    unreadable: row.get(21)?,
                     mark: file_mark(row, 17)?,
                 }),
                 None => None,

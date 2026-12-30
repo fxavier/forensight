@@ -318,6 +318,11 @@ summary {
   grid-template-columns: 1rem minmax(8rem, 4fr) minmax(5rem, 2fr) minmax(8rem, 3fr) minmax(0, 2fr) 7rem 2.25rem;
 }
 
+/* A hora que está na imagem, e de que é a data, veem-se inteiras. */
+.records .mixed tr {
+  grid-template-columns: 1rem 8.6rem 5.4rem minmax(14rem, 2fr) minmax(0, 3fr) 6.75rem 2.25rem;
+}
+
 .records .record {
   cursor: default;
   /* Com as setas, a linha não fica por baixo do cabeçalho. */
@@ -360,6 +365,10 @@ summary {
 @container (max-width: 46rem) {
   .records table:not(.people) tr:not(.day) {
     grid-template-columns: 1rem 7.6rem 4.1rem minmax(0, 1fr) 4.5rem 2.25rem;
+  }
+
+  .records table.mixed tr:not(.day) {
+    grid-template-columns: 1rem 8.6rem 5.4rem minmax(0, 1fr) 4.5rem 2.25rem;
   }
 
   /* Por baixo: o texto e a aplicação. */

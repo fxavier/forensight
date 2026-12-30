@@ -4,7 +4,7 @@ import type { ArtifactView, ImportView, SearchView } from "./generated";
 import { Inspector } from "./inspector";
 import { useNavigation } from "./menu";
 import { messages } from "./messages";
-import { Records } from "./records";
+import { Records, recordsOf } from "./records";
 import type { Run } from "./run";
 import { Empty, Workbench } from "./ui";
 import { useFirstVisit } from "./visit";
@@ -47,7 +47,7 @@ export function TimelinePanel({ caseId, imports, run }: { caseId: string; import
         changed = view.total !== (before?.total ?? sumOf(period.counts));
         // De outro filtro que se pediu entretanto, já não interessa.
         setDay({ period, scope, view: { ...view, found: [...(before?.found ?? []), ...view.found] } });
-        if (before === null) setChosen(view.found[0]?.artifact ?? null);
+        if (before === null) setChosen(recordsOf(view.found)[0]?.artifact ?? null);
       },
     );
     reading.current = false;
@@ -60,7 +60,8 @@ export function TimelinePanel({ caseId, imports, run }: { caseId: string; import
   }, [from]);
 
   const { unit, periods, gaps } = periodsOf(shown?.view.days ?? []);
-  const origins = new Map(opened?.view.found.map((one) => [one.artifact.id, one]));
+  const found = recordsOf(opened?.view.found ?? []);
+  const origins = new Map(found.map((one) => [one.artifact.id, one]));
   return (
     <>
       <ScopeForm
@@ -132,7 +133,7 @@ export function TimelinePanel({ caseId, imports, run }: { caseId: string; import
                 <Records
                   kind={null}
                   label={text.recordsOf(opened.period.label, opened.view.total)}
-                  found={opened.view.found.map((one) => one.artifact)}
+                  found={found.map((one) => one.artifact)}
                   origins={origins}
                   chosen={chosen?.id ?? null}
                   onChoose={setChosen}
