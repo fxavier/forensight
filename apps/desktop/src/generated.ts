@@ -720,10 +720,6 @@ pending: number,
  */
 unreadable: number, 
 /**
- * Ainda não se leem.
- */
-pdf: number, 
-/**
  * DOC, XLS, PPT, RTF e ODF, que não se leem.
  */
 unsupported: number, 
@@ -746,7 +742,7 @@ export type DocumentInput = { caseId: string, objectId: string,
  */
 after: number, };
 
-export type DocumentState = "NOT_IDENTIFIED" | "PENDING" | "READ" | "ENCRYPTED" | "UNREADABLE" | "PDF_NOT_READ" | "UNSUPPORTED" | "ARCHIVE_NOT_LISTED" | "UNRECOGNISED" | "NOT_A_DOCUMENT";
+export type DocumentState = "NOT_IDENTIFIED" | "PENDING" | "READ" | "ENCRYPTED" | "UNREADABLE" | "UNSUPPORTED" | "ARCHIVE_NOT_LISTED" | "UNRECOGNISED" | "NOT_A_DOCUMENT";
 
 export type DocumentMetadataView = { 
 /**
@@ -756,7 +752,7 @@ name: string, value: string, };
 
 export type TextPieceView = { id: number, 
 /**
- * `PAGE`, `SHEET`, `SLIDE`, `SLIDE_NOTES`, `HEADER`, `FOOTER`, `NOTE`, `COMMENT`, `DELETED` ou `LINE`.
+ * `PAGE`, `SHEET`, `SLIDE`, `SLIDE_NOTES`, `HEADER`, `FOOTER`, `NOTE`, `COMMENT`, `FIELD`, `LINK`, `LINK_TEXT`, `OUTLINE`, `DELETED` ou `LINE`.
  */
 kind: string, 
 /**

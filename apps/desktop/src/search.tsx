@@ -337,7 +337,6 @@ function Unsearched({ files }: { files: SearchedFilesView }) {
       [documents.encrypted, found.encrypted],
       [documents.cut, found.cut],
       [documents.damaged, found.damaged],
-      [documents.pdf, found.pdf],
       [documents.unsupported, found.unsupported],
       [documents.archives, found.archives],
       [documents.unrecognised, found.unrecognised],

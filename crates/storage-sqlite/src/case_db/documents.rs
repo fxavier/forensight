@@ -8,7 +8,7 @@ use super::{
 use crate::connection::StorageError;
 
 /// Os formatos que se leem, já identificados pelos bytes.
-pub const READABLE: [&str; 5] = ["DOCX", "XLSX", "PPTX", "ZIP", "TEXT"];
+pub const READABLE: [&str; 6] = ["DOCX", "XLSX", "PPTX", "PDF", "ZIP", "TEXT"];
 
 /// Como ficou um documento, e onde está o que saiu dele.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,8 +56,7 @@ pub struct DocumentTotals {
     pub pending: u64,
     /// Já se tentaram, e não se conseguiram ler do cofre.
     pub unreadable: u64,
-    /// Os que este programa não lê: PDF, por agora; documentos de outros formatos; e outros arquivos.
-    pub pdf: u64,
+    /// Os que este programa não lê: documentos de outros formatos; e outros arquivos.
     pub unsupported: u64,
     pub archives: u64,
     /// Os que não se reconheceram: podem ser texto numa codificação que não se lê.
@@ -204,7 +203,6 @@ impl CaseDb {
         for group in &files.groups {
             let to = match &*group.format {
                 format if READABLE.contains(&format) => &mut totals.pending,
-                "PDF" => &mut totals.pdf,
                 // Um DOCX com palavra-passe vai dentro de um contentor antigo.
                 "OLE" if group.encryption == "ENCRYPTED" => &mut totals.encrypted,
                 "OLE" | "RTF" | "ODF" => &mut totals.unsupported,
@@ -364,7 +362,7 @@ mod tests {
 
     #[test]
     fn documents_come_in_order_and_only_until_they_are_read() {
-        let (_folder, mut db) = reading(&["TEXT", "JPEG", "ZIP", "PDF", "DOCX", "UNKNOWN"]);
+        let (_folder, mut db) = reading(&["TEXT", "JPEG", "ZIP", "RTF", "PDF", "UNKNOWN"]);
         assert_eq!(next(&db, None, 99), ["a", "c", "e"]);
         assert_eq!(next(&db, None, 2), ["a", "c"]);
         assert_eq!(next(&db, Some("a"), 1), ["c"]);
@@ -392,7 +390,7 @@ mod tests {
             empty: 1,
             pending: 2,
             unreadable: 1,
-            pdf: 1,
+            unsupported: 1,
             unrecognised: 1,
             ..DocumentTotals::default()
         };

@@ -25,7 +25,7 @@ const LISTED: u32 = 200;
 const DETAILS: u32 = 50;
 
 /// Os textos do contrato do parser que se deixam passar.
-const KINDS: [&str; 10] = [
+const KINDS: [&str; 14] = [
     "PAGE",
     "SHEET",
     "SLIDE",
@@ -34,6 +34,10 @@ const KINDS: [&str; 10] = [
     "FOOTER",
     "NOTE",
     "COMMENT",
+    "FIELD",
+    "LINK",
+    "LINK_TEXT",
+    "OUTLINE",
     "DELETED",
     "LINE",
 ];
@@ -129,7 +133,6 @@ pub(super) const fn totals(totals: DocumentTotals) -> DocumentTotalsView {
         damaged: totals.damaged,
         pending: totals.pending,
         unreadable: totals.unreadable,
-        pdf: totals.pdf,
         unsupported: totals.unsupported,
         archives: totals.archives,
         unrecognised: totals.unrecognised,
@@ -207,7 +210,6 @@ fn state(record: &DocumentRecord) -> DocumentState {
     match record.identity.as_deref() {
         None => DocumentState::NotIdentified,
         Some(format) if READABLE.contains(&format) => DocumentState::Pending,
-        Some("PDF") => DocumentState::PdfNotRead,
         // Um DOCX com palavra-passe vai dentro de um contentor antigo.
         Some("OLE") if record.encrypted => DocumentState::Encrypted,
         Some("OLE" | "RTF" | "ODF") => DocumentState::Unsupported,

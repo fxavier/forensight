@@ -4003,7 +4003,6 @@ const read = (changes: Partial<DocumentTotalsView> = {}): DocumentTotalsView => 
   damaged: 0,
   pending: 0,
   unreadable: 0,
-  pdf: 0,
   unsupported: 0,
   archives: 0,
   unrecognised: 0,
@@ -4015,14 +4014,13 @@ it("reads the documents of an import, and says what stays unread", async () => {
   const some = {
     ...sealed(),
     files: totals({ identified: 20, pending: 3 }),
-    documents: read({ pending: 6, pdf: 4, unsupported: 2, archives: 1, unrecognised: 7 }),
+    documents: read({ pending: 6, unsupported: 2, archives: 1, unrecognised: 7 }),
   };
   imports = [some];
   const start = "Ler 6 documentos";
   const seen = () => document.body.textContent;
   await openCase("REVIEWER");
   expect(seen()).not.toContain(start);
-  expect(facts().get("PDF")).toBe("4 ficheiros Esta versão ainda não lê PDF.");
   expect(facts().get("DOC, XLS, PPT, RTF e ODF")).toContain("2 ficheiros");
   expect(facts().get("Outros arquivos e aplicações")).toContain("1 ficheiro");
   expect(facts().get("Não reconhecidos")).toContain("7 ficheiros Não se sabe o que são. Podem ser texto noutra codificação, como Windows-1252");
@@ -4058,7 +4056,6 @@ it("reads the documents of an import, and says what stays unread", async () => {
   expect(facts().get("Com palavra-passe")).toContain("não se tenta nenhuma palavra-passe");
   expect(facts().get("Lidos até ao limite")).toContain("falta uma parte");
   expect(facts().get("Com partes estragadas")).toContain("2 ficheiros");
-  expect(facts().has("PDF")).toBe(false);
   expect(seen()).not.toContain("ainda não se identificaram");
   // Ler o texto não é a análise que se propõe.
   await press("Análises por ficheiro");
@@ -4117,6 +4114,63 @@ it("shows the text of a document as text, with where it comes from, and never as
   expect(document.body.textContent).not.toContain("Mostrar mais");
 });
 
+it("warns about what the programs do not show in a document", async () => {
+  imports = [sealed()];
+  const metadata = [
+    { name: "TITLE", value: "Contas" },
+    { name: "TRAILING_BYTES", value: "9" },
+    { name: "OTHER_DOCUMENT", value: "xl/workbook.xml" },
+  ];
+  documents = [{ ...unread, state: "READ", format: "DOCX", metadata }];
+  await openCase("REVIEWER");
+  await press("Evidência");
+  await openFile();
+  const alerts = [...document.querySelectorAll("[role=alert]")].map((alert) => alert.textContent);
+  expect(alerts).toEqual([
+    expect.stringContaining("9 bytes a mais"),
+    expect.stringContaining("outro documento dentro (xl/workbook.xml)"),
+  ]);
+  expect(document.body.textContent).not.toContain("TRAILING_BYTES");
+  expect(document.body.textContent).toContain("Contas");
+});
+
+it("says when a PDF may be scanned, and which letters nobody knows", async () => {
+  imports = [sealed()];
+  const show = async (changes: Partial<DocumentView>) => {
+    documents = [{ ...unread, state: "READ", format: "PDF", parts: 1, ...changes }];
+    await openCase("REVIEWER");
+    await press("Evidência");
+    await openFile();
+    return document.body.textContent;
+  };
+  const piece = (text: string) => ({ id: 1, kind: "PAGE", part: 1, name: null, text });
+  const scanned = await show({ empty: true });
+  expect(scanned).toContain("Pode ser digitalizado");
+  expect(scanned).toContain("não foi lido por OCR");
+  const damaged = await show({ damaged: true });
+  expect(damaged).not.toContain("Pode ser digitalizado");
+  const letters = "Há letras que o ficheiro não diz quais são";
+  expect(await show({ text: [piece("a\uFFFD")] })).toContain(letters);
+  expect(await show({ text: [piece("a")] })).not.toContain(letters);
+  const others = await show({
+    text: [
+      { id: 1, kind: "FIELD", part: 2, name: "nome", text: "a" },
+      { id: 2, kind: "LINK", part: 1, name: null, text: "b" },
+      { id: 4, kind: "LINK_TEXT", part: 3, name: null, text: "d" },
+      { id: 3, kind: "OUTLINE", part: null, name: null, text: "c" },
+    ],
+  });
+  expect(others).toContain("Campo preenchido, «nome», página 2");
+  expect(others).toContain("Endereço de uma ligação, página 1");
+  expect(others).toContain("Descrição de uma ligação, página 3");
+  expect(others).toContain("Marcadores");
+  // De outro formato não se diz que é digitalizado.
+  expect(await show({ format: "DOCX", empty: true })).not.toContain("digitalizado");
+  // O que se lê das duas maneiras, e o programa só mostra de uma.
+  for (const format of ["DOCX", "PPTX"])
+    expect(await show({ format })).toContain("escrita de duas maneiras");
+});
+
 it("lists what a ZIP has, and says why a file has no text", async () => {
   imports = [sealed()];
   const entry = { id: 1, name: "foto[U+202E]gpj.exe", guessed: true, size: 9, packed: 5, modified: "2026-03-14 09:26:52", encrypted: true };
@@ -4130,8 +4184,7 @@ it("lists what a ZIP has, and says why a file has no text", async () => {
   expect(document.body.textContent).toContain("Há ficheiros a ocupar o mesmo espaço");
   for (const [state, said] of [
     ["NOT_IDENTIFIED", "Ainda não se sabe o que este ficheiro é"],
-    ["PDF_NOT_READ", "É um PDF, e esta versão ainda não lê"],
-    ["ENCRYPTED", "Precisa de uma palavra-passe"],
+    ["ENCRYPTED", "não se tenta nenhuma, nem a vazia"],
     ["UNSUPPORTED", "DOC, XLS, PPT, RTF ou ODF"],
     ["PENDING", "o leitor falhou com este ficheiro"],
     ["UNRECOGNISED", "Pode ser texto noutra codificação, como Windows-1252"],
@@ -5410,6 +5463,34 @@ it("keeps the filter chosen while a list of hashes was being added, and never on
   }
 });
 
+it("shows a list of hashes that came in while the screen was made again", async () => {
+  const list: HashListView = { id: "h3", name: "Tardia", version: null, origin: "X", sha256: "ab12", hashes: 1, repeated: 0, invalid: 0, addedBy: "Rui (rui)", addedAt: "2026-12-29T09:00:00Z", used: true };
+  imports = [filled()];
+  await openCase("EXAMINER");
+  await press("Evidência");
+  const base = invoke.getMockImplementation();
+  let done: () => void = () => undefined;
+  invoke.mockImplementation((command, args) =>
+    command === "add_hash_list" || !base
+      ? new Promise((resolve) => {
+          done = () => {
+            hashLists = [list];
+            // O caso relê-se do processo, e nunca vem o mesmo objeto.
+            imports = [filled()];
+            resolve(list);
+          };
+        })
+      : base(command, args),
+  );
+  await press("Escolher o ficheiro da lista");
+  const before = document.querySelector(".pane.left");
+  await press("Verificar todo o caso");
+  expect(document.querySelector(".pane.left")).not.toBe(before);
+  done();
+  await wait(0);
+  expect(document.querySelector(".pane.left")?.textContent).toContain("Tardia");
+});
+
 it("always shows how many lines of a list of hashes were refused", async () => {
   imports = [filled()];
   await openCase("EXAMINER");
@@ -5749,7 +5830,6 @@ it("shows where the words are in a document, and which text was not searched", a
     damaged: 0,
     pending: 4,
     unreadable: 1,
-    pdf: 6,
     unsupported: 0,
     archives: 0,
     unrecognised: 0,
@@ -5779,7 +5859,6 @@ it("shows where the words are in a document, and which text was not searched", a
     "Sem texto nenhum1",
     "Com palavra-passe2",
     "Lidos até ao limite3",
-    "PDF6",
     "JSON, XML, listas de propriedades (plist) e bases SQLite: não se procurou no que têm dentro8",
     "ZIP: só se procurou nos nomes do que têm dentro7",
   ]);

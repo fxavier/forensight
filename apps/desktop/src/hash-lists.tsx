@@ -8,14 +8,15 @@ import type { Run } from "./run";
 const text = messages.evidence.hashLists;
 
 /** As listas de hashes do caso, também as que já não se usam. `null` enquanto não se leem. */
-export function useHashLists(run: Run, caseId: string) {
+export function useHashLists(run: Run, caseId: string, imports: unknown) {
   const [lists, setLists] = useState<HashListView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const read = () => run("list_hash_lists", { caseId }, setLists).then(setError);
   const start = useEffectEvent(read);
+  // Também quando o caso se relê: o ecrã pode ter-se refeito enquanto uma lista entrava.
   useEffect(() => {
     void start();
-  }, [caseId]);
+  }, [caseId, imports]);
   return { lists, error, read };
 }
 

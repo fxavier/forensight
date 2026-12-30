@@ -1477,9 +1477,10 @@ export const messages = {
       pending: "Por ler",
       count: (count: number) => number.format(count),
       empty: "Sem texto nenhum",
-      emptyHint: "Podem ter só imagens, e o texto que está numa imagem não se lê.",
+      emptyHint:
+        "Leram-se por inteiro. Podem estar em branco, ou ter só imagens ou desenhos: um PDF assim pode ser digitalizado. O texto que está numa imagem não se lê (não se faz OCR).",
       encrypted: "Com palavra-passe",
-      encryptedHint: "Não se leem, e não se tenta nenhuma palavra-passe.",
+      encryptedHint: "Não se leem, e não se tenta nenhuma palavra-passe, nem a vazia.",
       cut: "Lidos até ao limite",
       cutHint: "São grandes de mais: falta uma parte do texto, ou da lista.",
       damaged: "Com partes estragadas",
@@ -1487,8 +1488,6 @@ export const messages = {
       unreadable: "Não se leram",
       unreadableHint:
         "O cofre não os deu. Contam em «Por ler», e voltam a tentar-se quando se pedir outra vez. Verifique a integridade.",
-      pdf: "PDF",
-      pdfHint: "Esta versão ainda não lê PDF.",
       unsupported: "DOC, XLS, PPT, RTF e ODF",
       unsupportedHint: "Não se leem.",
       archives: "Outros arquivos e aplicações",
@@ -1498,7 +1497,7 @@ export const messages = {
         "Não se sabe o que são. Podem ser texto noutra codificação, como Windows-1252, que ainda não se lê.",
       start: (count: number) => `Ler ${count === 1 ? "1 documento" : `${number.format(count)} documentos`}`,
       startHint:
-        "Lê o texto e os dados de DOCX, XLSX, PPTX e texto simples em UTF-8 ou UTF-16, e a lista do que há nos ZIP. O texto fica guardado no caso, que cresce com isso.",
+        "Lê o texto e os dados de PDF, DOCX, XLSX, PPTX e texto simples em UTF-8 ou UTF-16, e a lista do que há nos ZIP. O texto fica guardado no caso, que cresce com isso.",
       startLimits:
         "Só corre um trabalho de cada vez: até acabar, não se pode importar, verificar nem analisar outra coisa. Pode parar quando quiser. Pedir outra vez continua: só os últimos ficheiros podem ter de se ler de novo.",
       startWaits:
@@ -1518,9 +1517,8 @@ export const messages = {
         PENDING:
           "Pode ler-se, e ainda não se leu. O botão que lê os documentos está na importação. Se já se pediu e chegou ao fim, o leitor falhou com este ficheiro, ou parou antes de lá chegar. Pedir outra vez continua.",
         READ: null,
-        ENCRYPTED: "Precisa de uma palavra-passe. Não se lê, e não se tenta nenhuma.",
+        ENCRYPTED: "Está cifrado com uma palavra-passe. Não se lê, e não se tenta nenhuma, nem a vazia.",
         UNREADABLE: "O cofre não deu este ficheiro. Verifique a integridade dele.",
-        PDF_NOT_READ: "É um PDF, e esta versão ainda não lê o texto dos PDF.",
         UNSUPPORTED: "É um documento de um formato que não se lê: DOC, XLS, PPT, RTF ou ODF.",
         ARCHIVE_NOT_LISTED: "É um arquivo ou uma aplicação. Só se lista o que têm os ZIP.",
         UNRECOGNISED:
@@ -1528,6 +1526,10 @@ export const messages = {
         NOT_A_DOCUMENT: null,
       } satisfies Record<DocumentState, string | null>,
       empty: "Não tem texto nenhum. Pode ter imagens, e o texto que está numa imagem não se lê.",
+      scanned:
+        "Leu-se por inteiro, e não tem texto nenhum. Pode ser digitalizado, se as páginas são imagens, ou estar em branco, ou só ter desenhos. O texto de uma imagem não foi lido por OCR.",
+      unknownLetters:
+        "Há letras que o ficheiro não diz quais são. No lugar de cada uma, ou de várias seguidas, está «\uFFFD». Veja o documento original.",
       emptyArchive: "Não tem nada dentro.",
       cut: "É grande de mais: leu-se até ao limite, e falta o resto.",
       damaged: "Uma parte está estragada ou não se percebe. Mostra-se o que se leu.",
@@ -1537,7 +1539,7 @@ export const messages = {
       limits: new Map([
         [
           "DOCX",
-          "As páginas são as que o ficheiro marca, e podem não ser as que se veem no Word. Não se leem gráficos, desenhos, objetos incorporados nem o endereço das ligações. Um «\uFFFD» pode estar no lugar de um símbolo que o ficheiro não diz qual é.",
+          "As páginas são as que o ficheiro marca, e podem não ser as que se veem no Word. Não se leem gráficos, desenhos, objetos incorporados nem o endereço das ligações. Uma parte escrita de duas maneiras, para programas novos e velhos, aparece das duas se não dizem o mesmo; o Word só mostra uma.",
         ],
         [
           "XLSX",
@@ -1545,7 +1547,11 @@ export const messages = {
         ],
         [
           "PPTX",
-          "Não se leem gráficos, desenhos nem objetos incorporados. Um diapositivo escondido lê-se como os outros.",
+          "Não se leem gráficos, desenhos nem objetos incorporados. Um diapositivo escondido lê-se como os outros. Uma parte escrita de duas maneiras, para programas novos e velhos, aparece das duas se não dizem o mesmo; o PowerPoint só mostra uma.",
+        ],
+        [
+          "PDF",
+          "O texto vem pela ordem em que o ficheiro o desenha, e pode não ser a que se vê. Também se lê o que está escondido, como o texto por baixo de uma digitalização. Uma página que não apareça aqui não tem texto: pode ser uma imagem, e não foi lida por OCR. O valor de um campo aparece à parte se o desenho dele não diz só isso, e sem página se o campo não está em nenhuma. De uma assinatura digital só se lê o que lá está escrito (quem assinou, porquê, onde e quando), e não se verifica se é válida. Não se leem ficheiros anexos, formulários XFA, metadados XMP, o texto alternativo do que está desenhado (ActualText), nem o que foi substituído por uma versão mais nova do mesmo ficheiro. Se alguém juntou outro PDF ao fim deste, pode não se dizer.",
         ],
         [
           "ZIP",
@@ -1554,6 +1560,7 @@ export const messages = {
       ]),
       parts: new Map([
         ["DOCX", "Páginas"],
+        ["PDF", "Páginas"],
         ["XLSX", "Folhas"],
         ["PPTX", "Diapositivos"],
       ]),
@@ -1572,12 +1579,25 @@ export const messages = {
         ["MODIFIED", "Modificado"],
         ["LAST_PRINTED", "Impresso"],
         ["APPLICATION", "Programa"],
+        ["PRODUCER", "Programa que fez o PDF"],
         ["APPLICATION_VERSION", "Versão do programa"],
         ["COMPANY", "Organização"],
         ["MANAGER", "Responsável"],
         ["TEMPLATE", "Modelo"],
         ["PAGES", "Páginas, segundo o programa"],
         ["EDITING_MINUTES", "Minutos de edição"],
+      ]),
+      /** O que se reparou no ficheiro. */
+      noticed: new Map<string, (value: string) => string>([
+        [
+          "TRAILING_BYTES",
+          (value) =>
+            `Há ${value} bytes a mais depois do fim do documento. Não se leem, os programas normais não os mostram, e podem esconder alguma coisa.`,
+        ],
+        [
+          "OTHER_DOCUMENT",
+          (value) => `Este ficheiro tem outro documento dentro (${value}), que não se lê aqui e que os programas normais não mostram.`,
+        ],
       ]),
       metadataHint: "Escreveu-o o programa que fez o documento, e qualquer pessoa o pode mudar.",
       /** De onde vem um pedaço de texto. */
@@ -1600,6 +1620,14 @@ export const messages = {
             return "Notas de rodapé e finais";
           case "COMMENT":
             return `Comentário${name === null ? "" : `, ${name}`}${part === null ? "" : ` (${number.format(part)})`}`;
+          case "FIELD":
+            return `Campo preenchido${name === null ? "" : `, «${name}»`}${part === null ? "" : `, página${at}`}`;
+          case "LINK":
+            return `Endereço de uma ligação${part === null ? "" : `, página${at}`}`;
+          case "LINK_TEXT":
+            return `Descrição de uma ligação${part === null ? "" : `, página${at}`}`;
+          case "OUTLINE":
+            return "Marcadores";
           case "ENTRY":
             return "Dentro do arquivo";
           case "DELETED":

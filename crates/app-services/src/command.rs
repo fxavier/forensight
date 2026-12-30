@@ -1347,9 +1347,6 @@ pub struct DocumentTotalsView {
     /// Já se tentaram, e o cofre não os deu.
     #[cfg_attr(test, ts(type = "number"))]
     pub unreadable: u64,
-    /// Ainda não se leem.
-    #[cfg_attr(test, ts(type = "number"))]
-    pub pdf: u64,
     /// DOC, XLS, PPT, RTF e ODF, que não se leem.
     #[cfg_attr(test, ts(type = "number"))]
     pub unsupported: u64,
@@ -1377,7 +1374,6 @@ impl DocumentTotalsView {
             damaged,
             pending,
             unreadable,
-            pdf,
             unsupported,
             archives,
             unrecognised,
@@ -1391,7 +1387,6 @@ impl DocumentTotalsView {
         self.damaged += *damaged;
         self.pending += *pending;
         self.unreadable += *unreadable;
-        self.pdf += *pdf;
         self.unsupported += *unsupported;
         self.archives += *archives;
         self.unrecognised += *unrecognised;
@@ -1424,8 +1419,6 @@ pub enum DocumentState {
     Encrypted,
     /// O cofre não o deu.
     Unreadable,
-    /// É um PDF, que ainda não se lê.
-    PdfNotRead,
     /// Um documento de um formato que não se lê.
     Unsupported,
     /// Um arquivo que não é um ZIP.
@@ -1479,7 +1472,7 @@ pub struct DocumentMetadataView {
 pub struct TextPieceView {
     #[cfg_attr(test, ts(type = "number"))]
     pub id: i64,
-    /// `PAGE`, `SHEET`, `SLIDE`, `SLIDE_NOTES`, `HEADER`, `FOOTER`, `NOTE`, `COMMENT`, `DELETED` ou `LINE`.
+    /// `PAGE`, `SHEET`, `SLIDE`, `SLIDE_NOTES`, `HEADER`, `FOOTER`, `NOTE`, `COMMENT`, `FIELD`, `LINK`, `LINK_TEXT`, `OUTLINE`, `DELETED` ou `LINE`.
     pub kind: String,
     /// O número da página, da folha, do diapositivo ou da primeira linha.
     #[cfg_attr(test, ts(type = "number | null"))]
