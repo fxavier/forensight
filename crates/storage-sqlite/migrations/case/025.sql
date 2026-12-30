@@ -29,7 +29,8 @@ CREATE TABLE search_party (
   chat_name  TEXT
 ) STRICT;
 
-CREATE INDEX search_party_number ON search_party (job_number, number, chat);
+-- Com tudo o que se compara: numa base estragada, o mesmo número pode ter milhares de nomes, e cada registo lia-os todos.
+CREATE INDEX search_party_number ON search_party (job_number, number, chat, name, recipients, chat_name);
 
 CREATE TABLE search_record (
   party_id    INTEGER NOT NULL REFERENCES search_party (id),

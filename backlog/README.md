@@ -349,7 +349,7 @@ Feito em 2026-12-29, no comando `search_artifacts` e no ecrã Artefactos e pesqu
 - Se não cumprir, um índice dentro da `case.db`, feito depois da análise e sem a atrasar. Dá exatamente os mesmos resultados do que ler tudo, provado por comparação, incluindo palavras de 1 e 2 letras e emojis.
 - Enquanto o índice não está completo, lê-se tudo: nunca faltam resultados sem se dizer.
 
-Feito em 2026-12-29: a medição, o que se ganhava sem um índice e o índice (`docs/04-ERD.md`, *Search index*). Só escolhe o que se lê; quem decide é a comparação de sempre. **A meta cumpre-se nas palavras pouco comuns, nas pessoas e na timeline vazia; não nas palavras muito comuns nem nas de 1 e 2 letras,** que continuam a ler tudo. Falta medir no hardware mínimo e com dados reais.
+Feito em 2026-12-29: a medição, o que se ganhava sem um índice e o índice (`docs/04-ERD.md`, *Search index*). Só escolhe o que se lê; quem decide é a comparação de sempre. **Com 1 milhão de mensagens, a meta cumpre-se nas palavras pouco comuns, nas pessoas e na timeline vazia; com 5 milhões e a frio, as palavras pouco comuns passam-na (p95 de 1,23 a 3,84 s). Não se cumpre nas palavras muito comuns nem nas de 1 e 2 letras,** que continuam a ler tudo. Falta medir no hardware mínimo e com dados reais.
 
 ### DF-017.7 Texto em imagens
 Só começa com o spike 003 aprovado e um ADR próprio. **O spike não aprovou nenhum candidato:** não começa sem uma decisão do Xavier sobre o ADR-028. O que se faria está em `spikes/003-ocr/PLANO-DF-017.7.md`.

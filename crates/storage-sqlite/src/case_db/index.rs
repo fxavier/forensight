@@ -15,6 +15,15 @@ use crate::connection::StorageError;
 
 const NUMBER: &str = "(SELECT number FROM processing_job WHERE id = ?1)";
 
+/// A combinação de endereços e nomes, se já lá está.
+fn party_query() -> String {
+    format!(
+        "SELECT id FROM search_party INDEXED BY search_party_number
+         WHERE job_number = {NUMBER} AND number IS ?5 AND chat IS ?6 AND recipients IS ?7 AND name IS ?8
+           AND chat_name IS ?9 AND kind = ?2 AND lost = ?3 AND outgoing = ?4"
+    )
+}
+
 /// O que está em cada índice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IndexPart {
@@ -187,11 +196,7 @@ impl CaseDb {
                 "SELECT id, lost, time_ms {CONTENTS}, kind FROM artifact
                  WHERE id > ?2 AND id <= ?4 AND +job_number = {NUMBER} ORDER BY id"
             ))?;
-            let mut find = transaction.prepare(&format!(
-                "SELECT id FROM search_party INDEXED BY search_party_number
-                 WHERE job_number = {NUMBER} AND number IS ?5 AND chat IS ?6 AND recipients IS ?7 AND name IS ?8
-                   AND chat_name IS ?9 AND kind = ?2 AND lost = ?3 AND outgoing = ?4"
-            ))?;
+            let mut find = transaction.prepare(&party_query())?;
             let mut meet = transaction.prepare(&format!(
                 "INSERT INTO search_party (job_number, kind, lost, outgoing, number, chat, recipients, name, chat_name)
                  VALUES ({NUMBER}, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)"
@@ -398,4 +403,23 @@ fn advance(
         ),
         params![id, before, through, tails],
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{super::tests::database, *};
+
+    /// Muitos nomes no mesmo número não obrigam cada registo a percorrê-los.
+    #[test]
+    fn a_party_is_found_by_everything_that_makes_it() {
+        let (_folder, db) = database();
+        let plan = format!("EXPLAIN QUERY PLAN {}", party_query());
+        let mut plan = db.connection.prepare(&plan).unwrap();
+        let steps = plan.query_map([""; 9], |row| row.get::<_, String>(3));
+        let steps: Vec<_> = steps.unwrap().map(Result::unwrap).collect();
+        let steps = steps.join("\n");
+        let all =
+            "(job_number=? AND number=? AND chat=? AND name=? AND recipients=? AND chat_name=?)";
+        assert!(steps.contains(all), "{steps}");
+    }
 }

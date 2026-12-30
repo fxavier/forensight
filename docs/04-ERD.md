@@ -507,7 +507,7 @@ erDiagram
 
 `HASH_LIST(number, id, name, version, origin, sha256, size_bytes, hash_count, repeated_count, invalid_count, added_by, added_by_name, added_at, used)` is a list of SHA-256 brought from outside into this case (FR-046, migration `023`), and `HASH_LIST_ENTRY(list_number, hash)` its hashes, as 32 bytes, each once. `sha256` is that of the file of the list. The name and version are unique in the case. Nothing in either table changes or is deleted, except `used`, which says if the list still counts. The hashes, the row of the list and its custody event enter in one transaction; no hash enters after the row. Whether a file is in a list is not stored: it is looked up each time.
 
-`SEARCH_INDEX(job_number, rule, first_id, last_id, through, tails)`, `SEARCH_PARTY(id, job_number, kind, lost, outgoing, number, chat, recipients, name, chat_name)`, `SEARCH_RECORD(party_id, artifact_id, time_ms, incomplete)` and the FTS5 tables `SEARCH_ARTIFACT` and `SEARCH_DOCUMENT` (migration `024`) are the search index. It is not evidence, it is the only part of the case that may be deleted and made again, and *Search index* below says how it works.
+`SEARCH_INDEX(job_number, rule, first_id, last_id, through, tails)`, `SEARCH_PARTY(id, job_number, kind, lost, outgoing, number, chat, recipients, name, chat_name)`, `SEARCH_RECORD(party_id, artifact_id, time_ms, incomplete)` and the FTS5 tables `SEARCH_ARTIFACT` and `SEARCH_DOCUMENT` (migration `025`) are the search index. It is not evidence, it is the only part of the case that may be deleted and made again, and *Search index* below says how it works.
 
 ## Ingest session states
 
@@ -602,7 +602,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 - `BACKUP_FILE(job_number, lost, domain, path, id)`, `BACKUP_FILE(object_id)`.
 - `list_links` keeps no table: it counts again each time, in one pass over the messages and calls of the case.
 - `PARSED_ROW(id)` only where `truncated = 1`: to know whether an artifact was cut, a search no longer reads its row.
-- `SEARCH_PARTY(job_number, number, chat)`; `SEARCH_RECORD(artifact_id)` only where `incomplete = 1`.
+- `SEARCH_PARTY(job_number, number, chat, name, recipients, chat_name)`, with all that is compared, because a damaged database can give thousands of names to one number; `SEARCH_RECORD(artifact_id)` only where `incomplete = 1`.
 - The text of artifacts and documents is in the search index (migration `025`), described below. The empty timeline does not use it: it comes from `ARTIFACT_TOTAL` and from the end of the first `ARTIFACT` index. A search with dates only, without words or a person, also reads only that index, but counts the range each time: it was not measured with 5 million.
 - The names and dates of the files are read each time, in entry order, and joined in memory (tens of bytes for each file, until the end of the search). Every page does all of it again, because nothing is kept between two pages: the tenth page costs as much as the first.
 
