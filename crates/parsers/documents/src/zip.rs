@@ -2,16 +2,12 @@
 
 use std::borrow::Cow;
 
-use miniz_oxide::inflate::{
-    TINFLStatus,
-    core::{
-        DecompressorOxide, decompress,
-        inflate_flags::{TINFL_FLAG_HAS_MORE_INPUT, TINFL_FLAG_STOP_ON_BLOCK_BOUNDARY},
-    },
-};
 use parser_api::ReadAt;
 
-use crate::out::{Out, Stop};
+use crate::{
+    inflate::Inflate,
+    out::{Out, Stop},
+};
 
 const LOCAL: &[u8] = b"PK\x03\x04";
 const ENTRY: &[u8] = b"PK\x01\x02";
@@ -24,13 +20,8 @@ const FIXED: usize = 46;
 const HEADER: usize = 30;
 /// O que se lê de cada vez.
 const CHUNK: usize = 64 << 10;
-/// A janela do DEFLATE (RFC 1951, 2).
-const WINDOW: usize = 32 << 10;
 /// Abrir uma entrada também é trabalho, mesmo que esteja vazia.
 const OPENING: usize = 4 << 10;
-/// E começar um bloco do DEFLATE (RFC 1951, 3.2.3): fazer as tabelas dele leva umas 80 mil instruções, mesmo que não
-/// traga nada.
-const BLOCK: usize = 512;
 
 fn array<const N: usize>(data: &[u8], at: usize) -> Option<[u8; N]> {
     data.get(at..)?.first_chunk().copied()
@@ -118,7 +109,7 @@ impl<'f> Stream<'f> {
 /// Uma entrada, como o diretório a descreve.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Entry {
-    raw_name: Vec<u8>,
+    pub raw_name: Vec<u8>,
     flags: u16,
     method: u16,
     time: u16,
@@ -164,14 +155,19 @@ impl Entry {
 }
 
 fn cp437(byte: u8) -> char {
-    const HIGH: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀\
-                        αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
+    const HIGH: [char; 128] = [
+        'Ç', 'ü', 'é', 'â', 'ä', 'à', 'å', 'ç', 'ê', 'ë', 'è', 'ï', 'î', 'ì', 'Ä', 'Å', 'É', 'æ',
+        'Æ', 'ô', 'ö', 'ò', 'û', 'ù', 'ÿ', 'Ö', 'Ü', '¢', '£', '¥', '₧', 'ƒ', 'á', 'í', 'ó', 'ú',
+        'ñ', 'Ñ', 'ª', 'º', '¿', '⌐', '¬', '½', '¼', '¡', '«', '»', '░', '▒', '▓', '│', '┤', '╡',
+        '╢', '╖', '╕', '╣', '║', '╗', '╝', '╜', '╛', '┐', '└', '┴', '┬', '├', '─', '┼', '╞', '╟',
+        '╚', '╔', '╩', '╦', '╠', '═', '╬', '╧', '╨', '╤', '╥', '╙', '╘', '╒', '╓', '╫', '╪', '┘',
+        '┌', '█', '▄', '▌', '▐', '▀', 'α', 'ß', 'Γ', 'π', 'Σ', 'σ', 'µ', 'τ', 'Φ', 'Θ', 'Ω', 'δ',
+        '∞', 'φ', 'ε', '∩', '≡', '±', '≥', '≤', '⌠', '⌡', '÷', '≈', '°', '∙', '·', '√', 'ⁿ', '²',
+        '■', '\u{a0}',
+    ];
     let high = usize::from(byte).checked_sub(128);
-    high.map_or(char::from(byte), |index| {
-        HIGH.chars()
-            .nth(index)
-            .unwrap_or(char::REPLACEMENT_CHARACTER)
-    })
+    let found = high.map_or(Some(char::from(byte)), |index| HIGH.get(index).copied());
+    found.unwrap_or(char::REPLACEMENT_CHARACTER)
 }
 
 /// Onde está o diretório central, e quanto os sítios que ele dá estão desviados.
@@ -179,6 +175,8 @@ pub(crate) struct Directory {
     begin: u64,
     size: u64,
     moved: u64,
+    /// Quantos bytes há a mais, a seguir ao fim do ZIP.
+    pub after: usize,
 }
 
 impl Directory {
@@ -223,7 +221,13 @@ impl Directory {
         if exact.is_none() && moved != 0 {
             return Err(Stop::Broken);
         }
-        Ok(Self { begin, size, moved })
+        let after = after(at).unwrap_or(0);
+        Ok(Self {
+            begin,
+            size,
+            moved,
+            after,
+        })
     }
 
     /// Dá cada entrada (4.3.12) a `each`, pela ordem delas.
@@ -305,9 +309,7 @@ impl Spans {
 pub(crate) struct Content<'f> {
     stream: Stream<'f>,
     /// `None` se está guardada sem compressão.
-    inflate: Option<Box<DecompressorOxide>>,
-    window: Vec<u8>,
-    at: usize,
+    inflate: Option<Inflate>,
     ended: bool,
     crc: u32,
     expected: u32,
@@ -333,14 +335,12 @@ impl<'f> Content<'f> {
         }
         let inflate = match entry.method {
             0 => None,
-            8 => Some(Box::default()),
+            8 => Some(Inflate::default()),
             _ => return Err(Stop::Broken),
         };
         Ok(Self {
             stream: Stream::new(file, start, entry.packed),
             inflate,
-            window: vec![0; WINDOW],
-            at: 0,
             ended: false,
             crc: u32::MAX,
             expected: entry.crc,
@@ -365,26 +365,10 @@ impl<'f> Content<'f> {
                     if self.stream.ready().is_empty() {
                         self.stream.more(out)?;
                     }
-                    let mut flags = TINFL_FLAG_STOP_ON_BLOCK_BOUNDARY;
-                    if self.stream.left > 0 {
-                        flags |= TINFL_FLAG_HAS_MORE_INPUT;
-                    }
-                    let input = self.stream.ready();
-                    let window = &mut self.window;
-                    let (status, read, written) =
-                        decompress(inflate, input, window, self.at, flags);
-                    let new = self.window.get(self.at..self.at + written);
-                    to.extend_from_slice(new.ok_or(Stop::Broken)?);
-                    self.stream.used += read;
-                    self.at = (self.at + written) % WINDOW;
-                    out.work(written)?;
-                    match status {
-                        TINFLStatus::Done => self.ended = true,
-                        TINFLStatus::BlockBoundary => out.work(BLOCK)?,
-                        TINFLStatus::HasMoreOutput => {}
-                        TINFLStatus::NeedsMoreInput if self.stream.left > 0 => {}
-                        _ => return Err(Stop::Broken),
-                    }
+                    let more = self.stream.left > 0;
+                    let (used, done) = inflate.step(self.stream.ready(), more, to, out)?;
+                    self.stream.used += used;
+                    self.ended = done;
                 }
             }
         }

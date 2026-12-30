@@ -351,6 +351,10 @@ fn words_are_found_in_names_and_in_documents_and_what_was_not_searched_is_said()
             page(file, 1, "início"),
             ended(file, ("TEXT", "READ", true, 6)),
         ],
+        "contas.pdf" => vec![
+            page(file, 3, "fatura do porto"),
+            ended(file, ("PDF", "READ", false, 3)),
+        ],
         "por ler.docx" => vec![],
         "ilegível.docx" => vec![ended(file, ("", "UNREADABLE", false, 0))],
         _ => vec![ended(file, ("DOCX", "READ", false, 0))],
@@ -374,6 +378,10 @@ fn words_are_found_in_names_and_in_documents_and_what_was_not_searched_is_said()
     let joined = "DOCUMENT partido.docx PAGE1: vai para a Matóla Rio e depois Xi";
     assert_eq!(case.text("matola"), [joined]);
     assert_eq!(case.text("xima"), [""; 0]);
+    assert_eq!(
+        case.text("fatura"),
+        ["DOCUMENT contas.pdf PAGE3: fatura do porto"]
+    );
     let inside = "DOCUMENT coisas.zip ENTRY: fotos/praia do Bilene.jpg";
     assert_eq!(case.text("PRAIA"), [inside, "FILE praia.jpg"]);
 
@@ -383,14 +391,13 @@ fn words_are_found_in_names_and_in_documents_and_what_was_not_searched_is_said()
         // Já se tentou identificar: não está por identificar.
         unreadable: 1,
         documents: Some(DocumentTotalsView {
-            read: 4,
+            read: 5,
             listed: 1,
             empty: 1,
             encrypted: 1,
             cut: 1,
             pending: 2,
             unreadable: 1,
-            pdf: 1,
             ..DocumentTotalsView::default()
         }),
         ..SearchedFilesView::default()

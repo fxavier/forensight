@@ -80,11 +80,22 @@ const ENTRIES: u32 = 3;
 /// Um valor de metadados maior do que isto não é um título nem um nome.
 const VALUE: usize = 4096;
 
+/// Quantos bytes há depois do fim do ficheiro. Nenhum programa os mostra.
+pub(crate) const TRAILING: &str = "TRAILING_BYTES";
+
 /// O nome de uma folha ou de um autor sai em cada pedaço de texto. O Office não aceita um tão grande.
 const NAME: usize = 1024;
 
+/// O texto que sai de uma vez, no máximo.
+const PIECE: usize = 256 << 10;
+
 /// O que uma linha custa, por pouco que leve: milhões delas também não cabem num processo.
 const ROW: usize = 64;
+
+/// O que pode estar a servir ao mesmo tempo, dos 64 MiB: o que falta é para o que se faz entre duas perguntas. Seja o
+/// que for que um ficheiro obrigue a guardar, para-se aqui e diz-se; se fosse o Wasmtime a parar, perdia-se o que já se
+/// leu.
+const MAX_MEMORY: usize = 32 << 20;
 
 impl<'a> Out<'a> {
     pub fn new(sink: &'a mut dyn Sink, totals: &'a mut Totals, file: u32, limits: Limits) -> Self {
@@ -106,6 +117,9 @@ impl<'a> Out<'a> {
 
     /// Conta trabalho feito. O que passar do limite já não se usa.
     pub fn work(&mut self, bytes: usize) -> Result<(), Stop> {
+        if parser_api::memory() > MAX_MEMORY {
+            return Err(Stop::Full);
+        }
         let left = self.work_left.checked_sub(bytes);
         self.work_left = left.unwrap_or(0);
         left.map(|_| ()).ok_or(Stop::Full)
@@ -154,12 +168,30 @@ impl<'a> Out<'a> {
         (Cow::Owned(text), Err(Stop::Full))
     }
 
-    /// Um pedaço de texto. Só com espaços não se diz: não é texto.
-    pub fn text(&mut self, place: &Place, bytes: &[u8]) -> Result<(), Stop> {
-        if bytes.trim_ascii().is_empty() {
+    /// Texto. Um enorme sai em vários pedaços: trocar o que não é UTF-8 faz crescer três vezes, e depois ainda se copia.
+    pub fn text(&mut self, place: &Place, mut bytes: &[u8]) -> Result<(), Stop> {
+        while bytes.len() > PIECE {
+            // RFC 3629, 3: os bytes a meio de uma letra começam por 10.
+            let last = bytes.get(PIECE - 3..=PIECE).unwrap_or_default();
+            let back = last.iter().rev().position(|byte| *byte & 0xc0 != 0x80);
+            let (piece, rest) = bytes.split_at(PIECE - back.unwrap_or(0));
+            self.piece(place, piece)?;
+            bytes = rest;
+        }
+        self.piece(place, bytes)
+    }
+
+    /// Um pedaço. Só com espaços não se diz: não é texto.
+    fn piece(&mut self, place: &Place, bytes: &[u8]) -> Result<(), Stop> {
+        let name = place.name.as_ref().map_or(0, String::len);
+        if bytes.is_empty() {
             return Ok(());
         }
-        self.charge(place.name.as_ref().map_or(0, String::len))?;
+        if bytes.trim_ascii().is_empty() {
+            // Não gasta do que pode sair, mas percorreu-se. O que sai não conta aqui: no fim do trabalho, perdia-se.
+            return self.work(bytes.len() + name);
+        }
+        self.charge(name)?;
         let (text, result) = self.fit(bytes);
         if !text.trim().is_empty() {
             self.letters += i64::try_from(text.chars().count()).unwrap_or(0);
@@ -179,9 +211,10 @@ impl<'a> Out<'a> {
     }
 
     pub fn metadata(&mut self, name: &'static str, value: &[u8]) -> Result<(), Stop> {
+        let size = value.len();
         let value = value.trim_ascii();
         if value.is_empty() {
-            return Ok(());
+            return self.work(size);
         }
         let mut short = value.get(..VALUE).unwrap_or(value);
         self.cut |= value.len() > VALUE;
@@ -204,6 +237,7 @@ impl<'a> Out<'a> {
             return Err(Stop::Full);
         }
         self.charge(0)?;
+        self.work(entry.raw_name.len())?;
         let (name, guessed) = entry.name();
         let (name, result) = self.fit(name.as_bytes());
         result?;
@@ -226,12 +260,13 @@ impl<'a> Out<'a> {
     pub fn finish(mut self, format: Option<&'static str>, result: Result<(), Stop>) {
         let state = match result {
             Err(Stop::Unreadable) => "UNREADABLE",
-            Err(Stop::Encrypted) => "ENCRYPTED",
+            // Se já saiu texto, não estava cifrado, ou não todo.
+            Err(Stop::Encrypted) if self.letters == 0 => "ENCRYPTED",
             Err(Stop::Full) => {
                 self.cut = true;
                 "READ"
             }
-            Err(Stop::Broken) => {
+            Err(Stop::Broken | Stop::Encrypted) => {
                 self.damaged = true;
                 "READ"
             }

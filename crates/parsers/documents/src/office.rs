@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use parser_api::ReadAt;
 
 use crate::{
-    out::{Out, Place, Stop},
+    out::{Out, Place, Stop, TRAILING},
     xml::{Token, Xml},
     zip::{self, Directory, Entry, Spans},
 };
@@ -20,6 +20,17 @@ const MAX_LIST_BYTES: usize = 4 << 20;
 /// O texto que as células partilham. O dobro do que pode sair.
 const MAX_SHARED: usize = 8 << 20;
 const MAX_STRINGS: usize = 1 << 20;
+/// O texto de uma célula. O Excel não aceita mais de 32 767 letras.
+const MAX_CELL: usize = 1 << 20;
+/// Maneiras de escrever o mesmo, umas dentro das outras.
+const MAX_WAYS: usize = 64;
+
+/// O nome que os programas costumam dar à parte principal.
+const USUAL: [(&str, &str); 3] = [
+    ("DOCX", "word/document.xml"),
+    ("XLSX", "xl/workbook.xml"),
+    ("PPTX", "ppt/presentation.xml"),
+];
 
 type Parts = BTreeMap<String, Entry>;
 
@@ -57,6 +68,10 @@ pub(crate) fn read(
             return Err(Stop::Full);
         }
         spans.add(entry);
+        // Percebê-lo custa mais do que lê-lo, e um tão grande não é o de nenhuma parte.
+        if entry.raw_name.len() > MAX_NAME {
+            return Ok(());
+        }
         let (name, _) = entry.name();
         bytes += name.len();
         // No OOXML (ECMA-376, parte 2) as maiúsculas não contam.
@@ -81,14 +96,23 @@ pub(crate) fn read(
         other => other,
     };
     let document = Document { file, parts };
-    match document.find(out) {
+    let mut unread = false;
+    let found = document.find(&mut unread, out);
+    // Quem acrescenta alguma coisa ao fim de um ZIP não o estraga, e pode querer escondê-la.
+    if directory.after > 0
+        && let Err(stop) = out.metadata(TRAILING, directory.after.to_string().as_bytes())
+    {
+        return (zip, Err(stop));
+    }
+    match found {
         Ok(Some((format, main, relations))) => {
             let result = document.read(format, &main, &relations, out);
             (Some(format), result.and(stopped))
         }
         Ok(None) => {
-            // Num arquivo qualquer, dois nomes iguais veem-se na lista.
-            out.damaged = false;
+            // Num arquivo qualquer, dois nomes iguais veem-se na lista. Já um que diz ter um documento, e em que ele
+            // não se lê, não é um qualquer.
+            out.damaged = unread;
             let listed = directory.each(file, out, |out, entry| out.entry(entry));
             (zip, listed.and(stopped))
         }
@@ -125,8 +149,9 @@ impl<'f> Document<'f> {
     /// O que o pacote é, ou `None` se não é um documento que se conheça.
     ///
     /// A parte principal é a que as relações dizem (ECMA-376, parte 1, 11.3.10, 12.3.23 e 13.3.6), e o primeiro
-    /// elemento dela diz o que é. Se não se consegue ler, vale o nome que os programas costumam dar-lhe.
-    fn find(&self, out: &mut Out<'_>) -> Result<Option<Found>, Stop> {
+    /// elemento dela diz o que é. Se não se consegue ler, que é o que `unread` diz, vale o nome que os programas
+    /// costumam dar-lhe.
+    fn find(&self, unread: &mut bool, out: &mut Out<'_>) -> Result<Option<Found>, Stop> {
         if !["[content_types].xml", "_rels/.rels"]
             .iter()
             .all(|name| self.parts.contains_key(*name))
@@ -136,18 +161,15 @@ impl<'f> Document<'f> {
         let relations = or_nothing(self.relations("", out))?;
         let main = relations.iter().find(|one| one.kind == "officeDocument");
         let main = main.map(|one| one.target.clone());
-        if let Some(main) = &main
-            && let Some(format) = or_nothing(self.root(main, out))?
-        {
-            return Ok(Some((format, main.clone(), relations)));
+        if let Some(main) = &main {
+            let root = self.root(main, out);
+            *unread = root == Err(Stop::Broken);
+            if let Some(format) = or_nothing(root)? {
+                return Ok(Some((format, main.clone(), relations)));
+            }
         }
-        let mut usual = [
-            ("DOCX", "word/document.xml"),
-            ("XLSX", "xl/workbook.xml"),
-            ("PPTX", "ppt/presentation.xml"),
-        ]
-        .into_iter()
-        .filter(|(_, name)| self.parts.contains_key(*name));
+        let known = |(_, name): &(&str, &str)| self.parts.contains_key(*name);
+        let mut usual = USUAL.into_iter().filter(known);
         let (Some((format, name)), None) = (usual.next(), usual.next()) else {
             return Ok(None);
         };
@@ -171,7 +193,7 @@ impl<'f> Document<'f> {
                 });
             }
         }
-        Ok(None)
+        Err(Stop::Broken)
     }
 
     fn read(
@@ -181,6 +203,12 @@ impl<'f> Document<'f> {
         relations: &[Relation],
         out: &mut Out<'_>,
     ) -> Result<(), Stop> {
+        // Lê-se um documento só. Se há outro no mesmo ficheiro, diz-se qual é.
+        for (_, other) in USUAL {
+            if other != main && self.parts.contains_key(other) {
+                out.metadata("OTHER_DOCUMENT", other.as_bytes())?;
+            }
+        }
         // Primeiro os metadados: não se perdem por o texto ser demais.
         for (kinds, usual, known) in [
             (["core-properties"; 2], "docprops/core.xml", CORE),
@@ -279,6 +307,11 @@ impl<'f> Document<'f> {
             };
             let kind = kind.rsplit('/').next().unwrap_or_default().to_owned();
             let target = resolve(folder, &target);
+            if target.len() > MAX_NAME {
+                // Nenhuma parte tem este nome, e procurá-la de cada vez que se aponta para ela custava muito.
+                out.damaged = true;
+                continue;
+            }
             bytes += id.len() + kind.len() + target.len();
             if found.len() >= MAX_LIST || bytes > MAX_LIST_BYTES {
                 return Err(Stop::Full);
@@ -438,7 +471,10 @@ impl<'f> Document<'f> {
                     b"rPh" => sound += 1,
                     _ => {}
                 },
-                Token::Text(text) if inside => shared.text.extend_from_slice(&text),
+                Token::Text(text) if inside && shared.text.len() + text.len() <= MAX_SHARED => {
+                    shared.text.extend_from_slice(&text);
+                }
+                Token::Text(_) if inside => shared.cut = true,
                 Token::Text(_) => {}
                 Token::Close(name) => match name {
                     b"t" => inside = false,
@@ -447,7 +483,7 @@ impl<'f> Document<'f> {
                     _ => {}
                 },
             }
-            if shared.text.len() > MAX_SHARED || shared.ends.len() >= MAX_STRINGS {
+            if shared.cut || shared.ends.len() >= MAX_STRINGS {
                 // As outras células ainda se leem.
                 shared.cut = true;
                 out.cut = true;
@@ -500,6 +536,8 @@ fn cells_in(
                 b"v" | b"t" => inside = false,
                 b"rPh" => sound -= 1,
                 b"c" => {
+                    // Um `</c>` pode vir muitas vezes para o mesmo valor.
+                    out.work(value.len())?;
                     let shown = match &*kind {
                         b"s" => shared.get(&value, out),
                         b"b" if value == b"1" => b"TRUE",
@@ -508,6 +546,10 @@ fn cells_in(
                     };
                     // Muitas células podem apontar para o mesmo texto.
                     out.work(shown.len())?;
+                    if shown.len() > MAX_CELL {
+                        out.cut = true;
+                    }
+                    let shown = shown.get(..MAX_CELL).unwrap_or(shown);
                     if !shown.is_empty() {
                         if !first {
                             text.push(b'\t');
@@ -531,7 +573,7 @@ fn cells_in(
             out.text(place, text)?;
             text.clear();
         }
-        if value.len() > MAX_SHARED {
+        if value.len() > MAX_CELL {
             return Err(Stop::Full);
         }
     }
@@ -574,6 +616,7 @@ struct Writer {
     held_bytes: usize,
     page: u32,
     broken: bool,
+    flushes: usize,
 }
 
 impl Writer {
@@ -587,7 +630,19 @@ impl Writer {
             held_bytes: 0,
             page: 1,
             broken: false,
+            flushes: 0,
         }
+    }
+
+    const fn mark(&self) -> Mark {
+        (self.flushes, self.live.len(), self.deleted.len())
+    }
+
+    /// O texto entre dois sítios, e o apagado, se ainda não saíram.
+    fn between(&self, from: Mark, to: Mark) -> [&[u8]; 2] {
+        let live = self.live.get(from.1..to.1);
+        let deleted = self.deleted.get(from.2..to.2);
+        [live.unwrap_or_default(), deleted.unwrap_or_default()]
     }
 
     /// O que se segue é desta pessoa. Sem nome, não é de quem comentou antes.
@@ -599,12 +654,16 @@ impl Writer {
     }
 
     fn flush(&mut self, out: &mut Out<'_>) -> Result<(), Stop> {
+        self.flushes += 1;
         // Já há texto depois da quebra: a próxima é outra.
         self.broken &= self.live.trim_ascii().is_empty();
         for (kind, text) in [
             (self.place.kind, &mut self.live),
             ("DELETED", &mut self.deleted),
         ] {
+            if text.is_empty() {
+                continue;
+            }
             let text = std::mem::take(text);
             match &mut self.held {
                 Some(held) if !text.trim_ascii().is_empty() => {
@@ -664,6 +723,53 @@ impl Writer {
     }
 }
 
+/// Até onde vai o texto que ainda não saiu: quantas vezes já saiu algum, o que lá está e o apagado.
+type Mark = (usize, usize, usize);
+
+/// As maneiras de escrever o mesmo. O programa que abre o documento escolhe uma pelas extensões que conhece, e nada
+/// obriga as outras a dizer o mesmo: uma que diga outra coisa não se esconde.
+#[derive(Default)]
+struct Ways {
+    /// Onde começou a que se está a ler.
+    from: Mark,
+    /// Onde está a última que ficou.
+    kept: Option<(Mark, Mark)>,
+}
+
+impl Ways {
+    /// Acabou uma maneira. Se diz o mesmo do que a última que ficou, tira-se.
+    fn end(&mut self, writer: &mut Writer, out: &mut Out<'_>) -> Result<(), Stop> {
+        let (from, to) = (self.from, writer.mark());
+        let blank = |text: &[u8]| text.trim_ascii().is_empty();
+        let [live, deleted] = writer.between(from, to);
+        // Com umas dentro das outras, o mesmo texto percorre-se em cada uma.
+        out.work(live.len() + deleted.len())?;
+        if from.0 == to.0 && blank(live) && blank(deleted) {
+            return Ok(());
+        }
+        let mut same = false;
+        // Se algum texto já saiu, estes sítios são de outro.
+        if let Some((start, end)) = self.kept.filter(|(start, _)| start.0 == to.0) {
+            let kept = writer.between(start, end);
+            out.work(kept.iter().map(|text| text.len()).sum())?;
+            let mut all = kept.into_iter().zip([live, deleted]);
+            same = all.all(|(one, other)| words(one).eq(words(other)));
+        }
+        if same {
+            writer.live.truncate(from.1);
+            writer.deleted.truncate(from.2);
+        } else {
+            self.kept = Some((from, to));
+        }
+        Ok(())
+    }
+}
+
+fn words(text: &[u8]) -> impl Iterator<Item = &[u8]> {
+    let words = text.split(u8::is_ascii_whitespace);
+    words.filter(|word| !word.is_empty())
+}
+
 fn paragraphs(
     xml: &mut Xml<'_>,
     flow: Flow,
@@ -679,22 +785,16 @@ fn paragraphs(
     let mut into = Into::Nothing;
     // Dentro de um `r`, uma tabulação é texto; fora, é uma medida.
     let mut runs = 0_usize;
-    // Onde começou o que se salta, e o que foi movido daqui.
-    let (mut skipped, mut moved): (Option<usize>, Option<usize>) = (None, None);
-    // O mesmo escrito de várias maneiras (ECMA-376, parte 3, 7.6): o texto que havia antes de cada um desses sítios.
-    let (mut read, mut choices) = (0_usize, Vec::new());
+    // Onde começou o que foi apagado ou movido daqui.
+    let mut removed: Option<usize> = None;
+    // O mesmo escrito de várias maneiras (ECMA-376, parte 3, 7.6).
+    let mut choices: Vec<Ways> = Vec::new();
     loop {
         let depth = xml.depth;
         let Some(token) = xml.next(out)? else {
             return Ok(());
         };
-        if let Some(start) = skipped {
-            if matches!(token, Token::Close(_)) && depth == start + 1 {
-                skipped = None;
-            }
-            continue;
-        }
-        let gone = moved.is_some();
+        let gone = removed.is_some();
         let text = if gone {
             &mut writer.deleted
         } else {
@@ -702,12 +802,15 @@ fn paragraphs(
         };
         match token {
             Token::Open(tag) => match tag.name {
-                b"AlternateContent" => choices.push(read),
-                // Só a primeira maneira que tenha texto.
-                b"Choice" | b"Fallback" if choices.last().is_some_and(|before| *before < read) => {
-                    skipped = Some(depth);
+                // Cada uma ocupa memória, e nenhum programa as põe assim.
+                b"AlternateContent" if choices.len() >= MAX_WAYS => return Err(Stop::Broken),
+                b"AlternateContent" => choices.push(Ways::default()),
+                b"Choice" | b"Fallback" => {
+                    if let Some(ways) = choices.last_mut() {
+                        ways.from = writer.mark();
+                    }
                 }
-                b"moveFrom" if !gone => moved = Some(depth),
+                b"del" | b"moveFrom" if !gone => removed = Some(depth),
                 b"t" if gone => into = Into::Deleted,
                 b"t" => into = Into::Live,
                 b"text" if flow == Flow::Slides => into = Into::Live,
@@ -719,7 +822,8 @@ fn paragraphs(
                 // Um desenho de uma fonte de símbolos, que não diz que letra é.
                 b"sym" => text.extend("\u{fffd}".bytes()),
                 b"br"
-                    if flow == Flow::Pages
+                    if !gone
+                        && flow == Flow::Pages
                         && tag.attribute(b"type").as_deref() == Some(b"page") =>
                 {
                     writer.turn(false, out)?;
@@ -731,14 +835,11 @@ fn paragraphs(
                 b"comment" => writer.author(tag.text(b"author"), out)?,
                 _ => {}
             },
-            Token::Text(more) => {
-                match into {
-                    Into::Nothing => continue,
-                    Into::Live => writer.live.extend_from_slice(&more),
-                    Into::Deleted => writer.deleted.extend_from_slice(&more),
-                }
-                read += more.trim_ascii().len();
-            }
+            Token::Text(more) => match into {
+                Into::Nothing => {}
+                Into::Live => writer.live.extend_from_slice(&more),
+                Into::Deleted => writer.deleted.extend_from_slice(&more),
+            },
             Token::Close(name) => match name {
                 b"t" | b"delText" | b"text" => into = Into::Nothing,
                 b"r" => runs = runs.saturating_sub(1),
@@ -749,7 +850,8 @@ fn paragraphs(
                             text.push(b'\n');
                         }
                     }
-                    if writer.live.len().max(writer.deleted.len()) >= PIECE {
+                    // Entre duas maneiras não se corta, para se poderem comparar.
+                    if choices.is_empty() && writer.live.len().max(writer.deleted.len()) >= PIECE {
                         writer.flush(out)?;
                     }
                 }
@@ -759,7 +861,12 @@ fn paragraphs(
                 b"AlternateContent" => {
                     choices.pop();
                 }
-                b"moveFrom" if moved == Some(depth - 1) => moved = None,
+                b"Choice" | b"Fallback" => {
+                    if let Some(ways) = choices.last_mut() {
+                        ways.end(writer, out)?;
+                    }
+                }
+                b"del" | b"moveFrom" if removed == Some(depth - 1) => removed = None,
                 _ => {}
             },
         }

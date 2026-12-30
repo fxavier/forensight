@@ -730,7 +730,7 @@ export function EvidenceBench(
   const wanted = picked?.sessionId === item?.sessionId ? (picked?.wanted ?? null) : null;
   const everywhere = wanted !== null && wanted.sessionId === null;
   const catalogue = useCatalogue(props.run, props.caseId, wanted, imports);
-  const hashLists = useHashLists(props.run, props.caseId);
+  const hashLists = useHashLists(props.run, props.caseId, imports);
   const used = hashLists.lists?.filter((list) => list.used) ?? [];
   const left = {
     label: text.sources,

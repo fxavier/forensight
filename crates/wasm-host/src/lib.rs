@@ -113,8 +113,9 @@ impl Limits {
 
     /// Ler o texto de muitos documentos. O parser gasta de cada um só até um limite, por maior que seja, e di-lo:
     /// conta quantos são. O pior que se fez para isto gasta 14 mil milhões de instruções, 9 s numa máquina
-    /// ocupada, 18 MiB de memória e 4,6 MiB de saída; um normal, uns milhões, 2 ms e 2 MiB. Aqui há três vezes
-    /// as instruções e a memória, e quase o dobro da saída.
+    /// ocupada, 42 a 56 MiB de memória e 4,6 MiB de saída; um normal, uns milhões, 2 ms e
+    /// 2 MiB. Aqui há três vezes as instruções, e quase o dobro da saída. Da memória sobra menos, mas o parser para
+    /// quando tem 32 MiB a servir.
     #[must_use]
     pub const fn for_documents(count: u64) -> Self {
         Self {
@@ -682,11 +683,26 @@ mod tests {
     /// Células sem nada, e mais do que o parser lê: para ele antes de o Wasmtime o parar, e diz que cortou.
     #[test]
     fn the_worst_document_fits_its_share_of_the_limits() {
+        fit(crate::build::worst());
+    }
+
+    /// Pequenos, e percorridos muitas vezes.
+    #[test]
+    fn a_document_walked_again_fits_its_share_of_the_limits() {
+        fit(crate::build::again());
+    }
+
+    #[test]
+    fn a_pdf_walked_again_fits_its_share_of_the_limits() {
+        fit(crate::build::again_pdf());
+    }
+
+    fn fit(files: Vec<(&'static str, Vec<u8>)>) {
         let module = Compiled::new(DOCUMENTS).unwrap();
         let limits = Limits::for_documents(1);
         let two = Limits::for_documents(2);
         let share = two.instructions - limits.instructions;
-        for (name, bytes) in crate::build::worst() {
+        for (name, bytes) in files {
             let sources: Sources = vec![Some(Box::new(Bytes(bytes.leak())))];
             let (started, mut left) = (std::time::Instant::now(), 0);
             let written = Arc::new(Mutex::new(0));
@@ -704,6 +720,23 @@ mod tests {
             );
             assert!(spent > 0 && spent * 3 < share, "{name}: {spent} de {share}");
             assert!(written < two.output - limits.output, "{name}: {written}");
+        }
+    }
+
+    /// A memória de um módulo não diminui: um ficheiro que a encheu não pode fazer cair os que vêm depois.
+    #[test]
+    fn heavy_documents_one_after_the_other_fit_in_the_memory() {
+        let module = Compiled::new(DOCUMENTS).unwrap();
+        // Com estas fontes, umas enchem a memória até quase ao limite, e as outras passam dele.
+        let heavy: Vec<&'static [u8]> = [8, 11, 12, 16, 64]
+            .map(|count| &*crate::build::kept_fonts(count).leak())
+            .into();
+        for first in &heavy {
+            let order = [first, &heavy[1], first, &heavy[3]];
+            let sources = order.map(|bytes| Some(Box::new(Bytes(bytes)) as Box<_>));
+            let limits = Limits::for_documents(4);
+            let result = module.run(sources.into(), limits, Box::new(|_| true));
+            assert_eq!(result, Ok(()));
         }
     }
 

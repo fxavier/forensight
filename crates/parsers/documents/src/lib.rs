@@ -1,4 +1,4 @@
-//! O texto e os metadados de documentos do Office e de texto simples, e a lista do que um ZIP tem.
+//! O texto e os metadados de PDF, de documentos do Office e de texto simples, e a lista do que um ZIP tem.
 //!
 //! Lê bytes hostis, de muitos ficheiros de cada vez: nada aqui confia num tamanho, numa posição nem no nome de
 //! uma entrada. Cada ficheiro tem o seu limite, que acaba primeiro do que o do trabalho e fica dito. Um arquivo
@@ -12,8 +12,10 @@
     clippy::panic
 )]
 
+mod inflate;
 mod office;
 mod out;
+mod pdf;
 mod plain;
 mod xml;
 mod zip;
@@ -39,10 +41,13 @@ pub const DOCUMENTS: (&str, [&str; 9]) = (
     ],
 );
 /// O texto, em pedaços, pela ordem do documento. `kind` é `PAGE`, `SHEET`, `SLIDE`, `SLIDE_NOTES`, `HEADER`,
-/// `FOOTER`, `NOTE`, `COMMENT`, `DELETED` (apagado com o registo de alterações ligado) ou `LINE`, num texto simples.
-/// `part` é o número da página, da folha, do diapositivo ou da linha, a partir de 1; `name`, o nome da folha ou de
+/// `FOOTER`, `NOTE`, `COMMENT`, `FIELD` (o valor de um campo que não se vê na página), `LINK` (para onde vai uma
+/// ligação), `LINK_TEXT` (o que ela diz de si), `OUTLINE` (os marcadores, um por linha), `DELETED` (apagado com o registo de alterações ligado) ou `LINE`, num texto simples.
+/// `part` é o número da página, da folha, do diapositivo ou da linha, a partir de 1; `name`, o nome da folha, do campo ou de
 /// quem comentou.
 pub const TEXT: (&str, [&str; 5]) = ("text", ["file", "kind", "part", "name", "text"]);
+/// O que o documento diz de si, e duas coisas que se veem nele: `TRAILING_BYTES`, os bytes a mais depois do fim, e
+/// `OTHER_DOCUMENT`, a parte principal de outro documento no mesmo ZIP, que não se lê.
 pub const METADATA: (&str, [&str; 3]) = ("metadata", ["file", "name", "value"]);
 /// O que um ZIP tem, pela ordem do diretório. Os tamanhos são os que ele declara. `guessed` diz que o nome não traz
 /// a codificação. `modified` é a hora como lá está, sem fuso.
@@ -101,8 +106,11 @@ fn read(file: &dyn ReadAt, out: &mut Out<'_>) -> (Option<&'static str>, Result<(
         return (None, Err(Stop::Unreadable));
     }
     if matches!(&head, b"PK\x03\x04" | b"PK\x05\x06") {
-        office::read(file, out)
-    } else {
-        (Some("TEXT"), plain::read(file, out))
+        return office::read(file, out);
+    }
+    match pdf::find(file) {
+        Err(stop) => (None, Err(stop)),
+        Ok(Some(start)) => (Some("PDF"), pdf::read(file, start, out)),
+        Ok(None) => (Some("TEXT"), plain::read(file, out)),
     }
 }

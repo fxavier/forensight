@@ -2,9 +2,12 @@
 
 use std::time::{Duration, Instant};
 
-use super::*;
+use super::{
+    build::{PLAIN, pdf, sheet_of_paper, stream},
+    *,
+};
 
-const SMALL: Limits = Limits {
+pub const SMALL: Limits = Limits {
     text: 10_000,
     work: 1 << 20,
     entries: 50,
@@ -24,7 +27,7 @@ impl ReadAt for Counted<'_> {
 }
 
 /// O ficheiro no meio de outros dois: ele diz que ficou cortado ou estragado, e os outros ficam iguais.
-fn between(hostile: &[u8], limits: Limits) -> Doc {
+pub fn between(hostile: &[u8], limits: Limits) -> Doc {
     let good = zip(&word(&paragraph("bom")));
     let alone = one(&good);
     let (mut docs, _) = read([&*good, hostile, &*good], limits);
@@ -346,7 +349,47 @@ fn a_damaged_file_never_stops_the_others() {
         work: 200_000,
         entries: 20,
     };
-    let pieces: [&[u8]; 14] = [
+    // Um PDF por comprimir, com um mapa e larguras; e um verdadeiro, com os objetos dentro de fluxos.
+    let mut paper = sheet_of_paper(
+        stream(
+            "",
+            b"BT/F 9 Tf 1 0 0 1 9 90 Tm[<00010002>-300<0003>]TJ/G 9 Tf 0 -12 Td(ola)Tj ET/X Do BI ID xEI (yEI q/S gs Q",
+        ),
+        "<</Type/Font/Subtype/Type0/Encoding/Identity-H/ToUnicode 8 0 R/DescendantFonts[<</W[1[500 500]3 9 700]>>]>>",
+        &[
+            stream("/Subtype/Form/Matrix[1 0 0 1 9 9]", b"BT/F 9 Tf<0002>Tj ET"),
+            PLAIN.into(),
+            stream("", b"1 begincodespacerange<0000><ffff>endcodespacerange<0001><0002><00e7>endbfrange<0003><d83dde93>endbfchar"),
+            b"<</Subtype/Widget/Parent 10 0 R/AP<</N 6 0 R>>>>".to_vec(),
+            b"<</T(campo)/V 17 0 R>>".to_vec(),
+            b"<</Subtype/Link/Contents(nota)/A<</URI(a:b)>>/AP<</N 6 0 R>>>>".to_vec(),
+            b"<</Title(um)/First 13 0 R/Next 13 0 R>>".to_vec(),
+            b"<</Title(dois)>>".to_vec(),
+            b"<</Font[7 0 R 9]>>".to_vec(),
+            b"<</T(sig)/V<</Name(Ana)/M(D:1)>>/Kids[16 0 R]>>".to_vec(),
+            b"<</Parent 15 0 R/V[(z)]>>".to_vec(),
+            stream("/Filter/AHx", b"76616c6f72>"),
+        ],
+    );
+    paper[1] =
+        b"<</Type/Pages/Kids[3 0 R]/Resources<</Font<</F 5 0 R/G 7 0 R>>/XObject<</X 6 0 R>>/ExtGState<</S 14 0 R>>>>>>"
+            .to_vec();
+    paper[0] = b"<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[10 0 R 15 0 R]>>/Outlines<</First 12 0 R>>>>".to_vec();
+    paper[2] = b"<</Type/Page/Contents 4 0 R/Annots[9 0 R 11 0 R]>>".to_vec();
+    let doc = one(&pdf(&paper));
+    let kinds = ["PAGE", "FIELD", "LINK", "LINK_TEXT", "OUTLINE"].map(|kind| doc.of(kind));
+    assert_eq!(
+        kinds,
+        [
+            "çè 🚓\nola\nè\u{fffd}",
+            "valorAna\nD:1z",
+            "a:b",
+            "nota",
+            "um\ndois"
+        ]
+    );
+    let real = include_bytes!("../fixtures/qpdf-fluxos.pdf");
+    let pieces: [&[u8]; 22] = [
         b"<",
         b">",
         b"</",
@@ -361,6 +404,14 @@ fn a_damaged_file_never_stops_the_others() {
         b"<w:t>",
         b"</w:p>",
         b"r:id",
+        b"<<",
+        b"[",
+        b"(",
+        b" 3 0 R ",
+        b" 99999999999 ",
+        b"stream\n",
+        b"endobj",
+        b" -1 ",
     ];
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
     let started = Instant::now();
@@ -387,7 +438,22 @@ fn a_damaged_file_never_stops_the_others() {
                 }
             }
         };
-        let bytes = match case % 9 {
+        let bytes = match case % 12 {
+            9 => {
+                let mut bytes = pdf(&paper);
+                damage(&mut bytes);
+                bytes
+            }
+            10 => {
+                let mut bytes = real.to_vec();
+                damage(&mut bytes);
+                bytes
+            }
+            11 => {
+                let mut objects = paper.clone();
+                damage(&mut objects[case / 12 % paper.len()]);
+                pdf(&objects)
+            }
             8 => {
                 let mut bytes = text.clone();
                 damage(&mut bytes);
@@ -400,7 +466,7 @@ fn a_damaged_file_never_stops_the_others() {
             }
             kind => {
                 let mut parts = seeds[kind - 4].clone();
-                let index = case / 9 % parts.len();
+                let index = case / 12 % parts.len();
                 let mut content = parts[index].content.clone();
                 damage(&mut content);
                 let name = String::from_utf8(parts[index].name.clone()).unwrap();
@@ -429,8 +495,23 @@ fn a_damaged_file_never_stops_the_others() {
 /// O pior que se fez para isto acaba depressa, e não lê muito mais do que o limite.
 #[test]
 fn the_worst_files_are_bounded() {
+    bounded(build::worst());
+}
+
+/// O que já se contou ao ler conta outra vez de cada vez que se percorre.
+#[test]
+fn what_is_walked_again_is_counted_again() {
+    bounded(build::again());
+}
+
+#[test]
+fn what_is_walked_again_in_a_pdf_is_counted_again() {
+    bounded(build::again_pdf());
+}
+
+fn bounded(files: Vec<(&'static str, Vec<u8>)>) {
     let limits = Limits::default();
-    for (name, bytes) in build::worst() {
+    for (name, bytes) in files {
         let counted = Counted(&bytes, std::cell::Cell::new(0));
         let started = Instant::now();
         let (_, totals) = read([&counted], limits);
@@ -451,7 +532,49 @@ fn the_worst_files_are_bounded() {
 #[ignore = "escreve em FORENSIGHT_DOCUMENTS os piores ficheiros, para medir no Wasmtime"]
 fn write_the_worst_files() {
     let folder = std::path::PathBuf::from(std::env::var_os("FORENSIGHT_DOCUMENTS").unwrap());
-    for (name, bytes) in build::worst() {
+    for (name, bytes) in [build::worst(), build::again(), build::again_pdf()].concat() {
         std::fs::write(folder.join(name), bytes).unwrap();
     }
+}
+
+/// Uma célula enorme sai em pedaços sem partir uma letra, e a que passa do limite corta-se e diz-se.
+#[test]
+fn a_huge_cell_comes_in_pieces() {
+    let cell = |text: &str| format!("<row><c><v>{text}</v></c></row>");
+    // Um número ímpar de bytes antes: um corte cai no meio de cada letra.
+    for before in ["", "a", "aa", "aaa"] {
+        let text = format!("{before}{}", "🚓".repeat(200_000));
+        let doc = one(&zip(&sheet("", &cell(&text))));
+        assert!(doc.whole() && doc.text.len() == 4, "{}", doc.text.len());
+        let all: String = doc.text.iter().map(|piece| &*piece.text).collect();
+        assert!(all.trim_end() == text, "{before}");
+    }
+    let huge = "a".repeat(3 << 20);
+    let shared = format!("<si><t>{huge}</t></si>");
+    let far = r#"<row><c t="s"><v>0</v></c></row>"#;
+    for (shared, cells) in [("", &*cell(&huge)), (&*shared, far)] {
+        let doc = between(&zip(&sheet(shared, cells)), Limits::default());
+        assert!(doc.cut && !doc.damaged);
+        assert!(doc.text.iter().all(|piece| piece.text.len() <= 256 << 10));
+        assert!(doc.text.iter().map(|piece| piece.text.len()).sum::<usize>() <= (1 << 20) + 1);
+    }
+}
+
+/// Maneiras de escrever o mesmo, umas dentro das outras, sem fim.
+#[test]
+fn alternatives_inside_each_other_have_a_limit() {
+    let deep = |count: usize| {
+        let body = format!(
+            "{}{}{}{}",
+            paragraph("antes"),
+            "<mc:AlternateContent>".repeat(count),
+            "</mc:AlternateContent>".repeat(count),
+            paragraph("depois")
+        );
+        between(&zip(&word(&body)), Limits::default())
+    };
+    let doc = deep(60);
+    assert_eq!((doc.whole(), &*doc.of("PAGE")), (true, "antes\ndepois\n"));
+    let doc = deep(100);
+    assert_eq!((doc.damaged, &*doc.of("PAGE")), (true, "antes\n"));
 }

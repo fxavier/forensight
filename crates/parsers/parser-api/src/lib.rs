@@ -4,6 +4,11 @@
 //! Um parser não tem WASI: do exterior só existem o tamanho e os bytes das fontes, e a saída
 //! (`docs/06-INTEGRATION-CONTRACTS.md`, secção 9).
 
+use std::{
+    alloc::{GlobalAlloc, Layout, System},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
 /// Acesso aleatório a bytes já autenticados.
 pub trait ReadAt {
     fn size(&self) -> u64;
@@ -61,6 +66,45 @@ impl ReadAt for Source {
 /// Entrega um bloco de saída ao host.
 pub fn emit(block: &[u8]) {
     host::emit(block);
+}
+
+/// A memória do módulo, a contar quanto dela está a servir. O tamanho do módulo não chega: nunca diminui, e o que um
+/// ficheiro libertou serve ao seguinte. Só conta num módulo que a declare com `#[global_allocator]`.
+pub struct Counted;
+
+static USED: AtomicUsize = AtomicUsize::new(0);
+
+/// Quantos bytes estão a servir agora.
+pub fn memory() -> usize {
+    USED.load(Ordering::Relaxed)
+}
+
+// SAFETY: quem reserva e liberta é sempre o `System`, com os mesmos argumentos. Aqui só se conta.
+unsafe impl GlobalAlloc for Counted {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        USED.fetch_add(layout.size(), Ordering::Relaxed);
+        // SAFETY: o mesmo contrato de quem chama.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        USED.fetch_add(layout.size(), Ordering::Relaxed);
+        // SAFETY: o mesmo contrato de quem chama.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn dealloc(&self, pointer: *mut u8, layout: Layout) {
+        USED.fetch_sub(layout.size(), Ordering::Relaxed);
+        // SAFETY: `pointer` veio daqui, e daqui só sai o que o `System` deu.
+        unsafe { System.dealloc(pointer, layout) }
+    }
+
+    unsafe fn realloc(&self, pointer: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        USED.fetch_add(size, Ordering::Relaxed);
+        USED.fetch_sub(layout.size(), Ordering::Relaxed);
+        // SAFETY: `pointer` veio daqui, e daqui só sai o que o `System` deu.
+        unsafe { System.realloc(pointer, layout, size) }
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
