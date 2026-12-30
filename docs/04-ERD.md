@@ -667,7 +667,22 @@ Measured on 2026-12-29 on the machine above, with `measure_a_large_case` and 1 m
 | **Common word (161 943 found)** | 14.6 / 19.1 s | **12.5 / 12.6 s** | 4.4 s | **4.2 s** |
 | **Two letters** | 12.8 / 14.5 s | **12.3 / 20.0 s** | 4.1 s | **4.0 s** |
 
-FIVE
+With 5 million messages, only with the index, 3 times each, on a machine with much other work (load of 5 to 47 when cold, 5 to 14 when hot). The same results as without it. The times without the index are in the section above, from another run.
+
+| Search | Cold p50 / p95 | Hot p50 |
+|---|---|---|
+| Rare word (25 found) | 1.17 / 1.23 s | 0.09 s |
+| Less common word (5492 found) | **3.49 / 3.84 s** | 0.24 s |
+| Two words, never together | 1.42 / 1.60 s | 0.11 s |
+| Person, by number | 0.22 / 0.27 s | 0.04 s |
+| Person, by name | 0.22 / 0.25 s | 0.05 s |
+| Common word of one person | **2.10 / 2.51 s** | 0.39 s |
+| **Common word (810 021 found)** | **82 / 94 s** | **22.7 s** |
+| **Two letters** | **98 / 141 s** | **20.7 s** |
+
+There `case.db` went from 3438 to 4617 MiB, 34 % more. The index took 32 minutes, 22 of processor, in 5540 batches: median 0.27 s, 99 % up to 1.5 s, and **the longest 13.4 s**, during which a command waits. The load reached 115 near the end. The cause of that batch was not established: in a separate test, 5500 batches of generated text in an FTS5 table with the same options never used more than 0.25 s of processor each, so it is probably waiting for the disk or the processor.
+
+The other figures are those of 1 million:
 
 - **Size:** `case.db` went from 671 to 906 MiB, 35 % more.
 - **Time to build:** 135 s, 115 s of processor, without the pauses (with them, about 28 s more). 1115 batches: median 0.12 s, 99 % up to 0.23 s, the longest 0.48 s. A command that arrives during one waits for its end.

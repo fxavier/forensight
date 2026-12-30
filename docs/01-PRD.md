@@ -185,7 +185,7 @@ Valores propostos, a confirmar com o hardware do cliente. Hardware mínimo: 16 G
 | RAM total em repouso | ≤ 400 MB | Por medir |
 | RAM de um worker de parsing | ≤ 256 MiB | 29 MiB no spike 001 |
 | Arranque até ao login (p95, a frio) | ≤ 3 s | Por medir |
-| Pesquisa com 5 M de artefactos (p95) | ≤ 1 s | Só a timeline vazia cumpre; palavras e pessoas demoram minutos sem um índice (`04`, *Search with 5 million artifacts*). Por medir no hardware mínimo |
+| Pesquisa com 5 M de artefactos (p95) | ≤ 1 s | Com o índice da DF-017.6 e 5 M, na máquina de desenvolvimento: a timeline vazia e uma pessoa cumprem; uma palavra rara demora 1,2 s e uma menos rara 3,8 s, a frio (a quente, a mediana fica abaixo de 0,3 s); palavras muito comuns e de uma ou duas letras ainda demoram minutos a frio e uns 20 s a quente (`04`, *Search index*). Falta a máquina mínima |
 
 ## 9. Regras de domínio
 
