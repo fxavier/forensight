@@ -973,6 +973,20 @@ fn a_field_and_its_parent_say_the_same_once() {
     }
 }
 
+/// Dois fluxos do mesmo tamanho têm dicionários iguais, digam o que disserem.
+#[test]
+fn two_streams_of_the_same_size_do_not_hide_each_other() {
+    let [value, other] =
+        ["valor", "outro"].map(|text| format!("<</Length 5>>stream\n{text}\nendstream"));
+    for (above, expected) in [("8 0 R", &["valor"][..]), ("9 0 R", &["valor", "outro"])] {
+        let child = "<</Subtype/Widget/Parent 10 0 R/V 8 0 R>>";
+        let parent = format!("<</T(pai)/V {above}/Kids[7 0 R]>>");
+        let doc = form("10 0 R", &[child, &value, &other, &parent]);
+        let said: Vec<&str> = doc.text.iter().skip(1).map(|own| &*own.text).collect();
+        assert_eq!((doc.whole(), &*said), (true, expected), "{above}");
+    }
+}
+
 /// O mesmo, quando se escolheram vários: comparam-se os textos de cada lista.
 #[test]
 fn a_list_of_choices_and_its_parent_say_the_same_once() {

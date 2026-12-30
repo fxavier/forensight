@@ -330,8 +330,27 @@ fn same(pdf: &mut Pdf<'_>, one: &Object, other: &Object, out: &mut Out<'_>) -> R
     match (one, other) {
         (_, Object::Null) => Ok(false),
         (Object::Ref(one), Object::Ref(other)) if one == other => Ok(true),
-        _ => alike(&pdf.follow(one, out)?, &pdf.follow(other, out)?, out),
+        _ => match (unstreamed(pdf, one, out)?, unstreamed(pdf, other, out)?) {
+            (Some(one), Some(other)) => alike(&one, &other, out),
+            _ => Ok(false),
+        },
     }
+}
+
+/// O valor, ou nada se é um fluxo: o dicionário dele não chega para saber o que diz.
+fn unstreamed(
+    pdf: &mut Pdf<'_>,
+    value: &Object,
+    out: &mut Out<'_>,
+) -> Result<Option<Object>, Stop> {
+    let Object::Ref(number) = value else {
+        return Ok(Some(value.clone()));
+    };
+    let (value, stream) = pdf.object(*number, out)?;
+    if stream.is_some() {
+        return Ok(None);
+    }
+    pdf.follow(&value, out).map(Some)
 }
 
 /// Compara, e conta o que compara: os mesmos valores podem comparar-se por muitos campos.
