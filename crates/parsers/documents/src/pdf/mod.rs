@@ -81,7 +81,7 @@ pub fn read(file: &dyn ReadAt, start: u64, out: &mut Out<'_>) -> Result<(), Stop
     if let Object::Dict(information) = pdf.follow(&information, out)? {
         for (key, name) in INFORMATION {
             if let Object::Text(value) = pdf.get(&information, key, out)? {
-                let value = words(&value, out);
+                let value = words(&value, out)?;
                 out.metadata(name, value.as_bytes())?;
             }
         }
@@ -205,7 +205,7 @@ fn draw(
             written(writer.pdf, None, &note, &mut parents, out)?.map(|own| own.text)
         } else {
             match writer.pdf.get(&note, "Contents", out)? {
-                Object::Text(text) => Some(words(&text, out)),
+                Object::Text(text) => Some(words(&text, out)?),
                 _ => None,
             }
         };
@@ -221,6 +221,7 @@ fn draw(
 fn annotations(pdf: &mut Pdf<'_>, page: &Dict, out: &mut Out<'_>) -> Result<Vec<Object>, Stop> {
     let all = pdf.get(page, "Annots", out)?;
     let all = all.array();
+    out.work(all.len())?;
     out.cut |= all.len() > MAX_PAGES;
     Ok(all.iter().take(MAX_PAGES).cloned().collect())
 }
@@ -281,10 +282,10 @@ fn written(
     }
     // Um texto comprido pode estar num fluxo.
     let text = match pdf.content(&value, out) {
-        Ok(Some((_, data))) => words(&data, out),
+        Ok(Some((_, data))) => words(&data, out)?,
         Ok(None) => match pdf.follow(&value, out)? {
             Object::Null => return Ok(None),
-            Object::Text(text) => words(&text, out),
+            Object::Text(text) => words(&text, out)?,
             // Numa lista podem escolher-se vários.
             Object::Array(all) => texts(pdf, all.iter(), out)?,
             // De uma assinatura (12.8.1), o que lá está escrito por quem assinou.
@@ -293,6 +294,7 @@ fn written(
                 texts(pdf, said.filter(|one| **one != Object::Null), out)?
             }
             Object::Name(state) => {
+                out.work(state.len())?;
                 // Um botão: só o que está escolhido, e não os outros do mesmo grupo.
                 let other = field.get("AS").name().is_some_and(|own| *own != *state);
                 if *state == *b"Off" || other && field.get("V") == &Object::Null {
@@ -312,7 +314,7 @@ fn written(
         Err(stop) => return Err(stop),
     };
     let name = match name {
-        Object::Text(name) => Some(words(&name, out)).filter(|name| !name.is_empty()),
+        Object::Text(name) => Some(words(&name, out)?).filter(|name| !name.is_empty()),
         _ => None,
     };
     Ok(Some(Written {
@@ -323,13 +325,43 @@ fn written(
     }))
 }
 
-/// Dois valores que são o mesmo, ou dois textos iguais.
+/// Dois valores que são o mesmo, ou dois textos iguais. `false` se falta o segundo.
 fn same(pdf: &mut Pdf<'_>, one: &Object, other: &Object, out: &mut Out<'_>) -> Result<bool, Stop> {
-    if other == &Object::Null || one == other {
-        return Ok(one == other);
+    match (one, other) {
+        (_, Object::Null) => Ok(false),
+        (Object::Ref(one), Object::Ref(other)) if one == other => Ok(true),
+        _ => alike(&pdf.follow(one, out)?, &pdf.follow(other, out)?, out),
     }
-    let (one, other) = (pdf.follow(one, out)?, pdf.follow(other, out)?);
-    Ok(matches!((one, other), (Object::Text(one), Object::Text(other)) if one == other))
+}
+
+/// Compara, e conta o que compara: os mesmos valores podem comparar-se por muitos campos.
+fn alike(one: &Object, other: &Object, out: &mut Out<'_>) -> Result<bool, Stop> {
+    out.work(VALUE)?;
+    match (one, other) {
+        (Object::Text(one), Object::Text(other)) | (Object::Name(one), Object::Name(other)) => {
+            out.work(one.len().min(other.len()))?;
+            Ok(one == other)
+        }
+        (Object::Array(one), Object::Array(other)) if one.len() == other.len() => {
+            for (one, other) in one.iter().zip(&**other) {
+                if !alike(one, other, out)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (Object::Dict(one), Object::Dict(other)) if one.0.len() == other.0.len() => {
+            for ((key, one), (name, other)) in one.0.iter().zip(&*other.0) {
+                out.work(key.len())?;
+                if key != name || !alike(one, other, out)? {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        (Object::Array(_) | Object::Dict(_), _) => Ok(false),
+        _ => Ok(one == other),
+    }
 }
 
 /// Vários textos, um por linha.
@@ -340,13 +372,14 @@ fn texts<'o>(
 ) -> Result<String, Stop> {
     let mut to = String::new();
     for one in all {
+        // Também um vazio: pode haver milhares na mesma lista, e muitos campos com ela.
+        out.work(VALUE)?;
         if let Object::Text(text) = pdf.follow(one, out)? {
-            out.work(text.len())?;
             if to.len() > MAX_TEXT {
                 out.cut = true;
                 break;
             }
-            to.push_str(&words(&text, out));
+            to.push_str(&words(&text, out)?);
             to.push('\n');
         } else {
             out.damaged = true;
@@ -414,7 +447,7 @@ fn notes(
     let Object::Dict(page) = pdf.follow(&Object::Ref(page), out)? else {
         return Ok(());
     };
-    let (mut parents, mut last) = (Vec::new(), None);
+    let (mut parents, mut last) = (Vec::new(), Object::Null);
     for (at, place) in annotations(pdf, &page, out)?.iter().enumerate() {
         let own = match place {
             Object::Ref(number) => Some(*number),
@@ -423,14 +456,18 @@ fn notes(
         let Object::Dict(note) = pdf.follow(place, out)? else {
             continue;
         };
-        if let Object::Dict(action) = pdf.get(&note, "A", out)?
-            && let Object::Text(address) = pdf.get(&action, "URI", out)?
-            // Uma ligação em duas linhas são duas, para o mesmo sítio.
-            && last.as_ref() != Some(&address)
+        let link = note.get("Subtype").name() == Some(b"Link");
+        let mut address = Object::Null;
+        if let Object::Dict(action) = pdf.get(&note, "A", out)? {
+            address = pdf.get(&action, "URI", out)?;
+        }
+        // Uma ligação em duas linhas são duas, para o mesmo sítio.
+        if let Object::Text(text) = &address
+            && !alike(&last, &address, out)?
         {
-            let text = words(&address, out);
+            let text = words(text, out)?;
             piece("LINK", Some(number), None, &text, out)?;
-            last = Some(address);
+            last = address.clone();
         }
         let (kind, name, text) = match note.get("Subtype").name() {
             Some(b"Widget") => {
@@ -444,14 +481,21 @@ fn notes(
                 ("FIELD", found.name, found.text)
             }
             _ => {
-                let Object::Text(text) = pdf.get(&note, "Contents", out)? else {
+                let contents = pdf.get(&note, "Contents", out)?;
+                let Object::Text(text) = &contents else {
                     continue;
                 };
+                // Muitos programas repetem aqui o endereço.
+                if link && alike(&contents, &address, out)? {
+                    continue;
+                }
                 let name = match pdf.get(&note, "T", out)? {
-                    Object::Text(name) => Some(words(&name, out)).filter(|name| !name.is_empty()),
+                    Object::Text(name) => Some(words(&name, out)?).filter(|name| !name.is_empty()),
                     _ => None,
                 };
-                ("COMMENT", name, words(&text, out))
+                // O que uma ligação diz de si escreve-o quem fez o documento: não é um comentário.
+                let kind = if link { "LINK_TEXT" } else { "COMMENT" };
+                (kind, name, words(text, out)?)
             }
         };
         piece(kind, Some(number), name, &text, out)?;
@@ -492,7 +536,7 @@ fn outline(pdf: &mut Pdf<'_>, out: &mut Out<'_>) -> Result<(), Stop> {
             continue;
         };
         if let Object::Text(title) = pdf.get(&own, "Title", out)? {
-            titles.push_str(words(&title, out).trim());
+            titles.push_str(words(&title, out)?.trim());
             titles.push('\n');
         }
         if titles.len() > TITLES {
@@ -505,9 +549,11 @@ fn outline(pdf: &mut Pdf<'_>, out: &mut Out<'_>) -> Result<(), Stop> {
 
 /// Um texto fora das páginas (7.9.2.2): UTF-16 ou UTF-8 com a marca, ou o PDFDocEncoding. Pode vir de um fluxo de
 /// vários MiB, e cresce ao passar a UTF-8: do que é enorme lê-se o princípio.
-fn words(text: &[u8], out: &mut Out<'_>) -> String {
+fn words(text: &[u8], out: &mut Out<'_>) -> Result<String, Stop> {
     out.cut |= text.len() > MAX_TEXT;
     let text = text.get(..MAX_TEXT).unwrap_or(text);
+    // O mesmo texto pode ser o de milhares de campos.
+    out.work(text.len())?;
     let mut to = String::with_capacity(text.len());
     let mut back = false;
     // Uma só cópia: um fim de linha tanto é `\r\n` como só um dos dois.
@@ -533,7 +579,7 @@ fn words(text: &[u8], out: &mut Out<'_>) -> String {
         }
         text => text.iter().for_each(|byte| write(simple(*byte))),
     }
-    to
+    Ok(to)
 }
 
 /// O PDFDocEncoding (D.3), que é o Latin-1 menos estes.

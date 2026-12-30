@@ -377,7 +377,7 @@ fn a_damaged_file_never_stops_the_others() {
     paper[0] = b"<</Type/Catalog/Pages 2 0 R/AcroForm<</Fields[10 0 R 15 0 R]>>/Outlines<</First 12 0 R>>>>".to_vec();
     paper[2] = b"<</Type/Page/Contents 4 0 R/Annots[9 0 R 11 0 R]>>".to_vec();
     let doc = one(&pdf(&paper));
-    let kinds = ["PAGE", "FIELD", "LINK", "COMMENT", "OUTLINE"].map(|kind| doc.of(kind));
+    let kinds = ["PAGE", "FIELD", "LINK", "LINK_TEXT", "OUTLINE"].map(|kind| doc.of(kind));
     assert_eq!(
         kinds,
         [
@@ -495,8 +495,23 @@ fn a_damaged_file_never_stops_the_others() {
 /// O pior que se fez para isto acaba depressa, e não lê muito mais do que o limite.
 #[test]
 fn the_worst_files_are_bounded() {
+    bounded(build::worst());
+}
+
+/// O que já se contou ao ler conta outra vez de cada vez que se percorre.
+#[test]
+fn what_is_walked_again_is_counted_again() {
+    bounded(build::again());
+}
+
+#[test]
+fn what_is_walked_again_in_a_pdf_is_counted_again() {
+    bounded(build::again_pdf());
+}
+
+fn bounded(files: Vec<(&'static str, Vec<u8>)>) {
     let limits = Limits::default();
-    for (name, bytes) in build::worst() {
+    for (name, bytes) in files {
         let counted = Counted(&bytes, std::cell::Cell::new(0));
         let started = Instant::now();
         let (_, totals) = read([&counted], limits);
@@ -517,7 +532,7 @@ fn the_worst_files_are_bounded() {
 #[ignore = "escreve em FORENSIGHT_DOCUMENTS os piores ficheiros, para medir no Wasmtime"]
 fn write_the_worst_files() {
     let folder = std::path::PathBuf::from(std::env::var_os("FORENSIGHT_DOCUMENTS").unwrap());
-    for (name, bytes) in build::worst() {
+    for (name, bytes) in [build::worst(), build::again(), build::again_pdf()].concat() {
         std::fs::write(folder.join(name), bytes).unwrap();
     }
 }

@@ -89,7 +89,7 @@ pub struct Lexer<'a> {
     pub values: usize,
     /// Quantos valores se leram ao todo.
     pub kept: usize,
-    /// Um texto era grande de mais, e só se guardou o princípio.
+    /// Um texto ou um nome era grande de mais, e só se guardou o princípio.
     pub long: bool,
 }
 
@@ -278,6 +278,7 @@ impl<'a> Lexer<'a> {
     /// Depois da barra (7.3.5).
     fn name(&mut self) -> Rc<[u8]> {
         let raw = self.take(|byte| !is_space(byte) && !is_delimiter(byte));
+        self.long |= raw.len() > MAX_NAME;
         let raw = raw.get(..MAX_NAME).unwrap_or(raw);
         if !raw.contains(&b'#') {
             return raw.into();

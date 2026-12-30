@@ -1472,7 +1472,7 @@ pub struct DocumentMetadataView {
 pub struct TextPieceView {
     #[cfg_attr(test, ts(type = "number"))]
     pub id: i64,
-    /// `PAGE`, `SHEET`, `SLIDE`, `SLIDE_NOTES`, `HEADER`, `FOOTER`, `NOTE`, `COMMENT`, `FIELD`, `LINK`, `OUTLINE`, `DELETED` ou `LINE`.
+    /// `PAGE`, `SHEET`, `SLIDE`, `SLIDE_NOTES`, `HEADER`, `FOOTER`, `NOTE`, `COMMENT`, `FIELD`, `LINK`, `LINK_TEXT`, `OUTLINE`, `DELETED` ou `LINE`.
     pub kind: String,
     /// O número da página, da folha, do diapositivo ou da primeira linha.
     #[cfg_attr(test, ts(type = "number | null"))]

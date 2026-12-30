@@ -1624,6 +1624,8 @@ export const messages = {
             return `Campo preenchido${name === null ? "" : `, «${name}»`}${part === null ? "" : `, página${at}`}`;
           case "LINK":
             return `Endereço de uma ligação${part === null ? "" : `, página${at}`}`;
+          case "LINK_TEXT":
+            return `Descrição de uma ligação${part === null ? "" : `, página${at}`}`;
           case "OUTLINE":
             return "Marcadores";
           case "ENTRY":

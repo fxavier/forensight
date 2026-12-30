@@ -109,7 +109,7 @@ impl<'f> Stream<'f> {
 /// Uma entrada, como o diretório a descreve.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Entry {
-    raw_name: Vec<u8>,
+    pub raw_name: Vec<u8>,
     flags: u16,
     method: u16,
     time: u16,
@@ -155,14 +155,19 @@ impl Entry {
 }
 
 fn cp437(byte: u8) -> char {
-    const HIGH: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀\
-                        αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
+    const HIGH: [char; 128] = [
+        'Ç', 'ü', 'é', 'â', 'ä', 'à', 'å', 'ç', 'ê', 'ë', 'è', 'ï', 'î', 'ì', 'Ä', 'Å', 'É', 'æ',
+        'Æ', 'ô', 'ö', 'ò', 'û', 'ù', 'ÿ', 'Ö', 'Ü', '¢', '£', '¥', '₧', 'ƒ', 'á', 'í', 'ó', 'ú',
+        'ñ', 'Ñ', 'ª', 'º', '¿', '⌐', '¬', '½', '¼', '¡', '«', '»', '░', '▒', '▓', '│', '┤', '╡',
+        '╢', '╖', '╕', '╣', '║', '╗', '╝', '╜', '╛', '┐', '└', '┴', '┬', '├', '─', '┼', '╞', '╟',
+        '╚', '╔', '╩', '╦', '╠', '═', '╬', '╧', '╨', '╤', '╥', '╙', '╘', '╒', '╓', '╫', '╪', '┘',
+        '┌', '█', '▄', '▌', '▐', '▀', 'α', 'ß', 'Γ', 'π', 'Σ', 'σ', 'µ', 'τ', 'Φ', 'Θ', 'Ω', 'δ',
+        '∞', 'φ', 'ε', '∩', '≡', '±', '≥', '≤', '⌠', '⌡', '÷', '≈', '°', '∙', '·', '√', 'ⁿ', '²',
+        '■', '\u{a0}',
+    ];
     let high = usize::from(byte).checked_sub(128);
-    high.map_or(char::from(byte), |index| {
-        HIGH.chars()
-            .nth(index)
-            .unwrap_or(char::REPLACEMENT_CHARACTER)
-    })
+    let found = high.map_or(Some(char::from(byte)), |index| HIGH.get(index).copied());
+    found.unwrap_or(char::REPLACEMENT_CHARACTER)
 }
 
 /// Onde está o diretório central, e quanto os sítios que ele dá estão desviados.

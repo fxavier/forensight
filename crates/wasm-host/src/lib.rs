@@ -683,11 +683,26 @@ mod tests {
     /// Células sem nada, e mais do que o parser lê: para ele antes de o Wasmtime o parar, e diz que cortou.
     #[test]
     fn the_worst_document_fits_its_share_of_the_limits() {
+        fit(crate::build::worst());
+    }
+
+    /// Pequenos, e percorridos muitas vezes.
+    #[test]
+    fn a_document_walked_again_fits_its_share_of_the_limits() {
+        fit(crate::build::again());
+    }
+
+    #[test]
+    fn a_pdf_walked_again_fits_its_share_of_the_limits() {
+        fit(crate::build::again_pdf());
+    }
+
+    fn fit(files: Vec<(&'static str, Vec<u8>)>) {
         let module = Compiled::new(DOCUMENTS).unwrap();
         let limits = Limits::for_documents(1);
         let two = Limits::for_documents(2);
         let share = two.instructions - limits.instructions;
-        for (name, bytes) in crate::build::worst() {
+        for (name, bytes) in files {
             let sources: Sources = vec![Some(Box::new(Bytes(bytes.leak())))];
             let (started, mut left) = (std::time::Instant::now(), 0);
             let written = Arc::new(Mutex::new(0));

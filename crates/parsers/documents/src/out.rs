@@ -183,10 +183,15 @@ impl<'a> Out<'a> {
 
     /// Um pedaço. Só com espaços não se diz: não é texto.
     fn piece(&mut self, place: &Place, bytes: &[u8]) -> Result<(), Stop> {
-        if bytes.trim_ascii().is_empty() {
+        let name = place.name.as_ref().map_or(0, String::len);
+        if bytes.is_empty() {
             return Ok(());
         }
-        self.charge(place.name.as_ref().map_or(0, String::len))?;
+        if bytes.trim_ascii().is_empty() {
+            // Não gasta do que pode sair, mas percorreu-se. O que sai não conta aqui: no fim do trabalho, perdia-se.
+            return self.work(bytes.len() + name);
+        }
+        self.charge(name)?;
         let (text, result) = self.fit(bytes);
         if !text.trim().is_empty() {
             self.letters += i64::try_from(text.chars().count()).unwrap_or(0);
@@ -206,9 +211,10 @@ impl<'a> Out<'a> {
     }
 
     pub fn metadata(&mut self, name: &'static str, value: &[u8]) -> Result<(), Stop> {
+        let size = value.len();
         let value = value.trim_ascii();
         if value.is_empty() {
-            return Ok(());
+            return self.work(size);
         }
         let mut short = value.get(..VALUE).unwrap_or(value);
         self.cut |= value.len() > VALUE;
@@ -231,6 +237,7 @@ impl<'a> Out<'a> {
             return Err(Stop::Full);
         }
         self.charge(0)?;
+        self.work(entry.raw_name.len())?;
         let (name, guessed) = entry.name();
         let (name, result) = self.fit(name.as_bytes());
         result?;

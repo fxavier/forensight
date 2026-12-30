@@ -42,7 +42,7 @@ pub const DOCUMENTS: (&str, [&str; 9]) = (
 );
 /// O texto, em pedaços, pela ordem do documento. `kind` é `PAGE`, `SHEET`, `SLIDE`, `SLIDE_NOTES`, `HEADER`,
 /// `FOOTER`, `NOTE`, `COMMENT`, `FIELD` (o valor de um campo que não se vê na página), `LINK` (para onde vai uma
-/// ligação), `OUTLINE` (os marcadores, um por linha), `DELETED` (apagado com o registo de alterações ligado) ou `LINE`, num texto simples.
+/// ligação), `LINK_TEXT` (o que ela diz de si), `OUTLINE` (os marcadores, um por linha), `DELETED` (apagado com o registo de alterações ligado) ou `LINE`, num texto simples.
 /// `part` é o número da página, da folha, do diapositivo ou da linha, a partir de 1; `name`, o nome da folha, do campo ou de
 /// quem comentou.
 pub const TEXT: (&str, [&str; 5]) = ("text", ["file", "kind", "part", "name", "text"]);

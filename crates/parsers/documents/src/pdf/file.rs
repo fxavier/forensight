@@ -281,6 +281,7 @@ impl<'f> Pdf<'f> {
             let count = lexer.next()?.and_then(|count| count.whole::<u32>());
             let (first, count) = first.whole::<u32>().zip(count).ok_or(Stop::Broken)?;
             lexer.skip_space();
+            out.work(lexer.at + data_cost(1))?;
             at += lexer.at as u64;
             let mut number = first;
             let mut left = count as usize;
@@ -491,6 +492,8 @@ impl<'f> Pdf<'f> {
                 Some(At::File(at)) => *at,
                 _ => 0,
             };
+            // O mesmo fluxo pode estar escrito muitas vezes, e só se abre uma.
+            out.work(data_cost(inside.places.len()))?;
             let own = place(self.objects.get(&number));
             for inner in inside.places.keys() {
                 // Um que se escreveu sozinho antes deste fluxo é mais velho.
@@ -586,10 +589,11 @@ impl<'f> Pdf<'f> {
                 let packed = self.packed(stream, out)?;
                 let at = *packed.places.get(&number).ok_or(Stop::Broken)?;
                 let mut lexer = Lexer::new(&packed.data, at, true);
-                let value = lexer.next()?.ok_or(Stop::Broken)?;
+                let value = lexer.next();
                 out.cut |= lexer.long;
+                // Também se não se percebeu: pode pedir-se milhares de vezes.
                 out.work(lexer.at.saturating_sub(at) + lexer.kept * KEEPING)?;
-                Ok((value, None))
+                Ok((value?.ok_or(Stop::Broken)?, None))
             }
         }
     }

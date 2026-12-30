@@ -4156,11 +4156,13 @@ it("says when a PDF may be scanned, and which letters nobody knows", async () =>
     text: [
       { id: 1, kind: "FIELD", part: 2, name: "nome", text: "a" },
       { id: 2, kind: "LINK", part: 1, name: null, text: "b" },
+      { id: 4, kind: "LINK_TEXT", part: 3, name: null, text: "d" },
       { id: 3, kind: "OUTLINE", part: null, name: null, text: "c" },
     ],
   });
   expect(others).toContain("Campo preenchido, «nome», página 2");
   expect(others).toContain("Endereço de uma ligação, página 1");
+  expect(others).toContain("Descrição de uma ligação, página 3");
   expect(others).toContain("Marcadores");
   // De outro formato não se diz que é digitalizado.
   expect(await show({ format: "DOCX", empty: true })).not.toContain("digitalizado");

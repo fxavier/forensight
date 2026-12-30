@@ -91,6 +91,7 @@ fn utf16(bytes: &[u8]) -> String {
 
 impl Map {
     fn read(data: &[u8], out: &mut Out<'_>) -> Result<Self, Stop> {
+        out.work(data.len())?;
         let (mut map, mut lexer) = (Self::default(), Lexer::new(data, 0, false));
         let mut values: Vec<Object> = Vec::new();
         let text = |value: &Object| match value {
@@ -165,7 +166,6 @@ impl Map {
             }
             values.clear();
         }
-        out.work(data.len())?;
         map.letters.sort();
         map.glyphs.sort();
         Ok(map)
@@ -332,10 +332,10 @@ impl Font {
             let Some(low) = low.whole::<u32>() else { break };
             match pdf.follow(second, out)? {
                 Object::Array(each) => {
+                    out.work(each.len())?;
                     for (at, width) in (low..).zip(each.iter()) {
                         widths.add(at, at, width.number().unwrap_or(usual))?;
                     }
-                    out.work(each.len())?;
                 }
                 high => {
                     let Some((high, width)) = high.whole().zip(all.next()) else {

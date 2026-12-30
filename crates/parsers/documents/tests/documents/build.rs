@@ -361,6 +361,118 @@ pub fn worst() -> Vec<(&'static str, Vec<u8>)> {
     all
 }
 
+/// O que se guardou uma vez e se percorre muitas: cada um destes é pequeno, e só acaba se cada volta contar.
+pub fn again() -> Vec<(&'static str, Vec<u8>)> {
+    // Umas dentro das outras, e no fundo só espaços: cada uma que acaba percorre-os.
+    let ways = |depth: usize| {
+        let open = "<mc:AlternateContent><mc:Choice>".repeat(depth);
+        let close = "</mc:Choice></mc:AlternateContent>".repeat(depth);
+        let one = format!("{open}<w:t>{}</w:t>{close}", " ".repeat(50_000));
+        zip(&word(&one.repeat((64 << 20) / one.len())))
+    };
+    let names: Vec<Entry> = (0..900)
+        .map(|_| Entry {
+            name: vec![0xff; 65_000],
+            flags: 0,
+            ..entry("", "")
+        })
+        .collect();
+    let comments = |body: &str| {
+        zip(&package(
+            "word/document.xml",
+            "<w:document/>",
+            &[("c", "comments", "comments.xml")],
+            &[("word/comments.xml", body)],
+        ))
+    };
+    let person = format!(r#"<w:comment w:author="{}">"#, "n".repeat(1_000));
+    vec![
+        ("escolhas-62.docx", ways(62)),
+        ("escolhas-20.docx", ways(20)),
+        ("nomes-sem-marca.zip", zip(&names)),
+        // Uma célula que se fecha muitas vezes.
+        (
+            "celula-fechada.xlsx",
+            zip(&sheet(
+                "<si><t/></si>",
+                &format!(
+                    r#"<c t="s"><v>{}</v>{}"#,
+                    " ".repeat(1_000_000),
+                    "<x></c>".repeat(5 << 20)
+                ),
+            )),
+        ),
+        (
+            "comentario-aberto.docx",
+            comments(&format!("<c>{person}{}", "<w:cm/>".repeat(8 << 20))),
+        ),
+    ]
+}
+
+/// O mesmo, num PDF.
+pub fn again_pdf() -> Vec<(&'static str, Vec<u8>)> {
+    // Muitas anotações iguais, a partir da primeira destas.
+    let same = |objects: &[String]| {
+        let mut all = sheet_of_paper(stream("", b""), PLAIN, &[]);
+        all[2] = b"<</Type/Page/Annots 6 0 R>>".to_vec();
+        all.push(format!("[{}]", "7 0 R ".repeat(20_000)).into_bytes());
+        all.extend(objects.iter().map(|object| object.clone().into_bytes()));
+        all
+    };
+    let field = |parents: &[String]| {
+        let mut all = vec!["<</Subtype/Widget/Parent 8 0 R>>".to_owned()];
+        all.extend_from_slice(parents);
+        pdf(&same(&all))
+    };
+    let (long, blank) = ("n".repeat(1 << 20), " ".repeat(1 << 20));
+    // Sem a tabela, para se procurar cada objeto.
+    let lost = |objects: &[Vec<u8>]| {
+        let mut file = pdf(objects);
+        let table = file.windows(6).rposition(|part| part == b"\nxref\n");
+        file.truncate(table.unwrap() + 1);
+        file
+    };
+    vec![
+        ("nome-de-cima.pdf", field(&[format!("<</T({long})/V(a)>>")])),
+        ("valor-em-branco.pdf", field(&[format!("<</V({blank})>>")])),
+        (
+            "lista-de-vazios.pdf",
+            field(&[format!("<</V[{}]>>", "()".repeat(90_000))]),
+        ),
+        (
+            "valores-iguais.pdf",
+            field(&[
+                format!("<</V({blank})/T(a)/Parent 9 0 R>>"),
+                format!("<</V({blank})>>"),
+            ]),
+        ),
+        (
+            "botao-de-cima.pdf",
+            field(&[format!("<</V/{}>>", "#20".repeat(20_000))]),
+        ),
+        // Um objeto dentro de um fluxo que nunca acaba, pedido muitas vezes.
+        ("por-acabar.pdf", {
+            let mut all = same(&["(a)".to_owned()]);
+            all[5] = format!("[{}]", "90 0 R ".repeat(20_000)).into_bytes();
+            let inside = format!("90 0 ({}", "a".repeat(7 << 20));
+            all.push(deflated("/Type/ObjStm/N 1/First 5", inside.as_bytes()));
+            lost(&all)
+        }),
+        // O mesmo fluxo de objetos, escrito muitas vezes.
+        ("fluxos-repetidos.pdf", {
+            let mut all = sheet_of_paper(stream("", b""), PLAIN, &[]);
+            let places: String = (0..90_000).map(|at| format!("{} 0 ", at + 100)).collect();
+            all.push(deflated(
+                &format!("/Type/ObjStm/First {}", places.len()),
+                format!("{places}null").as_bytes(),
+            ));
+            let before = "6 0 obj<</Type/ObjStm>>endobj\n".repeat(100_000);
+            let file = lost(&all);
+            [&file[..9], before.as_bytes(), &file[9..]].concat()
+        }),
+    ]
+}
+
 /// Um PDF com estes objetos, numerados a partir de 1. O primeiro é o catálogo.
 pub fn pdf(objects: &[Vec<u8>]) -> Vec<u8> {
     let (mut file, mut table) = (b"%PDF-1.7\n".to_vec(), String::new());

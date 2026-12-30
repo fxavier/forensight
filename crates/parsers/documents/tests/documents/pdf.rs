@@ -973,6 +973,33 @@ fn a_field_and_its_parent_say_the_same_once() {
     }
 }
 
+/// O mesmo, quando se escolheram vários: comparam-se os textos de cada lista.
+#[test]
+fn a_list_of_choices_and_its_parent_say_the_same_once() {
+    for (above, expected) in [
+        ("[(um)(dois)]", &["um\ndois"][..]),
+        ("[(um)(tres)]", &["um\ndois", "um\ntres"]),
+        ("[(um)]", &["um\ndois", "um"]),
+    ] {
+        let parent = format!("<</V{above}/Kids[7 0 R]>>");
+        let child = "<</Subtype/Widget/Parent 8 0 R/V[(um)(dois)]>>";
+        let doc = form("8 0 R", &[child, &parent]);
+        let said: Vec<&str> = doc.text.iter().skip(1).map(|own| &*own.text).collect();
+        assert_eq!((doc.whole(), &*said), (true, expected), "{above}");
+    }
+}
+
+/// De um nome enorme também só se lê o princípio.
+#[test]
+fn a_huge_name_is_cut_and_told() {
+    for (size, cut) in [(60_000, false), (70_000, true)] {
+        let field = format!("<</Subtype/Widget/T(a)/V/{}>>", "n".repeat(size));
+        let doc = annotated(&[&field], &[]);
+        assert_eq!((doc.cut, doc.damaged), (cut, false), "{size}");
+        assert_eq!(doc.of("FIELD").len(), size.min(64 << 10));
+    }
+}
+
 /// De um texto enorme lê-se o princípio, e diz-se: num fluxo, entre parênteses, em hexadecimal ou em vários.
 #[test]
 fn a_huge_text_is_cut_and_told() {
@@ -1073,9 +1100,16 @@ fn stamps_links_and_bookmarks_are_read() {
         let doc = annotated(&[&link, "null"], &[other, stamp.clone()]);
         let expected = [
             piece("PAGE", 1, "", page),
-            piece("COMMENT", 1, "", "aprovado aqui"),
+            piece("LINK_TEXT", 1, "", "aprovado aqui"),
         ];
         assert_eq!((doc.whole(), &*doc.text), (true, &expected[..]), "{look}");
+    }
+    // O endereço não se repete.
+    for (contents, texts) in [("a:b", &["a:b"][..]), ("isto", &["a:b", "isto"])] {
+        let link = format!("<</Subtype/Link/Contents({contents})/A<</URI(a:b)>>>>");
+        let doc = annotated(&[&link], &[]);
+        let said: Vec<&str> = doc.text.iter().skip(1).map(|own| &*own.text).collect();
+        assert_eq!((doc.whole(), &*said), (true, texts));
     }
     // O desenho lê-se sempre; se diz o mesmo que a nota, só se diz uma vez.
     for (contents, texts) in [

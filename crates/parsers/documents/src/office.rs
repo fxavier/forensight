@@ -68,6 +68,10 @@ pub(crate) fn read(
             return Err(Stop::Full);
         }
         spans.add(entry);
+        // Percebê-lo custa mais do que lê-lo, e um tão grande não é o de nenhuma parte.
+        if entry.raw_name.len() > MAX_NAME {
+            return Ok(());
+        }
         let (name, _) = entry.name();
         bytes += name.len();
         // No OOXML (ECMA-376, parte 2) as maiúsculas não contam.
@@ -532,6 +536,8 @@ fn cells_in(
                 b"v" | b"t" => inside = false,
                 b"rPh" => sound -= 1,
                 b"c" => {
+                    // Um `</c>` pode vir muitas vezes para o mesmo valor.
+                    out.work(value.len())?;
                     let shown = match &*kind {
                         b"s" => shared.get(&value, out),
                         b"b" if value == b"1" => b"TRUE",
@@ -655,6 +661,9 @@ impl Writer {
             (self.place.kind, &mut self.live),
             ("DELETED", &mut self.deleted),
         ] {
+            if text.is_empty() {
+                continue;
+            }
             let text = std::mem::take(text);
             match &mut self.held {
                 Some(held) if !text.trim_ascii().is_empty() => {
@@ -729,27 +738,30 @@ struct Ways {
 
 impl Ways {
     /// Acabou uma maneira. Se diz o mesmo do que a última que ficou, tira-se.
-    fn end(&mut self, writer: &mut Writer) {
+    fn end(&mut self, writer: &mut Writer, out: &mut Out<'_>) -> Result<(), Stop> {
         let (from, to) = (self.from, writer.mark());
         let blank = |text: &[u8]| text.trim_ascii().is_empty();
         let [live, deleted] = writer.between(from, to);
+        // Com umas dentro das outras, o mesmo texto percorre-se em cada uma.
+        out.work(live.len() + deleted.len())?;
         if from.0 == to.0 && blank(live) && blank(deleted) {
-            return;
+            return Ok(());
         }
-        let same = self.kept.is_some_and(|(start, end)| {
-            // Se algum texto já saiu, estes sítios são de outro.
-            start.0 == to.0 && {
-                let all = writer.between(start, end).into_iter();
-                all.zip([live, deleted])
-                    .all(|(one, other)| words(one).eq(words(other)))
-            }
-        });
+        let mut same = false;
+        // Se algum texto já saiu, estes sítios são de outro.
+        if let Some((start, end)) = self.kept.filter(|(start, _)| start.0 == to.0) {
+            let kept = writer.between(start, end);
+            out.work(kept.iter().map(|text| text.len()).sum())?;
+            let mut all = kept.into_iter().zip([live, deleted]);
+            same = all.all(|(one, other)| words(one).eq(words(other)));
+        }
         if same {
             writer.live.truncate(from.1);
             writer.deleted.truncate(from.2);
         } else {
             self.kept = Some((from, to));
         }
+        Ok(())
     }
 }
 
@@ -851,7 +863,7 @@ fn paragraphs(
                 }
                 b"Choice" | b"Fallback" => {
                     if let Some(ways) = choices.last_mut() {
-                        ways.end(writer);
+                        ways.end(writer, out)?;
                     }
                 }
                 b"del" | b"moveFrom" if removed == Some(depth - 1) => removed = None,
