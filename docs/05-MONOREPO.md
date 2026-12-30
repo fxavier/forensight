@@ -109,7 +109,7 @@ forensight/
 - Wasmtime follows its LTS line.
 - Migrations are forward-only; rollback is restore from backup.
 - Locked dependencies: `Cargo.lock`, npm lockfile. `cargo-deny` checks licences and advisories; `cargo-vet` or equivalent for new crates.
-- SBOM and signed binaries from 0.1. `scripts/build-installer.mjs` makes the Windows installer, from the configuration in `apps/desktop/src-tauri/installer/`; `docs/10-RELEASE.md` says how to publish.
+- SBOM and signed binaries from 0.1. `scripts/build-installer.mjs` makes the installer of the system where it runs (Windows, macOS or Linux; only the first is certified), from the configuration in `apps/desktop/src-tauri/installer/`; `docs/10-RELEASE.md` says how to publish.
 - Never ship `test-broker` or `forensight-components`.
 
 ## Conventions

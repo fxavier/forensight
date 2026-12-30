@@ -1,6 +1,8 @@
 # Publicar uma versão
 
-O instalador faz-se numa máquina Windows de quem publica. A CI faz outro, com uma chave e um certificado que deita fora, só para o testar: esse não se distribui.
+O instalador faz-se numa máquina de quem publica, no sistema a que se destina: `.exe` em Windows, `.dmg` em macOS e `.deb` em Linux. A CI também os faz (o de macOS só no `master` ou a pedido), com chaves e um certificado que deita fora, só para os testar: esses não se distribuem.
+
+**Só o Windows 11 x64 está certificado** (ADR-019). O de macOS e o de Linux servem para experimentar, até à 0.4: veja [macOS e Linux](#macos-e-linux).
 
 ## Uma vez
 
@@ -89,7 +91,27 @@ O instalador faz-se numa máquina Windows de quem publica. A CI faz outro, com u
 - Uma licença passada não se anula à distância: vale até ao último dia.
 - Se o relógio do cliente esteve adiantado, a aplicação conta a partir dessa hora e mostra-a no ecrã. Para voltar a funcionar, a licença tem de acabar depois dela. Fica assim válida até esse dia, mesmo com o relógio já certo.
 
-## O que o instalador faz
+## macOS e Linux
+
+O mesmo comando, `node scripts/build-installer.mjs`, no próprio sistema, só com `FORENSIGHT_COMPONENT_KEY_FILE` e `FORENSIGHT_LICENCE_KEY`. O nome do ficheiro diz para que processador é: o do computador onde se fez.
+
+| | macOS | Linux |
+|---|---|---|
+| Ficheiro | `.dmg`: arrasta-se a aplicação para Aplicações | `.deb`: `sudo apt install ./<ficheiro>` |
+| Sistema | macOS 13.3 ou mais recente | Ubuntu 22.04, Debian 12 ou mais recentes. Faz-se no mais antigo que se quer servir |
+| Assinatura | ad hoc, sem certificado da Apple nem notarização | nenhuma: confira o SHA-256 |
+| Chaves | Porta-chaves | um Secret Service, como o `gnome-keyring` |
+| Dados | `~/Library/Application Support/mz.forensight.desktop` | `~/.local/share/mz.forensight.desktop` |
+
+- **macOS, a primeira vez:** se a imagem veio da Internet, o macOS recusa abrir a aplicação. Definições do Sistema › Privacidade e segurança › «Abrir mesmo assim».
+- **macOS, ao mudar de versão:** sem um certificado, cada versão é outro programa para o Porta-chaves, que volta a pedir autorização para dar as chaves.
+- **Linux:** o pacote recomenda o `gnome-keyring`, o `usbmuxd` (iPhone) e as regras de USB do Android. Com `--no-install-recommends` faltam.
+- Desinstalar não apaga os casos nem as contas.
+- `scripts/test-installer.sh <instalador>` instala, arranca, adultera o broker, repara e desinstala, em macOS e Linux descartáveis.
+
+**Falta para os distribuir:** a certificação da 0.4 (DF-014); em macOS, um certificado Developer ID da Apple, a notarização e o *hardened runtime*, que ainda não se experimentou com o Wasmtime; um telefone verdadeiro em Linux.
+
+## O que o instalador de Windows faz
 
 - Instala em `Program Files`, onde só um administrador escreve, recusa qualquer outra pasta, e leva o WebView2: não precisa de rede.
 - Instala por cima de uma versão anterior e conserva os dados. Se o programa estiver aberto, pede para o fechar; em modo silencioso, fecha-o.

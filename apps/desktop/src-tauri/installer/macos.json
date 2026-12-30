@@ -1,0 +1,19 @@
+{
+  "bundle": {
+    "active": true,
+    "targets": ["app"],
+    "publisher": "ForenSight",
+    "category": "Utility",
+    "icon": ["icons/icon.png"],
+    "resources": {
+      "../../../target/installer/files/*.json": ""
+    },
+    "macOS": {
+      "minimumSystemVersion": "13.3",
+      "files": {
+        "MacOS/forensight-runtime": "../../../target/installer/files/forensight-runtime",
+        "MacOS/forensight-verify": "../../../target/installer/files/forensight-verify"
+      }
+    }
+  }
+}
