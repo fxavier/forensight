@@ -46,14 +46,15 @@ pub struct ReadDocument {
     pub data: DocumentData,
 }
 
-/// Só dos backups destas importações. Com o `+`, lê-se a lista pela ordem do disco.
+/// Só dos backups destas importações. Com os `+`, lê-se a lista pela ordem do disco, e parte-se dos backups, que são
+/// poucos, e não de cada ficheiro da importação.
 fn backed_up_query() -> String {
     format!(
         "SELECT object_id, domain || '/' || path, modified_ms FROM backup_file
          WHERE lost = 0 AND +object_id IS NOT NULL AND +job_number IN (
            SELECT i.job_number FROM backup AS b JOIN job_input AS i ON i.job_number = b.job_number
            JOIN evidence_object AS e ON e.id = i.object_id
-           WHERE i.role = 'DATABASE' AND e.session_id IN {SESSIONS})
+           WHERE i.role = 'DATABASE' AND +e.session_id IN {SESSIONS})
          ORDER BY id"
     )
 }
@@ -215,18 +216,21 @@ impl CaseDb {
     }
 
     /// Uma marca do que já se analisou e do que está anulado. Enquanto for a mesma, os ficheiros que já estavam selados
-    /// têm os mesmos nomes, datas e textos. O que se sela depois não a muda.
+    /// têm os mesmos nomes e datas e, se `texts`, os mesmos textos. O que se sela depois não a muda, nem o que não muda
+    /// a ordem, como identificar: senão, durante um trabalho longo nunca se via a página seguinte.
     ///
     /// # Errors
     /// Se a leitura falhar.
-    pub fn revision(&self) -> Result<String, StorageError> {
-        // O que muda a ordem conta-se logo, com o trabalho ainda a meio. O resto, quando ele acaba.
-        let newest = ["backup_file", "image", "document"]
+    pub fn revision(&self, texts: bool) -> Result<String, StorageError> {
+        // Conta-se logo, com o trabalho ainda a meio.
+        let tables = ["backup_file", "image", "document"];
+        let newest: Vec<_> = tables[..if texts { 3 } else { 2 }]
+            .iter()
             .map(|table| format!("COALESCE((SELECT MAX(id) FROM {table}), 0)"))
-            .join(" || ':' || ");
+            .collect();
+        let newest = newest.join(" || ':' || ");
         let query = format!(
-            "SELECT {newest} || ':' || (SELECT COUNT(*) FROM processing_job WHERE status <> 'RUNNING')
-               || ':' || COALESCE((SELECT group_concat(number, ',') FROM (
+            "SELECT {newest} || ':' || COALESCE((SELECT group_concat(number, ',') FROM (
                  SELECT rowid AS number FROM ingest_session WHERE voided_at IS NOT NULL ORDER BY rowid)), '')"
         );
         Ok(self.connection.query_row(&query, [], |row| row.get(0))?)
@@ -475,10 +479,10 @@ mod tests {
             ..ImageData::default()
         };
         let images = [0, 1, 2].map(|at| (at, unknown.clone()));
-        let before = db.revision().unwrap();
+        let before = db.revision(false).unwrap();
         db.add_images("j1", &images).unwrap();
         // O que já se leu conta, mesmo antes de o trabalho acabar.
-        assert_ne!(db.revision().unwrap(), before);
+        assert_ne!(db.revision(false).unwrap(), before);
         stop(&mut db, "j1", STOPPED);
         assert_eq!(db.unrecognised_images(None), Ok(3));
         let of = |format| FileData {
@@ -527,6 +531,12 @@ mod tests {
                 );
             }
         }
+        // Parte-se dos backups, e não de todos os ficheiros da importação.
+        let backed_up = plan(&db, &backed_up_query(), &[""]);
+        assert!(
+            backed_up.contains("SEARCH e ") && !backed_up.contains("evidence_object_session"),
+            "{backed_up}"
+        );
         let one = plan(&db, &documents_query("AND e.rowid = 5"), &[""]);
         assert!(one.contains("SEARCH e USING INTEGER PRIMARY KEY"), "{one}");
     }

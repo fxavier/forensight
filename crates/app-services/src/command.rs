@@ -2705,7 +2705,7 @@ pub struct SearchView {
     pub repeated: u32,
     /// `null` se não se pediram, ou se se pediu uma pessoa ou uma aplicação, que os ficheiros não têm.
     pub files: Option<SearchedFilesView>,
-    /// Uma marca do que já se analisou e do que está anulado. Se mudar entre duas páginas, a ordem dos ficheiros já pode
+    /// Uma marca do que já se analisou e muda a ordem, e do que está anulado. Se mudar entre duas páginas, a ordem dos ficheiros já pode
     /// ser outra, mesmo com os mesmos totais: volta-se a pedir do princípio. `null` se `files` o for.
     pub revision: Option<String>,
     pub found: Vec<FoundView>,

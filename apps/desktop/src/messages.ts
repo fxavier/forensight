@@ -2477,7 +2477,7 @@ export const messages = {
       unsupportedImages: (count: number) =>
         `${number.format(count)} ${count === 1 ? "imagem é" : "imagens são"} de um formato de que não se lê a data (GIF ou BMP), ou não se ${count === 1 ? "reconheceu" : "reconheceram"} ao ler. Não ${count === 1 ? "aparece" : "aparecem"} aqui.`,
       maybeImages: (count: number) =>
-        `${number.format(count)} ${count === 1 ? "ficheiro está" : "ficheiros estão"} por identificar, e pode haver imagens entre eles. Identifique-os em «Evidência».`,
+        `${number.format(count)} ${count === 1 ? "ficheiro está" : "ficheiros estão"} por identificar, e pode haver imagens entre eles. Identifique-os em «Evidência»; os de um backup de iPhone precisam de o ter aberto, e com a chave se for cifrado.`,
       maybeImagesUnreadable: (count: number) =>
         `Não se ${count === 1 ? "conseguiu ler 1 ficheiro" : `conseguiram ler ${number.format(count)} ficheiros`} para saber o que ${count === 1 ? "é" : "são"}. Pode haver imagens entre eles.`,
       cameraWithoutZone: (raw: string) => `Hora da câmara, sem fuso: ${raw}`,

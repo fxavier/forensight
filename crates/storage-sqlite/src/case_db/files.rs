@@ -1143,6 +1143,14 @@ pub(super) mod tests {
                 let timed = Instant::now();
                 db.import_images("s0").unwrap();
                 println!("  para comparar, import_images: {:?}", timed.elapsed());
+                let timed = Instant::now();
+                let mut dated = 0;
+                db.dated_files(None, &|_| true, &mut |_| dated += 1)
+                    .unwrap();
+                println!("  na pesquisa, dated_files: {:?}, {dated}", timed.elapsed());
+                let timed = Instant::now();
+                db.unrecognised_images(None).unwrap();
+                println!("  na pesquisa, unrecognised_images: {:?}", timed.elapsed());
             }
         }
     }
