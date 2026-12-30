@@ -386,6 +386,7 @@ fn a_search_finds_what_is_in_every_analysis_and_says_what_it_left_out() {
         kind: None,
         lost: false,
         marked: false,
+        include: Vec::new(),
         skip: 0,
     };
     let search = |input| match lab.app.dispatch(Command::SearchArtifacts(input)) {
@@ -395,7 +396,7 @@ fn a_search_finds_what_is_in_every_analysis_and_says_what_it_left_out() {
     let texts = |view: &SearchView| -> Vec<_> {
         let found = view.found.iter();
         found
-            .map(|one| one.artifact.text.clone().unwrap())
+            .map(|one| one.record().unwrap().artifact.text.clone().unwrap())
             .collect()
     };
 
@@ -406,14 +407,14 @@ fn a_search_finds_what_is_in_every_analysis_and_says_what_it_left_out() {
     assert_eq!((timeline.total, timeline.lost_total), (4, 1));
     assert_eq!((timeline.undated, timeline.unread), (0, 0));
     assert!(timeline.partial.is_empty(), "{:?}", timeline.partial);
-    let one = &timeline.found[2];
+    let one = timeline.found[2].record().unwrap();
     assert_eq!(one.application.as_deref(), Some("ANDROID"));
     assert!(one.path.ends_with("mmssms.db"));
     assert_eq!(one.artifact.origin, "LIVE");
     assert_eq!(one.artifact.time_raw.as_deref(), Some("1700000000123"));
     assert_eq!(one.time_precision, Some(TimePrecision::Millisecond));
     // Sem uma data que se saiba, também não se sabe a precisão.
-    assert_eq!(timeline.found[3].time_precision, None);
+    assert_eq!(timeline.found[3].record().unwrap().time_precision, None);
     let after = search(SearchInput { skip: 3, ..all() });
     assert_eq!((texts(&after), after.total), (vec![last.to_owned()], 4));
 
@@ -431,7 +432,7 @@ fn a_search_finds_what_is_in_every_analysis_and_says_what_it_left_out() {
         (texts(&lost), lost.lost_total),
         (vec!["a policia foi avisada".to_owned()], 1)
     );
-    assert_eq!(lost.found[0].artifact.origin, "RECOVERED");
+    assert_eq!(lost.found[0].record().unwrap().artifact.origin, "RECOVERED");
     let emoji = search(SearchInput {
         text: "🚓".to_owned(),
         ..all()
@@ -476,19 +477,19 @@ fn a_search_finds_what_is_in_every_analysis_and_says_what_it_left_out() {
             note: note.to_owned(),
         }))
     };
-    let id = timeline.found[2].artifact.id;
+    let id = timeline.found[2].record().unwrap().artifact.id;
     let custody = lab.custody().total;
     assert!(matches!(
         mark(id, true, "ver"),
         Ok(Reply::Bookmark(Some(_)))
     ));
     assert!(mark(id, true, " ver com calma ").is_ok());
-    assert!(mark(timeline.found[1].artifact.id, true, "").is_ok());
+    assert!(mark(timeline.found[1].record().unwrap().artifact.id, true, "").is_ok());
     assert!(matches!(
-        mark(timeline.found[1].artifact.id, false, ""),
+        mark(timeline.found[1].record().unwrap().artifact.id, false, ""),
         Ok(Reply::Bookmark(None))
     ));
-    assert!(mark(contacts.found[0].artifact.id, true, "").is_ok());
+    assert!(mark(contacts.found[0].record().unwrap().artifact.id, true, "").is_ok());
     let code = |answer: Result<Reply, app_services::CommandError>| answer.unwrap_err().code;
     assert_eq!(
         code(mark(id, true, &"a".repeat(2001))),
@@ -504,9 +505,18 @@ fn a_search_finds_what_is_in_every_analysis_and_says_what_it_left_out() {
         ..all()
     });
     assert_eq!((marked.total, marked.repeated), (2, 0));
-    let found = marked.found[0].artifact.bookmark.as_ref().unwrap();
+    let found = marked.found[0]
+        .record()
+        .unwrap()
+        .artifact
+        .bookmark
+        .as_ref()
+        .unwrap();
     assert_eq!(
-        (marked.found[0].artifact.id, found.note.as_deref()),
+        (
+            marked.found[0].record().unwrap().artifact.id,
+            found.note.as_deref()
+        ),
         (id, Some("ver com calma"))
     );
     assert!(found.by.contains("rui"));
@@ -572,7 +582,7 @@ fn a_search_finds_what_is_in_every_analysis_and_says_what_it_left_out() {
         (found.total, found.repeated, found.partial.len()),
         (1, 1, 1)
     );
-    let voided = found.found[0].artifact.id;
+    let voided = found.found[0].record().unwrap().artifact.id;
     assert!(mark(voided, true, "").is_ok());
     // Entre os marcados também se diz que não se sabe de quem são todos.
     let marked = |person: &str| {
@@ -1540,6 +1550,7 @@ fn measure_a_large_database() {
             kind: None,
             lost: false,
             marked: false,
+            include: Vec::new(),
             skip: 0,
         };
         let started = Instant::now();

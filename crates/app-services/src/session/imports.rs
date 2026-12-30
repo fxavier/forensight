@@ -1311,6 +1311,7 @@ fn item_view(item: ImportItemRecord) -> ImportItemView {
             acquired_at: evidence.acquired_at,
             incident: evidence.incident.map(incident_view),
             identity: evidence.identity.map(files::identity),
+            unreadable: evidence.unreadable,
             bookmark: evidence.mark.map(bookmarks::view),
         }),
     }

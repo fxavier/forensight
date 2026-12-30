@@ -40,8 +40,8 @@ O que falta é outra coisa: **o produto lê bases de dados e imagens, mas não c
 | Metadados | EXIF, com GPS e câmara; PDF, DOCX, XLSX e PPTX | XMP | DF-017.4 |
 | Arquivos ZIP | Lista do conteúdo, a pedido (`read_documents`) | Nada | DF-017.4 |
 | Texto de documentos | JSON, XML e plist; PDF, DOCX, XLSX, PPTX e texto simples, a pedido (`read_documents`) | O que está em imagens, porque não se faz OCR | DF-017.4 |
-| Pesquisa | Mensagens, chamadas e contactos, com filtros | Ficheiros e documentos | DF-017.5 |
-| Timeline | Mensagens e chamadas (a pesquisa sem texto) | Imagens e ficheiros | DF-017.5 |
+| Pesquisa | Mensagens, chamadas e contactos, com filtros; nomes de ficheiros e texto dos documentos | Nada | DF-017.5 |
+| Timeline | Mensagens e chamadas (a pesquisa sem texto); imagens e ficheiros, se se pedirem | Nada | DF-017.5 |
 | Miniaturas | Cópia segura de cada imagem (ADR-025) | HEIC, já conhecido | — |
 | OCR | Nada | O spike 003 reprovou os dois candidatos (ADR-028, `Proposed`) | DF-017.7 |
 | Grafo de comunicação | Ligações e frequência, com `list_links` (#100) | Nada | DF-018.1, feita |

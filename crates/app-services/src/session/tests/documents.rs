@@ -11,7 +11,7 @@ use super::{
 use crate::command::{Activity, ActivityKind, DocumentState, DocumentTotalsView, DocumentView};
 
 /// Uma linha de uma das quatro tabelas.
-type Row = (u32, Vec<Cell<'static>>);
+pub(super) type Row = (u32, Vec<Cell<'static>>);
 
 fn text(text: &'static str) -> Cell<'static> {
     match text {
@@ -21,7 +21,7 @@ fn text(text: &'static str) -> Cell<'static> {
 }
 
 /// O texto de um documento, na página `part`.
-fn page(file: i64, part: i64, body: &'static str) -> Row {
+pub(super) fn page(file: i64, part: i64, body: &'static str) -> Row {
     let kind = if part == 0 { "HEADER" } else { "PAGE" };
     let part = if part == 0 {
         Cell::Null
@@ -36,7 +36,7 @@ fn title(file: i64, value: &'static str) -> Row {
     (2, [Cell::Int(file), text("TITLE"), text(value)].into())
 }
 
-fn entry(file: i64, name: &'static str) -> Row {
+pub(super) fn entry(file: i64, name: &'static str) -> Row {
     let modified = text("2026-03-14 09:26:52");
     let numbers = [0, 9, 5].map(Cell::Int);
     let [guessed, size, packed] = numbers;
@@ -53,7 +53,10 @@ fn entry(file: i64, name: &'static str) -> Row {
 }
 
 /// Como ficou o ficheiro: formato, estado, se se cortou, e letras.
-fn ended(file: i64, (format, state, cut, letters): (&'static str, &'static str, bool, i64)) -> Row {
+pub(super) fn ended(
+    file: i64,
+    (format, state, cut, letters): (&'static str, &'static str, bool, i64),
+) -> Row {
     let values = [
         Cell::Int(file),
         text(format),
@@ -69,7 +72,7 @@ fn ended(file: i64, (format, state, cut, letters): (&'static str, &'static str, 
 }
 
 /// O que o parser diz, se `whole` com o registo de fim.
-fn told(rows: Vec<Row>, whole: bool) -> Vec<u8> {
+pub(super) fn told(rows: Vec<Row>, whole: bool) -> Vec<u8> {
     let mut block = Vec::new();
     let mut out = Encoder::new(|bytes: &[u8]| block.extend_from_slice(bytes));
     for (name, columns) in [
@@ -108,7 +111,7 @@ const fn is(format: &'static str) -> Said {
     (format, "NOT_SEEN", "", None, "READ")
 }
 
-fn read(case_id: &str, session_id: &str) -> Command {
+pub(super) fn read(case_id: &str, session_id: &str) -> Command {
     Command::ReadDocuments(ImportInput {
         case_id: case_id.to_owned(),
         session_id: session_id.to_owned(),
@@ -182,6 +185,8 @@ fn the_documents_of_an_import_are_read_batch_after_batch() {
         unsupported: 1,
         archives: 1,
         unrecognised: 1,
+        // A base SQLite.
+        structured: 1,
         ..DocumentTotalsView::default()
     };
     assert_eq!(app.documents(&id), expected);

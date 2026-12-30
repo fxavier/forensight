@@ -2,16 +2,28 @@ import { Fragment, type ReactNode, type Ref, type SubmitEvent, useEffect, useEff
 
 import { useMarks } from "./bookmark";
 import { takeValues } from "./form";
-import type { ArtifactCounts, ArtifactView, ImportView, JobView, SearchInput, SearchView } from "./generated";
+import { FileInspector } from "./found";
+import type {
+  ArtifactCounts,
+  FoundView,
+  ImportView,
+  Included,
+  JobView,
+  SearchedFilesView,
+  SearchInput,
+  SearchView,
+} from "./generated";
 import { Inspector } from "./inspector";
 import { type Ask, useNavigation } from "./menu";
 import { messages } from "./messages";
 import { totals } from "./overview";
-import { KIND_ICON, KINDS, Records } from "./records";
+import { isFile, KIND_ICON, KINDS, type Listed, listedId, Records, recordsOf } from "./records";
 import type { Run } from "./run";
-import { Empty, Icon, type IconName, Workbench } from "./ui";
+import { Empty, Facts, Icon, type IconName, Workbench } from "./ui";
 
 const text = messages.search;
+const own = text.files;
+const documents = messages.evidence.documents;
 
 /** O primeiro instante de um dia neste computador, ou de `after` dias depois. `NaN` se não é uma data. */
 function startOf(day: string, after: number): number | null {
@@ -22,14 +34,25 @@ function startOf(day: string, after: number): number | null {
 }
 
 const counted = ({ total, lostTotal }: SearchView, lost: boolean) => (lost ? lostTotal : total);
+/** O que há para mostrar. Um ficheiro nunca é dos que já não estão na base. */
+const listed = (view: SearchView, lost: boolean) => counted(view, lost) + (lost ? 0 : (view.files?.total ?? 0));
+
+/** Se se procurou nos registos, e no que mais. Sem dizer nada, é só neles. */
+const includes = ({ include }: Pick<SearchInput, "include">, what: Included) =>
+  include?.includes(what) ?? what === "RECORDS";
 
 /** O que se escolhe à esquerda. Os filtros são o resto. */
-type Category = Pick<SearchInput, "kind" | "lost" | "marked">;
+type Category = Pick<SearchInput, "kind" | "lost" | "marked" | "include">;
 /** Tudo o que tem data, da mais recente para a mais antiga. */
 const TIMELINE: Category = { kind: null, lost: false, marked: false };
-/** Os marcados são uma só, com os que estão na base e os outros. */
-const same = (one: Category, other: Category) =>
-  one.marked || other.marked ? one.marked === other.marked : one.kind === other.kind && one.lost === other.lost;
+const MARKED: Category = { kind: null, lost: false, marked: true, include: ["RECORDS", "FILES"] };
+const listOf = (what: Included): Category => ({ kind: null, lost: false, marked: false, include: [what] });
+/** Os marcados são uma só, com os que estão na base e os outros. O que se junta à cronologia não a muda. */
+const same = (one: Category, other: Category) => {
+  if (one.marked || other.marked) return one.marked === other.marked;
+  if (!includes(one, "RECORDS") || !includes(other, "RECORDS")) return one.include?.[0] === other.include?.[0];
+  return one.kind === other.kind && one.lost === other.lost;
+};
 
 /** Os pedidos já feitos, pelo próprio objeto: o ecrã pode voltar a montar-se, e nenhum se repete. */
 const taken = new WeakSet<Ask>();
@@ -68,6 +91,7 @@ function read(form: HTMLFormElement, caseId: string, category: Category): Search
     kind: category.kind,
     lost: category.lost,
     marked: category.marked,
+    ...(category.include && { include: category.include }),
     skip: 0,
   };
 }
@@ -223,19 +247,28 @@ function Categories(props: {
           </ul>
         </Fragment>
       ))}
+      <h6 id={`${id}-files`}>{own.title}</h6>
+      <ul className="list" aria-labelledby={`${id}-files`}>
+        {entry(listOf("FILES"), "file", own.lists.FILES)}
+        {entry(listOf("IMAGES"), "image", own.lists.IMAGES)}
+        {entry(listOf("IMAGES_WITHOUT_ZONE"), "image", own.lists.IMAGES_WITHOUT_ZONE)}
+      </ul>
       <h6 id={`${id}-marks`}>{text.byPeople}</h6>
       <ul className="list" aria-labelledby={`${id}-marks`}>
-        {entry({ kind: null, lost: false, marked: true }, "flag", text.marked)}
+        {entry(MARKED, "flag", text.marked)}
       </ul>
       <details>
         <summary>{text.aboutCounts}</summary>
         <p>{text.counts}</p>
         <p>{text.kindHint}</p>
+        <p>{own.hint}</p>
         <p>{text.marksHint}</p>
       </details>
     </div>
   );
 }
+
+const itemOf = (found: FoundView): Listed => (found.type === "RECORD" ? found.artifact : found);
 
 interface Shown {
   asked: SearchInput;
@@ -255,6 +288,9 @@ export const sourcesOf = (imports: ImportView[]): Option[] =>
       id: item.sessionId,
       label: messages.evidence.title(item.sourceDescription, item.createdAt),
     }));
+
+const originOf = (sources: Option[], sessionId: string) =>
+  sources.find(({ id }) => id === sessionId)?.label ?? sessionId;
 
 /** As bases que não se leram todas, e as análises que não contaram. */
 export function Gaps({ view }: { view: Pick<SearchView, "partial" | "gaps" | "repeated"> }) {
@@ -287,13 +323,99 @@ export function Gaps({ view }: { view: Pick<SearchView, "partial" | "gaps" | "re
   );
 }
 
+/** O texto em que não se procurou, por motivo. O que é zero não se mostra. */
+function Unsearched({ files }: { files: SearchedFilesView }) {
+  const { documents: found } = files;
+  if (found === null) return null;
+  const reasons = (
+    [
+      [own.unidentified, files.unidentified],
+      // As que já se tentaram também estão em `pending`.
+      [own.unreadable, files.unreadable + found.unreadable],
+      [documents.pending, found.pending - found.unreadable],
+      [documents.empty, found.empty],
+      [documents.encrypted, found.encrypted],
+      [documents.cut, found.cut],
+      [documents.damaged, found.damaged],
+      [documents.unsupported, found.unsupported],
+      [documents.archives, found.archives],
+      [documents.unrecognised, found.unrecognised],
+      [own.structured, found.structured],
+      [own.listed, found.listed],
+    ] as const
+  ).filter(([, count]) => count > 0);
+  if (reasons.length === 0) return null;
+  return (
+    <div role="alert" className="caution">
+      {own.missing}
+      <details>
+        <summary>{own.why}</summary>
+        <Facts facts={reasons.map(([name, count]) => [name, documents.count(count)])} />
+      </details>
+    </div>
+  );
+}
+
+/** O que ficou de fora das imagens e dos ficheiros. */
+function FilesLeftOut({ asked, view, onList }: {
+  asked: SearchInput;
+  view: SearchView;
+  onList: (what: Included) => void;
+}) {
+  const { files } = view;
+  if (files === null) {
+    // Os marcados sabem-se todos: só de uma pessoa ou de uma aplicação é que não.
+    if (asked.include?.some((one) => one !== "RECORDS")) return <p role="alert" className="caution">{own.notTheirs}</p>;
+    return asked.text.trim() !== "" && asked.kind === null && !asked.lost && <p>{own.notHere}</p>;
+  }
+  const unplaced = files.withoutZone > 0 && !includes(asked, "IMAGES_WITHOUT_ZONE");
+  const images = includes(asked, "IMAGES") || includes(asked, "IMAGES_WITHOUT_ZONE");
+  const lines = [
+    files.withoutDate > 0 && own.noDates(files.withoutDate),
+    files.imagesUnread > 0 && own.unread(files.imagesUnread),
+    files.imagesUnsupported > 0 && own.unsupportedImages(files.imagesUnsupported),
+    images && files.unidentified > 0 && own.maybeImages(files.unidentified),
+    images && files.unreadable > 0 && own.maybeImagesUnreadable(files.unreadable),
+  ].filter((line) => line !== false);
+  return (
+    <>
+      {(unplaced || lines.length > 0) && (
+        <div role="alert" className="caution">
+          {unplaced && (
+            <p>
+              {own.noZones(files.withoutZone)}{" "}
+              <button
+                type="button"
+                className="plain"
+                onClick={() => {
+                  onList("IMAGES_WITHOUT_ZONE");
+                }}
+              >
+                {own.seeNoZones}
+              </button>
+            </p>
+          )}
+          {lines.map((line) => (
+            <p key={line}>{line}</p>
+          ))}
+        </div>
+      )}
+      <Unsearched files={files} />
+    </>
+  );
+}
+
 /** O que ficou de fora desta pesquisa. */
 function LeftOut({ view }: { view: SearchView }) {
   return (
     <>
       {view.anonymous > 0 && <p role="alert" className="caution">{text.anonymous(view.anonymous)}</p>}
       {view.unread > 0 && <p role="alert" className="caution">{text.unread(view.unread)}</p>}
-      {view.undated > 0 && <p role="alert" className="caution">{text.undated(view.undated)}</p>}
+      {view.undated > 0 && (
+        <p role="alert" className="caution">
+          {(view.files === null ? text : own).undated(view.undated)}
+        </p>
+      )}
     </>
   );
 }
@@ -311,7 +433,7 @@ export function SearchPanel({ caseId, imports, jobs, run }: {
   const heading = useRef<HTMLHeadingElement>(null);
   const started = useRef(false);
   const [shown, setShown] = useState<Shown | null>(null);
-  const [chosen, setChosen] = useState<ArtifactView | null>(null);
+  const [chosen, setChosen] = useState<Listed | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -321,11 +443,16 @@ export function SearchPanel({ caseId, imports, jobs, run }: {
       "search_artifacts",
       { ...asked, skip: before?.found.length ?? 0 },
       (view) => {
-        // Acabou uma análise entretanto: esta página já não é a que se segue às outras.
+        // Acabou uma análise entretanto: esta página já não é a que se segue às outras. Com os mesmos totais, a ordem
+        // dos ficheiros também pode ser outra.
         changed =
-          before !== null && (view.total !== before.total || view.lostTotal !== before.lostTotal);
+          before !== null &&
+          (view.total !== before.total ||
+            view.lostTotal !== before.lostTotal ||
+            view.files?.total !== before.files?.total ||
+            view.revision !== before.revision);
         if (changed) return;
-        if (before === null) setChosen(view.found[0]?.artifact ?? null);
+        if (before === null) setChosen(view.found[0] ? itemOf(view.found[0]) : null);
         setShown((last) => ({
           asked,
           marks,
@@ -382,8 +509,15 @@ export function SearchPanel({ caseId, imports, jobs, run }: {
   }, [turn, follow]);
 
   const sources = sourcesOf(imports);
-  const origins = new Map(shown?.view.found.map((one) => [one.artifact.id, one]));
-  const total = shown ? counted(shown.view, shown.asked.lost) : 0;
+  const origins = new Map(recordsOf(shown?.view.found ?? []).map((one) => [one.artifact.id, one]));
+  const total = shown ? listed(shown.view, shown.asked.lost) : 0;
+  const records = shown !== null && includes(shown.asked, "RECORDS");
+  /** Junta à cronologia, ou tira-lhe, as imagens ou os ficheiros. */
+  const join = (asked: SearchInput, what: Included) => {
+    const others: Included[] = ["IMAGES", "FILES"];
+    const wanted = others.filter((one) => includes(asked, one) !== (one === what));
+    void execute(() => ask({ ...asked, include: ["RECORDS", ...wanted] }, null));
+  };
   return (
     <>
       <Filters
@@ -415,7 +549,18 @@ export function SearchPanel({ caseId, imports, jobs, run }: {
         }}
         right={{
           label: messages.analysis.detail,
-          children: <Inspector item={chosen} found={chosen ? origins.get(chosen.id) : undefined} />,
+          children:
+            chosen !== null && isFile(chosen) ? (
+              <FileInspector
+                key={listedId(chosen)}
+                caseId={caseId}
+                found={chosen}
+                origin={originOf(sources, chosen.file.sessionId)}
+                run={run}
+              />
+            ) : (
+              <Inspector item={chosen} found={chosen ? origins.get(chosen.id) : undefined} />
+            ),
         }}
       >
         {shown === null ? (
@@ -427,7 +572,14 @@ export function SearchPanel({ caseId, imports, jobs, run }: {
             <div className="pad" aria-busy={busy}>
               <div className="found">
                 <h6 tabIndex={-1} ref={heading}>
-                  <span role="status">{text.found(shown.asked.lost, total)}</span>
+                  <span role="status">
+                    {[
+                      records && text.found(shown.asked.lost, counted(shown.view, shown.asked.lost)),
+                      !shown.asked.lost && shown.view.files && own.found(shown.view.files.total),
+                    ]
+                      .filter(Boolean)
+                      .join("; ") || own.notSearched}
+                  </span>
                 </h6>
                 <span className="free">
                   {text.criteria(
@@ -435,17 +587,43 @@ export function SearchPanel({ caseId, imports, jobs, run }: {
                     sources.find(({ id }) => id === shown.asked.sessionId)?.label,
                   )}
                 </span>
-                <button
-                  type="button"
-                  className="plain"
-                  onClick={() => {
-                    const asked = { ...shown.asked, lost: !shown.asked.lost };
-                    void execute(() => ask(asked, null));
-                  }}
-                >
-                  {text.other(!shown.asked.lost, counted(shown.view, !shown.asked.lost))}
-                </button>
+                {records && (
+                  <button
+                    type="button"
+                    className="plain"
+                    onClick={() => {
+                      const asked = { ...shown.asked, lost: !shown.asked.lost };
+                      void execute(() => ask(asked, null));
+                    }}
+                  >
+                    {text.other(!shown.asked.lost, counted(shown.view, !shown.asked.lost))}
+                  </button>
+                )}
               </div>
+              {records && shown.asked.kind === null && !shown.asked.marked && !shown.asked.lost && (
+                <div className="actions" role="group" aria-label={own.join}>
+                  {own.join}:
+                  {(["IMAGES", "FILES"] as const).map((what) => (
+                    <button
+                      key={what}
+                      type="button"
+                      aria-pressed={includes(shown.asked, what)}
+                      onClick={() => {
+                        join(shown.asked, what);
+                      }}
+                    >
+                      {what === "IMAGES" ? own.images : own.files}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <FilesLeftOut
+                asked={shown.asked}
+                view={shown.view}
+                onList={(what) => {
+                  void execute(() => ask({ ...shown.asked, ...listOf(what) }, null));
+                }}
+              />
               <LeftOut view={shown.view} />
               <Gaps view={shown.view} />
               {shown.asked.lost && total > 0 && <p>{messages.analysis.lostArtifactsHint}</p>}
@@ -454,9 +632,9 @@ export function SearchPanel({ caseId, imports, jobs, run }: {
               <Records
                 kind={shown.asked.kind}
                 label={text.results}
-                found={shown.view.found.map((one) => one.artifact)}
+                found={shown.view.found.map(itemOf)}
                 origins={origins}
-                chosen={chosen?.id ?? null}
+                chosen={chosen && listedId(chosen)}
                 onChoose={setChosen}
                 left={total - shown.view.found.length}
                 onMore={() => {
@@ -470,8 +648,8 @@ export function SearchPanel({ caseId, imports, jobs, run }: {
               />
             ) : (
               <Empty icon="search">
-                <p>{text.none}</p>
-                {shown.asked.text.trim() !== "" && <p>{text.tryPerson}</p>}
+                <p>{records ? text.none : shown.view.files ? own.none : own.removeFilters}</p>
+                {records && shown.asked.text.trim() !== "" && <p>{text.tryPerson}</p>}
               </Empty>
             )}
           </>

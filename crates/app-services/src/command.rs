@@ -1356,6 +1356,42 @@ pub struct DocumentTotalsView {
     /// Não se reconheceram: podem ser texto numa codificação que não se lê, como Windows-1252.
     #[cfg_attr(test, ts(type = "number"))]
     pub unrecognised: u64,
+    /// JSON, XML, listas de propriedades e bases SQLite: têm texto, e não se leem como documentos.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub structured: u64,
+}
+
+impl DocumentTotalsView {
+    /// Junta os de outra importação.
+    pub(crate) const fn add(&mut self, other: &Self) {
+        // Sem `..`: um número novo tem de vir aqui parar.
+        let Self {
+            read,
+            listed,
+            empty,
+            encrypted,
+            cut,
+            damaged,
+            pending,
+            unreadable,
+            unsupported,
+            archives,
+            unrecognised,
+            structured,
+        } = other;
+        self.read += *read;
+        self.listed += *listed;
+        self.empty += *empty;
+        self.encrypted += *encrypted;
+        self.cut += *cut;
+        self.damaged += *damaged;
+        self.pending += *pending;
+        self.unreadable += *unreadable;
+        self.unsupported += *unsupported;
+        self.archives += *archives;
+        self.unrecognised += *unrecognised;
+        self.structured += *structured;
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -1615,8 +1651,10 @@ pub struct EvidenceView {
     pub acquired_at: String,
     /// A última vez que não passou numa verificação.
     pub incident: Option<IncidentView>,
-    /// O que é, pelo conteúdo. `null` se ainda não se identificou.
+    /// O que é, pelo conteúdo. `null` se ainda não se identificou, ou se não se conseguiu ler.
     pub identity: Option<FileIdentityView>,
+    /// Tentou-se identificar, e nunca se conseguiu ler.
+    pub unreadable: bool,
     /// De quem examina, e não da evidência. `null` se não está marcado.
     pub bookmark: Option<BookmarkView>,
 }
@@ -1932,6 +1970,22 @@ pub struct ArtifactsInput {
     pub skip: u32,
 }
 
+/// O que se pode juntar numa pesquisa. `person` e `application` só são dos registos: com um deles, o resto não se
+/// procura.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum Included {
+    /// As mensagens, as chamadas e os contactos, como `kind` disser.
+    Records,
+    /// As imagens já lidas em que se sabe quando foram tiradas, ou a hora dos satélites.
+    Images,
+    /// As que têm uma hora sem fuso, e não têm a dos satélites: não se sabe onde ficam na ordem, e vêm no fim.
+    ImagesWithoutZone,
+    /// Os ficheiros selados, pela data de modificação. Com palavras, pelo nome e pelo texto dos documentos.
+    Files,
+}
+
 /// O que se procura em todas as análises do caso. O que fica vazio não filtra.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -1956,8 +2010,12 @@ pub struct SearchInput {
     pub kind: Option<ArtifactKind>,
     /// As que não estão vivas na base, em vez das que estão. Nunca vêm juntas.
     pub lost: bool,
-    /// Só os registos marcados, de qualquer tipo se `kind` for `null`.
+    /// Só o que está marcado: os registos de qualquer tipo, se `kind` for `null`.
     pub marked: bool,
+    /// O que se procura. Sem nada, só os registos.
+    #[serde(default)]
+    #[cfg_attr(test, ts(as = "Option<Vec<Included>>", optional))]
+    pub include: Vec<Included>,
     /// Quantas já se têm.
     pub skip: u32,
 }
@@ -2500,11 +2558,11 @@ pub enum TimePrecision {
     Millisecond,
 }
 
-/// Um resultado da pesquisa, e de onde veio.
+/// Um registo que se encontrou, e de onde veio.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(test, derive(ts_rs::TS))]
-pub struct FoundView {
+pub struct FoundRecordView {
     /// A base, com o nome que tinha no telefone se se souber.
     pub path: String,
     /// Como em `SearchInput`.
@@ -2512,6 +2570,105 @@ pub struct FoundView {
     /// `null` se não há uma data.
     pub time_precision: Option<TimePrecision>,
     pub artifact: ArtifactView,
+}
+
+/// Um resultado da pesquisa. `timeMs` é a data que lhe dá o lugar na ordem, em milissegundos desde 1970, em UTC.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "SCREAMING_SNAKE_CASE",
+    rename_all_fields = "camelCase"
+)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub enum FoundView {
+    Record(Box<FoundRecordView>),
+    /// Quando foi tirada, segundo ela própria: a hora da câmara, se diz o fuso, ou a dos satélites. `image` tem as duas:
+    /// uma hora da câmara sem fuso só está em `takenRaw`, e tem de se mostrar.
+    Image {
+        file: FileView,
+        #[cfg_attr(test, ts(type = "number | null"))]
+        time_ms: Option<i64>,
+        image: Box<ImageView>,
+    },
+    /// Um ficheiro selado, na data de modificação. De um backup de iPhone já aberto, é a que ele diz.
+    File {
+        file: FileView,
+        #[cfg_attr(test, ts(type = "number | null"))]
+        time_ms: Option<i64>,
+    },
+    /// O mesmo, mas com palavras que estão no texto dele.
+    Document {
+        file: FileView,
+        #[cfg_attr(test, ts(type = "number | null"))]
+        time_ms: Option<i64>,
+        place: TextPlaceView,
+        /// À volta da primeira palavra que se encontrou. O que não se vê está à vista, como `[U+202E]`.
+        excerpt: String,
+    },
+}
+
+impl FoundView {
+    /// O registo, se é um.
+    #[must_use]
+    pub fn record(&self) -> Option<&FoundRecordView> {
+        match self {
+            Self::Record(record) => Some(record),
+            _ => None,
+        }
+    }
+}
+
+/// Em que parte de um documento está um texto. Como em [`TextPieceView`], ou `ENTRY` se é o nome do que um ZIP tem.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct TextPlaceView {
+    pub kind: String,
+    #[cfg_attr(test, ts(type = "number | null"))]
+    pub part: Option<u64>,
+    pub name: Option<String>,
+}
+
+impl TextPlaceView {
+    pub(crate) fn entry() -> Self {
+        Self {
+            kind: "ENTRY".to_owned(),
+            part: None,
+            name: None,
+        }
+    }
+}
+
+/// As imagens e os ficheiros de uma pesquisa, e o que neles não se pôde ver.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct SearchedFilesView {
+    /// Quantos se encontraram, sem os registos.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub total: u64,
+    /// As imagens que servem, com uma hora sem fuso e sem a dos satélites. As quatro primeiras são zero se não se pediram
+    /// imagens.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub without_zone: u64,
+    /// As que servem, e não dizem quando foram tiradas.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub without_date: u64,
+    /// As que ainda não se leram.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub images_unread: u64,
+    /// As que não têm uma data que se saiba ler: GIF, BMP, e as que o leitor não reconheceu.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub images_unsupported: u64,
+    /// Os ficheiros que ainda não se tentaram identificar: podem ser documentos ou imagens. Este e o seguinte só se
+    /// contam quando se procura no texto deles, ou se pedem imagens.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unidentified: u64,
+    /// Os que já se tentaram identificar, e o cofre não deu.
+    #[cfg_attr(test, ts(type = "number"))]
+    pub unreadable: u64,
+    /// O que se leu e o que não se leu dos documentos. `null` se não se procurou no texto deles.
+    pub documents: Option<DocumentTotalsView>,
 }
 
 /// Uma página do que se encontrou, e o que não se pôde ver.
@@ -2539,6 +2696,11 @@ pub struct SearchView {
     pub gaps: Vec<String>,
     /// Análises de uma base de que se usou outra, mais completa ou mais recente.
     pub repeated: u32,
+    /// `null` se não se pediram, ou se se pediu uma pessoa ou uma aplicação, que os ficheiros não têm.
+    pub files: Option<SearchedFilesView>,
+    /// Uma marca do que já se analisou e do que está anulado. Se mudar entre duas páginas, a ordem dos ficheiros já pode
+    /// ser outra, mesmo com os mesmos totais: volta-se a pedir do princípio. `null` se `files` o for.
+    pub revision: Option<String>,
     pub found: Vec<FoundView>,
 }
 
@@ -2652,7 +2814,7 @@ pub struct LinksView {
     pub hours: Vec<CountsView>,
     pub links: Vec<LinkView>,
     /// Uma página dos registos da ligação que se escolheu, do mais recente para o mais antigo.
-    pub found: Vec<FoundView>,
+    pub found: Vec<FoundRecordView>,
     /// Como em `SearchView`, e o mesmo para o que se segue.
     pub partial: Vec<String>,
     pub gaps: Vec<String>,

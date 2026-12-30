@@ -300,6 +300,7 @@ fn search(app: &App, case_id: &str, text: &str, person: &str) -> SearchView {
         kind: None,
         lost: false,
         marked: false,
+        include: Vec::new(),
         skip: 0,
     };
     match app.core.dispatch(Command::SearchArtifacts(input)) {
@@ -343,7 +344,11 @@ fn measure_a_large_case() {
     // Para comparar duas versões do programa: têm de encontrar o mesmo.
     for (what, text, person) in searches {
         let found = search(&app, &id, text, person);
-        let ids: Vec<_> = found.found.iter().map(|one| one.artifact.id).collect();
+        let ids: Vec<_> = found
+            .found
+            .iter()
+            .map(|one| one.record().unwrap().artifact.id)
+            .collect();
         println!(
             "{what}: {} na base, {} recuperadas, {} por ler, {} sem se saber de quem, {ids:?}",
             found.total, found.lost_total, found.unread, found.anonymous,

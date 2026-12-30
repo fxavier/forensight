@@ -14,7 +14,8 @@ import { Bookmark, Flag } from "./bookmark";
 import { CatalogueFilters, Copies, everything, Kind, originOf, useCatalogue, type Wanted } from "./catalogue";
 import { DocumentText, Documents } from "./document";
 import { ChoiceField, CredentialsForm, TextField } from "./form";
-import type { Activity, BackupSource, CaseView, FileIdentityView, ImportItemView, ImportView, ListedInView } from "./generated";
+import type { Activity, BackupSource, CaseView, ImportItemView, ImportView, ListedInView } from "./generated";
+import { identityFacts, isPicture, markable } from "./found";
 import { HashListsPanel, useHashLists } from "./hash-lists";
 import { type Batches, Identify, isInBatches } from "./identify";
 import { Picture, PicturesSwitch } from "./media";
@@ -24,6 +25,7 @@ import type { Run } from "./run";
 import { Badge, Empty, Facts, Icon, type Tone, Workbench } from "./ui";
 
 const text = messages.evidence;
+
 /** O que não se pode deixar de ver, seja qual for o ecrã do caso. */
 export function EvidenceAlerts(props: {
   view: CaseView;
@@ -118,8 +120,6 @@ export function VerificationPanel(props: {
 export const COMPANION = /-(wal|shm|journal)$/i;
 /** O que o telefone diz de si e das suas aplicações: é texto, sem mensagens nem chamadas. */
 const DESCRIPTION = /^shell:\/\//;
-/** Só pelo nome, para oferecer o botão: o que o ficheiro é, vê-o quem o converte, e di-lo se não o souber mostrar. */
-const PICTURE = /\.(jpe?g|png|webp|gif|bmp|hei[cf]|hif|avif|tiff?|dng)$/i;
 
 export const isRunning = ({ status }: ImportView) =>
   status === "RUNNING" || status === "CANCELLING";
@@ -270,19 +270,6 @@ const isSealed = (
 ): file is ImportItemView & { evidence: NonNullable<ImportItemView["evidence"]> } =>
   file.evidence !== null && !file.evidence.quarantined;
 
-/** O que se marca de um ficheiro é o objeto no cofre. */
-const markable = ({ objectId, bookmark }: NonNullable<ImportItemView["evidence"]>) => ({
-  id: objectId,
-  bookmark,
-});
-
-/** Se se oferece ver como imagem: pelo conteúdo, se já se sabe o que é, e senão pelo nome. */
-function isPicture(file: ImportItemView): boolean {
-  const identity = file.evidence?.identity;
-  if (identity && identity.format !== "UNKNOWN") return identity.category === "IMAGE";
-  return PICTURE.test(file.original ?? file.path);
-}
-
 function toneOf(status: ImportView["status"], file: ImportItemView): Tone {
   if (file.evidence?.incident) return "bad";
   if (file.evidence && !file.evidence.quarantined) return "ok";
@@ -366,9 +353,7 @@ function FileTable(props: {
               <td title={path}>{path}</td>
               <td className="number">{text.about(file.sizeBytes)}</td>
               <td>
-                {isSealed(file) && (
-                  <Kind identity={file.evidence.identity} copies={row.copies} lists={row.lists} />
-                )}
+                {isSealed(file) && <Kind of={file.evidence} copies={row.copies} lists={row.lists} />}
               </td>
               <td>
                 <Badge tone={toneOf(item.status, file)}>
@@ -381,44 +366,6 @@ function FileTable(props: {
       </tbody>
     </table>
   );
-}
-
-/** O que o conteúdo diz de um ficheiro. */
-function identityFacts(identity: FileIdentityView | null): [string, ReactNode][] {
-  const { identify, catalogue } = text;
-  if (!identity) return [[catalogue.kind, catalogue.unknown]];
-  const known = !["UNKNOWN", "EMPTY"].includes(identity.format);
-  const facts: [string, ReactNode][] = [
-    [
-      catalogue.kind,
-      known
-        ? `${catalogue.format(identity.format)} (${identity.mime})`
-        : catalogue.format(identity.format),
-    ],
-  ];
-  const tell = (name: string, tone: Tone, label: string, hint: string) => {
-    facts.push([
-      name,
-      <Fragment key={name}>
-        <Badge tone={tone}>{label}</Badge> <small>{hint}</small>
-      </Fragment>,
-    ]);
-  };
-  if (identity.nameMatch === "MISMATCH")
-    tell(catalogue.name, "info", identify.mismatched, identify.mismatchedHint(1));
-  if (identity.encryption === "ENCRYPTED")
-    tell(identify.cipher, "info", catalogue.encrypted, identify.encryptedHint);
-  else if (identity.encryption === "POSSIBLE")
-    tell(identify.cipher, "info", identify.possible, identify.possibleHint);
-  else if (identity.format !== "EMPTY")
-    facts.push([
-      identify.cipher,
-      <Fragment key="cipher">
-        {identify.notSeen}. <small>{identify.notSeenHint}</small>
-      </Fragment>,
-    ]);
-  if (identity.partial) tell(catalogue.partial, "info", identify.partial, identify.partialHint(1));
-  return facts;
 }
 
 /** Um ficheiro, e o que se lhe pode fazer. */
@@ -461,7 +408,7 @@ function FileDetail(props: {
   if (evidence) facts.push([text.acquiredAt, messages.dateTime(evidence.acquiredAt)]);
   if (evidence && !evidence.quarantined) {
     facts.push([text.catalogue.import, originOf(props.imports, item.sessionId)]);
-    facts.push(...identityFacts(evidence.identity));
+    facts.push(...identityFacts(evidence));
   }
   if (evidence?.incident) facts.push([text.incidentName, text.incident(evidence.incident)]);
   return (

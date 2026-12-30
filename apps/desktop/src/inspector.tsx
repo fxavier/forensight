@@ -1,7 +1,7 @@
 import { Fragment, type ReactNode } from "react";
 
 import { Bookmark } from "./bookmark";
-import type { ArtifactKind, ArtifactView, FoundView, KnownName, MediaView } from "./generated";
+import type { ArtifactKind, ArtifactView, FoundRecordView, KnownName, MediaView } from "./generated";
 import { Picture, PicturesSwitch, Player } from "./media";
 import { messages } from "./messages";
 import { filesOf, hasPictures, isPeople, isPicture, KIND_ICON, Signals } from "./records";
@@ -119,7 +119,7 @@ function Body({ item, kind }: { item: ArtifactView; kind: ArtifactKind }) {
 }
 
 /** A data, neste computador, em UTC e como está na base, ou porque não há uma. */
-function Dates({ item, found }: { item: ArtifactView; found: FoundView | undefined }) {
+function Dates({ item, found }: { item: ArtifactView; found: FoundRecordView | undefined }) {
   return (
     <>
       {item.timeMs === null ? (
@@ -149,7 +149,7 @@ function Dates({ item, found }: { item: ArtifactView; found: FoundView | undefin
 export function Inspector(props: {
   item: ArtifactView | null;
   /** De que base veio, se a lista é de várias. */
-  found?: FoundView;
+  found?: FoundRecordView;
   /** Há uma parecida na outra cópia. */
   readdressed?: boolean;
 }) {
