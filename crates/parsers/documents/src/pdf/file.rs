@@ -157,6 +157,7 @@ impl<'f> Pdf<'f> {
             let mut lexer = Lexer::new(data, 0, true);
             let found = Self::parse(&mut lexer);
             let (used, ended) = (lexer.at + lexer.kept * KEEPING, lexer.ended);
+            out.cut |= lexer.long;
             out.work(used)?;
             // Se se chegou ao fim do que se leu, o que se percebeu pode não estar inteiro.
             if !ended || short || size >= MAX_OBJECT {
@@ -534,6 +535,7 @@ impl<'f> Pdf<'f> {
         let dict = value.dict().ok_or(Stop::Broken)?;
         let first = dict.get("First").whole::<usize>().ok_or(Stop::Broken)?;
         let data = self.stream(dict, stream.ok_or(Stop::Broken)?, out)?;
+        out.work(first)?;
         let mut places = BTreeMap::new();
         let mut lexer = Lexer::new(data.get(..first).ok_or(Stop::Broken)?, 0, false);
         while let Some(number) = lexer.next()? {
@@ -544,7 +546,6 @@ impl<'f> Pdf<'f> {
             }
             places.insert(number, first.saturating_add(place));
         }
-        out.work(first)?;
         Ok(Packed { data, places })
     }
 
@@ -586,6 +587,7 @@ impl<'f> Pdf<'f> {
                 let at = *packed.places.get(&number).ok_or(Stop::Broken)?;
                 let mut lexer = Lexer::new(&packed.data, at, true);
                 let value = lexer.next()?.ok_or(Stop::Broken)?;
+                out.cut |= lexer.long;
                 out.work(lexer.at.saturating_sub(at) + lexer.kept * KEEPING)?;
                 Ok((value, None))
             }

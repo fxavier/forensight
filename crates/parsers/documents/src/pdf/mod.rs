@@ -15,7 +15,7 @@ use parser_api::ReadAt;
 
 use crate::out::{Out, Place, Stop, TRAILING};
 use file::Pdf;
-use object::{Dict, Object};
+use object::{Dict, MAX_TEXT, Object};
 use page::{Fonts, Writer};
 
 /// As páginas que se leem. O nome delas é um número.
@@ -81,7 +81,8 @@ pub fn read(file: &dyn ReadAt, start: u64, out: &mut Out<'_>) -> Result<(), Stop
     if let Object::Dict(information) = pdf.follow(&information, out)? {
         for (key, name) in INFORMATION {
             if let Object::Text(value) = pdf.get(&information, key, out)? {
-                out.metadata(name, words(&value).as_bytes())?;
+                let value = words(&value, out);
+                out.metadata(name, value.as_bytes())?;
             }
         }
     }
@@ -204,7 +205,7 @@ fn draw(
             written(writer.pdf, None, &note, &mut parents, out)?.map(|own| own.text)
         } else {
             match writer.pdf.get(&note, "Contents", out)? {
-                Object::Text(text) => Some(words(&text)),
+                Object::Text(text) => Some(words(&text, out)),
                 _ => None,
             }
         };
@@ -230,6 +231,8 @@ struct Written {
     text: String,
     /// O objeto que o tem, se se sabe.
     holder: Option<u32>,
+    /// Os campos acima que dizem o mesmo.
+    above: Vec<u32>,
 }
 
 /// O nome de um campo e o que se escreveu nele, que podem estar num campo acima (12.7.3). `number` é o do próprio, e
@@ -243,10 +246,11 @@ fn written(
 ) -> Result<Option<Written>, Stop> {
     let (mut name, mut value) = (Object::Null, Object::Null);
     let (mut own, mut here, mut holder) = (field.clone(), number, None);
+    let mut agreed = Vec::new();
     for level in 0..=MAX_FIELDS {
         if level == MAX_FIELDS {
             // Mais acima pode estar o que falta.
-            out.damaged = true;
+            out.damaged |= name == Object::Null || value == Object::Null;
             break;
         }
         if name == Object::Null {
@@ -254,10 +258,12 @@ fn written(
         }
         if value == Object::Null {
             (value, holder) = (own.get("V").clone(), here);
+        } else if let Some(here) = here
+            && same(pdf, &value, own.get("V"), out)?
+        {
+            agreed.push(here);
         }
-        let above = own.get("Parent").clone();
-        let (Object::Ref(above), false) = (above, name != Object::Null && value != Object::Null)
-        else {
+        let Object::Ref(above) = own.get("Parent").clone() else {
             break;
         };
         here = Some(above);
@@ -275,10 +281,10 @@ fn written(
     }
     // Um texto comprido pode estar num fluxo.
     let text = match pdf.content(&value, out) {
-        Ok(Some((_, data))) => words(&data),
+        Ok(Some((_, data))) => words(&data, out),
         Ok(None) => match pdf.follow(&value, out)? {
             Object::Null => return Ok(None),
-            Object::Text(text) => words(&text),
+            Object::Text(text) => words(&text, out),
             // Numa lista podem escolher-se vários.
             Object::Array(all) => texts(pdf, all.iter(), out)?,
             // De uma assinatura (12.8.1), o que lá está escrito por quem assinou.
@@ -306,10 +312,24 @@ fn written(
         Err(stop) => return Err(stop),
     };
     let name = match name {
-        Object::Text(name) => Some(words(&name)).filter(|name| !name.is_empty()),
+        Object::Text(name) => Some(words(&name, out)).filter(|name| !name.is_empty()),
         _ => None,
     };
-    Ok(Some(Written { name, text, holder }))
+    Ok(Some(Written {
+        name,
+        text,
+        holder,
+        above: agreed,
+    }))
+}
+
+/// Dois valores que são o mesmo, ou dois textos iguais.
+fn same(pdf: &mut Pdf<'_>, one: &Object, other: &Object, out: &mut Out<'_>) -> Result<bool, Stop> {
+    if other == &Object::Null || one == other {
+        return Ok(one == other);
+    }
+    let (one, other) = (pdf.follow(one, out)?, pdf.follow(other, out)?);
+    Ok(matches!((one, other), (Object::Text(one), Object::Text(other)) if one == other))
 }
 
 /// Vários textos, um por linha.
@@ -322,7 +342,11 @@ fn texts<'o>(
     for one in all {
         if let Object::Text(text) = pdf.follow(one, out)? {
             out.work(text.len())?;
-            to.push_str(&words(&text));
+            if to.len() > MAX_TEXT {
+                out.cut = true;
+                break;
+            }
+            to.push_str(&words(&text, out));
             to.push('\n');
         } else {
             out.damaged = true;
@@ -404,7 +428,8 @@ fn notes(
             // Uma ligação em duas linhas são duas, para o mesmo sítio.
             && last.as_ref() != Some(&address)
         {
-            piece("LINK", Some(number), None, &words(&address), out)?;
+            let text = words(&address, out);
+            piece("LINK", Some(number), None, &text, out)?;
             last = Some(address);
         }
         let (kind, name, text) = match note.get("Subtype").name() {
@@ -412,23 +437,21 @@ fn notes(
                 let Some(found) = written(pdf, own, &note, &mut parents, out)? else {
                     continue;
                 };
-                said.extend(found.holder);
+                said.extend(found.holder.into_iter().chain(found.above));
                 if drawn.contains(&at) {
                     continue;
                 }
                 ("FIELD", found.name, found.text)
             }
-            // O que ela é.
-            Some(b"Link") => continue,
             _ => {
                 let Object::Text(text) = pdf.get(&note, "Contents", out)? else {
                     continue;
                 };
                 let name = match pdf.get(&note, "T", out)? {
-                    Object::Text(name) => Some(words(&name)).filter(|name| !name.is_empty()),
+                    Object::Text(name) => Some(words(&name, out)).filter(|name| !name.is_empty()),
                     _ => None,
                 };
-                ("COMMENT", name, words(&text))
+                ("COMMENT", name, words(&text, out))
             }
         };
         piece(kind, Some(number), name, &text, out)?;
@@ -469,7 +492,7 @@ fn outline(pdf: &mut Pdf<'_>, out: &mut Out<'_>) -> Result<(), Stop> {
             continue;
         };
         if let Object::Text(title) = pdf.get(&own, "Title", out)? {
-            titles.push_str(words(&title).trim());
+            titles.push_str(words(&title, out).trim());
             titles.push('\n');
         }
         if titles.len() > TITLES {
@@ -480,24 +503,37 @@ fn outline(pdf: &mut Pdf<'_>, out: &mut Out<'_>) -> Result<(), Stop> {
     piece("OUTLINE", None, None, titles.trim_end(), out)
 }
 
-/// Um texto fora das páginas (7.9.2.2): UTF-16 ou UTF-8 com a marca, ou o PDFDocEncoding.
-fn words(text: &[u8]) -> String {
-    let text = match text {
-        [0xfe, 0xff, rest @ ..] => {
-            let units = rest
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|two| u16::from_be_bytes(*two));
-            let letters = char::decode_utf16(units);
-            letters
-                .map(|letter| letter.unwrap_or(char::REPLACEMENT_CHARACTER))
-                .collect()
+/// Um texto fora das páginas (7.9.2.2): UTF-16 ou UTF-8 com a marca, ou o PDFDocEncoding. Pode vir de um fluxo de
+/// vários MiB, e cresce ao passar a UTF-8: do que é enorme lê-se o princípio.
+fn words(text: &[u8], out: &mut Out<'_>) -> String {
+    out.cut |= text.len() > MAX_TEXT;
+    let text = text.get(..MAX_TEXT).unwrap_or(text);
+    let mut to = String::with_capacity(text.len());
+    let mut back = false;
+    // Uma só cópia: um fim de linha tanto é `\r\n` como só um dos dois.
+    let mut write = |letter: char| {
+        if letter != '\n' || !back {
+            to.push(if letter == '\r' { '\n' } else { letter });
         }
-        [0xef, 0xbb, 0xbf, rest @ ..] => String::from_utf8_lossy(rest).into_owned(),
-        text => text.iter().map(|byte| simple(*byte)).collect(),
+        back = letter == '\r';
     };
-    text.replace("\r\n", "\n").replace('\r', "\n")
+    match text {
+        [0xfe, 0xff, rest @ ..] => {
+            let units = rest.as_chunks::<2>().0.iter();
+            let letters = char::decode_utf16(units.map(|two| u16::from_be_bytes(*two)));
+            letters.for_each(|letter| write(letter.unwrap_or(char::REPLACEMENT_CHARACTER)));
+        }
+        [0xef, 0xbb, 0xbf, rest @ ..] => {
+            for part in rest.utf8_chunks() {
+                part.valid().chars().for_each(&mut write);
+                if !part.invalid().is_empty() {
+                    write(char::REPLACEMENT_CHARACTER);
+                }
+            }
+        }
+        text => text.iter().for_each(|byte| write(simple(*byte))),
+    }
+    to
 }
 
 /// O PDFDocEncoding (D.3), que é o Latin-1 menos estes.

@@ -86,6 +86,9 @@ pub(crate) const TRAILING: &str = "TRAILING_BYTES";
 /// O nome de uma folha ou de um autor sai em cada pedaço de texto. O Office não aceita um tão grande.
 const NAME: usize = 1024;
 
+/// O texto que sai de uma vez, no máximo.
+const PIECE: usize = 256 << 10;
+
 /// O que uma linha custa, por pouco que leve: milhões delas também não cabem num processo.
 const ROW: usize = 64;
 
@@ -165,8 +168,21 @@ impl<'a> Out<'a> {
         (Cow::Owned(text), Err(Stop::Full))
     }
 
-    /// Um pedaço de texto. Só com espaços não se diz: não é texto.
-    pub fn text(&mut self, place: &Place, bytes: &[u8]) -> Result<(), Stop> {
+    /// Texto. Um enorme sai em vários pedaços: trocar o que não é UTF-8 faz crescer três vezes, e depois ainda se copia.
+    pub fn text(&mut self, place: &Place, mut bytes: &[u8]) -> Result<(), Stop> {
+        while bytes.len() > PIECE {
+            // RFC 3629, 3: os bytes a meio de uma letra começam por 10.
+            let last = bytes.get(PIECE - 3..=PIECE).unwrap_or_default();
+            let back = last.iter().rev().position(|byte| *byte & 0xc0 != 0x80);
+            let (piece, rest) = bytes.split_at(PIECE - back.unwrap_or(0));
+            self.piece(place, piece)?;
+            bytes = rest;
+        }
+        self.piece(place, bytes)
+    }
+
+    /// Um pedaço. Só com espaços não se diz: não é texto.
+    fn piece(&mut self, place: &Place, bytes: &[u8]) -> Result<(), Stop> {
         if bytes.trim_ascii().is_empty() {
             return Ok(());
         }

@@ -20,6 +20,10 @@ const MAX_LIST_BYTES: usize = 4 << 20;
 /// O texto que as células partilham. O dobro do que pode sair.
 const MAX_SHARED: usize = 8 << 20;
 const MAX_STRINGS: usize = 1 << 20;
+/// O texto de uma célula. O Excel não aceita mais de 32 767 letras.
+const MAX_CELL: usize = 1 << 20;
+/// Maneiras de escrever o mesmo, umas dentro das outras.
+const MAX_WAYS: usize = 64;
 
 /// O nome que os programas costumam dar à parte principal.
 const USUAL: [(&str, &str); 3] = [
@@ -463,7 +467,10 @@ impl<'f> Document<'f> {
                     b"rPh" => sound += 1,
                     _ => {}
                 },
-                Token::Text(text) if inside => shared.text.extend_from_slice(&text),
+                Token::Text(text) if inside && shared.text.len() + text.len() <= MAX_SHARED => {
+                    shared.text.extend_from_slice(&text);
+                }
+                Token::Text(_) if inside => shared.cut = true,
                 Token::Text(_) => {}
                 Token::Close(name) => match name {
                     b"t" => inside = false,
@@ -472,7 +479,7 @@ impl<'f> Document<'f> {
                     _ => {}
                 },
             }
-            if shared.text.len() > MAX_SHARED || shared.ends.len() >= MAX_STRINGS {
+            if shared.cut || shared.ends.len() >= MAX_STRINGS {
                 // As outras células ainda se leem.
                 shared.cut = true;
                 out.cut = true;
@@ -533,6 +540,10 @@ fn cells_in(
                     };
                     // Muitas células podem apontar para o mesmo texto.
                     out.work(shown.len())?;
+                    if shown.len() > MAX_CELL {
+                        out.cut = true;
+                    }
+                    let shown = shown.get(..MAX_CELL).unwrap_or(shown);
                     if !shown.is_empty() {
                         if !first {
                             text.push(b'\t');
@@ -556,7 +567,7 @@ fn cells_in(
             out.text(place, text)?;
             text.clear();
         }
-        if value.len() > MAX_SHARED {
+        if value.len() > MAX_CELL {
             return Err(Stop::Full);
         }
     }
@@ -779,6 +790,8 @@ fn paragraphs(
         };
         match token {
             Token::Open(tag) => match tag.name {
+                // Cada uma ocupa memória, e nenhum programa as põe assim.
+                b"AlternateContent" if choices.len() >= MAX_WAYS => return Err(Stop::Broken),
                 b"AlternateContent" => choices.push(Ways::default()),
                 b"Choice" | b"Fallback" => {
                     if let Some(ways) = choices.last_mut() {

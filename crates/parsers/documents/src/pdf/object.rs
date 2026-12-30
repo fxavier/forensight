@@ -2,11 +2,14 @@
 
 use std::{collections::BTreeMap, rc::Rc};
 
-use crate::out::Stop;
+use crate::out::{Out, Stop};
 
 /// Uma lista dentro de outra, e quantos valores se leem de uma só vez: mais não cabia na memória.
 const MAX_DEPTH: usize = 64;
 const MAX_VALUES: usize = 100_000;
+/// O que se guarda de um texto, e de um nome. Os programas não passam de 32 767 e de 127 bytes (C.2).
+pub const MAX_TEXT: usize = 1 << 20;
+const MAX_NAME: usize = 64 << 10;
 
 /// Copiar um objeto não copia o que ele tem.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +89,8 @@ pub struct Lexer<'a> {
     pub values: usize,
     /// Quantos valores se leram ao todo.
     pub kept: usize,
+    /// Um texto era grande de mais, e só se guardou o princípio.
+    pub long: bool,
 }
 
 pub const fn is_space(byte: u8) -> bool {
@@ -123,6 +128,7 @@ impl<'a> Lexer<'a> {
             references,
             values: 0,
             kept: 0,
+            long: false,
         }
     }
 
@@ -205,7 +211,8 @@ impl<'a> Lexer<'a> {
             b'<' => {
                 let text = self.take(|byte| byte != b'>');
                 self.at += 1;
-                Object::Text(from_hex(text).into())
+                self.long |= text.len() > 2 * MAX_TEXT;
+                Object::Text(from_hex(text.get(..2 * MAX_TEXT).unwrap_or(text)).into())
             }
             b'>' if self.peek() == Some(b'>') => {
                 self.at += 1;
@@ -221,7 +228,7 @@ impl<'a> Lexer<'a> {
                 match self.take(|byte| !is_space(byte) && !is_delimiter(byte)) {
                     b"null" => Object::Null,
                     b"true" | b"false" => Object::Bool,
-                    word => Object::Word(word.into()),
+                    word => Object::Word(word.get(..MAX_NAME).unwrap_or(word).into()),
                 }
             }
         }))
@@ -271,6 +278,7 @@ impl<'a> Lexer<'a> {
     /// Depois da barra (7.3.5).
     fn name(&mut self) -> Rc<[u8]> {
         let raw = self.take(|byte| !is_space(byte) && !is_delimiter(byte));
+        let raw = raw.get(..MAX_NAME).unwrap_or(raw);
         if !raw.contains(&b'#') {
             return raw.into();
         }
@@ -294,7 +302,12 @@ impl<'a> Lexer<'a> {
     fn string(&mut self) -> Result<Vec<u8>, Stop> {
         let (mut text, mut depth) = (Vec::new(), 0_usize);
         loop {
-            text.extend_from_slice(self.take(|byte| !matches!(byte, b'(' | b')' | b'\\')));
+            // O que passa do que se guarda lê-se na mesma, para se saber onde acaba.
+            self.long |= text.len() > MAX_TEXT;
+            text.truncate(MAX_TEXT);
+            let more = self.take(|byte| !matches!(byte, b'(' | b')' | b'\\'));
+            self.long |= more.len() > MAX_TEXT;
+            text.extend_from_slice(more.get(..MAX_TEXT).unwrap_or(more));
             let byte = self.peek().ok_or(Stop::Broken)?;
             self.at += 1;
             match byte {
@@ -339,31 +352,34 @@ impl<'a> Lexer<'a> {
     }
 
     /// Depois de `ID`: salta uma imagem que está no meio do conteúdo (8.9.7). O tamanho dela não vem escrito. Dá
-    /// `false` se ela não acaba, ou se podia ter acabado antes, e deixa em `values` quantas vezes teve de espreitar.
-    pub fn skip_image(&mut self) -> bool {
+    /// `false` se ela não acaba, ou se podia ter acabado antes.
+    pub fn skip_image(&mut self, out: &mut Out<'_>) -> Result<bool, Stop> {
         let rest = self.data.get(self.at..).unwrap_or_default();
-        let mut tries = 0;
-        let ends = |at: usize| {
+        let mut skipped = false;
+        for at in 0..rest.len() {
             let after = rest.get(at + 2..).unwrap_or_default();
-            if !rest.get(at..)?.starts_with(b"EI")
+            if !rest.get(at..).is_some_and(|rest| rest.starts_with(b"EI"))
                 || !after.first().is_none_or(|byte| is_space(*byte))
             {
-                return None;
+                continue;
             }
             let before = at.checked_sub(1).and_then(|at| rest.get(at));
-            tries += 1;
+            // Cada vez que se espreita: podem ser milhões na mesma imagem.
+            out.work(PEEKING)?;
             // Muitos não põem o espaço antes. Então só é o fim se o que vem depois forem operadores.
-            (before.is_none_or(|byte| is_space(*byte)) || operators(after)).then_some(at + 2)
-        };
-        let end = (0..rest.len()).find_map(ends);
-        self.at += end.unwrap_or(rest.len());
-        self.values = tries;
-        end.is_some() && tries < 2
+            if before.is_none_or(|byte| is_space(*byte)) || operators(after) {
+                self.at += at + 2;
+                return Ok(!skipped);
+            }
+            skipped = true;
+        }
+        self.at += rest.len();
+        Ok(false)
     }
 }
 
 /// O que se espreita depois do fim de uma imagem: um dicionário de marcas pode ser comprido.
-pub const PEEKING: usize = 512;
+const PEEKING: usize = 512;
 
 /// O que aqui começa é um operador com os seus valores, ou é o fim (anexo A).
 fn operators(data: &[u8]) -> bool {

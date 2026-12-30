@@ -133,7 +133,11 @@ fn lzw(data: &[u8], early: bool, to: &mut Vec<u8>, out: &mut Out<'_>) -> Result<
 }
 
 fn ascii85(data: &[u8]) -> Vec<u8> {
-    let (mut to, mut group) = (Vec::with_capacity(data.len()), Vec::new());
+    let (mut to, mut group) = (
+        // De uma vez, com o que pode sair: a crescer, ocupava o dobro.
+        Vec::with_capacity(data.len().saturating_mul(4).min(MAX_STREAM + 8)),
+        Vec::new(),
+    );
     let mut write = |group: &mut Vec<u8>| {
         let given = group.len();
         group.resize(5, 84);

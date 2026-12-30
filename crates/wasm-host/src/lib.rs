@@ -113,7 +113,7 @@ impl Limits {
 
     /// Ler o texto de muitos documentos. O parser gasta de cada um só até um limite, por maior que seja, e di-lo:
     /// conta quantos são. O pior que se fez para isto gasta 14 mil milhões de instruções, 9 s numa máquina
-    /// ocupada, 43 MiB de memória (54 com vários seguidos) e 4,6 MiB de saída; um normal, uns milhões, 2 ms e
+    /// ocupada, 42 a 56 MiB de memória e 4,6 MiB de saída; um normal, uns milhões, 2 ms e
     /// 2 MiB. Aqui há três vezes as instruções, e quase o dobro da saída. Da memória sobra menos, mas o parser para
     /// quando tem 32 MiB a servir.
     #[must_use]

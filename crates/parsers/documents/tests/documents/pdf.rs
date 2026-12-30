@@ -355,7 +355,8 @@ fn notes_and_filled_fields_are_read() {
     objects.extend([
         b"<</Subtype/Text/Contents<FEFF006E00E3006F>/T(Z\\351)>>".to_vec(),
         b"<</Subtype/Widget/Contents(ajuda)/AP<</N 9 0 R>>>>".to_vec(),
-        b"<</Subtype/Highlight/Contents(sem nome\\200)>>".to_vec(),
+        b"<</Subtype/Highlight/Contents(sem nome\\200\\015\\012a\\015b\\012c\\015\\015\\012d)>>"
+            .to_vec(),
         stream(
             "/Subtype/Form/Resources<</Font<</F 5 0 R>>>>",
             b"BT/F 9 Tf 0 -99 Td(escrito)Tj ET",
@@ -367,7 +368,7 @@ fn notes_and_filled_fields_are_read() {
     let expected = [
         piece("PAGE", 1, "", "corpo\nescrito"),
         piece("COMMENT", 1, "Zé", "não"),
-        piece("COMMENT", 1, "", "sem nome•"),
+        piece("COMMENT", 1, "", "sem nome•\na\nb\nc\n\nd"),
     ];
     assert_eq!(doc.text, expected);
 }
@@ -951,6 +952,82 @@ fn a_value_that_no_page_shows_is_told() {
     assert_eq!((doc.damaged, &*doc.of("FIELD")), (true, "b"));
 }
 
+/// Um campo e os que estão acima dele dizem o mesmo uma só vez. Se dizem coisas diferentes, dizem-se todas.
+#[test]
+fn a_field_and_its_parent_say_the_same_once() {
+    for (above, expected) in [
+        ("(um)", &["um"][..]),
+        ("9 0 R", &["um"]),
+        ("(dois)", &["um", "dois"]),
+    ] {
+        let doc = form(
+            "8 0 R",
+            &[
+                "<</Subtype/Widget/Parent 8 0 R/V(um)>>",
+                &format!("<</T(pai)/V {above}/Kids[7 0 R]>>"),
+                "(um)",
+            ],
+        );
+        let said: Vec<&str> = doc.text.iter().skip(1).map(|own| &*own.text).collect();
+        assert_eq!((doc.whole(), &*said), (true, expected), "{above}");
+    }
+}
+
+/// De um texto enorme lê-se o princípio, e diz-se: num fluxo, entre parênteses, em hexadecimal ou em vários.
+#[test]
+fn a_huge_text_is_cut_and_told() {
+    let much = 1_500_000;
+    let part = format!("({})", "c".repeat(800_000)).into_bytes();
+    for (value, more, letters) in [
+        ("8 0 R", deflated("", &vec![0x80; 5 << 20]), 1 << 20),
+        (
+            "8 0 R",
+            format!("({})", "c".repeat(much)).into_bytes(),
+            1 << 20,
+        ),
+        ("[8 0 R 8 0 R 8 0 R]", part, 1_600_001),
+    ] {
+        let note = format!("<</Subtype/Widget/T(a)/V {value}>>");
+        let doc = annotated(&[&note], &[more]);
+        let read = doc.of("FIELD").chars().count();
+        assert!(doc.cut && !doc.damaged, "{value}: {read}");
+        assert_eq!(read, letters, "{value}");
+        assert_eq!(doc.text[0], piece("PAGE", 1, "", "corpo"));
+    }
+    for text in [
+        format!("({})", "c".repeat(much)),
+        format!("({})", "\\143".repeat(much)),
+        format!("<{}>", "63".repeat(much)),
+    ] {
+        // O que vem depois lê-se na mesma.
+        let doc = page(&format!("BT/F 9 Tf{text}Tj 0 -99 Td(fim)Tj ET"));
+        assert!(doc.cut && !doc.damaged && doc.of("PAGE").ends_with("fim"));
+        let read = doc.of("PAGE").matches('c').count();
+        assert!((1 << 20..=(1 << 20) + 1).contains(&read), "{read}");
+    }
+}
+
+/// Cada fim possível de uma imagem conta quando se vê, e não no fim de todos.
+#[test]
+fn every_possible_end_of_an_image_is_counted() {
+    let content = format!("BT/F 9 Tf(antes)Tj ET BI ID x{}", "EI (".repeat(500_000));
+    let paper = pdf(&sheet_of_paper(
+        deflated("", content.as_bytes()),
+        PLAIN,
+        &[],
+    ));
+    let started = std::time::Instant::now();
+    let (docs, totals) = read([&*paper], Limits::default());
+    assert!(
+        docs[0].cut && docs[0].of("PAGE") == "antes",
+        "{:?}",
+        docs[0]
+    );
+    let limit = Limits::default().work;
+    assert!(totals.work < limit + (1 << 20), "{}", totals.work);
+    println!("{:?}", started.elapsed());
+}
+
 /// O que uma assinatura digital diz por escrito.
 #[test]
 fn who_signed_is_read() {
@@ -982,6 +1059,24 @@ fn stamps_links_and_bookmarks_are_read() {
         piece("LINK", 1, "", "http://exemplo.mz"),
     ];
     assert_eq!((doc.whole(), &*doc.text), (true, &expected[..]));
+    // O que se escreveu numa ligação, com desenho igual, com outro, ou sem nenhum.
+    for (look, page) in [
+        ("/AP<</N 9 0 R>>", "corpo"),
+        ("/AP<</N 10 0 R>>", "corpo\naprovado"),
+        ("", "corpo"),
+    ] {
+        let link = format!("<</Subtype/Link/Contents(aprovado aqui){look}>>");
+        let other = stream(
+            "/Subtype/Form/Resources<</Font<</F 5 0 R>>>>",
+            b"BT/F 9 Tf 0 -99 Td(aprovado aqui)Tj ET",
+        );
+        let doc = annotated(&[&link, "null"], &[other, stamp.clone()]);
+        let expected = [
+            piece("PAGE", 1, "", page),
+            piece("COMMENT", 1, "", "aprovado aqui"),
+        ];
+        assert_eq!((doc.whole(), &*doc.text), (true, &expected[..]), "{look}");
+    }
     // O desenho lê-se sempre; se diz o mesmo que a nota, só se diz uma vez.
     for (contents, texts) in [
         ("()", vec![piece("PAGE", 1, "", "corpo\naprovado")]),

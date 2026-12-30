@@ -10,7 +10,7 @@ use super::VALUE;
 use super::{
     file::Pdf,
     font::Font,
-    object::{Dict, Lexer, Object, PEEKING},
+    object::{Dict, Lexer, Object},
 };
 use crate::out::{Out, Place, Stop};
 
@@ -249,6 +249,7 @@ impl<'p, 'f> Writer<'p, 'f> {
         let mut lexer = Lexer::new(data, 0, false);
         loop {
             let value = lexer.next();
+            out.cut |= lexer.long;
             out.work(lexer.values * VALUE)?;
             let value = match value {
                 Ok(Some(value)) => value,
@@ -267,8 +268,7 @@ impl<'p, 'f> Writer<'p, 'f> {
             let values = std::mem::take(&mut run.values);
             if *word == *b"ID" {
                 // O que se saltou a mais ficou por ler.
-                out.damaged |= !lexer.skip_image();
-                out.work(lexer.values * PEEKING)?;
+                out.damaged |= !lexer.skip_image(out)?;
             } else {
                 self.operator(&word, &values, run, depth, out)?;
             }

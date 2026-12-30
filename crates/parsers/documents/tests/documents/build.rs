@@ -334,6 +334,29 @@ pub fn worst() -> Vec<(&'static str, Vec<u8>)> {
             &[],
         )),
     ));
+    // Um texto enorme numa só peça, e que não é UTF-8: ao trocar cada byte cresce três vezes.
+    let huge = "#".repeat((8 << 20) - 100);
+    let shared = format!("<si><t>{huge}</t></si>");
+    for (name, cells) in [
+        ("celula.xlsx", format!("<row><c><v>{huge}</v></c></row>")),
+        ("texto-partilhado.xlsx", format!("<row>{cells}</row>")),
+    ] {
+        let mut parts = sheet(&shared, &cells);
+        for part in &mut parts {
+            let mut content = part.content.clone();
+            for byte in &mut content {
+                if *byte == b'#' {
+                    *byte = 0xff;
+                }
+            }
+            *part = entry(std::str::from_utf8(&part.name).unwrap(), content);
+        }
+        all.push((name, zip(&parts)));
+    }
+    all.push((
+        "escolhas.docx",
+        zip(&word(&"<mc:AlternateContent>".repeat(much / 21))),
+    ));
     all.extend(worst_pdf());
     all
 }
@@ -618,6 +641,23 @@ fn worst_pdf() -> Vec<(&'static str, Vec<u8>)> {
         (
             "procurar-nada.pdf",
             [&b"%PDF-1.7\n"[..], &b"obj".repeat(much)].concat(),
+        ),
+        // O valor de um campo num fluxo: cada byte passa a três.
+        ("campo-em-fluxo.pdf", {
+            let mut all = sheet_of_paper(stream("", b""), PLAIN, &[]);
+            all[2] = b"<</Type/Page/Annots[6 0 R]>>".to_vec();
+            all.push(b"<</Subtype/Widget/T(a)/V 7 0 R>>".to_vec());
+            all.push(deflated("", &vec![0x80; (8 << 20) - 100]));
+            pdf(&all)
+        }),
+        // Uma imagem que podia acabar em qualquer sítio: de cada vez espreita-se o que vem depois.
+        (
+            "fins-de-imagem.pdf",
+            page(&format!("BI ID x{}", "EI (".repeat((2 << 20) - 100))),
+        ),
+        (
+            "texto-longo.pdf",
+            page(&format!("BT/F 9 Tf({})Tj", "\\200".repeat((2 << 20) - 100))),
         ),
         ("notas-iguais.pdf", {
             let mut all = sheet_of_paper(stream("", b""), PLAIN, &[]);
