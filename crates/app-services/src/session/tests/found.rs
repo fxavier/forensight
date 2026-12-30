@@ -680,6 +680,12 @@ fn what_changes_the_order_between_two_pages_changes_the_revision() {
         let names: Vec<_> = page.found.iter().map(|view| case.line(view)).collect();
         (page.files.unwrap().total, names, page.revision.unwrap())
     };
+    // Os do backup por abrir ainda não se podem identificar, e pode haver imagens entre eles.
+    let images = || {
+        let found = case.search(&input("", &[Included::Images]));
+        found.files.unwrap().unidentified
+    };
+    assert_eq!(images(), 62);
     let (total, first, before) = page(0);
     assert_eq!((total, first.len()), (62, 50));
     let (_, rest, same) = page(50);
@@ -742,15 +748,16 @@ fn what_changes_the_order_between_two_pages_changes_the_revision() {
     assert_eq!(case.search(&input("", &[])).revision, None);
 }
 
-/// O resto do que muda o que se encontra: identificar, ler imagens e documentos, anular e repor.
+/// O resto do que muda a ordem: ler imagens, anular e repor; e ler documentos, se há palavras. Identificar não a muda.
 #[test]
-fn every_job_and_every_voiding_changes_the_revision() {
+fn only_what_changes_the_order_changes_the_revision() {
     let case = Case::new(&[("a.jpg", DAY), ("b.txt", DAY)]);
-    let revision = || {
-        case.search(&input("", &[Included::Files]))
+    let with = |text| {
+        case.search(&input(text, &[Included::Files]))
             .revision
             .unwrap()
     };
+    let revision = || with("");
     let mut seen = vec![revision()];
     let changed = |seen: &mut Vec<String>| {
         let now = revision();
@@ -758,15 +765,16 @@ fn every_job_and_every_voiding_changes_the_revision() {
         seen.push(now);
     };
     case.identify(&[("b.txt", is("TEXT"))]);
-    changed(&mut seen);
+    assert_eq!(revision(), seen[0]);
     case.photos(&[("a.jpg", None, "", false)]);
     changed(&mut seen);
+    let (read, words) = (revision(), with("abc"));
     case.read(|_, file| {
         let end = ended(file, ("TEXT", "READ", false, 3));
         vec![page(file, 1, "abc"), end]
     });
-    changed(&mut seen);
-    let read = revision();
+    assert_eq!(revision(), read);
+    assert_ne!(with("abc"), words);
     assert_eq!(case.app.code(void(&case.id, &case.session, "engano")), None);
     changed(&mut seen);
     let restore = restore_import(&case.id, &case.session);

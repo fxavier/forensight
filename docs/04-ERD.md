@@ -611,7 +611,7 @@ Voiding a mistaken import is a mark, not a state: the session keeps its outcome,
 Measured on 2026-12-29 on the machine described below, with synthetic data and other work running (load of 8 to 78 for 16 threads), so the seconds are an upper bound:
 
 - **1000 documents with 26 MiB of text,** whole command, hot: a word took 2.2 to 2.7 s in the median (1.6 to 2.2 s at best), and the timeline without words 27 ms. **This does not reach the target of 1 s of the PRD** (without the index; with it, see below).
-- **300 000 files and 171 000 images already read,** only the names and dates, without documents: 0.7 s for the images, and 0.8 to 1.0 s for the files, or 1.5 to 2.2 s when they come from an iPhone backup.
+- **300 000 files and 171 000 images already read,** only the names and dates, without documents: 0.7 s for the images, and 0.8 to 1.0 s for the files, or 1.2 to 2.2 s when they come from an iPhone backup. Asking for images also counts, on every page, what is not identified and not read: with the same 300 000 files, 0.7 s more in a folder and 2.7 s in an encrypted backup when the machine is free, and up to 7 s for the whole page in the review, with other work running.
 - **A search that does not ask for files costs the same as before.** With 1 million messages, cold, each search ran 29 to 34 thousand million instructions and read 270 MiB before and after, within 2 %, and found the same number of results.
 
 ### Search with 5 million artifacts (DF-017.6, `SEARCH-003`)
