@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
-/// O nome do manifesto, na pasta da aplicação.
+/// O nome do manifesto, nos recursos da aplicação.
 pub const COMPONENTS: &str = "components.json";
 /// Separa esta assinatura de qualquer outro uso da mesma chave.
 const DOMAIN: &str = "forensight/components/v1";

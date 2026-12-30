@@ -4,6 +4,7 @@
 # Em Linux, precisa de um ecrã e de um Secret Service (veja .github/workflows/ci.yml).
 set -euo pipefail
 
+command -v lsof > /dev/null || { echo "Falta o lsof."; exit 1; }
 installer="${1:?Uso: test-installer.sh <instalador> [imagem da janela]}"
 shot="${2:-}"
 [[ "${CI:-}" == true ]] || { echo "Só na CI, ou com CI=true numa máquina descartável."; exit 1; }
@@ -78,8 +79,13 @@ if [[ -n "$shot" ]]; then
   if [[ "$(uname)" == Darwin ]]; then screencapture -x "$shot"; else import -window root "$shot"; fi
 fi
 pids="$(pgrep -f "^$bin/forensight-(desktop|runtime)( |\$)" | paste -sd, -)"
-# `lsof` acaba com erro quando não encontra nada.
-if open="$(lsof -nP -a -iTCP -p "$pids")"; then echo "$open"; fail "há ligações ou portas TCP"; fi
+[[ "$pids" == *,* ]] || fail "não estão a correr a aplicação e o broker"
+# Conta o que ele diz: também acaba com erro quando não encontra nada, ou se um dos processos já acabou.
+open="$(lsof -nP -a -iTCP -p "$pids" || true)"
+[[ -z "$open" ]] || { echo "$open"; fail "há ligações ou portas TCP"; }
+for name in forensight-desktop forensight-runtime; do
+  running "$name" || fail "$name fechou-se"
+done
 ok "nem ligações nem portas TCP da aplicação e do broker"
 stop
 

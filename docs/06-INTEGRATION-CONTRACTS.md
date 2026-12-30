@@ -81,7 +81,7 @@ Transport: child process stdin/stdout, NDJSON, one UTF-8 object per line, at mos
 
 Lifecycle:
 1. The app launches the broker by absolute path, with the data folder as its only argument (`forensight-runtime broker <folder>`), after checking it against the signed component manifest.
-   - `components.json`, next to the programs, holds the product version and the name, size and SHA-256 of each file, signed with Ed25519 over `"forensight/components/v1\0" || JCS([productVersion, files])`. The public key is built into the app.
+   - `components.json`, in the resources of the app (on Windows, the folder of the programs), holds the product version and the name, size and SHA-256 of each file, signed with Ed25519 over `"forensight/components/v1\0" || JCS([productVersion, files])`. The public key is built into the app.
    - The check runs before every start, including restarts, and the file stays open until the process exists; on Windows nobody can write to it meanwhile.
    - Only `forensight-runtime` is checked. If it or the manifest is missing or differs, or the version is another, the broker never starts, the refusal goes to the audit if `app.db` is open, or else to stderr, and the state is `altered` until the app is opened again. A file that cannot be read at that moment counts as a failed start and is tried again.
    - The other files in the manifest are for whoever checks an installation by hand. A release build with no key refuses too. Only a debug build with no key skips the check.

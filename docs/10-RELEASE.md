@@ -1,6 +1,6 @@
 # Publicar uma versão
 
-O instalador faz-se numa máquina de quem publica, no sistema a que se destina: `.exe` em Windows, `.dmg` em macOS e `.deb` em Linux. A CI faz os três, com chaves e um certificado que deita fora, só para os testar: esses não se distribuem.
+O instalador faz-se numa máquina de quem publica, no sistema a que se destina: `.exe` em Windows, `.dmg` em macOS e `.deb` em Linux. A CI também os faz (o de macOS só no `master` ou a pedido), com chaves e um certificado que deita fora, só para os testar: esses não se distribuem.
 
 **Só o Windows 11 x64 está certificado** (ADR-019). O de macOS e o de Linux servem para experimentar, até à 0.4: veja [macOS e Linux](#macos-e-linux).
 
